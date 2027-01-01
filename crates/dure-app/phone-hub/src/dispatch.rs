@@ -48,6 +48,8 @@ pub(super) fn serve(
         request,
         shows_turn_failures,
         reads_no_capabilities,
+        list_changes,
+        mark,
         takes,
         agent_load_v1,
     } = hello;
@@ -171,7 +173,20 @@ pub(super) fn serve(
             }
             // Date only this reply, after all reads, outside the source and kept layout.
             catalog.now_unix_ms = Some(super::devices::now_ms());
-            write_frame(&mut tls, catalog::encode(&catalog), "session_list");
+            // Only hash what this particular phone would have received.
+            let changes = hub
+                .connection
+                .filter(|_| list_changes)
+                .and_then(|connection| {
+                    connection.catalogs().encode(
+                        &device.device_id,
+                        mark.as_ref(),
+                        &catalog,
+                        &hub.permission,
+                    )
+                });
+            let framed = changes.map_or_else(|| catalog::encode(&catalog), Ok);
+            write_frame(&mut tls, framed, "session_list");
         }
 
         // A server key that waits on the person. A hub where no desktop app

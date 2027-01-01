@@ -743,6 +743,7 @@ impl HubServices {
 /// 3. **Who has a place.** It knows whose each connection is, so it decides who
 ///    gets one (`places`), and lets the oldest stranger go for a new one.
 pub(super) struct LiveConnections {
+    catalogs: super::catalog_history::CatalogHistory,
     /// The oldest first.
     entries: Mutex<Vec<LiveConnection>>,
     /// Members' devices that were removed a moment ago. Locked only while `entries` is:
@@ -812,6 +813,10 @@ impl Drop for ConnectionRegistration {
 }
 
 impl ConnectionRegistration {
+    pub(super) fn catalogs(&self) -> &super::catalog_history::CatalogHistory {
+        &self.registry.catalogs
+    }
+
     /// Give the connection `budget` from now in place of the deadline it had, unless
     /// it is ending.
     pub(super) fn allow(&self, budget: std::time::Duration) {
@@ -938,6 +943,7 @@ impl LiveConnections {
     pub(super) fn new(budget: Budget) -> Self {
         Self {
             entries: Mutex::default(),
+            catalogs: Default::default(),
             removed: Mutex::default(),
             budget,
             changed: std::sync::Condvar::new(),
@@ -1247,6 +1253,7 @@ impl LiveConnections {
                 })
                 .unzip()
         };
+        self.catalogs.forget(device_id);
         for end in ends.into_iter().flatten() {
             end();
         }
@@ -1507,6 +1514,7 @@ impl CatalogSource for LocalSessions {
                 // as a full Host's own, is named none (#2247).
                 held_hosts: true,
                 chat_sessions: shown.chat_sessions(chats.agents, &self.box_id, &self.box_label),
+                changes: None,
                 hub_catalog_version: HUB_CATALOG_VERSION,
                 now_unix_ms: None,
                 layout: layout.to_catalog_layout(),

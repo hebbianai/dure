@@ -107,6 +107,7 @@ pub(crate) fn unpair_hub(stores: &PairingStores, id: &str) -> Result<bool, Comma
     })?;
     hub_store::remove(&mut document, id);
     hub_store::save(&stores.hubs, &document)?;
+    crate::work_catalog::WORK.forget(id);
     forget_layout(stores, id);
     Ok(true)
 }

@@ -15,6 +15,7 @@ use crate::hub_store::HubEntry;
 use dure_hub_client::{HubPin, HubStream, TimedStream, OPEN_BUDGET};
 use dure_hub_protocol::attach::{Failure, Outcome};
 use dure_hub_protocol::catalog::{self, HubCatalog, HUB_CATALOG_VERSION};
+use dure_hub_protocol::catalog_changes::Request;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use dure_hub_protocol::redemption::{self, KnownAs, RedemptionId};
@@ -204,8 +205,14 @@ pub(crate) fn handshake_for<S: Read + Write>(
 ) -> Result<HubHelloAck, HubClientError> {
     // The phone's greeting: a computer that removed this phone may say so
     // (`take_back_grant` acts on it).
-    let framed = hello::encode_phone_hello_for(token, request)
-        .map_err(|error| HubClientError::Protocol(error.to_string()))?;
+    send_greeting(stream, hello::encode_phone_hello_for(token, request))
+}
+
+fn send_greeting(
+    stream: &mut (impl Read + Write),
+    framed: Result<Vec<u8>, FrameError>,
+) -> Result<HubHelloAck, HubClientError> {
+    let framed = framed.map_err(|error| HubClientError::Protocol(error.to_string()))?;
     stream
         .write_all(&framed)
         .and_then(|()| stream.flush())
@@ -238,8 +245,20 @@ pub fn fetch_catalog(
     pinned_fingerprint: &str,
     token: &str,
 ) -> Result<(HubHelloAck, HubCatalog), HubClientError> {
+    fetch_catalog_with(relay, pinned_fingerprint, token, Request::Whole)
+}
+
+pub(crate) fn fetch_catalog_with(
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    request: Request<'_>,
+) -> Result<(HubHelloAck, HubCatalog), HubClientError> {
     let mut tls = dial_tls(relay, pinned_fingerprint)?;
-    let ack = handshake_for(&mut tls, token, HubRequest::Catalog)?;
+    let ack = match request {
+        Request::Whole => handshake_for(&mut tls, token, HubRequest::Catalog)?,
+        Request::Changes(mark) => send_greeting(&mut tls, hello::encode_list_changes(token, mark))?,
+    };
     let catalog = read_catalog(&mut tls)?;
     Ok((ack, catalog))
 }
@@ -884,6 +903,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             chat_sessions: Vec::new(),
+            changes: None,
             hub_catalog_version: HUB_CATALOG_VERSION,
             now_unix_ms: None,
             layout: None,
@@ -918,6 +938,7 @@ mod tests {
                 boxes: Vec::new(),
                 held_hosts: false,
                 chat_sessions: Vec::new(),
+                changes: None,
                 hub_catalog_version,
                 now_unix_ms: None,
                 layout: None,

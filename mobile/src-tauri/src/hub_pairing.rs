@@ -51,7 +51,9 @@ pub(crate) fn pair<G>(
         } else if hub_store::apply_box_labels(&mut document) {
             crate::bump_host_labels_revision();
         }
-        Ok(hub_store::save(store, &document)?)
+        hub_store::save(store, &document)?;
+        crate::work_catalog::WORK.forget(&offer.fingerprint);
+        Ok(())
     };
     let list = |entry: HubEntry| {
         let mut probe = connect_to(&entry)?;

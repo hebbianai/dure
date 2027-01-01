@@ -54,6 +54,7 @@ fn catalog_fixture() -> HubCatalog {
     HubCatalog {
         boxes: Vec::new(),
         held_hosts: false,
+        changes: None,
         hub_catalog_version: HUB_CATALOG_VERSION,
         now_unix_ms: None,
         layout: None,
@@ -107,6 +108,7 @@ fn start_hub() -> FakeHub {
 
         // 노트북 쪽과 같은 순서: 인사를 읽고, ack, 목록.
         let received = hello::read_hello(&mut tls).ok()?;
+        assert!(!received.list_changes && received.mark.is_none());
         tls.write_all(&hello::encode_ack("device-1", "내 폰").ok()?)
             .ok()?;
         tls.write_all(&catalog::encode(&catalog_fixture()).ok()?)
