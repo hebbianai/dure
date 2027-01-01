@@ -537,11 +537,28 @@ function openTo({ user, rules }, rights = WINDOWS_READ_OR_WRITE) {
   return [...new Set(open.map((rule) => rule.sid))];
 }
 
-/** Whether another account of this computer owns `folder` or may change it, or
- * who may can't be read. Asked on Windows only. */
-export function othersMayChange(folder, { run = spawnSync, systemRoot = process.env.SystemRoot } = {}) {
-  const read = readWindowsSecurity(folder, { run, systemRoot });
-  return !read || !ownedHere(read) || openTo(read, WINDOWS_WRITE).length > 0;
+/**
+ * Closes `path` on Windows where other accounts could only read it, as a start
+ * on the account does, and answers how it stands: `closed`, `changeable` where
+ * another account owns it or may change it, which stays as it is, or `unknown`
+ * where that can't be read or it couldn't be closed. With `readable` others may
+ * go on reading it.
+ */
+export function closeToOthers(path, {
+  file = false, readable = false, run = spawnSync, systemRoot = process.env.SystemRoot,
+} = {}) {
+  const read = readWindowsSecurity(path, { run, systemRoot, file });
+  if (!read) return "unknown";
+  if (!ownedHere(read) || openTo(read, WINDOWS_WRITE).length > 0) return "changeable";
+  const open = openTo(read);
+  if (readable || open.length === 0) return "closed";
+  const full = file ? "F" : "(OI)(CI)F";
+  run(win32.join(systemRoot || "C:\\Windows", "System32", "icacls.exe"), [
+    path, "/inheritance:r", "/grant:r", `*${read.user}:${full}`, `*S-1-5-18:${full}`,
+    "/remove:g", ...open.map((sid) => `*${sid}`),
+  ], { encoding: "utf8", windowsHide: true });
+  const now = readWindowsSecurity(path, { run, systemRoot, file });
+  return now && openTo(now).length === 0 ? "closed" : "unknown";
 }
 
 /**

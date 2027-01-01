@@ -668,6 +668,8 @@ fn an_account_is_closed_or_refused_before_anything_else_starts_on_it() {
         (&account, "codex-work in accounts"),
         (&sign_in, "auth.json in codex-work"),
         (&home.join(".dure"), "Dure's own folder .dure"),
+        // The account's shared links lead there.
+        (&home.join(".codex"), "your user folder's .codex"),
     ] {
         others(path, Some("M"));
         says_which_folder_and_what_to_do(&environment().unwrap_err(), named);

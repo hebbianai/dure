@@ -759,10 +759,12 @@ pub fn account_folder_others_may_change(dure_home: &Path, name: &str) -> Option<
 }
 
 /// For a program that is started on `account` without a launch's preparation: a
-/// list of models, a usage check, a turn in the cloud. On Windows its folder
-/// and sign-in are closed first, or refused where other accounts may change them.
+/// list of models, a usage or login check, a turn in the cloud. On Windows its
+/// folder and sign-in are closed first, or refused where other accounts may
+/// change them or the provider's own folder in `home`, which its links lead to.
 pub fn close_account_to_others(
     provider: &str,
+    home: Option<&Path>,
     dure_home: &Path,
     account: &Path,
 ) -> Result<(), String> {
@@ -770,9 +772,13 @@ pub fn close_account_to_others(
     if let Ok(policy) = reviewed_overlay_policy(provider) {
         platform::own_dure_root(dure_home)?;
         platform::close_account(&dure_home.join("accounts"), account, policy)?;
+        let own = home.map(|home| home.join(policy.canonical_directory_name));
+        if let Some(own) = own.filter(|own| std::fs::symlink_metadata(own).is_ok()) {
+            platform::own_provider_directory(&own)?;
+        }
     }
     #[cfg(unix)]
-    let _ = (provider, dure_home, account);
+    let _ = (provider, home, dure_home, account);
     Ok(())
 }
 
@@ -1276,6 +1282,7 @@ pub fn managed_provider_state_environment(
     require_multiple_accounts(provider)?;
     close_account_to_others(
         provider,
+        Some(Path::new(home)),
         &Path::new(home).join(crate::app_home::DIR_NAME),
         &account_directory,
     )?;

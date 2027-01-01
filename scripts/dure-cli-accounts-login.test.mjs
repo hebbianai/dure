@@ -222,16 +222,25 @@ posix("a newly created home has nothing to lose", () => {
   assert.equal(result.stderr, "started\n");
 });
 
-test.skipIf(process.platform !== "win32")("no sign-in starts in an account's folder that others may change", () => {
+test.skipIf(process.platform !== "win32")("no sign-in starts on what others may change, and what they can read is closed", () => {
   const f = fixture();
-  const icacls = (...args) => assert.equal(spawnSync("icacls", [f.home, ...args]).status, 0);
-  icacls("/grant", "*S-1-1-0:(OI)(CI)M");
-  const refused = f.run("success");
-  assert.equal(refused.status, 2);
-  assert.match(refused.stderr, /^Other accounts on this computer may change this account's folder/u);
-  assert.ok(!fs.existsSync(join(f.root, "call")) && fs.readFileSync(f.auth).equals(f.old));
-  icacls("/remove:g", "*S-1-1-0");
-  assert.doesNotMatch(f.run("success").stderr, /Other accounts on this computer/u);
+  const dure = join(f.root, ".dure");
+  const icacls = (path, ...args) => {
+    const ran = spawnSync("icacls", [path, ...args], { encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout;
+  };
+  for (const [path, inside] of [[dure, "(OI)(CI)"], [f.home, "(OI)(CI)"], [f.auth, ""]]) {
+    icacls(path, "/grant", `*S-1-1-0:${inside}M`);
+    const refused = f.run("success");
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, /^Other accounts on this computer may change what this account uses/u);
+    icacls(path, "/remove:g", "*S-1-1-0");
+  }
+  icacls(f.home, "/grant", "*S-1-1-0:(OI)(CI)R");
+  icacls(f.auth, "/grant", "*S-1-1-0:R");
+  assert.doesNotMatch(f.run("success").stderr, /Other accounts|make sure/u);
+  for (const path of [f.home, f.auth]) assert.doesNotMatch(icacls(path), /Everyone/u);
 });
 
 test("accounts login is local, interactive and Codex only", () => {
@@ -527,7 +536,7 @@ posix("Windows uses ProgramData, ignores legacy managed settings and names Crede
     queueMicrotask(() => child.emit("close", 0));
     return child;
   });
-  vi.spyOn(location, "othersMayChange").mockReturnValue(false);
+  vi.spyOn(location, "closeToOthers").mockReturnValue("closed");
   vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
   const ok = await runAccountsCommand(["login", "codex"], {
     environment: { ...f.env, NODE_ENV: undefined, ProgramData: f.root }, homeDirectory: f.root,
@@ -538,6 +547,35 @@ posix("Windows uses ProgramData, ignores legacy managed settings and names Crede
   assert.deepEqual(events, [
     "Codex keeps this login in Windows Credential Manager. If you start signing in again and don't finish, the account is signed out.", "started",
   ]);
+});
+
+posix.each([
+  ["changeable", ".dure", /^Other accounts on this computer may change what this account uses/u],
+  ["changeable", "auth.json", /^Other accounts on this computer may change what this account uses/u],
+  ["unknown", "codex-work", /^Dure couldn't make sure that only you can open .*codex-work, so it didn't start the sign-in/u],
+])("Windows starts no sign-in where the answer is %s for %s", async (stands, name, says) => {
+  const f = fixture();
+  const asked = [];
+  vi.spyOn(location, "closeToOthers").mockImplementation((path, { file = false, readable = false } = {}) => {
+    asked.push([basename(path), file, readable]);
+    return basename(path) === name ? stands : "closed";
+  });
+  const started = vi.spyOn(programs, "spawn");
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const errors = [];
+  const ok = await runAccountsCommand(["login", "codex"], {
+    environment: { ...f.env, NODE_ENV: undefined }, homeDirectory: f.root,
+    onInterrupt: () => () => {}, errorOutput: (line) => errors.push(line),
+  });
+  vi.unstubAllGlobals();
+  assert.equal(ok, false);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], says);
+  assert.equal(started.mock.calls.length, 0);
+  if (name === "auth.json") {
+    assert.deepEqual(asked, [[".dure", false, true], ["accounts", false, false], ["codex-work", false, false],
+      ["auth.json", true, false]]);
+  }
 });
 
 posix("Windows runs an absolute non-npm codex.cmd shim with fixed device arguments", async () => {
@@ -554,7 +592,7 @@ posix("Windows runs an absolute non-npm codex.cmd shim with fixed device argumen
     queueMicrotask(() => child.emit("close", 0));
     return child;
   });
-  vi.spyOn(location, "othersMayChange").mockReturnValue(false);
+  vi.spyOn(location, "closeToOthers").mockReturnValue("closed");
   vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
   const ok = await runAccountsCommand(["login", "codex", "--device-auth"], {
     environment: f.env, homeDirectory: f.root, onInterrupt: () => () => {}, errorOutput: () => {},

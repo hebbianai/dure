@@ -403,6 +403,9 @@ test("a sign-in that fails says why and how to start again", async () => {
       "Folder codex-1 can't be signed in on backend vm. credential_overlay_wrong_type: shared entry"],
     [{ code: "provider_credential_profile_unavailable", message: "credential_changeable_by_others: Other accounts may" },
       `Other accounts on backend vm's computer may change what codex-1 uses. ${CLOSE_TO_OTHERS}`],
+    [{ code: "provider_credential_profile_unavailable", message: "credential_multiple_accounts_unsupported: Several" },
+      "Backend vm predates several codex accounts on Windows. Update Dure on that host, then run `dure backend " +
+      "activate` there (its agents keep running, and Chats keep their turn and the commands they started)."],
     [{ code: "provider_sign_in_name_conflict", message: "codex-Work is in use there, and a disk that ignores " +
       "case counts it as the same folder." }, "Backend vm can't sign codex in as codex-1. codex-Work is in use " +
       "there, and a disk that ignores case counts it as the same folder. Choose another --name."],

@@ -194,7 +194,10 @@ export function AccountsPage({
 			signIn(provider, acc.name, acc, created);
 		} catch (e) {
 			const said = String(e);
-			setError({ provider, message: accountCheckWords(said.split(":", 1)[0]) ?? said });
+			const [check] = said.split(":", 1);
+			// Every other refusal names what is in the way.
+			const words = check === "credential_changeable_by_others" && accountCheckWords(check);
+			setError({ provider, message: words || said });
 		} finally {
 			setSubmitting(false);
 		}
