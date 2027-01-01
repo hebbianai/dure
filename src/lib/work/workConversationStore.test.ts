@@ -9,6 +9,21 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("selects the app column until another Work row opens or the last request ends", () => {
+	const store = useWorkConversationStore.getState;
+	store().select("local\nreader");
+	store().showAppRequests(["one", "two"]);
+	expect(store()).toMatchObject({ selected: null, columns: [], appRequests: ["one", "two"] });
+	store().select("local\nnext");
+	expect(store().appRequests).toEqual([]);
+	store().showAppRequests(["two"]);
+	store().open(place);
+	expect(store().appRequests).toEqual([]);
+	store().showAppRequests(["two"]);
+	store().leaveAppRequests();
+	expect(store()).toMatchObject({ selected: null, columns: [], appRequests: [], opening: null });
+});
+
 describe("a Work conversation asked for by place (#3105)", () => {
 	it("is fresh for a while, then waits only for a list that is still read", () => {
 		useWorkConversationStore.getState().open(place);

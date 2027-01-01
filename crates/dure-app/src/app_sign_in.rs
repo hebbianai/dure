@@ -1,6 +1,7 @@
 //! The sign-in for one connected app. Only its ID may enter a saved record.
 
 pub mod relay;
+pub mod server;
 
 use serde::{Deserialize, Deserializer, Serialize};
 

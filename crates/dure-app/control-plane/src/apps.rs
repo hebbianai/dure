@@ -31,6 +31,7 @@ use crate::project_catalog::{ProjectAuthority, ProjectCatalog};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
 mod relay;
+pub(super) mod server;
 pub(super) use dure_app::app_sign_in::relay::CHECK_WRITE;
 pub(super) use relay::{register, signed_desktop};
 
@@ -274,30 +275,61 @@ pub(super) async fn check_write(
     if check.schema_version != 1 {
         return Err(unavailable());
     }
-    let owner = check.caller;
-    let root = ProcessDescriptor {
-        process_id: owner.pid,
-        start_marker: owner.start_marker,
-    };
-    let verify_grant = || {
-        if !state.is_mutation_authority()
-            || !state
-                .mail
-                .read()
-                .map_err(|_| unavailable())?
-                .get(&check.connection_id)
-                .is_some_and(|connection| {
-                    connection.service == Service::Custom
-                        && connection.writer.as_ref() == Some(desktop)
-                        && connection.projects.contains(&check.project)
-                })
-        {
+    let authorize = |closed| {
+        if !state.is_mutation_authority() {
+            return Err(unavailable());
+        }
+        let connections = state.mail.read().map_err(|_| unavailable())?;
+        let row = connections.get(&check.connection_id);
+        let belongs =
+            |c: &Connection| c.service == Service::Custom && c.writer.as_ref() == Some(desktop);
+        if closed {
+            // The original grant may be gone. This fixed notice cannot authorize a call.
+            if row.is_some_and(|c| !belongs(c))
+                || connections
+                    .values()
+                    .filter_map(|c| c.writer.as_ref())
+                    .any(|writer| writer != desktop)
+            {
+                return Err(unavailable());
+            }
+        } else if !row.is_some_and(|c| belongs(c) && c.projects.contains(&check.project)) {
             return Err(unavailable());
         }
         Ok(())
     };
-    if matches!(check.check, WriteCheckV1::Waiting) {
-        verify_grant()?;
+    let current = check_session(
+        state,
+        &check.caller,
+        &check.project,
+        &check.check,
+        authorize,
+    )
+    .await?;
+    let mut reply = json!({"schemaVersion":1});
+    match check.check {
+        WriteCheckV1::Waiting => reply["ended"] = json!(!current),
+        WriteCheckV1::Current => reply["current"] = json!(current),
+        _ => reply["notified"] = json!(current),
+    }
+    Ok(reply)
+}
+
+// A server looks up the original caller on its own stream. A local desktop
+// supplies the owner under its program proof. Both recheck the same session.
+async fn check_session(
+    state: &ServiceState,
+    owner: &WriteCallerV1,
+    project: &Project,
+    check: &WriteCheckV1,
+    authorize: impl Fn(bool) -> Result<(), BackendDispatchError>,
+) -> Result<bool, BackendDispatchError> {
+    let root = ProcessDescriptor {
+        process_id: owner.pid,
+        start_marker: owner.start_marker.clone(),
+    };
+    if matches!(check, WriteCheckV1::Waiting) {
+        authorize(false)?;
         // A timeout or an unreadable host is not an exit.
         let ended = match current_binding(state, &owner.agent).await {
             CurrentBinding::Chat => true,
@@ -311,12 +343,12 @@ pub(super) async fn check_write(
                         .is_ok_and(|session| session.lifecycle == "exited")
             }
         };
-        return Ok(json!({"schemaVersion":1,"ended":ended}));
+        return Ok(!ended);
     }
-    let closed = matches!(check.check, WriteCheckV1::Closed(_));
-    let wake = if let WriteCheckV1::Answered(id) | WriteCheckV1::Closed(id) = check.check {
+    let closed = matches!(check, WriteCheckV1::Closed(_));
+    let wake = if let WriteCheckV1::Answered(id) | WriteCheckV1::Closed(id) = check {
         use crate::{agent_inbox::AgentInbox, child_result_delivery::ChildParent};
-        if !valid_ticket(&id) {
+        if !valid_ticket(id) {
             return Err(unavailable());
         }
         let recipient = ChildParent::Session(owner.session.clone());
@@ -337,32 +369,18 @@ pub(super) async fn check_write(
     let current = caller(state, &peer, &owner.session)
         .await
         .ok_or_else(unavailable)?;
-    if current.agent != owner.agent || current.root != root || current.project != check.project {
+    if current.agent != owner.agent || current.root != root || &current.project != project {
         return Err(unavailable());
     }
     if let Some((inbox, id)) = wake {
         use crate::agent_inbox::{Hearing, InboxMessage, InboxMessageIds};
+        authorize(closed)?;
         let (title, markdown) = if closed {
-            // The original grant may be gone. This fixed notice cannot
-            // authorize a call or tell the agent to look up a lost ticket.
-            let connections = state.mail.read().map_err(|_| unavailable())?;
-            if !state.is_mutation_authority()
-                || connections.get(&check.connection_id).is_some_and(|c| {
-                    c.service != Service::Custom || c.writer.as_ref() != Some(desktop)
-                })
-                || connections
-                    .values()
-                    .filter_map(|c| c.writer.as_ref())
-                    .any(|writer| writer != desktop)
-            {
-                return Err(unavailable());
-            }
             (
                 "Work closed your app request.",
                 "Nothing was sent. List the apps again before a new request.",
             )
         } else {
-            verify_grant()?;
             (
                 "Work answered your app request",
                 "If the request is still pending, use apps_write result with your original ticket. Do not repeat the action.",
@@ -385,10 +403,10 @@ pub(super) async fn check_write(
                 },
             )
             .await?;
-        return Ok(json!({"schemaVersion":1,"notified":true}));
+        return Ok(true);
     }
-    verify_grant()?;
-    Ok(json!({"schemaVersion":1,"current":true}))
+    authorize(false)?;
+    Ok(true)
 }
 
 pub(super) async fn dispatch(
@@ -436,6 +454,7 @@ pub(super) async fn dispatch(
         return Err(retry());
     }
     let before = caller(state, peer, &body.session).await.ok_or_else(retry)?;
+    let remote = requested(dure_backend_client::SERVER_APPS);
     let write_caller = || WriteCallerV1 {
         agent: before.agent.clone(),
         session: body.session.clone(),
@@ -454,7 +473,7 @@ pub(super) async fn dispatch(
             let issues = requested(ISSUES_CAPABILITY);
             let custom = requested(CUSTOM_CAPABILITY);
             let apps = state.mail.read().map_err(|_| retry())?;
-            let connections = apps
+            let mut connections = apps
                 .iter()
                 .filter(|(_, c)| {
                     c.projects.contains(&before.project)
@@ -478,6 +497,20 @@ pub(super) async fn dispatch(
                     row
                 })
                 .collect::<Vec<_>>();
+            if remote {
+                state.server_apps.list(
+                    &before.project,
+                    issues,
+                    custom,
+                    requested(WRITE_CAPABILITY),
+                    &mut connections,
+                )?;
+                if connections.is_empty()
+                    && let Some(name) = state.server_apps.offline(&before.project, None)
+                {
+                    return Ok(json!({"schemaVersion":1,"disconnected":name}));
+                }
+            }
             return Ok(json!({"schemaVersion":1, "connections":connections}));
         }
         (LIST_TOOLS, Some(id), None, None, None) => (id, Action::ListTools),
@@ -523,16 +556,16 @@ pub(super) async fn dispatch(
         }
         _ => return Err(retry()),
     };
-    let active = || state.mail.read().ok()?.get(&id).cloned();
-    let connection = active()
-        .filter(|c| {
-            c.service == action.service()
-                && c.projects.contains(&before.project)
-                && (!matches!(capability, WRITE_CAPABILITY | WITHDRAW_CAPABILITY)
-                    || c.writer.is_some())
-                && (name != WITHDRAW_WRITE || c.withdrawals)
-        })
-        .ok_or_else(unavailable)?;
+    let active = || server::Route::find(state, &id, remote);
+    let Some(connection) = active() else {
+        if remote && let Some(computer) = state.server_apps.offline(&before.project, Some(&id)) {
+            return Ok(json!({"schemaVersion":1,"disconnected":computer}));
+        }
+        return Err(unavailable());
+    };
+    if !connection.permits(&before.project, action.service(), capability) {
+        return Err(unavailable());
+    }
     let job = Query {
         connection_id: id.clone(),
         project: before.project.clone(),
@@ -541,10 +574,7 @@ pub(super) async fn dispatch(
     // Refuse an oversized job before it can tear down the shared stream.
     dure_backend_client::WipedBytes::encode(&job, MAX_QUERY_BYTES).map_err(|_| too_long())?;
     let (reply, receive) = oneshot::channel();
-    connection
-        .desktop
-        .try_send((job, reply))
-        .map_err(|_| retry())?;
+    connection.send(job, reply, write_caller())?;
     // A lost reply can leave a card in Work. Never tell a caller it can
     // safely repeat that request once it has reached the desktop.
     let lost = || {
@@ -572,11 +602,11 @@ pub(super) async fn dispatch(
     }
     if caller(state, peer, &body.session).await != Some(before)
         || !state.is_mutation_authority()
-        || !active().is_some_and(|now| Arc::ptr_eq(&now, &connection))
+        || !active().is_some_and(|now| now.same(&connection))
     {
         return Err(lost());
     }
-    let mut result = json!({"schemaVersion":1, "account":connection.account, "connectionId":id});
+    let mut result = json!({"schemaVersion":1, "account":connection.account(), "connectionId":id});
     match (name, answer) {
         (LIST_TOOLS | LIST_WRITES, Answer::Tools(tools)) if tools_fit(&tools) => {
             result["tools"] = json!(tools);
