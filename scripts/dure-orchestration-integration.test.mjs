@@ -1285,12 +1285,32 @@ describe("immutable generic orchestration integration", () => {
       }
       expect(run("update").every(({ status }) => status === "current")).toBe(true);
       // Taking it out and putting it in again is no way around it.
-      for (const file of SETTINGS) {
-        icacls(file, "/grant", "*S-1-1-0:M");
-        expect(run("uninstall").every(({ status }) => status === "removed")).toBe(true);
-        expect(() => run("install"), file).toThrow(says(root, file));
-        icacls(file, "/remove:g", "*S-1-1-0");
-        expect(run("install").every(({ status }) => status === "current")).toBe(true);
+      const shared = path.join(root, "shared");
+      fs.mkdirSync(shared);
+      icacls("shared", "/grant", "*S-1-1-0:(OI)(CI)M");
+      const ways = {
+        "others may change it": (file) => icacls(file, "/grant", "*S-1-1-0:M"),
+        "it was moved in from a folder others may change": (file) => {
+          fs.writeFileSync(path.join(shared, "moved"), fs.readFileSync(inHome(root, file)));
+          fs.renameSync(path.join(shared, "moved"), inHome(root, file));
+        },
+        "another account owns it": (file) => icacls(file, "/setowner", "*S-1-5-18"),
+      };
+      for (const [way, change] of Object.entries(ways)) {
+        for (const file of SETTINGS) change(file);
+        expect(() => run("update"), way).toThrow(says(root, SETTINGS[0]));
+        expect(run("uninstall").every(({ status }) => status === "removed"), way).toBe(true);
+        for (const file of SETTINGS) {
+          expect(location.closeToOthers(inHome(root, file), { file: true, readable: true }), `${way}: ${file}`).toBe("changeable");
+          expect(fs.readFileSync(inHome(root, file), "utf8")).not.toContain("dure-orchestration");
+        }
+        expect(() => run("install"), way).toThrow(says(root, SETTINGS[0]));
+        for (const file of SETTINGS) {
+          const content = fs.readFileSync(inHome(root, file));
+          fs.rmSync(inHome(root, file));
+          fs.writeFileSync(inHome(root, file), content);
+        }
+        expect(run("install").every(({ status }) => status === "current"), way).toBe(true);
       }
     });
   });
