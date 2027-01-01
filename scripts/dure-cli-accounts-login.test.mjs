@@ -244,6 +244,19 @@ test.skipIf(process.platform !== "win32")("no sign-in starts on what others may 
     assert.match(refused.stderr, /^Other accounts on this computer may change what this account uses/u);
     icacls(path, "/remove:g", "*S-1-1-0");
   }
+  // A file moved in keeps what its old folder gave others until this folder is closed.
+  const shared = join(f.root, "shared");
+  fs.mkdirSync(shared);
+  icacls(shared, "/grant", "*S-1-1-0:(OI)(CI)M");
+  fs.writeFileSync(join(shared, "config.toml"), "");
+  fs.rmSync(join(f.home, "config.toml"));
+  fs.renameSync(join(shared, "config.toml"), join(f.home, "config.toml"));
+  icacls(f.home, "/grant", "*S-1-1-0:(OI)(CI)R", "/inheritance:e");
+  for (let again = 0; again < 2; again++) {
+    assert.match(f.run("success").stderr, /^Other accounts on this computer may change/u);
+  }
+  fs.rmSync(join(f.home, "config.toml"));
+  fs.writeFileSync(join(f.home, "config.toml"), "");
   // No folder is made for a new account where others may put theirs.
   const accounts = dirname(f.home);
   icacls(accounts, "/grant", "*S-1-1-0:(OI)(CI)M");
@@ -593,7 +606,7 @@ posix.each([
   assert.match(errors[0], says);
   assert.equal(started.mock.calls.length, 0);
   if (name === "auth.json") {
-    assert.deepEqual(asked, [[".dure", false, true], [".codex", false, true], ["accounts", false, false], ["codex-work", false, false],
+    assert.deepEqual(asked, [[".dure", false, true], [".codex", false, true], ["accounts", false, true], ["codex-work", false, true],
       ["config.toml", true, true], ["auth.json", true, false]]);
   }
 });

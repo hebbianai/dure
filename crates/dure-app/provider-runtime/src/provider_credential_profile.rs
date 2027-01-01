@@ -3860,6 +3860,30 @@ mod tests {
             start().await.map_err(|failure| failure.detail).unwrap();
             assert!(dure_private_files::Entry::at(path).unwrap().owner_only());
         }
+        // Registering closes the folder too. A file moved in from a folder that
+        // others may change is refused before that.
+        let shared = platform_home.join("shared");
+        let by_hand = accounts.join("codex-moved");
+        for path in [&shared, &by_hand] {
+            fs::create_dir(path).unwrap();
+        }
+        open_to(&shared, Some("M"));
+        fs::write(shared.join("config.toml"), "").unwrap();
+        let moved = by_hand.join("config.toml");
+        fs::rename(shared.join("config.toml"), &moved).unwrap();
+        for _ in 0..2 {
+            let refused = registry
+                .register(RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                    provider_id: "codex".into(),
+                    reference_id: "acc-moved".into(),
+                    profile_directory_name: "codex-moved".into(),
+                })
+                .await;
+            assert!(refused.is_err());
+            let entry = dure_private_files::Entry::at(&moved).unwrap();
+            assert!(entry.others_may_write());
+        }
         let sign_in = folder.join("auth.json");
         fs::write(&sign_in, "{}").unwrap();
         for (path, named) in [

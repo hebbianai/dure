@@ -37,6 +37,11 @@ pub(super) fn observe_profile_directory(
     let accounts = home.join("accounts");
     // On Windows either folder can be open to other accounts of the computer. One
     // they could only read is closed here, one they may change is refused.
+    #[cfg(windows)]
+    dure_provider_profile::judge_account_before_closing(
+        &accounts.join(profile_directory_name.as_str()),
+    )
+    .map_err(|_| error)?;
     let accounts_metadata = Entry::closed_at(&accounts).map_err(|_| error)?;
     if !owner_directory(&accounts_metadata) {
         return Err(error);

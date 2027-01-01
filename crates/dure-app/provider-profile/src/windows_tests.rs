@@ -708,6 +708,41 @@ fn nothing_starts_on_settings_that_others_may_change() {
     }
 }
 
+/// A file keeps what its old folder gave others when it is moved, until the new
+/// folder is closed for the first time.
+#[test]
+fn what_others_may_change_stays_refused_when_its_folder_is_closed() {
+    let (root, home, account) = codex_account();
+    let dure_home = home.join(".dure");
+    let shared = root.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    others(&shared, Some("M"));
+    for name in ["config.toml", "auth.json"] {
+        std::fs::write(shared.join(name), "").unwrap();
+        let moved = account.join(name);
+        std::fs::rename(shared.join(name), &moved).unwrap();
+        assert!(Entry::at(&moved).unwrap().others_may_write());
+        let named = format!("{name} in codex-work");
+        // Once more each: what was refused isn't closed meanwhile.
+        for _ in 0..2 {
+            let start = prepare_codex_overlay_for_test(&home, &account, None);
+            let checked =
+                crate::close_account_to_others("codex", Some(&home), &dure_home, &account);
+            let registered = crate::account_folder_others_may_change(&dure_home, "codex-work");
+            for refused in [
+                start.map(drop).unwrap_err(),
+                checked.unwrap_err(),
+                registered.unwrap(),
+            ] {
+                says_which_folder_and_what_to_do(&refused, &named);
+            }
+        }
+        assert!(Entry::at(&moved).unwrap().others_may_write());
+        std::fs::remove_file(moved).unwrap();
+    }
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+}
+
 /// Its owner can always change it again, so taking the access away doesn't help.
 /// A Codex that ran as administrator leaves files that are this account's.
 #[test]
