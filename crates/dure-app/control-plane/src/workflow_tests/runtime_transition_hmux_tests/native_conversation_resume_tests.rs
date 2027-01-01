@@ -422,14 +422,13 @@ async fn a_lead_no_app_showed_is_known_once_it_heard_one_worker() {
 }
 
 /// `dure stop` (#2424): a plain stop ends only the lead's session and leaves
-/// the Agent ended with its manager, worker, goal and unread Messages (`--keep`
-/// is accepted and does the same). Its worker goes on, the result it reports
+/// the Agent ended with its manager, worker and unread Messages (`--keep` is
+/// accepted and does the same). Its worker goes on, the result it reports
 /// arrives once `dure runs resume --confirm-restart` starts the same lead
 /// again, and `dure remove` still removes an Agent.
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again() {
-    use dure_app::AgentGoalStore;
     let unseen = UnseenLead::start().await;
     let UnseenLead {
         hmux, state, lead, ..
@@ -451,23 +450,6 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
     )
     .await
     .unwrap();
-    state
-        .store
-        .put_agent_goal(
-            &dure_app::AgentGoalPutRequestV1 {
-                schema_version: 1,
-                agent_id: lead.clone(),
-                expected_revision: 0,
-                idempotency_key: "lead-stop-goal".into(),
-                objective: "Finish #2424".into(),
-                status: dure_app::AgentGoalStatusV1::Active,
-                detail: None,
-            },
-            dure_app::AgentGoalWriter::Person,
-            20,
-        )
-        .await
-        .unwrap();
     let child = spawn_registered_child(
         state,
         json!({ "parentAgent": { "agentId": lead.as_str() } }),
@@ -514,7 +496,6 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
     );
     let kept_stake = crate::agent_runtime_stake::read(state, lead).await.unwrap();
     assert_eq!(kept_stake.manages, 1);
-    assert_eq!(kept_stake.goal, Some(dure_app::AgentGoalStatusV1::Active));
 
     // `--keep` is still accepted and returns the same answer.
     let (ok, stopped_again) = dure(&["stop", lead.as_str(), "--keep"]).await;
@@ -548,7 +529,7 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
         .unwrap();
     assert_eq!(unread().await, 1);
 
-    // Stopping the lead again keeps its manager, worker, goal and unread result.
+    // Stopping the lead again keeps its manager, worker and unread result.
     let (ok, stopped_with_unread) = dure(&["stop", lead.as_str()]).await;
     assert!(ok, "{stopped_with_unread}");
     assert_eq!(stopped_with_unread["kept"], true, "{stopped_with_unread}");
@@ -566,10 +547,6 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
     );
     let after_second_stop = crate::agent_runtime_stake::read(state, lead).await.unwrap();
     assert_eq!(after_second_stop.manages, 1);
-    assert_eq!(
-        after_second_stop.goal,
-        Some(dure_app::AgentGoalStatusV1::Active)
-    );
     assert_eq!(after_second_stop.unread_messages, 1);
 
     // `dure remove` is unchanged and removes the worker.

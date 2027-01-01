@@ -329,3 +329,77 @@ async fn the_stake_of_an_unknown_agent_or_a_wrong_request_is_refused() {
         assert_eq!(ask(&state, body).await.unwrap_err().code, code);
     }
 }
+
+/// Stopping a Chat lead through `agent_runtime.stop` (what plain `dure stop`
+/// calls) leaves it closed under Ended (`RuntimeStop`) with its manager,
+/// children, open goal and queued unread Messages intact (#2424).
+#[tokio::test]
+async fn stopping_a_chat_lead_keeps_its_manager_children_goal_and_unread_messages() {
+    let (_root, state, _launcher, _prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-1", "work-2"]).await;
+    let lead_id = lead.lead.binding.agent_id.clone();
+    known_agent(&state, "agent-director", "project-one").await;
+    choose(
+        &state,
+        &[lead_id.as_str()],
+        json!({ "agentId": "agent-director" }),
+    )
+    .await
+    .unwrap();
+    lead.provider.lack_steering();
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    state
+        .store
+        .put_agent_goal(
+            &AgentGoalPutRequestV1 {
+                schema_version: 1,
+                agent_id: lead_id.clone(),
+                expected_revision: 0,
+                idempotency_key: "stop-keeps-goal".into(),
+                objective: "Keep goal across stop".into(),
+                status: AgentGoalStatusV1::Active,
+                detail: None,
+            },
+            AgentGoalWriter::Person,
+            20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        stake(&state, lead_id.as_str()).await,
+        at_stake(2, Some("active"), 1)
+    );
+
+    let mut wire = orchestration_backend_request(&state, "stop-chat-lead", "", Value::Null);
+    wire.operation = "agent_runtime.stop".into();
+    wire.expected.required_capabilities = vec!["agent_runtime.stop".into()];
+    wire.body = json!({ "schemaVersion": 1, "agentId": lead_id.as_str() });
+    let stopped = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(stopped, json!({ "schemaVersion": 1, "stopped": true }));
+
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&state.store, &lead_id)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Closed {
+            owner: dure_app::AgentRuntimeCloseOwnerV1::RuntimeStop,
+            ..
+        }
+    ));
+    assert_eq!(
+        crate::agent_manager::manager_of(&state.store, &lead_id)
+            .await
+            .unwrap()
+            .as_ref()
+            .map(AgentIdV1::as_str),
+        Some("agent-director")
+    );
+    assert_eq!(
+        stake(&state, lead_id.as_str()).await,
+        at_stake(2, Some("active"), 1)
+    );
+}
