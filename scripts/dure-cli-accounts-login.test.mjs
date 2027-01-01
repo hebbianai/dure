@@ -97,7 +97,9 @@ if (END === "crash") process.kill(process.pid, "SIGKILL");
     } else assert.ok(fs.readFileSync(auth).equals(old));
   }
   const run = (END, ...args) => spawnSync(process.execPath, [...cli, ...args], {
-    env: { ...env, END }, cwd: root, encoding: "utf8", input: "interactive", timeout: 10000,
+    env: { ...env, END }, cwd: root, encoding: "utf8", input: "interactive",
+    // PowerShell says who may open a folder, and its first start on a computer can take 16 seconds.
+    timeout: process.platform === "win32" ? 60_000 : 10_000,
   });
   return { root, home, env, auth, old, check, call, run };
 }
@@ -224,6 +226,8 @@ posix("a newly created home has nothing to lose", () => {
 
 test.skipIf(process.platform !== "win32")("no sign-in starts on what others may change, and what they can read is closed", () => {
   const f = fixture();
+  // Where Windows says the home folder is, and so the .codex in it.
+  f.env.USERPROFILE = f.root;
   const dure = join(f.root, ".dure");
   const own = join(f.root, ".codex");
   fs.mkdirSync(own, { recursive: true });
@@ -252,7 +256,7 @@ test.skipIf(process.platform !== "win32")("no sign-in starts on what others may 
   icacls(f.auth, "/grant", "*S-1-1-0:R");
   assert.doesNotMatch(f.run("success").stderr, /Other accounts|make sure/u);
   for (const path of [f.home, f.auth]) assert.doesNotMatch(icacls(path), /Everyone/u);
-});
+}, 240_000);
 
 test("accounts login is local, interactive and Codex only", () => {
   assert.match(ACCOUNTS_HELP, /dure accounts login codex \[--device-auth\]/u);
