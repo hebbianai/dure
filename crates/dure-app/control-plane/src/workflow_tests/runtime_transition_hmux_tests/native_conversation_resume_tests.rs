@@ -533,7 +533,10 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
     let (ok, stopped_with_unread) = dure(&["stop", lead.as_str()]).await;
     assert!(ok, "{stopped_with_unread}");
     assert_eq!(stopped_with_unread["kept"], true, "{stopped_with_unread}");
-    assert!(stopped_with_unread.get("notice").is_none(), "{stopped_with_unread}");
+    assert!(
+        stopped_with_unread.get("notice").is_none(),
+        "{stopped_with_unread}"
+    );
     assert_eq!(
         hmux.session(&current).lifecycle,
         hmux_client::SessionLifecycle::Exited

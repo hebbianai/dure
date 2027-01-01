@@ -335,9 +335,21 @@ async fn the_stake_of_an_unknown_agent_or_a_wrong_request_is_refused() {
 /// children, open goal and queued unread Messages intact (#2424).
 #[tokio::test]
 async fn stopping_a_chat_lead_keeps_its_manager_children_goal_and_unread_messages() {
-    let (_root, state, _launcher, _prompt_deliverer) =
+    let (_root, mut state, _launcher, _prompt_deliverer) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
     let lead = BusyLead::start(&state, &["work-1", "work-2"]).await;
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            lead.lead.binding.provider_id.clone(),
+            Arc::new(CountingStructuredRuntime {
+                supports_new_sessions: false,
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                attach_error: None,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
     let lead_id = lead.lead.binding.agent_id.clone();
     known_agent(&state, "agent-director", "project-one").await;
     choose(
