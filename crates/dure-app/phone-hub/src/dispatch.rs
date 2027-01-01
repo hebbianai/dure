@@ -47,6 +47,7 @@ pub(super) fn serve(
         device,
         request,
         shows_turn_failures,
+        reads_no_capabilities,
         takes,
         agent_load_v1,
     } = hello;
@@ -161,6 +162,11 @@ pub(super) fn serve(
             {
                 if !shows_turn_failures || shown.display_state.as_deref() != Some("error") {
                     shown.turn_failure = None;
+                }
+            }
+            if reads_no_capabilities {
+                for row in &mut catalog.sessions {
+                    row.capabilities.clear();
                 }
             }
             // Date only this reply, after all reads, outside the source and kept layout.
