@@ -95,9 +95,36 @@ pub(super) fn close_directory(path: &Path, label: &str) -> Result<(), String> {
         .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))
 }
 
+/// The settings in `folder`, which say what a provider starts and where it signs
+/// in. Closing the folder leaves an entry that only such a file has, so one that
+/// others may change is refused. Who may read them stays as it is.
+pub(super) fn own_settings(folder: &Path) -> Result<(), String> {
+    let files = kept_settings::CODEX_FILES
+        .iter()
+        .chain(kept_settings::CLAUDE_FILES)
+        .map(|file| file.name);
+    for name in files.chain([claude_shared_state::STATE_FILE]) {
+        match Entry::at(&folder.join(name)) {
+            Ok(entry) if entry.others_may_write() => {
+                let folder = folder.file_name().unwrap_or_default().to_string_lossy();
+                return Err(changeable_by_others(&format!("{name} in {folder}")));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(typed_error(
+                    "credential_overlay_io",
+                    format!("inspect {name}: {error}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Closes the folder of accounts, `account` in it and its sign-in, or says which
-/// of them other accounts may change, before a program is started on them that
-/// isn't a launch.
+/// of them or of its settings other accounts may change, before a program is
+/// started on them that isn't a launch.
 pub(super) fn close_account(
     account_root: &Path,
     account: &Path,
@@ -109,6 +136,7 @@ pub(super) fn close_account(
     ] {
         close_directory(path, label)?;
     }
+    own_settings(account)?;
     close_sign_in(
         &account.join(policy.credential_file_name),
         policy.credential_label,
@@ -126,7 +154,9 @@ pub(super) fn own_dure_root(path: &Path) -> Result<PathBuf, String> {
 /// of its own that reads there. Nobody else may change it, since accounts take
 /// their settings from it.
 pub(super) fn own_provider_directory(path: &Path) -> Result<PathBuf, String> {
-    changed_by_nobody_else(path, "your user folder's", reserve_shared_directory)
+    let directory = changed_by_nobody_else(path, "your user folder's", reserve_shared_directory)?;
+    own_settings(&directory)?;
+    Ok(directory)
 }
 
 /// The backend shows a refusal only without a path, so it says whose folder

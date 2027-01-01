@@ -288,6 +288,39 @@ fn a_claude_launch_on_the_own_login_shares_servers_with_an_account_and_closes_it
     }
 }
 
+/// Claude Code would start the servers and hooks that stand in these files.
+#[test]
+fn a_claude_account_starts_only_on_what_others_can_t_change() {
+    let (_root, home, account) = claude_account();
+    std::fs::create_dir(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/settings.json"), "{}").unwrap();
+    let sign_in = account.join(".credentials.json");
+    std::fs::write(&sign_in, "sign-in").unwrap();
+    let start = || prepare_claude_overlay(&home, &account, None).map(drop);
+    others(&sign_in, Some("RX"));
+    start().unwrap();
+    assert!(owner_only(&sign_in) && owner_only(&account));
+    for (path, named) in [
+        (account.clone(), "claude-work in accounts"),
+        (sign_in, ".credentials.json in claude-work"),
+        (account.join(".claude.json"), ".claude.json in claude-work"),
+        (
+            account.join("settings.json"),
+            "settings.json in claude-work",
+        ),
+        (home.join(".claude"), "your user folder's .claude"),
+        (
+            home.join(".claude/settings.json"),
+            "settings.json in .claude",
+        ),
+    ] {
+        others(&path, Some("M"));
+        says_which_folder_and_what_to_do(&start().unwrap_err(), named);
+        others(&path, None);
+    }
+    start().unwrap();
+}
+
 /// Opens `path` to a change by others and nothing that lies in it: that keeps
 /// the list of its own it gets here.
 fn open_alone(path: &Path, inside: &[&Path]) {
@@ -776,6 +809,36 @@ fn an_account_is_closed_or_refused_before_anything_else_starts_on_it() {
         others(path, None);
     }
     environment().unwrap();
+}
+
+/// What a settings file says can start programs. Closing its folder leaves an
+/// entry that the file alone has.
+#[test]
+fn nothing_starts_on_settings_that_others_may_change() {
+    let (_root, home, account) = codex_account();
+    let start = || prepare_codex_overlay_for_test(&home, &account, None).map(drop);
+    let anything_else = || {
+        let dure_home = home.join(".dure");
+        crate::close_account_to_others("codex", Some(&home), &dure_home, &account)
+    };
+    std::fs::write(home.join(".codex/hooks.json"), "{}").unwrap();
+    start().unwrap();
+    for (settings, named) in [
+        (account.join("config.toml"), "config.toml in codex-work"),
+        (account.join("hooks.json"), "hooks.json in codex-work"),
+        (home.join(".codex/config.toml"), "config.toml in .codex"),
+    ] {
+        let before = std::fs::read(&settings).unwrap();
+        others(&settings, Some("M"));
+        says_which_folder_and_what_to_do(&start().unwrap_err(), named);
+        says_which_folder_and_what_to_do(&anything_else().unwrap_err(), named);
+        assert_eq!(std::fs::read(&settings).unwrap(), before);
+        // Who may only read them doesn't matter.
+        others(&settings, None);
+        others(&settings, Some("RX"));
+        anything_else().unwrap();
+        start().unwrap();
+    }
 }
 
 /// Taking others' access away doesn't help where one of them is the owner.

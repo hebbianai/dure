@@ -240,7 +240,8 @@ function makeHome(home, environment, homeDirectory) {
   if (process.platform === "win32" && place && !/^\.\.(?:[\\/]|$)/u.test(place) && !isAbsolute(place)) {
     closeAccount([
       [dure, { readable: true }], [join(homeDirectory, ".codex"), { readable: true }],
-      [accounts], [home], [join(home, "auth.json"), { file: true }],
+      [accounts], [home], [join(home, "config.toml"), { file: true, readable: true }],
+      [join(home, "auth.json"), { file: true }],
     ]);
     if (fs.existsSync(home)) return false;
     createPrivateFolder(home);

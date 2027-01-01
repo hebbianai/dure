@@ -71,12 +71,14 @@ fn what_others_may_change_is_named_to_the_person() {
     for what in [
         "codex-work in accounts",
         "auth.json in codex-work",
+        "config.toml in codex-work",
         "Dure's own folder .dure",
         "your user folder's .codex",
     ] {
         let refusal = format!(
             "{CHANGEABLE_BY_OTHERS}: Other accounts on this computer may change {what}. Take \
-             their access away under its Properties, Security, then try again."
+             their access away under its Properties, Security. Check the settings there for \
+             anything you didn't add, then try again."
         );
         let detail = format!("codex account work could not be prepared for launch: {refusal}");
         assert_eq!(public_check_in(&detail), Some(refusal.as_str()));
@@ -258,7 +260,7 @@ pub fn preparation_check_words(check: &str) -> Option<&'static str> {
             "its folder, or Dure's accounts folder, is a link or isn't private to the backend's user, so make it a real folder that only that user can open."
         }
         CHANGEABLE_BY_OTHERS => {
-            "other accounts of this computer may change its folder, its sign-in, or Dure's or the provider's own folder, so take their access away under Properties, Security."
+            "other accounts of this computer may change its folder, its sign-in or settings, or Dure's or the provider's own folder, so take their access away under Properties, Security, and check the settings for anything you didn't add."
         }
         _ => return None,
     })

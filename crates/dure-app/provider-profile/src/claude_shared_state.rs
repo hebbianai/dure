@@ -42,7 +42,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const STATE_FILE: &str = ".claude.json";
+pub(crate) const STATE_FILE: &str = ".claude.json";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ATTEMPTS: usize = 3;
 /// `<account root>/.overlay-locks/<LOCK_NAME>.lock`. The orchestration
