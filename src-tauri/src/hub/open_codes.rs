@@ -65,8 +65,9 @@ pub(super) fn now_ms() -> u64 {
 const LAST_EXCHANGE: Duration = Duration::from_secs(90);
 
 /// How long to wait before taking back a code the last run left open: until it
-/// ended, `lives` after `ready`, and never longer than a whole lifetime from
-/// now, also when the clock was set back or a time is missing or nonsense.
+/// ended, `lives` after `ready`. All of `lives` from now if the clock was set
+/// back or a time is missing or nonsense, and never longer. An invitation is
+/// not tied to the app, so it goes on after a crash.
 ///
 /// Hmux starts its own five minutes at PairingSession::new, after setup
 /// and before printing the payload, by the same clock. The app's 20 s receive
@@ -75,14 +76,12 @@ const LAST_EXCHANGE: Duration = Duration::from_secs(90);
 /// restart.
 fn recovery_wait(drawn: Option<u64>, ready: Option<u64>, lives: Duration, now: u64) -> Duration {
     let (Some(drawn), Some(ready)) = (drawn, ready) else {
-        return CODE_LIFETIME;
+        return lives;
     };
     if drawn == 0 || ready < drawn || now < ready {
-        return CODE_LIFETIME;
+        return lives;
     }
-    lives
-        .saturating_sub(Duration::from_millis(now - ready))
-        .min(CODE_LIFETIME)
+    lives.saturating_sub(Duration::from_millis(now - ready))
 }
 
 impl OpenCodes {
@@ -137,7 +136,7 @@ impl OpenCodes {
                 };
                 // A crash mid-start left only the draw time. This start is
                 // now an upper bound. Keep it across more short runs. If the
-                // write fails this run still waits the full five minutes.
+                // write fails this run still waits the whole time.
                 if ready.is_none() && drawn.is_some() {
                     let _ = self.0.change(|codes| {
                         if codes.drawn_at_ms.get(&id).copied() == drawn {
@@ -181,9 +180,11 @@ mod tests {
             CODE_LIFETIME
         );
         // A phone that was let in at the last moment still gets its key.
-        let invited =
-            |now| recovery_wait(Some(drawn), Some(drawn), CODE_LIFETIME + LAST_EXCHANGE, now);
-        assert_eq!(invited(drawn + 10_000), CODE_LIFETIME);
+        let whole = CODE_LIFETIME + LAST_EXCHANGE;
+        let invited = |now| recovery_wait(Some(drawn), Some(drawn), whole, now);
+        assert_eq!(invited(drawn + 10_000), Duration::from_secs(380));
+        assert_eq!(invited(drawn - 1), whole);
+        assert_eq!(recovery_wait(Some(drawn), None, whole, drawn), whole);
         assert_eq!(invited(drawn + 300_000), LAST_EXCHANGE);
         assert_eq!(invited(drawn + 390_000), Duration::ZERO);
         // A crash between recording the id and receiving the invitation.
@@ -201,7 +202,10 @@ mod tests {
         let codes = OpenCodes::new(home.path());
         codes.add("phone", true).unwrap();
         let start = now_ms() + 1_000;
-        assert_eq!(codes.left_open(start).unwrap()[0].1, CODE_LIFETIME);
+        assert_eq!(
+            codes.left_open(start).unwrap()[0].1,
+            CODE_LIFETIME + LAST_EXCHANGE
+        );
         assert_eq!(
             codes.left_open(start + 240_000).unwrap()[0].1,
             Duration::from_secs(60) + LAST_EXCHANGE
@@ -237,7 +241,7 @@ mod tests {
         std::fs::write(&path, r#"{"deviceIds":["old"]}"#).unwrap();
         assert_eq!(
             codes.left_open(now_ms()).unwrap(),
-            [("old".into(), CODE_LIFETIME)]
+            [("old".into(), CODE_LIFETIME + LAST_EXCHANGE)]
         );
         codes.add("new", false).unwrap();
         codes.add("new", false).unwrap();
