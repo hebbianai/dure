@@ -1016,19 +1016,38 @@ mod tests {
         }
     }
 
-    /// The name of `folder` in eight letters, if its drive keeps one.
     #[cfg(windows)]
-    fn short_name(folder: &Path) -> Option<PathBuf> {
+    #[test]
+    fn a_short_name_does_not_send_what_is_hidden() {
+        let computer = Computer::new();
+        let git = computer.path("home/project/.git");
+        fs::create_dir_all(&git).unwrap();
+        computer.write("home/project/.git/config");
+        let env = computer.write("home/project/.environment");
+        for (hidden, below) in [(git.as_path(), "/config"), (Path::new(&env), "")] {
+            let Some(short) = short_name(hidden) else {
+                return; // this drive keeps none
+            };
+            let short = short.file_name().unwrap().to_str().unwrap();
+            assert!(!short.starts_with('.'), "{short}");
+            let short = format!("{short}{below}");
+            assert_eq!(computer.open(&short), Err(NotSent::NotPlain), "{short}");
+        }
+    }
+
+    /// The name of `path` in eight letters, if its drive keeps one.
+    #[cfg(windows)]
+    fn short_name(path: &Path) -> Option<PathBuf> {
         use std::os::windows::process::CommandExt as _;
         let mut cmd = std::process::Command::new("cmd");
         cmd.raw_arg(format!(
             r#"/d /c for %i in ("{}") do @echo %~si"#,
-            folder.display()
+            path.display()
         ));
         let said = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
         let short = PathBuf::from(said.trim());
-        assert!(short.is_dir(), "{said}");
-        (short.file_name() != folder.file_name()).then_some(short)
+        assert!(short.exists(), "{said}");
+        (short.file_name() != path.file_name()).then_some(short)
     }
 
     #[cfg(windows)]
