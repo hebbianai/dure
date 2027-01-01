@@ -194,7 +194,7 @@ export function AccountsPage({
 			signIn(provider, acc.name, acc, created);
 		} catch (e) {
 			const said = String(e);
-			setError({ provider, message: accountCheckWords(said) ?? said });
+			setError({ provider, message: accountCheckWords(said.split(":", 1)[0]) ?? said });
 		} finally {
 			setSubmitting(false);
 		}
