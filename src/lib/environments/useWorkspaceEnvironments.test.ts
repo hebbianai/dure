@@ -16,11 +16,11 @@ afterEach(() => {
 it("waits for a slow observation before polling again and stops after completion", async () => {
 	vi.useFakeTimers();
 	const pending = {
-		proAvailable: true,
+		resumeAvailable: true,
 		environments: [{ id: "fixture", status: "creating" }],
 	};
 	const running = {
-		proAvailable: true,
+		resumeAvailable: true,
 		environments: [{ id: "fixture", status: "running" }],
 	};
 	let finish: (value: unknown) => void = () => {};

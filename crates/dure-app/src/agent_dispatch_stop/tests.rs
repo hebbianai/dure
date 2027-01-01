@@ -49,6 +49,7 @@ fn fixture() -> Fixture {
                 branch_mode: Default::default(),
                 checkout_path: None,
             },
+            provider_conversation_fork: None,
             provider_conversation_ref: Default::default(),
             permission_mode: ProviderPermissionModeV1::Default,
             prompt_digest: Some(crate::AgentSpawnPromptDigestV1::sha256("secret prompt")),

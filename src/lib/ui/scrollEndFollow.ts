@@ -32,14 +32,15 @@ export function createScrollEndFollow() {
 		wrote(from: number, to: number) {
 			if (to !== from) echo = to;
 		},
-		/** A scroll report at `offset`, which is or is not at the end. */
-		scrolled(offset: number, atEnd: boolean) {
+		/** Returns true when the reader moved, excluding repeats and our writes. */
+		scrolled(offset: number, atEnd: boolean): boolean {
 			const own = offset === echo;
 			echo = undefined;
-			if (offset === reported) return;
+			if (offset === reported) return false;
 			reported = offset;
 			if (atEnd) following = true;
 			else if (!own) following = false;
+			return !own;
 		},
 		/** An explicit jump to the end. */
 		follow() {

@@ -40,7 +40,8 @@ fn agents_in_terminals() -> String {
     )
 }
 const SPAWNS: &str = "SELECT receipt_json FROM agent_spawn_receipts \
-    WHERE json_extract(receipt_json, '$.plan.request.providerConversationRef') = ?1";
+    WHERE COALESCE(json_extract(receipt_json, '$.plan.request.providerConversationRef'), \
+                   json_extract(receipt_json, '$.plan.request.providerConversationFork.conversationRef')) = ?1";
 
 impl SqliteDomainStore {
     /// A committed transition resumed the conversation on another account, or
@@ -413,7 +414,9 @@ pub(super) const HISTORY: &str = r#"
               AND COALESCE(json_extract(record_json,'$.intent.targetProviderId'),
                   json_extract(record_json,'$.intent.source.providerId')) = ?1
             UNION ALL
-            SELECT json_extract(receipt_json,'$.plan.agentId'), json_extract(receipt_json,'$.plan.request.providerConversationRef'),
+            SELECT json_extract(receipt_json,'$.plan.agentId'),
+                COALESCE(json_extract(receipt_json,'$.plan.request.providerConversationRef'),
+                         json_extract(receipt_json,'$.plan.request.providerConversationFork.conversationRef')),
                 json_extract(receipt_json,'$.plan.request.executionProfile.reference_id'), created_at_ms
             FROM agent_spawn_receipts WHERE state = 'succeeded'
               AND json_extract(receipt_json,'$.plan.request.providerId') = ?1

@@ -2689,3 +2689,29 @@ ALTER TABLE child_result_terminal_deliveries ADD COLUMN waiting INTEGER NOT NULL
 CREATE INDEX IF NOT EXISTS child_result_terminal_runs ON child_result_terminal_deliveries(operation_id);
 CREATE INDEX IF NOT EXISTS child_result_terminal_messages ON child_result_terminal_deliveries(message_id);
 CREATE INDEX IF NOT EXISTS child_result_terminal_waiting ON child_result_terminal_deliveries(operation_id) WHERE waiting = 1;
+
+-- step 129 -> 130 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS work_levels (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    document_json TEXT NOT NULL
+);
+
+-- step 130 -> 131 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_spawn_work_levels (
+    operation_id TEXT PRIMARY KEY NOT NULL,
+    plan_sequence INTEGER NOT NULL CHECK (plan_sequence = 1),
+    selection_json TEXT NOT NULL,
+    FOREIGN KEY (operation_id, plan_sequence) REFERENCES agent_spawn_events(operation_id, sequence) ON DELETE CASCADE
+);
+
+-- step 131 -> 132 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_history_index (
+    interaction_session_id TEXT NOT NULL,
+    timeline_epoch TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    is_boundary INTEGER NOT NULL CHECK (is_boundary IN (0, 1)),
+    turn_at_ms INTEGER,
+    PRIMARY KEY (interaction_session_id, timeline_epoch, sequence),
+    FOREIGN KEY (interaction_session_id, timeline_epoch, sequence)
+        REFERENCES agent_timeline_rows(interaction_session_id, timeline_epoch, sequence) ON DELETE CASCADE
+) WITHOUT ROWID;

@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Textarea } from "@/components/ui/textarea";
-import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
+import { useVisibleProviders } from "@/lib/agents/agentInstalls";
+import { canLaunchProvider, launchPlatform, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import type {
 	ActionContract,
@@ -21,6 +22,7 @@ import { t } from "@/lib/i18n";
 import type { ScheduleProject } from "@/lib/ipc/dureSchedule";
 
 export function GraphInputField({
+	profileId,
 	commandApproval,
 	inheritsBypass,
 	field,
@@ -33,6 +35,7 @@ export function GraphInputField({
 	onChange,
 	onSelect,
 }: {
+	profileId: string;
 	commandApproval: boolean | null;
 	/** What a step without a mode of its own gets on that computer. */
 	inheritsBypass: boolean;
@@ -46,6 +49,8 @@ export function GraphInputField({
 	onChange: (binding?: InputBinding) => void;
 	onSelect: (nodeId: string) => void;
 }) {
+	const providers = useVisibleProviders();
+	const platform = launchPlatform(profileId !== "local");
 	const binding = node.inputs[field];
 	const options = availableOutputFields(definition, node.nodeId, spec, catalog);
 	const selected =
@@ -175,7 +180,7 @@ export function GraphInputField({
 					{text && !(text in PROVIDERS) && (
 						<SelectOption value={text}>{text}</SelectOption>
 					)}
-					{ACTIVE_PROVIDER_IDS.map((id) => (
+					{providers.filter(id => id === text || canLaunchProvider(id, platform)).map((id) => (
 						<SelectOption key={id} value={id}>
 							{PROVIDERS[id].label}
 						</SelectOption>

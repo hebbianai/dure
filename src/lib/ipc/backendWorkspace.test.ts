@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
-import { secretCalls } from "@/lib/ipc/personalWorkspace";
+import { secretCalls, serverOnce } from "@/lib/ipc/personalWorkspace";
 import { createSecretActions } from "@/lib/team/client/secretActions";
 import { conversationKey } from "@/lib/team/teamModel";
 import { noticeKey } from "@/lib/team/teamNotices";
@@ -17,6 +17,31 @@ beforeEach(() => {
 });
 
 describe("a server's workspace", () => {
+	it("runs one inspection at a time for a server even across conversation views", async () => {
+		let finish!: (value: unknown) => void;
+		const reply = { binding: "one", ready: true, nowMs: 1, cards: [] };
+		mocks.invoke.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; })).mockResolvedValue(reply);
+		const card = { conversation: "dm", seq: 1, agent: "a", message: "m", name: "KEY", label: "Key", command: "./release", folder: "/srv" };
+		const first = serverOnce("build")(card, { inspect: {} });
+		const second = serverOnce("build")({ ...card, seq: 2 }, { inspect: {} });
+		await Promise.resolve();
+		expect(mocks.invoke).toHaveBeenCalledOnce();
+		expect(await serverOnce("other")(card, { inspect: {} })).toMatchObject({ binding: "one" });
+		expect(mocks.invoke).toHaveBeenCalledTimes(2);
+		finish(reply);
+		await Promise.all([first, second]);
+		expect(mocks.invoke).toHaveBeenCalledTimes(3);
+	});
+
+	it("exposes server offers only with the server revocation capability", async () => {
+		says({ ...OPEN, features: [...KEEPS, "agent_secret.server_once.v1", "agent_secret.kept.v1"] });
+		expect(await backendWorkspace("stage")).not.toHaveProperty("keepsSecrets");
+		says({ ...OPEN, features: [...KEEPS, "agent_secret.server_kept.v1"] });
+		expect(await backendWorkspace("stage")).toHaveProperty("keepsSecrets", true);
+		expect(await backendWorkspace("stage")).not.toHaveProperty("secrets");
+		expect(await backendWorkspace("local")).not.toHaveProperty("keepsSecrets");
+	});
+
 	it("offers the read-only lookup only while this backend advertises it", async () => {
 		says({ ...OPEN, features: [...KEEPS, "conversations.direct_with.v1"] });
 		expect(await backendWorkspace("build")).toMatchObject({ directWith: true });

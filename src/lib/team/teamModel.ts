@@ -8,6 +8,9 @@ import type {
 	DecisionAnswerProjection,
 	DecisionResponseProjection,
 } from "@/lib/interactions/interactionProjection";
+import type { GivenSecret, KeptValue, ServerAction, ServerCard } from "@/lib/team/direct/serverSecret";
+import type { SshAddress } from "@/lib/ssh/sshAddress";
+export type { GivenSecret, KeptValue } from "@/lib/team/direct/serverSecret";
 import type { Provider } from "@/types";
 
 /** Ids are opaque tokens the core issues; nothing here parses them. */
@@ -329,24 +332,23 @@ export interface TeamHeldSecret {
 	endedAtMs?: number;
 }
 
-/** The resolved recipient and the action for this recipient alone. */
-/** A password or key kept on this computer for a project (#4625): what is
- * told of it, never the value. */
-export interface KeptValue {
-	id: string;
-	label: string;
+/** The login and project checked when opening a server form. */
+export interface ServerProject extends SshAddress {
+	computer: string;
 	project: string;
-	/** When it was last given and to whom. Whether a command then used it is
-	 * the card's to say. */
-	lastGiven?: { atMs: number; agent: string };
-	/** Forgotten, and its value could not be removed yet. */
-	removing?: true;
+	kept?: KeptChoices;
 }
 
-/** What the person gives: a typed value, one to keep too under the label
- * `keep`, or the kept value `entry`; the last two for the agent only while it
- * is in `project`, as the person was shown. */
-export type GivenSecret = string | ({ project: string } & ({ value: string; keep: string } | { entry: string }));
+export interface ServerPreview {
+	server?: ServerProject;
+	notice?: TeamNotice;
+	nowMs: number;
+	binding: string;
+	ready: boolean;
+	held?: TeamHeldSecret;
+}
+
+export type ServerOnce = (card: ServerCard, action: ServerAction, binding?: string) => Promise<ServerPreview>;
 
 /** A card of a conversation, or the agent it is with. */
 export type SecretTarget = { seq: number } | { agentId: string };
@@ -355,6 +357,7 @@ export type SecretTarget = { seq: number } | { agentId: string };
 export type KeptChoices = TeamOutcome<{ project: string; values: readonly KeptValue[] }> | undefined;
 
 export interface SecretOffer {
+	server?: ServerProject;
 	agent: string;
 	clock?: { nowMs: number; received: number };
 	give(label: string, secret: GivenSecret, deadlineMs?: number): Promise<TeamOutcome>;
@@ -367,6 +370,10 @@ export function supportsSecretUntil(support?: SecretSupport) {
 }
 
 export interface SentSecret {
+	/** Server time minus desktop time, measured on the last read. */
+	offset?: number;
+	/** A server offer is taken back on the connection it was read from. */
+	takeBack?: () => Promise<TeamOutcome>;
 	phoneName?: string;
 	label: string;
 	command?: string;
@@ -459,7 +466,7 @@ export interface TeamMessage {
 	/** A personal page's projection of the backend's existing receipts. */
 	/** Work alone adds the last two for an agent that never started: the
 	 * message waits for another try, or nothing is left to say of it. */
-	receipt?: "sent" | "read" | "answered" | "waits" | "none";
+	receipt?: "sent" | "inSession" | "read" | "answered" | "waits" | "none";
 	createdAtMs: number;
 	editedAtMs?: number;
 	deletedAtMs?: number;
@@ -703,7 +710,7 @@ export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current until the returned
 	 * cleanup runs. */
-	show(conversation: ConversationKey, threadRoot?: number): (() => void) | void;
+	show(conversation: ConversationKey, threadRoot?: number): (() => void) | undefined;
 	/** Reads the displayed page again while a delivery wait line is visible. */
 	refreshMessages?(conversation: ConversationKey, threadRoot?: number): Promise<unknown>;
 	/** Lists more of the conversation's members, while `moreMembers` says
@@ -736,6 +743,10 @@ export interface TeamChannelsActions {
 	 * this computer's backend while it says it holds such values. Without
 	 * it, a secret card shows its words and where to give it. */
 	secrets?: TeamSecretActions;
+	/** Only desktop Work can ask the server directly for a checked preview. */
+	serverOnce?: { profile: string; exchange: ServerOnce; offers?: Pick<TeamSecretActions, "offer" | "sent"> };
+	/** Whether this server lists a directly paired phone allowed to answer. */
+	watchAnsweringPhone?(tell: (allowed: boolean) => void): () => void;
 	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt. */

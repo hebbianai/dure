@@ -231,6 +231,11 @@ impl Claude {
 
     /// The receipts and the progress line of the conversation.
     async fn shown(&self) -> (Value, Value) {
+        let with = self.annotations().await;
+        (with["receipts"][0].clone(), with["progress"].clone())
+    }
+
+    async fn annotations(&self) -> Value {
         let read = super::super::super::team_personal_tests::query(
             &self.mentioned.state,
             None,
@@ -242,11 +247,7 @@ impl Claude {
         )
         .await
         .unwrap();
-        let with = &read["answer"]["with"];
-        (
-            with["receipts"][0]["status"].clone(),
-            with["progress"].clone(),
-        )
+        read["answer"]["with"].clone()
     }
 }
 
@@ -364,11 +365,30 @@ async fn what_claude_does_before_it_takes_a_message_up_is_no_answer_to_it() {
     let mut claude = Claude::start().await;
     let one = claude.ask("one").await;
     claude.holds(&one, "waiting").await;
-    claude.says("The background job ended").await;
+    for step in 0..=crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS {
+        claude.says(&format!("Background step {step}")).await;
+    }
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "sent");
-    assert!(progress.get("summary").is_none(), "{progress}");
+    assert_eq!(receipt, json!({"seq": 1, "status": "sent"}));
+    assert!(progress.is_null(), "{progress}");
+    let runtimes = &claude.mentioned.state.agent_conversation_runtimes;
+    let binding = &claude.binding;
+    let commands = runtimes.resolve(binding).unwrap();
+    assert!(
+        runtimes
+            .retire(&binding.interaction_session_id, &binding.runtime)
+            .unwrap()
+    );
+    assert_eq!(claude.shown().await, (receipt, Value::Null));
+    runtimes.register(binding.clone(), commands).unwrap();
+
     claude.holds(&one, "started").await;
+    let (receipt, progress) = claude.shown().await;
+    assert_eq!(
+        receipt,
+        json!({"seq": 1, "status": "sent", "inSession": true})
+    );
+    assert!(progress.is_null(), "{progress}");
     claude.completes(&one).await;
     assert_eq!(claude.page().await, ["Question"]);
 
@@ -384,12 +404,35 @@ async fn what_claude_does_before_it_takes_a_message_up_is_no_answer_to_it() {
     claude.says("Another job ended").await;
     claude.holds(&two, "started").await;
     claude.says("Second answer").await;
-    assert_eq!(claude.shown().await.1["summary"], "Second answer");
+    let (_, progress) = claude.shown().await;
+    assert!(progress.get("summary").is_none());
+    assert!(progress["activityAtMs"].is_i64());
     claude.completes(&two).await;
     assert_eq!(
         claude.page().await,
         ["Question", "Question", "Question", "Second answer"]
     );
+}
+
+#[tokio::test]
+async fn a_canceled_steer_never_inherits_the_turns_later_work() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    let two = claude.adds(&one, "two").await;
+    claude.holds(&two, "waiting").await;
+    claude.holds(&two, "canceled").await;
+    for step in 0..=crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS {
+        claude.says(&format!("For the first input {step}")).await;
+        if step == 0 || step == crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS {
+            assert_eq!(
+                claude.annotations().await["receipts"],
+                json!([
+                    {"seq": 1, "status": "read"},
+                    {"seq": 2, "status": "sent"}
+                ])
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -559,7 +602,7 @@ async fn an_unexplained_end_inside_a_turn_takes_no_answer_away() {
 }
 
 #[tokio::test]
-async fn work_shows_that_claude_read_a_message_and_what_it_found() {
+async fn work_shows_that_claude_read_a_message_without_sharing_its_transcript() {
     let mut claude = Claude::start().await;
     // Words of a turn before the question are neither.
     claude
@@ -569,7 +612,7 @@ async fn work_shows_that_claude_read_a_message_and_what_it_found() {
     claude.ends("turn_completed", "woke-up").await;
     claude.ask("one").await;
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "sent");
+    assert_eq!(receipt["status"], "sent");
     assert!(progress.get("summary").is_none(), "{progress}");
     assert!(progress.get("activityAtMs").is_none(), "{progress}");
 
@@ -586,12 +629,13 @@ async fn work_shows_that_claude_read_a_message_and_what_it_found() {
         )
         .await;
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "read");
+    assert_eq!(receipt["status"], "read");
     assert!(progress["activityAtMs"].is_i64(), "{progress}");
 
     claude.says("The cause is a stale cache.").await;
     let (_, progress) = claude.shown().await;
-    assert_eq!(progress["summary"], "The cause is a stale cache.");
+    assert!(progress.get("summary").is_none());
+    assert!(progress["activityAtMs"].is_i64());
 }
 
 #[tokio::test]
@@ -628,16 +672,18 @@ async fn a_long_turn_of_claude_keeps_its_progress_when_its_start_is_far_back() {
         claude.says(&format!("Step {step} is done.")).await;
     }
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "read");
-    assert_eq!(progress["summary"], format!("Step {rows} is done."));
+    assert_eq!(receipt["status"], "read");
+    assert!(progress.get("summary").is_none());
+    assert!(progress["activityAtMs"].is_i64());
     // An end that no start explains changes nothing about it.
     claude.ends("turn_completed", "never-started").await;
     let (receipt, progress) = claude.shown().await;
-    assert_eq!(receipt, "read");
-    assert_eq!(progress["summary"], format!("Step {rows} is done."));
+    assert_eq!(receipt["status"], "read");
+    assert!(progress.get("summary").is_none());
+    assert!(progress["activityAtMs"].is_i64());
     // A turn that failed did read the message.
     claude
         .ends("turn_failed", one.client_message_id.as_str())
         .await;
-    assert_eq!(claude.shown().await.0, "read");
+    assert_eq!(claude.shown().await.0["status"], "read");
 }

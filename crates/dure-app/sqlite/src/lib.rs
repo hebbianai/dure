@@ -37,6 +37,7 @@ mod agent_dispatch_stop;
 mod agent_goals;
 mod agent_hand_offs;
 pub use agent_hand_offs::{HandOff, HandOffRequest};
+mod agent_history_index;
 mod agent_kept_awake;
 mod agent_last_starts;
 mod agent_lifecycle;
@@ -53,7 +54,8 @@ mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
 pub use agent_recovery::{
-    AgentRecoveryReselectInputV1, SignedOutSwitchPoliciesV1, resume_after_reset,
+    AgentRecoveryReselectInputV1, RecoveryPreparation, SignedOutSwitchPoliciesV1,
+    resume_after_reset,
 };
 mod agent_recovery_pin;
 mod agent_runtime_at_rest;
@@ -120,6 +122,7 @@ mod stored_projection;
 mod tool_call_input;
 mod work_claims;
 pub use work_claims::{ClaimRun, ClaimRuntime};
+mod work_levels;
 mod workflow;
 mod workflow_effect_bindings;
 mod workflow_graph;
@@ -130,7 +133,7 @@ pub use agent_names::AgentOriginV1;
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_runtime_close::{RestingTurn, StopRequester};
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
-pub use agent_spawn::{AgentSpawnListing, RecentAgentStart, RunParentage};
+pub use agent_spawn::{AgentSpawnListing, AgentSpawnOptions, RecentAgentStart, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
 pub use open_steps::{OnOpenStep, OpenStep};
 pub use session_agents::sole_lead;
@@ -155,6 +158,10 @@ pub use orchestration::{
 #[derive(Clone)]
 pub struct SqliteDomainStore {
     pool: SqlitePool,
+    // Leave half the pool for incoming requests while Chats recover.
+    history_batches: std::sync::Arc<tokio::sync::Semaphore>,
+    history_checks: agent_history_index::Checks,
+    agent_lists: tokio::sync::watch::Sender<()>,
     path: PathBuf,
     schema_info: StoreSchemaInfoV1,
     /// Waits between `BEGIN IMMEDIATE` attempts that found the write lock held
@@ -210,6 +217,11 @@ impl SqliteDomainStore {
         }
         Ok(Self {
             pool,
+            history_checks: Default::default(),
+            agent_lists: tokio::sync::watch::Sender::new(()),
+            history_batches: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                (schema::MAX_CONNECTIONS / 2) as usize,
+            )),
             path,
             schema_info,
             busy_retry_delays: schema::BEGIN_IMMEDIATE_RETRY_DELAYS,
@@ -405,24 +417,24 @@ impl SqliteDomainStore {
     where
         F: FnOnce(AgentSpawnPlanV1) -> Result<AgentSpawnPlanV1, DomainStoreErrorV1>,
     {
-        self.append_agent_spawn_plan_resolving_provider_defaults_with_start_folder(
+        self.append_agent_spawn_plan_with_options(
             draft,
             event_id,
             recorded_at_ms,
             started_by_agent,
-            None,
+            AgentSpawnOptions::default(),
             admit,
         )
         .await
     }
 
-    pub async fn append_agent_spawn_plan_resolving_provider_defaults_with_start_folder<F>(
+    pub async fn append_agent_spawn_plan_with_options<F>(
         &self,
         draft: AgentSpawnPlanIntentDraftV1,
         event_id: OperationEventIdV1,
         recorded_at_ms: i64,
         started_by_agent: bool,
-        start_folder: Option<&str>,
+        options: AgentSpawnOptions<'_>,
         admit: F,
     ) -> Result<AgentSpawnJournalReceiptV1, DomainStoreErrorV1>
     where
@@ -434,7 +446,7 @@ impl SqliteDomainStore {
             event_id,
             recorded_at_ms,
             started_by_agent,
-            start_folder,
+            options,
             admit,
         )
         .await
@@ -889,11 +901,12 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn apply_agent_provider_event<'a>(
+    fn apply_agent_provider_event_observed<'a>(
         &'a self,
         event: &'a dure_app::AgentProviderEventCommitV1,
+        settled: Option<dure_app::AgentHistorySettled>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTimelineCommitReceiptV1> {
-        Box::pin(agent_timeline::apply_provider_event(&self.pool, event))
+        Box::pin(agent_timeline::apply_provider_event(self, event, settled))
     }
 
     fn record_agent_provider_gap<'a>(
@@ -966,9 +979,7 @@ impl AgentTimelineStore for SqliteDomainStore {
         &'a self,
         request: &'a dure_app::AgentContinueTurnRequestV1,
     ) -> DomainStoreFuture<'a, Option<dure_app::AgentTurnEffectReceiptV1>> {
-        Box::pin(agent_timeline::prepare_continuation_turn(
-            &self.pool, request,
-        ))
+        Box::pin(agent_timeline::prepare_continuation_turn(self, request))
     }
 
     fn record_agent_steer_intent_from<'a>(

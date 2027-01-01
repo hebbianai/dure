@@ -105,7 +105,7 @@ it("rejects a malformed sender from a newer backend", async () => {
 	).toBeUndefined();
 });
 
-it("keeps load facts without an episode and groups unknown sender kinds under others", async ({
+it("keeps load facts without an episode and counts unknown senders only in the total", async ({
 	onTestFinished,
 }) => {
 	const language = currentLang();
@@ -132,18 +132,17 @@ it("keeps load facts without an episode and groups unknown sender kinds under ot
 	assert.isDefined(facts);
 	expect(facts.todayCompactionCount).toBe(1);
 	expect(facts).not.toHaveProperty("episode");
+	expect(facts.messageCount).toBe(15);
 	expect(loadSenderRows(facts)).toEqual([
 		{ label: "You", count: 4 },
 		{ label: "editor", count: 3 },
-		{ label: "Others", count: 8 },
+		{ label: "No sender named", count: 8 },
 	]);
 	expect(
 		loadSenders(facts)
 			?.map((part) => part.text)
 			.join(""),
-	).toBe(
-		"In that time it got 15 messages: 4 from you, 3 from editor and 8 from others.",
-	);
+	).toBe("In that time it got 15 messages: 4 from you, 3 from editor and 8 with no sender named.");
 });
 
 it("only accepts the local handover receipt for the selected agent", async () => {

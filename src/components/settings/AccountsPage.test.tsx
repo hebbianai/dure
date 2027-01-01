@@ -180,7 +180,6 @@ const emptyUsage = () => ({
 
 beforeEach(() => {
 	useStore.setState({
-		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
 	});
 	signOut();
 });
@@ -212,8 +211,7 @@ afterEach(() => {
 	checkWhenBehindMock.mockClear();
 });
 
-/** The account providers this page lists without accounts: those detected
- * or core, and offered in the current interface mode. */
+/** Account providers offered on this computer even without saved accounts. */
 const listedAccountProviders = () =>
 	accountProviders().filter((provider) => availableProviders().includes(provider));
 
@@ -1572,9 +1570,7 @@ describe("AccountsPage 제공업체 열거", () => {
 		}
 	});
 
-	// A provider outside the core set (Antigravity) is listed by detection and
-	// interface mode; once it has accounts the page keeps it, since only here
-	// can they be renamed, switched or removed.
+	// Keep accounts visible after an uninstall so they can still be renamed, switched or removed.
 	it("keeps a provider that has accounts listed when it is not detected or offered", () => {
 		if (!accountProviders().includes("antigravity")) return;
 		setInstalled([]);

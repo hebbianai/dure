@@ -61,6 +61,15 @@ impl SqliteDomainStore {
                 reason: "invalid queue entry metadata".into(),
             });
         }
+        // The preview protects admission. After that the caller asked for
+        // the kind itself, even if its list changes during the wait.
+        let mut normalized = std::borrow::Cow::Borrowed(request);
+        let preview = if request.start_body.get("workLevel").is_some() {
+            normalized.to_mut().take_level_preview()?
+        } else {
+            None
+        };
+        let request = normalized.as_ref();
         let request_json = serde_json::to_string(request)
             .map_err(|error| serialization("queued agent start", error))?;
         // Both the request and its start body are strict. The tagged wait
@@ -96,6 +105,9 @@ impl SqliteDomainStore {
                 }
                 let ordinal = ordinal_of_on(&mut connection, &existing).await?;
                 return Ok((*existing, ordinal));
+            }
+            if preview.is_some() {
+                crate::work_levels::checked_on(&mut connection, preview).await?;
             }
             let count: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM agent_start_queue WHERE position > 0")
@@ -381,6 +393,13 @@ impl SqliteDomainStore {
 }
 
 impl AgentStartQueueStore for SqliteDomainStore {
+    fn recorded_work_level<'a>(
+        &'a self,
+        operation: &'a dure_app::OperationIdV1,
+    ) -> DomainStoreFuture<'a, Option<dure_app::WorkLevelStartV1>> {
+        Box::pin(SqliteDomainStore::recorded_work_level(self, operation))
+    }
+
     fn enqueue_agent_start<'a>(
         &'a self,
         queue_id: &'a QueueItemIdV1,
@@ -746,6 +765,90 @@ mod tests {
     use serde_json::json;
 
     use crate::SqliteDomainStore;
+
+    #[tokio::test]
+    async fn work_level_queue_checks_the_preview_only_on_admission_and_replays_after_reopen() {
+        use dure_app::{DomainStoreErrorV1, WorkLevelChangeV1, WorkLevelEditV1, WorkLevelV1};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let id = QueueItemIdV1::new("queue-kind").unwrap();
+        let mut request = sample_request("level");
+        request.start_body["providerId"] = json!("auto");
+        request.start_body["workLevel"] =
+            json!({"kind":"medium","levelRevision":0,"providerId":"codex"});
+        request.start_body["effort"] = json!("high");
+        let edit = |level, expected_revision| WorkLevelEditV1 {
+            schema_version: 1,
+            level,
+            expected_revision,
+            change: WorkLevelChangeV1::Set { choices: vec![] },
+        };
+        store
+            .edit_work_level(&edit(WorkLevelV1::Easy, 0))
+            .await
+            .unwrap();
+        let (first, _) = store
+            .enqueue_agent_start(&id, "key-level", &request, None, 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            first.request.start_body["workLevel"],
+            json!({"kind":"medium","providerId":"codex"})
+        );
+        assert_eq!(first.request.start_body["effort"], "high");
+        store
+            .edit_work_level(&edit(WorkLevelV1::Medium, 1))
+            .await
+            .unwrap();
+        drop(store);
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let (again, _) = store
+            .enqueue_agent_start(&id, "key-level", &request, None, 2)
+            .await
+            .unwrap();
+        assert_eq!(first, again);
+        let other = QueueItemIdV1::new("queue-other").unwrap();
+        request.start_body["idempotencyKey"] = json!("key-other");
+        assert!(matches!(
+            store
+                .enqueue_agent_start(&other, "key-other", &request, None, 3)
+                .await,
+            Err(DomainStoreErrorV1::IdentityConflict { .. })
+        ));
+        assert!(store.queued_agent_start(&other).await.unwrap().is_none());
+        request.start_body["idempotencyKey"] = json!("key-level");
+        for field in ["kind", "providerId"] {
+            let mut changed = request.clone();
+            changed.start_body["workLevel"][field] =
+                json!(if field == "kind" { "hard" } else { "claude" });
+            assert!(matches!(
+                store
+                    .enqueue_agent_start(&id, "key-level", &changed, None, 4)
+                    .await,
+                Err(DomainStoreErrorV1::IdempotencyConflict { .. })
+            ));
+        }
+        request.start_body["workLevel"]
+            .as_object_mut()
+            .unwrap()
+            .remove("levelRevision");
+        assert_eq!(
+            store
+                .enqueue_agent_start(&id, "key-level", &request, None, 5)
+                .await
+                .unwrap()
+                .0,
+            first
+        );
+        request.start_body["effort"] = json!("medium");
+        assert!(matches!(
+            store
+                .enqueue_agent_start(&id, "key-level", &request, None, 6)
+                .await,
+            Err(DomainStoreErrorV1::IdempotencyConflict { .. })
+        ));
+    }
 
     fn sample_request(title: &str) -> QueuedStartRequestV1 {
         QueuedStartRequestV1 {

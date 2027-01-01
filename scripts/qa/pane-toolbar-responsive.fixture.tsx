@@ -14,7 +14,7 @@ import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFra
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
-import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { catalogSource, chatSession } from "./fixtures/toolbarChatSession";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import { buttonDisabled } from "@/qa/buttonDisabled";
 import { useStore } from "@/store";
@@ -58,14 +58,9 @@ useStore.setState({
 	language: "en",
 	uiPrefs: {
 		...useStore.getState().uiPrefs,
-		interfaceMode: "pro",
 		hiddenToolbarControls: ["launch-permissions"],
 	},
 });
-const catalogSource = {
-	key: "fixture-catalog",
-	load: async () => codexModelCatalog,
-};
 const noop = () => {};
 
 function useLaunch(
@@ -126,8 +121,6 @@ function ToolbarPane() {
 					onSwitch={noop}
 					onApplyNow={noop}
 					onCancel={noop}
-					onRemoteLogin={noop}
-					onCopyToHost={noop}
 					onManageAccounts={noop}
 				/>
 				{pills && (
@@ -165,55 +158,6 @@ function FormPane() {
 		</div>
 	);
 }
-
-const ready = async () => {};
-const noLiveText: ReturnType<AgentChatSessionView["liveText"]["read"]> = [];
-const chatSession: AgentChatSessionView = {
-	draftIdentity: {
-		agentId: "chat-fixture",
-		backendProfileId: "local",
-		interactionSessionId: "chat-session",
-	},
-	phase: "ready",
-	reconnecting: false,
-	sending: false,
-	retryTurnAvailable: false,
-	interrupting: false,
-	loadingOlder: false,
-	queuedMessages: [],
-	page: {
-		binding: {
-			schemaVersion: 1,
-			interactionSessionId: "chat-session",
-			agentId: "chat-fixture",
-			providerId: "codex",
-			executionProfile: { kind: "provider_default" },
-			providerConversationRef: null,
-			runtime: { runtimeGeneration: "fixture", providerEpoch: "fixture" },
-			timelineEpoch: "fixture",
-			bindingRevision: 1,
-			historyComplete: true,
-			createdAtMs: 1,
-			updatedAtMs: 1,
-		},
-		rows: [],
-		pendingRequests: [],
-		activeTurn: null,
-		latestFailure: null,
-		finalCursor: { epoch: "fixture", sequence: 0 },
-		hasMore: false,
-	},
-	liveText: { subscribe: () => noop, read: () => noLiveText },
-	retryConnection: noop,
-	loadOlder: ready,
-	send: ready,
-	retryTurn: ready,
-	editRetryableTurn: () => undefined,
-	answerPending: ready,
-	interrupt: ready,
-	dismissActionError: noop,
-	dequeueMessage: () => undefined,
-};
 
 function ChatPane() {
 	const launch = useLaunch("fixture-chat", "skip_permissions");

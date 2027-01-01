@@ -325,7 +325,14 @@ branch. Otherwise the source job refuses with `release_beta_ci_required` and
 names where main's checks reach. A Beta dispatched on `main` builds the newest of
 main's last 30 first-parent commits that passes this, so neither a head that
 isn't checked yet nor one whose check failed holds it, and no merge waits for a
-release. Main's head at dispatch, the workflow commit, runs the release tooling
+release. The walk stops at the first commit that main's newest reserved version
+already has: the newest version a release run reserved from main's history,
+published or still a draft (a draft of another branch doesn't count). Its
+source and every commit below it are in that version, so the source job then
+refuses with `release_beta_source_required` and reserves no number, and a run
+started once a newer commit is checked builds that one (v0.3.127 rebuilt
+v0.3.126's source). A `source_ref` naming a branch, tag or full SHA doesn't
+walk: it still builds that source, a released one too. Main's head at dispatch, the workflow commit, runs the release tooling
 (`isReleaseTooling` in `scripts/lib/release-gate.mjs`: the release workflows
 `release.yml` calls, the scripts, helpers and modules they run or import,
 Cargo's configuration, and the toolchain and package pins — enforced by

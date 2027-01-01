@@ -27,14 +27,12 @@ import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import { AgentFollowChecksItem } from "@/components/agents/AgentFollowChecksItem";
 import { AgentKeepAwakeItem } from "@/components/agents/AgentKeepAwakeItem";
 import { AgentRestartItem } from "@/components/agents/AgentRestartItem";
-import {
-  agentDisplayName,
-} from "@/lib/agents/agentDisplayName";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 
 export type AgentForkPresenter = (forkedAgent: Agent) => void | Promise<void>;
 
-/** 세션 포크 액션 — 우클릭 메뉴와 점세개(…) 드롭다운이 공유한다. */
-function useAgentFork(agent: Agent, presentFork: AgentForkPresenter) {
+/** The toolbar and the pane menu present forks in the owning desktop. */
+export function useAgentFork(agent: Agent, presentFork: AgentForkPresenter) {
   const [busy, setBusy] = useState(false);
 
   const fork = async (provider: Provider) => {
@@ -63,6 +61,38 @@ function useAgentFork(agent: Agent, presentFork: AgentForkPresenter) {
     }
   };
   return { fork, busy };
+}
+
+export function AgentForkChoices({ agent, dropdown, busy, onFork, heading = true }: {
+  agent: Agent;
+  dropdown: boolean;
+  busy: boolean;
+  onFork: (provider: Provider) => void;
+  heading?: boolean;
+}) {
+  const Label = dropdown ? DropdownMenuLabel : ContextMenuLabel;
+  const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
+  const providers = useAvailableProviders(agent);
+  if (!providers.length) return null;
+  return (
+    <>
+      {heading && dropdown && <DropdownMenuSeparator />}
+      {heading && <Label>{t("common.sessionForkNewWorktree")}</Label>}
+      {providers.map((p) => (
+        <Item key={p} disabled={busy} onSelect={() => onFork(p)}>
+          <ProviderGlyph provider={p} />
+          <span className="text-xs whitespace-normal">
+            {t("agents.fork.toLabel", { label: PROVIDERS[p].label })}
+            <span className="text-muted-foreground">
+              {providerForkInheritsConversation(agent.provider, p)
+                ? ` · ${t("common.conversationFork")}`
+                : ` · ${t("common.newConversation")}`}
+            </span>
+          </span>
+        </Item>
+      ))}
+    </>
+  );
 }
 
 export interface AgentContextMenuStandardSlots {
@@ -94,7 +124,6 @@ function AgentContextMenuBody({
 }) {
   const Label = dropdown ? DropdownMenuLabel : ContextMenuLabel;
   const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
-  const availableProviders = useAvailableProviders();
 
   const label = !dropdown ? <Label>{agentDisplayName(agent)}</Label> : null;
   const renameAndRestart = (
@@ -105,27 +134,7 @@ function AgentContextMenuBody({
       <AgentRestartItem agent={agent} Item={Item} />
     </>
   );
-  const forkItems = (
-    <>
-      {dropdown && availableProviders.length > 0 && <DropdownMenuSeparator />}
-      {availableProviders.length > 0 && (
-        <Label>{t("common.sessionForkNewWorktree")}</Label>
-      )}
-      {availableProviders.map((p) => (
-        <Item key={p} disabled={busy} onClick={() => onFork(p)}>
-          <ProviderGlyph provider={p} />
-          <span className="text-xs">
-            {t("agents.fork.toLabel", { label: PROVIDERS[p].label })}
-            <span className="text-muted-foreground">
-              {providerForkInheritsConversation(agent.provider, p)
-                ? ` · ${t("common.conversationFork")}`
-                : ` · ${t("common.newConversation")}`}
-            </span>
-          </span>
-        </Item>
-      ))}
-    </>
-  );
+  const forkItems = <AgentForkChoices agent={agent} dropdown={dropdown} busy={busy} onFork={onFork} />;
 
   if (renderBody) {
     return <>{renderBody({ label, renameAndRestart, forkItems })}</>;

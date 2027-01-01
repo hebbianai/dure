@@ -1,3 +1,4 @@
+import type { ResumeChoice } from "@/lib/agents/inputReason";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { Agent } from "@/types";
 import type { PendingNativeRehost } from "../../../cli/lib/contracts/agent-runtime.mjs";
@@ -9,6 +10,7 @@ import {
 
 export interface AgentRuntimeLaunchPresentation {
 	readonly pendingNativeRehost?: PendingNativeRehost;
+	readonly resumeFromPreference?: ResumeChoice;
 	readonly ownerKey: string;
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
 	readonly selectionRevision: number;
@@ -70,7 +72,8 @@ export function projectAgentRuntimeLaunchPresentation(
 		firstSeen.set(incoming, continuing ? seenAt(current) : Date.now());
 	}
 	if (!sameRoute) return incoming;
-	return before?.state === next?.state &&
+	return current.resumeFromPreference === incoming.resumeFromPreference &&
+		before?.state === next?.state &&
 		(before?.state !== "applying" ||
 			(next?.state === "applying" &&
 				before.operationId === next.operationId &&

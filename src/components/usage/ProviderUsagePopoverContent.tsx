@@ -103,7 +103,6 @@ export function ProviderUsagePopoverContent({
 						provider={provider}
 						title={title}
 						activeLabel={identity?.email ?? active?.name ?? t("agents.account.defaultCli")}
-						activeIdentity={identity}
 						showScope={supportsAccounts(provider)}
 						accountLimit={accountLimit}
 						menuBoundary={menuBoundary}

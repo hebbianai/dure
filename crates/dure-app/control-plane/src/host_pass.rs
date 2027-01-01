@@ -88,6 +88,13 @@ impl HostReading {
             && self.runtime.activity == AgentRuntimeActivity::Working
             && self.runtime.attention == AgentRuntimeAttention::None
     }
+
+    /// Whether the Host reported an active foreground turn: neither waiting on a
+    /// person, nor idle, nor exited, nor merely running background work beside
+    /// a ready prompt.
+    pub(crate) fn turn_running(&self) -> bool {
+        self.working() && self.runtime.is_turn_running()
+    }
 }
 
 /// A read between two passes.

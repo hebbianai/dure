@@ -3,18 +3,19 @@ import {
 	parseProviderCatalog,
 } from "@/lib/agents/providerModels";
 import { createDureBackendRequester } from "@/lib/ipc/dureBackend";
+import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 
-export interface ProviderCatalogRequest {
+export type ProviderCatalogRequest = {
 	providerId: string;
-	profileId: string;
 	credentialProfile?: { referenceId: string; profileDirectoryName: string };
-}
+} & ({ profileId: string } | { authority: DureBackendRouteAuthorityV1 });
 
 export async function readProviderCatalog(
 	request: ProviderCatalogRequest,
 ): Promise<ObservedProviderCatalogV1> {
+	const authority = "authority" in request ? request.authority : undefined;
 	const backend = createDureBackendRequester({
-		profileId: request.profileId,
+		profileId: "profileId" in request ? request.profileId : undefined,
 		invalidResponseCode: "provider_catalog_response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
 		backendChangedCode: "provider_catalog_backend_changed",
@@ -29,7 +30,7 @@ export async function readProviderCatalog(
 			providerId: request.providerId,
 			credentialProfile: request.credentialProfile ?? null,
 		},
-		{ kind: "complete_selected_snapshot" },
+		authority ? { kind: "exact", authority } : { kind: "complete_selected_snapshot" },
 	);
 	const catalog = parseProviderCatalog(response.result);
 	if (!catalog) throw new Error("provider_catalog_response_invalid");

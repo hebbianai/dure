@@ -7,6 +7,11 @@ license = "Apache-2.0"
 publish = false
 description = "Standalone local Dure control plane"
 
+# Select one part of the library tests. Both features or neither run the whole suite.
+[features]
+test-service = []
+test-workflow = []
+
 [dependencies]
 agent-orchestration = { path = "../../../orchestration" }
 base64 = "0.23"

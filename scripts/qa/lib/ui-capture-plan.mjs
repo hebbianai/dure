@@ -21,8 +21,15 @@ const workCorner = {
 
 const customApps = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["custom-preview", "custom-granted", "custom-refused", "custom-signin-host"].flatMap((scene) => [scene, `${scene}-ko`]),
-  about: "Settings › Apps with an MCP host preview, a project grant, a registration refusal and a separate sign-in host prompt",
+  scenes: ["custom-preview", "custom-granted", "custom-rule", "custom-refused", "custom-signin-host"].flatMap((scene) => [scene, `${scene}-ko`]),
+  about: "Settings › Apps with an MCP host preview, project access and rule removal, a registration refusal and a separate sign-in host prompt",
+};
+
+const appWrites = {
+  page: "scripts/qa/mail.fixture.html",
+  scenes: ["write-waiting", "write-tool-changed", "write-saved", "write-unsaved", "write-automatic", "write-automatic-refused", "write-automatic-uncertain", "write-allowed", "write-denied", "write-withdrawn", "write-reconnect", "write-refused", "write-uncertain", "write-repeat", "custom-granted"]
+    .flatMap((scene) => [scene, scene + "-ko"]),
+  about: "Work decisions and automatic app calls, including changed tools, failed saves and a second request after an uncertain result",
 };
 
 const accountsSetup = {
@@ -128,6 +135,23 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "pane-restart": {
+    page: "scripts/qa/one-interface.fixture.html",
+    viewport: { width: 920, height: 800 },
+    scenes: ["en", "ko"].flatMap((lang) =>
+      ["rest", "working", "ssh", "turn", "background", "older", "terminal"].map((state) => "restart-" + state + "-" + lang)),
+    about: "Restart choices in an agent or terminal pane",
+  },
+  "one-interface": {
+    page: "scripts/qa/one-interface.fixture.html",
+    viewport: { width: 1480, height: 940 },
+    viewportForScene: (scene) => /^(menu|narrow)-/.test(scene) ? { width: 900, height: 600 } : undefined,
+    scenes: ["en", "ko"].flatMap((lang) => [
+      "toolbar", "narrow", "menu", "new", "other", "windows", "title", "more", "schedule",
+      "environment", "terminal", "appearance", "general", "goal", "empty-goal", "goal-menu", "work-goal-menu",
+    ].map((scene) => scene + "-" + lang)),
+    about: "Agent and Work actions, launches, automations and settings",
+  },
   ...Object.fromEntries([960, 360].map((width) => [`gemini-extension-${width}`, {
     page: "scripts/qa/gemini-extension.fixture.html",
     scenes: ["en", "ko"].flatMap((lang) =>
@@ -168,6 +192,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-write": { ...appWrites, viewport: { width: 720, height: 690 } },
+  "apps-write-narrow": { ...appWrites, viewport: { width: 390, height: 750 } },
   "apps-custom": { ...customApps, viewport: { width: 740, height: 740 } },
   "apps-custom-narrow": { ...customApps, viewport: { width: 390, height: 880 } },
   "apps-narrow": {
@@ -179,7 +205,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
     viewport: { width: 760, height: 760 },
-    scenes: ["list", "list-ko", "left", "left-ko", "forgotten", "forgotten-ko"],
+    scenes: ["list", "list-ko", "left", "left-ko", "server-pending", "server-pending-ko", "forgotten", "forgotten-ko"],
     about: "Settings › Kept passwords and keys: two values, one that couldn't be removed, and after Forget",
   },
   "conversation-storage": {
@@ -229,7 +255,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
+    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "cloud-refused", "cloud-refused-long-ko", "waits", "waits-narrow",
       "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
       "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
@@ -240,6 +266,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1100, height: 760 },
     scenes: ["server-fallback", "server-default-bypass", "server-override", "server-permissions-menu"],
     about: "Work New targeting a remote server backend: effective approval mode and origin in the run summary (fallback, saved bypass default, per-run override) and Permissions submenu",
+  },
+  "launch-menu": {
+    page: "scripts/qa/launch-menu.fixture.html",
+    viewport: { width: 900, height: 680 },
+    scenes: ["hard", "auto", "medium", "named", "running", "overrides", "limit", "refusal", "missing-model", "settings", "settings-server", "settings-offline",
+      "settings-waiting", "settings-unconfirmed", "settings-failed", "settings-both", "unavailable", "quota"]
+      .flatMap((state) => [state, state + "-ko"]),
+    about: "Launch choices in the composer and Settings, in English and Korean",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
@@ -276,8 +310,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 780, height: 560 },
     scenes: ["en", "ko"].flatMap((lang) =>
-      ["pro-one", "pro-many", "basic-one", "basic-many"].map((state) => `setup-paused-${state}-${lang}`)),
-    about: "Settings → Servers after setup finds schedules paused by a removal, in Beta and Basic",
+      ["one", "many"].map((state) => `setup-paused-${state}-${lang}`)),
+    about: "Settings → Servers after setup finds schedules paused by a removal",
   },
   "backend-login-denied": {
     page: "scripts/qa/backend-host-setup.fixture.html",
@@ -626,7 +660,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "held-ko", "used", "gone", "elsewhere", "unnamed", "declined", "declined-ko", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
+    scenes: ["give", "short", "held", "held-ko", "used", "gone", "server-once", "server-kept", "server-kept-ko", "server-keep", "server-keep-ko", "server-ahead", "server-ahead-ko", "server-lost", "server-retry", "elsewhere", "elsewhere-ko", "phone", "phone-ko", "unnamed", "declined", "declined-ko", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
   },
   "work-pull-requests": {

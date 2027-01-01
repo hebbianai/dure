@@ -54,6 +54,8 @@ const MESSAGES = Object.freeze({
     "the backend transport reference could not be resolved",
   backend_transport_remote_error: "the backend rejected the request",
   backend_transport_ssh_failed: "the SSH backend transport failed",
+  backend_transport_ssh_missing:
+    "Windows' OpenSSH Client is missing; add it in Settings > System > Optional features, then try again",
   backend_transport_ssh_route_failed:
     "the route of the SSH config alias this backend profile follows didn't reach the server",
   backend_transport_ssh_route_refused:
@@ -62,8 +64,12 @@ const MESSAGES = Object.freeze({
     "the route of the SSH config alias this backend profile follows can't be resolved",
   backend_transport_ssh_route_unsupported:
     "this Dure's Hmux can't follow the SSH config route this backend profile takes; update Dure",
+  backend_transport_ssh_route_windows:
+    "Dure on Windows can't follow an SSH config alias yet; save this Host with the server's own address",
   backend_transport_ssh_unavailable: "the SSH executable is unavailable",
   backend_transport_timeout: "the backend request exceeded its deadline",
+  backend_transport_trust_outside_home:
+    "a file that says which server is the right one is outside Dure's own folder, so Dure on Windows doesn't use it (`dure profiles add <ID> --host <SSH host ID>` saves it there)",
   backend_transport_unavailable: "the backend endpoint is unavailable",
 });
 
@@ -213,25 +219,10 @@ function moveRefusal({ code, details }) {
     ? { worker, parent } : {};
 }
 
-/** What the CLI keeps of the refusal `error` that the backend behind `profile`
- * answered with. The transport has checked its shape and its disposition. */
-export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, accountId, alternative, queueId } = error.details ?? {};
-  const provider = providerFailure(error);
-  // Remote text stays private but for sentences a reviewed contract reads.
-  const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
-    : error.code === "project_accounts_not_allowed" && /^[^\p{C}]+ is kept for [^\p{C}]+\.$/u.test(error.message)
-      ? error.message
-    : firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ?? provider?.remoteMessage;
-  const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
-  const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
-  const outboxFull = parseOutboxFull(error.details?.outboxFull);
-  const waitReason = parseQueueWaitReason(error.details?.waitReason);
+/** Keep the same reason fields when reading a refusal and reporting it as JSON. */
+export function refusalReasonDetails(details) {
+  const { reasonCode, reasonCheck, accountId, alternative, reasonLogin, keptCause, pendingCheck } = details ?? {};
   return {
-    code: error.code,
-    ...moveRefusal(error),
-    ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
-    ...(disposition ? { disposition } : {}),
     ...(validTransportToken(reasonCode) ? { reasonCode } : {}),
     // The check of an account's folder a refused login failed, beside the
     // code: a reader words only a check it knows (#2662).
@@ -249,8 +240,32 @@ export function remoteRefusalDetails(profile, error) {
     ...(validTransportToken(keptCause) ? { keptCause } : {}),
     // The check a change the backend already admitted waits on (#2662).
     ...(validTransportToken(pendingCheck) ? { pendingCheck } : {}),
+  };
+}
+
+/** What the CLI keeps of the refusal `error` that the backend behind `profile`
+ * answered with. The transport has checked its shape and its disposition. */
+export function remoteRefusalDetails(profile, error, readProviderRefusal) {
+  const { disposition, throughProfileId, queueId } = error.details ?? {};
+  const provider = providerFailure(error);
+  // Remote text stays private but for sentences a reviewed contract reads.
+  const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
+    : error.code === "project_accounts_not_allowed" && /^[^\p{C}]+ is kept for [^\p{C}]+\.$/u.test(error.message)
+      ? error.message
+    : firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ?? provider?.remoteMessage;
+  const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
+  const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
+  const outboxFull = parseOutboxFull(error.details?.outboxFull);
+  const waitReason = parseQueueWaitReason(error.details?.waitReason);
+  return {
+    code: error.code,
+    ...moveRefusal(error),
+    ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
+    ...(disposition ? { disposition } : {}),
+    ...refusalReasonDetails(error.details),
     // What a refused project move names for `claude stop` (#3893).
     ...moveBackgroundDetails(error.details),
+    ...(error.code === "agent_spawn_no_provider_room" ? readProviderRefusal?.(error.details) : {}),
     ...(provider ? { providerCode: provider.providerCode } : {}),
     ...integrationRefusalDetails(error.details),
     ...environmentRecipeRefusalDetails(error.details),
@@ -278,6 +293,11 @@ export class BackendTransportError extends Error {
     this.name = "BackendTransportError";
   }
 }
+
+/** A refusal of a file Dure trusts a server by that says what to do: where the
+ * file must be, or who can open the Dure home. */
+export const saysWhatToDo = (error) =>
+  error?.code === "backend_transport_trust_outside_home" || String(error?.code).startsWith("dure_root_");
 
 /** The code of the backend's own refusal, when `error` is the backend
  * answering a request with one; undefined for every other failure. */

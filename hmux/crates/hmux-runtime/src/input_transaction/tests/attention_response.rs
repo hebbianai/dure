@@ -251,6 +251,21 @@ fn an_unsettled_answer_is_written_once_the_program_is_quiet() {
     assert_eq!(outcome(), InputTransactionOutcome::Written);
 }
 
+#[test]
+fn the_second_option_cannot_encode_another_key() {
+    let mut intent = answer("attention-1", "2");
+    for (code, expected) in [("Digit2", Some("2")), ("Digit3", None), ("Enter", None)] {
+        let Some(input_intent::Intent::AttentionResponse(response)) = &mut intent.intent else {
+            unreachable!()
+        };
+        response.keys[0].code = code.into();
+        let InputAdmission::AttentionResponse(answer) = answer_admission(&intent) else {
+            unreachable!()
+        };
+        assert_eq!(answer.key.as_deref(), expected);
+    }
+}
+
 /// An answer is one key the dialog takes, pressed alone, and none of it goes
 /// into a paste that is still open.
 #[test]

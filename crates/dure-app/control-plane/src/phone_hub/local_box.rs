@@ -37,6 +37,12 @@ pub(super) struct BackendBox {
 }
 
 impl LocalBox for BackendBox {
+    fn remember_resume(&self, choice: hmux_client::ResumeChoice) -> bool {
+        self.records
+            .backend()
+            .is_ok_and(|state| crate::resume_choice::remember(&state, choice).is_ok())
+    }
+
     fn prompt_guard(
         &self,
         request: &PromptRequest,

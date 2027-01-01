@@ -282,7 +282,6 @@ async fn retain_source(
         None,
     )
     .await?;
-    unblock_retained_structured_source(state, close)?;
     Ok(CloseDriveOutcome::SourceRetained(reason))
 }
 
@@ -293,6 +292,7 @@ async fn advance_close(
     resting_turn: Option<&dure_app_sqlite::RestingTurn>,
 ) -> Result<AgentRuntimeCloseRecordV1, BackendDispatchError> {
     let stopped = matches!(advance, AgentRuntimeCloseAdvanceV1::Stopped);
+    let source_retained = matches!(advance, AgentRuntimeCloseAdvanceV1::SourceRetained { .. });
     let advanced = state
         .store
         .advance_close_with_resting_turn(
@@ -307,6 +307,9 @@ async fn advance_close(
         )
         .await
         .map_err(store_error)?;
+    if source_retained {
+        unblock_retained_structured_source(state, close)?;
+    }
     // Nothing of a stopped conversation waits on its login or a person
     // (#2662).
     if stopped

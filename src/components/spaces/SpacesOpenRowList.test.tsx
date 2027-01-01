@@ -120,21 +120,21 @@ afterEach(() => {
 	useStore.setState({ agents: [], layouts: {}, projects: [], sessionTitle: {}, focusCtx: null });
 });
 
+function PickedSidebar(
+	props: Pick<SpacesRowListBindings, "selected" | "closeConfirm">,
+) {
+	const rows = useSpaces();
+	return (
+		<SpacesOpenRowList spaces={rows} {...bindings} {...props} />
+	);
+}
+
 it("leaves leads and workers in their original pane slots", () => {
 	seed();
 	render(<Sidebar />);
 	expect(drawnRows()).toEqual(["agent:work-553", "agent:solo", "agent:lead", "agent:work-551", "agent:work-552"]);
 });
 describe("picked rows", () => {
-	function PickedSidebar(
-		props: Pick<SpacesRowListBindings, "selected" | "closeConfirm">,
-	) {
-		const rows = useSpaces();
-		return (
-			<SpacesOpenRowList spaces={rows} {...bindings} {...props} />
-		);
-	}
-
 	function runs(): Record<string, string | undefined> {
 		return Object.fromEntries(
 			[...document.querySelectorAll<HTMLElement>("[data-space-key]")].map(

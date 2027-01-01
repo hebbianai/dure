@@ -20,7 +20,7 @@ import {
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import {
-	isDureDomainIdV1,
+	isDureDomainIdV1 as token,
 	isDureProviderConversationRefV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord as record } from "@/lib/payloadGuards";
@@ -29,6 +29,7 @@ import type { HmuxManagedStopFenceV1, Provider } from "@/types";
 import { PERMISSION_OVERRIDE_MODES } from "../../../cli/lib/contracts/permission-resolution.mjs";
 import { firstSetupLogin } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { hasRequiredRuntimeFields as requiredFields } from "../../../cli/lib/contracts/agent-runtime.mjs";
+import { sameConversationFork, validConversationFork } from "../../../cli/lib/contracts/agent-spawn-fork.mjs";
 import { validBranch } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 import {
 	isProviderEffortSelection,
@@ -67,14 +68,14 @@ interface DureAgentRunRequestV1 {
 	agentNameSupplied?: true;
 	worktree: DureAgentRunWorktreeV1;
 	providerConversationRef?: string | null;
+	providerConversationFork?: { sourceConversationRef: string };
 	permissionOverride?: DureAgentRunPermissionOverrideV1;
 	prompt?: string;
 	model?: string;
 	effort?: string;
 	setupCommand?: string;
 	/** Pins the spawn to a PTY terminal surface even when the provider offers
-	 * a structured chat runtime — the basic interface mode's creation
-	 * contract. Absent keeps the provider default. */
+	 * a structured chat runtime. Absent keeps the provider default. */
 	interactionPreference?: "native_cli";
 	idempotencyKey: string;
 }
@@ -326,10 +327,6 @@ export function parseReceiptLifecycle(
 		};
 	}
 	return null;
-}
-
-function token(value: unknown): value is string {
-	return isDureDomainIdV1(value);
 }
 
 function validModel(model: string | undefined): boolean {
@@ -627,12 +624,8 @@ function parsePlan(
 		"providerConversationRef",
 		"permissionMode",
 		"promptDigest",
-		...(expected.request.model === undefined ? [] : ["model"]),
-		...(expected.request.effort === undefined ? [] : ["effort"]),
-		...(expected.request.setupCommand === undefined ? [] : ["setupCommand"]),
-		...(expected.request.interactionPreference === undefined
-			? []
-			: ["interactionPreference"]),
+		...(["model", "effort", "setupCommand", "interactionPreference"] as const)
+			.filter((key) => expected.request[key] !== undefined),
 	];
 	if (
 		!plan ||
@@ -676,6 +669,8 @@ function parsePlan(
 		!executionProfile ||
 		!sameAgentExecutionProfileV1(executionProfile, expected.executionProfile) ||
 		request.agentName !== expected.request.agentName ||
+		!validConversationFork(request, launch.interactionProfile) ||
+		record(request.providerConversationFork)?.sourceConversationRef !== expected.request.providerConversationFork?.sourceConversationRef ||
 		request.providerConversationRef !==
 			(expected.request.providerConversationRef ?? null) ||
 		!["default", "auto_edit", "skip_permissions"].includes(
@@ -748,7 +743,7 @@ function parsePlan(
 		launch: parsedLaunch,
 		permissionMode: request.permissionMode as DureAgentRunPermissionModeV1,
 		promptDigest: request.promptDigest as string | null,
-		providerConversationRef: request.providerConversationRef as string | null,
+		providerConversationRef: (record(request.providerConversationFork)?.conversationRef ?? request.providerConversationRef) as string | null,
 		worktree: parsedWorktree,
 	};
 }
@@ -792,7 +787,13 @@ function parseReceipt(
 		throw invalidReceipt();
 	}
 	const plan = parsePlan(receipt.plan, expected, backend);
-	if (receipt.operationId !== plan.operationId) throw invalidReceipt();
+	const fork = record(record(receipt.plan)?.request)?.providerConversationFork;
+	const stages = [...receipt.completed, recovery];
+	if (receipt.operationId !== plan.operationId || stages.some((stage) => {
+		const inputs = record(record(stage)?.inputs);
+		return inputs?.stage === "runtime_launch" && (!sameConversationFork(fork, inputs.provider_conversation_fork) ||
+			(fork !== undefined && inputs.provider_conversation_ref != null));
+	})) throw invalidReceipt();
 	return {
 		operationId: receipt.operationId,
 		lastSequence: Number(receipt.lastSequence),
@@ -1151,19 +1152,15 @@ export function createDureAgentRunTransport(options?: {
 							agentName: request.agentName,
 							...(request.agentNameSupplied ? { agentNameSupplied: true } : {}),
 							worktree: expected.worktree,
-							providerConversationRef: request.providerConversationRef ?? null,
-							...(request.permissionOverride === undefined
-								? {}
-								: { permissionOverride: request.permissionOverride }),
+							...(request.providerConversationFork && { providerConversationFork: request.providerConversationFork }),
+							...((!request.providerConversationFork || request.providerConversationRef != null) &&
+								{ providerConversationRef: request.providerConversationRef ?? null }),
+							...(request.permissionOverride && { permissionOverride: request.permissionOverride }),
 							promptDigest,
-							...(request.model ? { model: request.model } : {}),
-							...(request.effort ? { effort: request.effort } : {}),
-							...(request.setupCommand
-								? { setupCommand: request.setupCommand }
-								: {}),
-							...(request.interactionPreference
-								? { interactionPreference: request.interactionPreference }
-								: {}),
+							...(request.model && { model: request.model }),
+							...(request.effort && { effort: request.effort }),
+							...(request.setupCommand && { setupCommand: request.setupCommand }),
+							...(request.interactionPreference && { interactionPreference: request.interactionPreference }),
 						},
 						{ kind: "exact", authority: routeAuthority },
 					);
@@ -1200,6 +1197,7 @@ export function createDureAgentRunTransport(options?: {
 					const receipt = parseReceipt(call.result, expected, call.backend);
 					if (
 						receipt.operationId !== preview.operationId ||
+						receipt.plan.providerConversationRef !== preview.plan.providerConversationRef ||
 						receipt.plan.planToken !== preview.plan.planToken
 					) {
 						throw invalidReceipt();

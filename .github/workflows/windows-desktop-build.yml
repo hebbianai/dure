@@ -23,6 +23,13 @@ on:
         required: false
         default: false
         type: boolean
+      published-host-tools:
+        description: >-
+          The commit is a release's, which published the programs for SSH hosts:
+          carry their list only. The supply holds them as hmux-remote.tar.gz.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -34,6 +41,7 @@ jobs:
     timeout-minutes: 180
     outputs:
       installer: ${{ steps.installer.outcome }}
+      host-tools: ${{ steps.build.outputs.host-tools }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,10 +73,24 @@ jobs:
           tar -xzf (Join-Path $supplyRoot "ghostty-proof.tar.gz") -C $proofRoot
           tar -xzf (Join-Path $supplyRoot "checkout-helper.tar.gz") -C $helperRoot
       - name: Build the x64 NSIS installer
+        id: build
         env:
           DURE_CHECKOUT_HELPER_ARTIFACT_ROOT: ${{ runner.temp }}/windows-desktop-supply/checkout-helper
           HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
-        run: corepack pnpm app:windows:build
+          PUBLISHED_HOST_TOOLS: ${{ inputs.published-host-tools }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $listed = @()
+          # A release from before its programs had archives of their own has no lists.
+          if ($env:PUBLISHED_HOST_TOOLS -eq "true" -and (Test-Path src-tauri/tauri.host-tools.conf.json)) {
+            tar -xzf (Join-Path $env:RUNNER_TEMP "windows-desktop-supply\hmux-remote.tar.gz") -C src-tauri/resources/hmux-remote
+            corepack pnpm git-checkout:remote:stage
+            node scripts/host-tools.mjs pack
+            $listed = "--config", "src-tauri/tauri.host-tools.conf.json"
+            "host-tools=true" >> $env:GITHUB_OUTPUT
+          }
+          corepack pnpm app:windows:build @listed
       - name: Collect the installer
         shell: pwsh
         run: |
@@ -147,6 +169,8 @@ jobs:
           path: ${{ runner.temp }}/windows-installer
       - name: Install, use and uninstall the app
         timeout-minutes: 15
+        env:
+          PUBLISHED_HOST_TOOLS: ${{ needs.build.outputs.host-tools }}
         run: node scripts/qa/windows-desktop-smoke.mjs "${{ runner.temp }}/windows-installer"
 
   update:

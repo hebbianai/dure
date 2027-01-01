@@ -152,7 +152,7 @@ fn publish_generation(
             minimum: ProtocolVersion { major: 1, minor: 0 },
             maximum: ProtocolVersion { major: 1, minor: 1 },
         },
-        capabilities: vec![MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY.into()],
+        capabilities: vec![MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY.into()].into(),
         lifetime: HostLifetimeIdentity {
             workspace_id: request.workspace_id.clone(),
             session_id: session_id.into(),

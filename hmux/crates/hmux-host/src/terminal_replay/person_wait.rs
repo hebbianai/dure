@@ -248,7 +248,7 @@ impl TerminalReplay {
         if self.keys_counted_for.as_ref() != counted_for {
             self.keys_counted_for = counted_for.cloned();
             // A poll between clear and redraw can lose the menu. Invalidate
-            // the old id, but never allow a second Enter on the same wait.
+            // the old id, but never allow a second answer on the same wait.
             use AgentInputReason::{ResumeChoice, StartHeld, TerminalDialog};
             let previous_reason = previous.and_then(|state| state.input_reason);
             if !matches!(

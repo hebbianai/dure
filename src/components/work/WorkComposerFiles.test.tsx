@@ -45,6 +45,19 @@ const HERE = conversationKey(ORG, "dm-helper");
 
 const settle = (ms = 25) => act(async () => void (await new Promise((done) => setTimeout(done, ms))));
 
+function Source({ children, store, actions }: {
+	children: ReactNode;
+	store: ReturnType<typeof createTeamClientStore>;
+	actions: ReturnType<typeof channelsActions>;
+}) {
+	const state = useSyncExternalStore(
+		(listener) => store.subscribe(listener),
+		() => store.getState(),
+	);
+	const source = useMemo(() => ({ snapshot: channelsSnapshot(state, ORG, true), actions }), [state, actions]);
+	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
+}
+
 /** The conversation as Work shows it: its messages and its box, in one drop
  * area, over the person's workspace whose uploads `send` answers. */
 async function conversation() {
@@ -70,16 +83,8 @@ async function conversation() {
 		files: { send, read: vi.fn() } as unknown as WorkspaceFiles,
 		show: async () => {},
 	});
-	function Source({ children }: { children: ReactNode }) {
-		const state = useSyncExternalStore(
-			(listener) => store.subscribe(listener),
-			() => store.getState(),
-		);
-		const source = useMemo(() => ({ snapshot: channelsSnapshot(state, ORG, true), actions }), [state]);
-		return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
-	}
 	render(
-		<Source>
+		<Source store={store} actions={actions}>
 			<FileDropArea>
 				<p data-testid="messages">The report is ready.</p>
 				<TeamComposer conversation={HERE} granted={GRANTED} placeholder="Write to helper" />

@@ -1,10 +1,14 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadCursor } from "../cli/lib/orchestration-client.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { checkpointCursor, loadCursor } from "../cli/lib/orchestration-client.mjs";
+import { orchestrationFailureDetail } from "../cli/lib/orchestration-failure.mjs";
+import { writeCheckpoint } from "../cli/lib/orchestration-lifecycle.mjs";
 import { runOrchestrationInvokeFromCli } from "../cli/lib/orchestration-command.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
 import {
@@ -105,6 +109,31 @@ describe("dure orchestration tool", () => {
     expect(JSON.parse(output.join(""))).toEqual(value);
     expect(loadCursor(session.checkpointPath)).toBe(7);
     expect(request.mock.calls.map(([, operation]) => operation.method)).toEqual(["dispatch.context.get", "events.read"]);
+  });
+
+  it("refuses acknowledging a cursor behind the local checkpoint as terminal before reading", async () => {
+    const session = sessionFixture();
+    installReceipt(session.home, "claude");
+    checkpointCursor(session.checkpointPath, 9, "delivery-9");
+    const request = vi.fn(async (_endpoint, operation) => {
+      expect(operation.method).toBe("dispatch.context.get");
+      return { receipt: session.context };
+    });
+    const handle = vi.fn((message, environment, dependencies) =>
+      handleMcpRequest(message, environment, { ...dependencies, request }));
+
+    await expect(runOrchestrationToolFromCli({
+      arguments_: ["orchestration_events_read", JSON.stringify({ acknowledgement: { through: 4, idempotencyKey: "ack-4" } })],
+      environment: session.environment, homeDirectory: session.home, workspaceRoot: session.workspace,
+      json: true, output: () => {}, handle,
+    })).rejects.toMatchObject({
+      code: "orchestration_request_invalid",
+      field: "acknowledgement.through",
+      disposition: "terminal",
+      message: expect.stringMatching(/acknowledgement\.through \(4\) is behind the acknowledged checkpoint \(9\)/),
+    });
+    expect(loadCursor(session.checkpointPath)).toBe(9);
+    expect(request.mock.calls.map(([, operation]) => operation.method)).toEqual(["dispatch.context.get"]);
   });
 
   it("passes the MCP tool's arguments unchanged and prints its notices separately", async () => {
@@ -219,6 +248,211 @@ describe("dure orchestration tool", () => {
     });
     expect(handle).toHaveBeenLastCalledWith(expect.anything(), environment, { integrationReceipt });
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a newer checkpoint when another reader advances it during events.read (#5502)", async () => {
+    const session = sessionFixture();
+    installReceipt(session.home, "claude");
+    checkpointCursor(session.checkpointPath, 5, "delivery-5");
+    const request = vi.fn(async (_endpoint, operation) => {
+      if (operation.method === "dispatch.context.get") return { receipt: session.context };
+      // Simulate another concurrent reader acknowledging a later cursor mid-flight.
+      checkpointCursor(session.checkpointPath, 8, "delivery-8");
+      return {
+        apiVersion: "dure.orchestration/v1", method: "events.read",
+        receipt: {
+          events: [], deliveries: [], nextCursor: 7,
+          acknowledgement: { through: 7, delivery: { eventCursor: 7, state: "acknowledged", receiptId: "delivery-7" } },
+        },
+      };
+    });
+    const handle = (message, environment, dependencies) =>
+      handleMcpRequest(message, environment, { ...dependencies, request });
+    const output = [];
+
+    const { value, isError } = await runOrchestrationToolFromCli({
+      arguments_: ["orchestration_events_read", JSON.stringify({
+        compact: true, includeInteractions: true, limit: 10,
+        acknowledgement: { through: 7, idempotencyKey: "ack-7" },
+      })],
+      environment: session.environment, homeDirectory: session.home, workspaceRoot: session.workspace,
+      json: true, output: (source) => output.push(source), handle,
+    });
+
+    expect(isError).toBe(false);
+    expect(JSON.parse(output.join(""))).toEqual(value);
+    expect(value.receipt.acknowledgement).toMatchObject({ through: 7 });
+    expect(loadCursor(session.checkpointPath)).toBe(8);
+
+    // Unsafe symlink or corrupt checkpoint files are still rejected, never swallowed.
+    if (process.platform !== "win32") {
+      const linkPath = path.join(path.dirname(session.checkpointPath), "symlink.json");
+      fs.symlinkSync(session.checkpointPath, linkPath);
+      expect(() => writeCheckpoint({ path: linkPath }, 1, "delivery-1"))
+        .toThrow(/unsafe orchestration cursor checkpoint/u);
+    }
+    const corruptPath = path.join(path.dirname(session.checkpointPath), "corrupt.json");
+    fs.writeFileSync(corruptPath, "{not-json");
+    expect(() => writeCheckpoint({ path: corruptPath }, 1, "delivery-1")).toThrow();
+  });
+
+  it("gives clear guidance for transient store-busy, deadline, and empty-response failures (#5502)", async () => {
+    const busy = orchestrationFailureDetail(new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "orchestration_store_unavailable", reasonCode: "adapter_busy", disposition: "retry_same" },
+    }));
+    expect(busy).toMatchObject({
+      remoteCode: "orchestration_store_unavailable",
+      reasonCode: "adapter_busy",
+      disposition: "retry_same",
+      message: expect.stringMatching(/orchestration store was busy with concurrent writes.*same idempotency key/u),
+    });
+
+    // Terminal dispositions must not receive contradictory retry guidance.
+    const terminalBusy = orchestrationFailureDetail(new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "orchestration_store_unavailable", reasonCode: "adapter_busy", disposition: "terminal" },
+    }));
+    expect(terminalBusy.message).not.toMatch(/Retry the same request/u);
+
+    const deadline = orchestrationFailureDetail(new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "backend_request_deadline_exceeded", disposition: "retry_same" },
+    }));
+    expect(deadline).toMatchObject({
+      remoteCode: "backend_request_deadline_exceeded",
+      disposition: "retry_same",
+      message: expect.stringMatching(/response deadline while busy/u),
+    });
+
+    const emptyError = new BackendTransportError("backend_transport_malformed_response", {
+      details: { reasonCode: "empty_response" },
+    });
+    const empty = orchestrationFailureDetail(emptyError);
+    expect(empty).toMatchObject({
+      code: "backend_transport_malformed_response",
+      reasonCode: "empty_response",
+      message: expect.stringMatching(/closed the connection without returning a response/u),
+    });
+
+    // MCP callers also see the clear empty-response guidance instead of bare malformed text.
+    const session = sessionFixture();
+    const receiptPath = installReceipt(session.home, "claude");
+    await expect(handleMcpRequest(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "orchestration_events_read", arguments: {} } },
+      session.environment,
+      { receiptPath, request: async () => { throw emptyError; } },
+    )).rejects.toMatchObject({
+      message: expect.stringMatching(/^backend_transport_malformed_response: empty_response: .*without returning a response/u),
+      cause: emptyError,
+    });
+  });
+
+  it.skipIf(process.platform === "win32")("recovers from transient adapter_busy and empty local socket replies over the real CLI (#5502)", async () => {
+    const session = sessionFixture();
+    installReceipt(session.home, "claude");
+    fs.mkdirSync(session.environment.DURE_HOME, { recursive: true, mode: 0o700 });
+    const sockDir = fs.mkdtempSync(path.join("/tmp", "dure5502-"));
+    roots.push(sockDir);
+    const sockPath = path.join(sockDir, "b.sock");
+    const generation = "gen-cli-5502";
+    fs.writeFileSync(path.join(session.environment.DURE_HOME, "backend-profiles.json"), JSON.stringify({
+      schemaVersion: 1, kind: "dure.backend_profiles",
+      profiles: [{
+        id: "local", default: true,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: sockPath } },
+        auth: { kind: "peer" }, trust: { kind: "local_peer" },
+        expected: {
+          backendId: "dure-local", generation,
+          protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+          capabilities: ["orchestration.invoke"],
+        },
+        deadlineMs: 10_000,
+      }],
+    }), { mode: 0o600 });
+
+    let mode = "adapter_busy";
+    let calls = 0;
+    const server = net.createServer((socket) => {
+      let buffer = "";
+      socket.on("data", (chunk) => {
+        buffer += chunk.toString("utf8");
+        if (!buffer.includes("\n")) return;
+        const request = JSON.parse(buffer.trim());
+        calls += 1;
+        const backend = {
+          id: "dure-local", generation, protocol: { major: 1, minor: 0 },
+          capabilities: ["orchestration.invoke"], observedAtMs: Date.now(),
+        };
+        if (request.body.method === "dispatch.context.get") {
+          if (mode === "empty_socket" && calls === 1) {
+            socket.end();
+            return;
+          }
+          socket.end(JSON.stringify({
+            schemaVersion: 1, apiVersion: "dure.backend-transport/v1", kind: "dure.backend.response",
+            requestId: request.requestId, backend,
+            result: { schemaVersion: 1, apiVersion: "dure.orchestration/v1", method: "dispatch.context.get", receipt: session.context },
+          }));
+          return;
+        }
+        if (mode === "adapter_busy" && calls === 2) {
+          socket.end(JSON.stringify({
+            schemaVersion: 1, apiVersion: "dure.backend-transport/v1", kind: "dure.backend.error",
+            requestId: request.requestId, backend,
+            error: {
+              code: "orchestration_store_unavailable",
+              message: "orchestration service rejected the operation",
+              details: { reasonCode: "adapter_busy", disposition: "retry_same" },
+            },
+          }));
+          return;
+        }
+        socket.end(JSON.stringify({
+          schemaVersion: 1, apiVersion: "dure.backend-transport/v1", kind: "dure.backend.response",
+          requestId: request.requestId, backend,
+          result: {
+            schemaVersion: 1, apiVersion: "dure.orchestration/v1", method: "events.read",
+            receipt: { events: [], deliveries: [], nextCursor: 5 },
+          },
+        }));
+      });
+    });
+
+    await new Promise((resolve) => server.listen(sockPath, resolve));
+    try {
+      fs.chmodSync(sockPath, 0o600);
+      const cleanEnv = Object.fromEntries(
+        Object.entries(process.env).filter(([key]) => !/^(?:DURE|HEBBIAN|HMUX)_/u.test(key)),
+      );
+      const childEnv = { ...cleanEnv, ...session.environment, HOME: session.home, DURE_APP_CHANNEL: "stable" };
+      const run = () => new Promise((resolve) => {
+        const child = spawn(process.execPath, [
+          cliPath, "orchestration", "tool", "orchestration_events_read",
+          JSON.stringify({ compact: true, includeInteractions: true, limit: 10 }), "--json",
+        ], {
+          cwd: session.workspace,
+          env: childEnv,
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+        child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+      const busyResult = await run();
+      expect(busyResult.code, busyResult.stderr).toBe(0);
+      expect(JSON.parse(busyResult.stdout)).toEqual({ receipt: { events: [], nextCursor: 5 }, interactions: [] });
+      expect(busyResult.stderr).toBe("");
+      expect(calls).toBe(3);
+
+      mode = "empty_socket";
+      calls = 0;
+      const emptyResult = await run();
+      expect(emptyResult.code, emptyResult.stderr).toBe(0);
+      expect(JSON.parse(emptyResult.stdout)).toEqual({ receipt: { events: [], nextCursor: 5 }, interactions: [] });
+      expect(emptyResult.stderr).toBe("");
+      expect(calls).toBe(3);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
 

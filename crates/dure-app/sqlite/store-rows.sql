@@ -532,3 +532,15 @@ VALUES ('agent-worker', 'agent-lead', 0, 'input_required:terminal:1:request-1');
 UPDATE agent_hand_offs SET workers_json = '["agent-4"]' WHERE agent_id = 'agent-1';
 INSERT INTO child_result_terminal_deliveries (outcome_id, message_id, operation_id, part_json, generation, waiting)
 VALUES ('message.child-result.abc', 'message.child-result.abc.1', 'run-1', '{"run":"run-1","outcome_id":"message.child-result.abc","marker":"turn_completed:1","name":"Scout","outcome":"turn_completed","title":"Scout finished","markdown":"Scout finished a turn."}', 1, 1);
+
+-- step 129 -> 130
+INSERT INTO work_levels (singleton, document_json)
+VALUES (1, '{"schemaVersion":1,"revision":1,"levelRevisions":{"easy":0,"medium":0,"hard":1},"levels":{"hard":[{"providerId":"fixture","model":"sample","effort":{"kind":"fixed","value":"high"}}]}}');
+
+-- step 130 -> 131
+INSERT INTO agent_spawn_work_levels (operation_id, plan_sequence, selection_json)
+VALUES ('spawn-1', 1, '{"request":{"kind":"hard"},"levelRevision":1,"effortReason":"fixed"}');
+
+-- step 131 -> 132
+INSERT INTO agent_history_index (interaction_session_id, timeline_epoch, sequence, is_boundary, turn_at_ms)
+VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_timeline_rows.timeline_epoch', 2, 0, 1699999980001);

@@ -1,7 +1,7 @@
 //! Where inside its checkout a terminal session goes on with a Claude
 //! conversation (#2062). None is the checkout's root, which also stays the
 //! Agent's recorded workspace. Claude finds a conversation by its ID from
-//! either folder, so nothing here refuses a start.
+//! either folder. Only a fork requires a source record at preview.
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,54 @@ use dure_provider_profile::transcript::{TranscriptRoots, claude_conversation_fol
 use hmux_client::recovery_journal::managed_create_ledger::managed_rehost_recipe;
 
 use crate::{ServiceState, provider_credential_profile::provider_state_directory};
+
+/// Claude can fork by exact UUID across projects. A transcript with no cwd,
+/// an unreadable directory or an incomplete scan cannot prove absence.
+fn missing_record(projects: &Path, source: &str) -> bool {
+    let entries = match std::fs::read_dir(projects) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    let name = format!("{source}.jsonl");
+    for (index, entry) in entries.enumerate() {
+        if index >= dure_provider_profile::transcript::MAX_TRANSCRIPT_DISCOVERY_ENTRIES {
+            return false;
+        }
+        let Ok(entry) = entry else { return false };
+        if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        if !matches!(entry.path().join(&name).try_exists(), Ok(false)) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) async fn fork_source_missing(
+    provider: &dure_app::ProviderIdV1,
+    account: Option<&crate::provider_credential_profile::ResolvedProviderCredentialProfileV1>,
+    source: &str,
+) -> bool {
+    let Some(home) = provider_state_directory(provider, account) else {
+        return false;
+    };
+    let personal = provider_state_directory(provider, None);
+    let source = source.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let projects = TranscriptRoots::in_state_directory(&home).claude_projects;
+        if !missing_record(&projects, &source) {
+            return false;
+        }
+        let Some(personal) = personal else {
+            return false;
+        };
+        let shared = TranscriptRoots::in_state_directory(&personal).claude_projects;
+        shared == projects || missing_record(&shared, &source)
+    })
+    .await
+    .unwrap_or(false)
+}
 
 /// Where a new Agent goes on: in the subfolder that Claude's own record says
 /// the conversation started in, resolved once at preview and persisted beside

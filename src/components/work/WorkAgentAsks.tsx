@@ -6,6 +6,8 @@
 // now stays (TeamAgentNow).
 import { type ReactNode, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { WorkAppWrite, WorkAppWriteHistory } from "@/components/work/WorkAppWrite";
+import { appWriteFor } from "@/lib/agents/appWrites";
 import { WorkWaitingReview } from "@/components/work/WorkWaitingReview";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
@@ -115,21 +117,32 @@ export function WorkReviewAsks({ agent, title }: { agent: Agent; title?: string 
 	const questions = useAgentAttention(useShallow(({ waitingReviews }) =>
 		agentBackendProfileId(agent) === "local" ? waitingReviews.filter((q) => q.authorId === agent.id) : [],
 	));
-	if (!questions.length) return null;
+	const actions = useAgentAttention(useShallow(({ appWrites }) =>
+		appWrites.filter((request) => appWriteFor(agent, request)),
+	));
+	if (!questions.length && !actions.length) return null;
+	const agentName = title || agent.displayName || agent.name;
 	// A new revision restarts the press guard while the PR keeps its draft and focus.
-	const stack = questions.map(({ id, head, readerId, authority }) => [authority.revision, id, head, readerId].join(":"));
+	const stack = [
+		...actions.map(({ id, status }) => [id, status].join(":")),
+		...questions.map(({ id, head, readerId, authority }) => [authority.revision, id, head, readerId].join(":")),
+	];
 	return (
 		<AsksPlace>
 			<div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto">
+				{actions.filter((request) => !request.ruleId).map((request) => (
+					<WorkAppWrite key={request.id} request={request} requester={agent} agentName={agentName} stack={stack} />
+				))}
 				{questions.map((question) => (
 					<WorkWaitingReview
 						key={JSON.stringify([question.authority.revision, question.authorId, question.readerId, question.url])}
 						question={question}
-						author={title || agent.displayName || agent.name}
+						author={agentName}
 						projectId={agent.projectId}
 						stack={stack}
 					/>
 				))}
+				<WorkAppWriteHistory actions={actions} agent={agentName} />
 			</div>
 		</AsksPlace>
 	);

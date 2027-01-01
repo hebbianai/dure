@@ -550,7 +550,7 @@ impl BackendProgram {
         self.check(stream, socket, exact_peer)
     }
 
-    pub(crate) fn prove_request(&self, stream: &LocalStream, socket: &Path) -> Option<Exact> {
+    pub fn prove_request(&self, stream: &LocalStream, socket: &Path) -> Option<Exact> {
         #[cfg(target_os = "linux")]
         let peer = |stream: &LocalStream| request_process(stream).map(Exact);
         #[cfg(not(target_os = "linux"))]

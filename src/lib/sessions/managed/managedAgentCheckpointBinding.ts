@@ -1,5 +1,6 @@
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { findTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
@@ -28,7 +29,10 @@ export async function adoptCurrentManagedAgentCheckpoint(
 	commit: CheckpointBindingCommit = commitManagedAgentCheckpointBinding,
 ): Promise<void> {
 	const state = useStore.getState();
-	const agent = state.agents.find((candidate) => candidate.id === agentId);
+	const agent = findTargetAgent({ agentId, backendProfileId: routeAuthority.profileId });
+	if (!agent && state.agents.some((candidate) => candidate.id === agentId)) {
+		throw new Error("client_agent_runtime_transition_conflict");
+	}
 	const project = state.projects.find(
 		(candidate) => candidate.id === agent?.projectId,
 	);
@@ -85,7 +89,9 @@ export async function commitManagedAgentCheckpointBinding(
 	createTransport: WorkflowTransportFactory = createDureWorkflowTransport,
 ): Promise<Agent> {
 	const state = useStore.getState();
-	const agent = state.agents.find((candidate) => candidate.id === agentId);
+	// An accepted successor can supply its predecessor's first recorded
+	// route. Only a unique predecessor can be identified without that route.
+	const agent = findTargetAgent({ agentId, backendProfileId: routeAuthority.profileId }) ?? findTargetAgent({ agentId });
 	if (!agent) {
 		throw new Error("managed_agent_checkpoint_binding_agent_unavailable");
 	}

@@ -187,6 +187,30 @@ impl Opened {
         .await
     }
 
+    /// Look up the person's committed offer after a lost receipt, even
+    /// when the holder has already released the value or the agent exited.
+    pub(crate) async fn offered_seq(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        conversation: ResourceId,
+        client: ClientId,
+    ) -> Result<Option<u64>, PersonalError> {
+        let person = self.person.clone();
+        let message = self
+            .look(move |facts| {
+                let prior = facts.message_by_client(&person, &client)?;
+                (prior.conversation == conversation
+                    && direct(facts, &home, &person, &agent)? == conversation)
+                    .then_some((prior.id, prior.seq))
+            })
+            .await?;
+        let Some((id, seq)) = message else {
+            return Ok(None);
+        };
+        Ok(self.secret_offer(id).await?.map(|_| seq))
+    }
+
     /// Reserve only for a new post in this exact direct conversation. The
     /// transaction carries the label and the slot, never the value.
     pub(crate) async fn offer_secret<T: Send + 'static>(

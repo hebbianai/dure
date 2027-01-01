@@ -323,7 +323,7 @@ pub struct RuntimeConfig {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            ssh_command: PathBuf::from("ssh"),
+            ssh_command: crate::ssh::profile_ssh_program(),
             route_command: None,
             profile_selector_override: None,
             ssh_reference_profile_override: None,

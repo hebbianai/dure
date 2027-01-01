@@ -15,6 +15,7 @@ use dure_app::{
     ProviderAccountWeekV1, ProviderOrganizationKindV1, ProviderOrganizationV1,
     ProviderRecoverySignedOutV1,
 };
+pub use dure_provider_profile::claude_login::{ClaudeAuthStatus, claude_auth_status_detail};
 use dure_provider_profile::login_usage::{
     ANTIGRAVITY_USAGE_CHECK, CODEX_LOGIN_EXPIRED, CODEX_NOT_SIGNED_IN, LoginUsageLocation,
     ResetWindowKindV1, UsageWindowV1, read_json, read_login_usage, shown_identifier,
@@ -167,6 +168,61 @@ impl ProviderLoginObservationV1 {
     /// model apply.
     pub fn exhausted_for_model(&self, model: Option<&str>) -> bool {
         self.full_model_window(model).is_some()
+    }
+
+    /// Project included usage to the reset of each applicable window.
+    /// Negative room counts against other logins. Unknown pace is not zero use.
+    pub fn projected_room(&self, model: &str, now: i64) -> Option<f64> {
+        let usage = &self.usage;
+        // A separate budget does not identify which models it covers. The same
+        // uncertainty that can prevent a start also prevents a higher effort.
+        if self.pay_by_use
+            || !usage.separate_limits.is_empty()
+            || !usage.reset_windows.is_empty()
+            || usage
+                .last_check
+                .as_ref()
+                .is_some_and(|check| check.error.is_some())
+        {
+            return None;
+        }
+        // A fresh five-hour reading at zero with no reset has not started.
+        // It contributes no pace of its own, even when it is the only window.
+        let idle = |w: UsageWindowV1| {
+            w.used_percent == 0.0
+                && w.resets_at_ms.is_none()
+                && w.captured_at_ms >= 0
+                && dure_app::ProviderRecoveryUsageV1::is_recent(w.captured_at_ms, now)
+        };
+        let mut left = f64::INFINITY;
+        if let Some(w) = usage.five_hour.filter(|w| !idle(*w)) {
+            left = left.min(usage.pace.five_hour(w, now)?);
+        }
+        if let Some(w) = usage.weekly {
+            left = left.min(usage.pace.weekly(w, now)?);
+        }
+        for w in self.model_windows(Some(model)) {
+            left = left.min(usage.pace.model_weekly(&w.model, w.window, now)?);
+        }
+        if !usage.quota_groups.is_empty() || !usage.group_windows.is_empty() {
+            let group = self.quota_group(Some(model))?;
+            if usage.stale_unknown_groups.iter().any(|id| id == group)
+                || usage.reset_group_windows.iter().any(|w| w.group == group)
+            {
+                return None;
+            }
+            let mut found = false;
+            for w in usage.group_windows.iter().filter(|w| w.group == group) {
+                found = true;
+                if w.window != "5h" || !idle(w.usage) {
+                    left = left.min(usage.pace.group(group, &w.window, w.usage, now)?);
+                }
+            }
+            if !found {
+                return None;
+            }
+        }
+        left.is_finite().then_some(left)
     }
 
     fn model_windows<'a>(
@@ -786,69 +842,6 @@ pub(crate) fn observe(
     }
 }
 
-/// What Claude Code's `auth status --json` reported about the login.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ClaudeAuthStatus {
-    SignedIn { login_expires_at_ms: Option<i64> },
-    NotSignedIn,
-    Expired { expired_at_ms: i64 },
-}
-
-impl ClaudeAuthStatus {
-    pub fn is_signed_in(self) -> bool {
-        matches!(self, Self::SignedIn { .. })
-    }
-
-    pub fn login_expires_at_ms(self) -> Option<i64> {
-        match self {
-            Self::SignedIn {
-                login_expires_at_ms,
-            } => login_expires_at_ms,
-            Self::NotSignedIn | Self::Expired { .. } => None,
-        }
-    }
-
-    pub(crate) fn signed_out_detail(self) -> Option<LoginSignedOutV1> {
-        match self {
-            Self::SignedIn { .. } => None,
-            Self::NotSignedIn => Some(LoginSignedOutV1 {
-                since_ms: None,
-                last_seen: Some(SignedOutObservation::NotSignedIn),
-            }),
-            Self::Expired { expired_at_ms } => Some(LoginSignedOutV1 {
-                since_ms: Some(expired_at_ms),
-                last_seen: Some(SignedOutObservation::LoginExpired),
-            }),
-        }
-    }
-}
-
-/// Claude Code's own `auth status --json` answer: not logged in, or a login
-/// past `loginExpiresAt` (its refresh token's end), is signed out. A future
-/// `loginExpiresAt` is kept alongside `SignedIn`.
-pub(crate) fn claude_auth_status_detail(
-    output: &[u8],
-    observed_at_ms: i64,
-) -> Option<ClaudeAuthStatus> {
-    let status: Value = serde_json::from_slice(output).ok()?;
-    if !status.get("loggedIn")?.as_bool()? {
-        return Some(ClaudeAuthStatus::NotSignedIn);
-    }
-    let expires_at = status
-        .get("loginExpiresAt")
-        .and_then(Value::as_str)
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.timestamp_millis());
-    Some(match expires_at {
-        Some(expired_at_ms) if expired_at_ms <= observed_at_ms => {
-            ClaudeAuthStatus::Expired { expired_at_ms }
-        }
-        login_expires_at_ms => ClaudeAuthStatus::SignedIn {
-            login_expires_at_ms,
-        },
-    })
-}
-
 /// When a credential file was last written.
 pub(crate) fn file_written_at_ms(path: &Path) -> Option<i64> {
     let written = fs::metadata(path).ok()?.modified().ok()?;
@@ -995,6 +988,123 @@ fn group_identity_pair(first: Option<&str>, second: Option<&str>) -> Option<Stri
 mod tests {
     use super::*;
     use dure_provider_profile::login_usage::ResetUsageWindowV1;
+
+    #[test]
+    fn work_level_pace_needs_every_applicable_window_and_preserves_overuse() {
+        use dure_provider_profile::login_usage::ModelUsageWindowV1;
+        let now = 100_000_000;
+        let mut login = ProviderLoginObservationV1::default();
+        let weekly = UsageWindowV1 {
+            used_percent: 50.0,
+            captured_at_ms: now,
+            resets_at_ms: Some(now + 21_600_000),
+        };
+        login.usage.weekly = Some(weekly);
+        login.usage.pace = serde_json::from_value(serde_json::json!([
+            ["weekly", {"capturedAt":78400,"usedPercent":20,"resetsAt":121600}],
+            [{"modelWeekly":"opus"}, {"capturedAt":78400,"usedPercent":30,"resetsAt":121600}]
+        ]))
+        .unwrap();
+        login.usage.model_weekly.push(ModelUsageWindowV1 {
+            model: "opus".into(),
+            window: UsageWindowV1 {
+                used_percent: 70.0,
+                ..weekly
+            },
+        });
+        assert_eq!(login.projected_room("claude-sonnet-5-6", now), Some(20.0));
+        assert_eq!(login.projected_room("claude-opus-5-6", now), Some(-10.0));
+        login.usage.five_hour = Some(weekly);
+        assert_eq!(login.projected_room("claude-opus-5-6", now), None);
+        login.usage.five_hour = None;
+        login.pay_by_use = true;
+        assert_eq!(login.projected_room("claude-sonnet-5-6", now), None);
+    }
+
+    #[test]
+    fn work_level_pace_skips_only_an_untouched_five_hour_window() {
+        let now = 100_000_000;
+        let mut login = ProviderLoginObservationV1::default();
+        let idle = UsageWindowV1 {
+            used_percent: 0.0,
+            captured_at_ms: now,
+            resets_at_ms: None,
+        };
+        let model = "claude-opus-5-6";
+        login.usage.five_hour = Some(idle);
+        assert_eq!(login.projected_room(model, now), None);
+        login.usage.weekly = Some(UsageWindowV1 {
+            used_percent: 50.0,
+            captured_at_ms: now,
+            resets_at_ms: Some(now + 21_600_000),
+        });
+        login.usage.pace = serde_json::from_value(serde_json::json!([
+            ["weekly", {"capturedAt":78400,"usedPercent":20,"resetsAt":121600}]
+        ]))
+        .unwrap();
+        assert_eq!(login.projected_room(model, now), Some(20.0));
+        for window in [
+            UsageWindowV1 {
+                used_percent: 0.01,
+                ..idle
+            },
+            UsageWindowV1 {
+                resets_at_ms: Some(now + 3_600_000),
+                ..idle
+            },
+            UsageWindowV1 {
+                captured_at_ms: 0,
+                ..idle
+            },
+        ] {
+            login.usage.five_hour = Some(window);
+            assert_eq!(login.projected_room(model, now), None);
+        }
+        login.usage.five_hour = Some(idle);
+        login.usage.last_check = Some(dure_provider_profile::login_usage::UsageCheckV1 {
+            checked_at_ms: now,
+            error: Some("unavailable".into()),
+        });
+        assert_eq!(login.projected_room(model, now), None);
+    }
+
+    #[test]
+    fn work_level_pace_only_uses_the_models_own_group() {
+        use dure_provider_profile::login_usage::GroupUsageWindowV1;
+        let now = 100_000_000;
+        let mut login = ProviderLoginObservationV1::default();
+        login.usage.pace = serde_json::from_value(serde_json::json!([
+            [{"group":{"group":"Gemini Models","window":"5h"}},
+             {"capturedAt":96400,"usedPercent":20,"resetsAt":103600}]
+        ]))
+        .unwrap();
+        let group = |name: &str, used_percent| GroupUsageWindowV1 {
+            group: name.to_owned(),
+            window: "5h".into(),
+            usage: UsageWindowV1 {
+                used_percent,
+                captured_at_ms: now,
+                resets_at_ms: Some(now + 3_600_000),
+            },
+        };
+        login.usage.group_windows = vec![
+            group("Claude and GPT models", 100.0),
+            group("Gemini Models", 50.0),
+        ];
+        assert_eq!(login.projected_room("gemini-4-neon", now), Some(20.0));
+        assert_eq!(login.projected_room("claude-opus-5-6", now), None);
+        login
+            .usage
+            .stale_unknown_groups
+            .push("Gemini Models".into());
+        assert_eq!(login.projected_room("gemini-4-neon", now), None);
+        login.usage.stale_unknown_groups.clear();
+        login
+            .usage
+            .reset_group_windows
+            .push(group("Gemini Models", 100.0));
+        assert_eq!(login.projected_room("gemini-4-neon", now), None);
+    }
 
     /// An agent that stopped while no backend ran: a window that has reset
     /// since was its limit, though the reading still names a later one (#2857).

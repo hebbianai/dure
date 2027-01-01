@@ -128,6 +128,24 @@ export function requireClosedHome(
   }
 }
 
+/**
+ * Where the file at `path` on Windows really is, with every link followed, if
+ * that is in a Dure home closed to other accounts: undefined elsewhere, and it
+ * throws as `requireClosedHome` does for a home that isn't closed. A file
+ * elsewhere has no owner Node can read, so what Dure trusts a server by must be
+ * in here. Read it at the path this gives: a link outside may lead somewhere
+ * else by then.
+ */
+export function pathInClosedHome(path, environment = process.env) {
+  requireClosedHome(environment);
+  const real = realOrUndefined(path, realpathSync.native);
+  const inside = real !== undefined && [...dureHomes(environment).keys()].some((home) => {
+    const folder = realOrUndefined(home, realpathSync.native);
+    return folder !== undefined && insideWindowsFolder(real, folder);
+  });
+  return inside ? real : undefined;
+}
+
 /** The folders this environment names as a Dure home, each with the variable
  * that names it or could name another. */
 function dureHomes(environment) {
@@ -517,6 +535,43 @@ function openTo({ user, rules }, rights = WINDOWS_READ_OR_WRITE) {
     (rule) => rule.allow && !kept.has(rule.sid) && (rule.rights & rights) !== 0,
   );
   return [...new Set(open.map((rule) => rule.sid))];
+}
+
+/**
+ * Why Windows' own ssh doesn't use the private key at `path`: its drive keeps
+ * no access lists, another account owns it, or an entry of its access list allows anyone but this account,
+ * SYSTEM and the Administrators group anything at all. For the last there is
+ * a `command` that closes it, quoted for PowerShell. Undefined where neither
+ * holds, or the list can't be read. It starts PowerShell, so it is asked only
+ * after a server refused the login.
+ */
+export function refusedKeyFile(path, { run = spawnSync, systemRoot = process.env.SystemRoot } = {}) {
+  const read = readWindowsSecurity(path, { run, systemRoot, file: true });
+  if (!read) return undefined;
+  // Windows' answer for a drive that keeps no owners and no access lists.
+  if (read.owner === "S-1-1-0") {
+    return {
+      why: `The drive of the key file ${path} can't keep other accounts out, so ssh doesn't use the key. ` +
+        "Keep it on a drive formatted with NTFS.",
+    };
+  }
+  if (!ownedHere(read) && read.owner !== "S-1-5-18") {
+    return {
+      why: `Another account on this computer owns the key file ${path}, so ssh doesn't use it. ` +
+        "Choose a key file of your own for this Host.",
+    };
+  }
+  const kept = new Set([read.user, "S-1-5-18", WINDOWS_ADMINISTRATORS]);
+  const open = [...new Set(read.rules.filter((rule) => rule.allow && !kept.has(rule.sid)).map((rule) => rule.sid))];
+  if (open.length === 0) return undefined;
+  const names = open.map((sid) => WINDOWS_GROUP_NAMES.get(sid) ?? sid).join(", ");
+  // PowerShell ends such a text at a curly apostrophe too.
+  const quoted = (text) => `'${text.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
+  return {
+    why: `Other accounts on this computer can open the key file ${path} (${names}), so ssh doesn't use it.`,
+    command: ["icacls", quoted(path), "/inheritance:r", "/grant:r", quoted(`*${read.user}:F`), quoted("*S-1-5-18:F"),
+      "/remove:g", ...open.map((sid) => quoted(`*${sid}`))].join(" "),
+  };
 }
 
 /** Protected, with entries for this account and SYSTEM alone. */

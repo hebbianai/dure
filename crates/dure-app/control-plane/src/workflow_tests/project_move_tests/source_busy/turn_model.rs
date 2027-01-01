@@ -2,6 +2,7 @@
 use super::*;
 
 mod handover;
+mod terminal_load;
 mod waiting_messages;
 
 // Each step of a handover waits on the heap: several in one scenario filled

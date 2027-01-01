@@ -163,6 +163,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmWithKey": "'{name}'를 제거하고 키 신뢰도 중단할까요?",
 	"ssh.removeHost.failedTitle": "SSH 호스트 제거 실패",
 	"ssh.removeHost.keepsRemoteData": "원격 폴더와 워크트리는 삭제하지 않습니다.",
+	"ssh.removeHost.forgetKept": "이 서버 계정을 위해 여기에 보관한 비밀번호와 키도 지우려고 시도합니다.",
 	"ssh.removeHost.keepsBackend": "백엔드는 그곳에 남고, 그곳에서 한 로그인도 유지됩니다.",
 	"ssh.removeHost.backendFirst": "백엔드 먼저 제거…",
 	"ssh.removeHost.messagesStop": "그곳의 에이전트가 내 에이전트에게 보내는 메시지는 멈춥니다.",

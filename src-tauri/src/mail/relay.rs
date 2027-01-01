@@ -2,12 +2,13 @@
 //! snapshot. A change drops that stream, including any answer still in flight.
 
 use crate::dure_backend_transport::{alone::backend_program, app_root};
-pub(super) use dure_app::app_sign_in::relay::{
-    AnswerV1 as Answer, GrantV1 as Grant, ProjectV1 as Project,
-};
 use dure_app::app_sign_in::relay::{
-    QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY, CUSTOM_CAPABILITY,
-    ISSUES_CAPABILITY, MAX_QUERY_BYTES, REGISTER,
+    ActionV1 as Action, QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY,
+    CUSTOM_CAPABILITY, ISSUES_CAPABILITY, MAX_QUERY_BYTES, REGISTER, WITHDRAW_CAPABILITY,
+    WRITE_CAPABILITY,
+};
+pub(super) use dure_app::app_sign_in::relay::{
+    AnswerV1 as Answer, GrantV1 as Grant, ProjectV1 as Project, WriteCheckV1 as Check,
 };
 use dure_backend_client::{
     exchange_alone, local_stream::LocalStream, parse_response, read_bounded_line, request_id,
@@ -84,9 +85,10 @@ async fn run(app: &AppHandle) {
             // No socket and no periodic wake while no agent has access.
             return std::future::pending().await;
         }
-        if let Ok(Some((profile, stream, snapshot))) = timeout(IO, register(grants)).await {
+        if let Ok(Some((profile, stream, snapshot, updates))) = timeout(IO, register(grants)).await
+        {
             retry = Duration::from_secs(1);
-            let _ = serve(app, profile, stream, snapshot).await;
+            let _ = serve(app, profile, stream, snapshot, updates).await;
         }
         sleep(retry).await;
         retry = (retry * 2).min(Duration::from_secs(60));
@@ -189,32 +191,21 @@ fn for_catalog(
 
 async fn register(
     grants: Vec<Grant>,
-) -> Option<(SelectedProfile, BufReader<LocalStream>, Snapshot)> {
+) -> Option<(SelectedProfile, BufReader<LocalStream>, Snapshot, bool)> {
     let selected = local()?;
     let path = selected.profile.transport.local_address()?;
-    if !selected
-        .profile
-        .expected
-        .capabilities
-        .iter()
-        .any(|cap| cap == CAPABILITY)
-    {
+    let capabilities = &selected.profile.expected.capabilities;
+    let supports = |cap: &str| capabilities.iter().any(|c| c == cap);
+    if !supports(CAPABILITY) {
         return None;
     }
     let rows = catalog(&selected).await?;
-    let issues = selected
-        .profile
-        .expected
-        .capabilities
-        .iter()
-        .any(|cap| cap == ISSUES_CAPABILITY);
-    let custom = selected
-        .profile
-        .expected
-        .capabilities
-        .iter()
-        .any(|cap| cap == CUSTOM_CAPABILITY);
-    let snapshot = for_catalog(grants, &rows, issues, custom)?;
+    let snapshot = for_catalog(
+        grants,
+        &rows,
+        supports(ISSUES_CAPABILITY),
+        supports(CUSTOM_CAPABILITY),
+    )?;
     let mut required = vec![CAPABILITY];
     for (service, capability) in [
         (Service::Issues, ISSUES_CAPABILITY),
@@ -222,6 +213,12 @@ async fn register(
     ] {
         if snapshot.grants.iter().any(|g| g.service == service) {
             required.push(capability);
+        }
+    }
+    if required.contains(&CUSTOM_CAPABILITY) && supports(WRITE_CAPABILITY) {
+        required.push(WRITE_CAPABILITY);
+        if supports(WITHDRAW_CAPABILITY) {
+            required.push(WITHDRAW_CAPABILITY);
         }
     }
     let scope_id = &rows.first()?.0.scope_id;
@@ -247,7 +244,42 @@ async fn register(
     if hello.result["schemaVersion"] != 1 || program.prove(reader.get_ref(), path)? != peer {
         return None;
     }
-    Some((selected, reader, snapshot))
+    Some((
+        selected,
+        reader,
+        snapshot,
+        hello.result["writeUpdates"] == true,
+    ))
+}
+
+pub(super) async fn check_write(
+    caller: &dure_app::app_sign_in::relay::WriteCallerV1,
+    project: &Project,
+    id: &dure_app::app_sign_in::ConnectionIdV1,
+    check: Check,
+) -> Option<bool> {
+    let profile = local()?;
+    let mut body =
+        json!({"schemaVersion":1, "caller":caller, "project":project, "connectionId":id});
+    if !matches!(check, Check::Current) {
+        body["check"] = json!(check);
+    }
+    let result = read(
+        &profile,
+        dure_app::app_sign_in::relay::CHECK_WRITE,
+        WRITE_CAPABILITY,
+        Some(&project.scope_id),
+        body,
+    )
+    .await?;
+    if !profile.same_connection_identity(&local()?) {
+        return None;
+    }
+    match check {
+        Check::Waiting => result["ended"].as_bool().map(|ended| !ended),
+        Check::Answered(_) | Check::Closed(_) => result["notified"].as_bool(),
+        Check::Current => result["current"].as_bool(),
+    }
 }
 
 async fn serve(
@@ -255,35 +287,53 @@ async fn serve(
     profile: SelectedProfile,
     mut stream: BufReader<LocalStream>,
     snapshot: Snapshot,
+    updates: bool,
 ) -> Option<()> {
     let path = profile.profile.transport.local_address()?;
     let program = backend_program()?;
     let peer = program.prove(stream.get_ref(), path)?;
     let owner = app.clone();
+    let registration = super::writes::register(app, updates).ok()?;
+    let live = Arc::downgrade(&registration);
     serve_with(
         &mut stream,
         &snapshot,
         READ_DEADLINE,
+        updates,
         |inner| {
             local().is_some_and(|current| profile.same_connection_identity(&current))
                 && program.prove(inner, path).as_ref() == Some(&peer)
         },
-        move |query, deadline| super::read(&owner, query, deadline),
+        move |query, deadline, delivered| super::read(&owner, query, deadline, &live, delivered),
     )
     .await
+}
+
+// Older backends reject unknown answer variants and close the entire relay.
+fn compatible(reply: Answer, asking: bool, updates: bool) -> Answer {
+    match reply {
+        Answer::Reconnect if !updates && asking => Answer::Unavailable,
+        Answer::Reconnect if !updates => Answer::NoAccess,
+        Answer::Refused(_) if !updates => Answer::Uncertain,
+        other => other,
+    }
 }
 
 async fn serve_with<S, V, R>(
     stream: &mut BufReader<S>,
     snapshot: &Snapshot,
     read_deadline: Duration,
+    updates: bool,
     mut verify: V,
     reader: R,
 ) -> Option<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     V: FnMut(&S) -> bool,
-    R: Fn(Query, std::time::Instant) -> Answer + Clone + Send + 'static,
+    R: Fn(Query, std::time::Instant, tokio::sync::oneshot::Receiver<()>) -> Answer
+        + Clone
+        + Send
+        + 'static,
 {
     let mut in_flight: BTreeMap<dure_app::app_sign_in::ConnectionIdV1, Arc<Semaphore>> =
         BTreeMap::new();
@@ -300,18 +350,30 @@ where
         }) {
             return None;
         }
+        let asking = matches!(query.action, Action::RequestWrite { .. });
         let deadline = Instant::now() + read_deadline;
         let slot = Arc::clone(
             in_flight
                 .entry(query.connection_id.clone())
                 .or_insert_with(|| Arc::new(Semaphore::new(1))),
         );
+        // A read can time out while its blocking worker is still running.
+        // Never let that worker start a write after the backend received Retry.
+        let (delivered, receipt) = tokio::sync::oneshot::channel();
         let reply = match slot.try_acquire_owned() {
+            Ok(_permit)
+                if matches!(
+                    query.action,
+                    Action::FinishWrite { .. } | Action::WithdrawWrite { .. }
+                ) =>
+            {
+                reader(query, deadline.into_std(), receipt)
+            }
             Ok(permit) => {
                 let run = reader.clone();
                 let handle = spawn_blocking(move || {
                     let _permit = permit;
-                    run(query, deadline.into_std())
+                    run(query, deadline.into_std(), receipt)
                 });
                 match timeout_at(deadline, handle).await {
                     Ok(Ok(answer)) => answer,
@@ -323,7 +385,19 @@ where
         if !verify(stream.get_ref()) {
             return None;
         }
+        let expired = matches!(reply, Answer::Reconnect);
+        // A refusal downgraded to Uncertain on an older stream must not
+        // count as delivery of the service's answer.
+        let reply = compatible(reply, asking, updates);
+        let confirm = (asking && matches!(reply, Answer::Pending(_)))
+            || matches!(reply, Answer::ToolResult(_) | Answer::Refused(_));
         send_reply(stream.get_mut(), reply).await?;
+        if confirm {
+            let _ = delivered.send(());
+        }
+        if expired {
+            return None;
+        }
     }
 }
 
@@ -360,6 +434,31 @@ mod tests {
             connection_id: ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap(),
             projects: [chosen()].into(),
         }]
+    }
+
+    #[test]
+    fn only_a_backend_that_offers_updates_receives_the_new_answers() {
+        let refused = || {
+            Answer::Refused(dure_app::app_sign_in::relay::CustomToolResultV1 {
+                text: "invalid".into(),
+            })
+        };
+        assert!(matches!(
+            compatible(refused(), false, false),
+            Answer::Uncertain
+        ));
+        assert!(matches!(
+            compatible(refused(), false, true),
+            Answer::Refused(_)
+        ));
+        assert!(matches!(
+            compatible(Answer::Reconnect, true, false),
+            Answer::Unavailable
+        ));
+        assert!(matches!(
+            compatible(Answer::Reconnect, false, false),
+            Answer::NoAccess
+        ));
     }
 
     #[test]
@@ -450,11 +549,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_delivered_tickets_and_service_results_can_continue_automatically() {
+        for (asking, updates, lose_stream) in [
+            (true, true, false),
+            (true, true, true),
+            (false, true, false),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            let mut grants = grants();
+            grants[0].service = Service::Custom;
+            let caller = dure_app::app_sign_in::relay::WriteCallerV1 {
+                agent: dure_app::AgentIdV1::new("writer").unwrap(),
+                session: dure_app::AgentSpawnParentV1 {
+                    session_id: "session".into(),
+                    workspace_id: "work".into(),
+                },
+                pid: 123,
+                start_marker: "start".into(),
+            };
+            let query = Query {
+                project: chosen(),
+                connection_id: grants[0].connection_id.clone(),
+                action: if asking {
+                    Action::RequestWrite {
+                        caller,
+                        tool: "send".into(),
+                        arguments: json!({}),
+                    }
+                } else {
+                    Action::FinishWrite {
+                        caller,
+                        ticket: "a".repeat(32),
+                    }
+                },
+            };
+            let snapshot = Snapshot {
+                schema_version: 1,
+                grants,
+            };
+            let (report, mut receipts) = tokio::sync::mpsc::unbounded_channel();
+            let (desktop, mut backend) = tokio::io::duplex(4096);
+            backend
+                .write_all(format!("{}\n", serde_json::to_string(&query).unwrap()).as_bytes())
+                .await
+                .unwrap();
+            backend.shutdown().await.unwrap();
+            if lose_stream {
+                drop(backend);
+            }
+            serve_with(
+                &mut BufReader::new(desktop),
+                &snapshot,
+                IO,
+                updates,
+                |_| true,
+                move |_, _, receipt| {
+                    report.send(receipt).unwrap();
+                    if asking {
+                        Answer::Pending("a".repeat(32))
+                    } else {
+                        Answer::Refused(dure_app::app_sign_in::relay::CustomToolResultV1 {
+                            text: "invalid".into(),
+                        })
+                    }
+                },
+            )
+            .await;
+            assert_eq!(
+                receipts.recv().await.unwrap().await.is_err(),
+                lose_stream || !updates
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_hung_service_returns_retry_and_keeps_mail_and_tracker_answering_on_the_same_stream()
     {
-        use dure_app::app_sign_in::relay::{
-            ActionV1 as Action, IssueV1 as Issue, MessageV1 as Message,
-        };
+        use dure_app::app_sign_in::relay::{IssueV1 as Issue, MessageV1 as Message};
         let project = chosen();
         let mail_id = ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap();
         let issues_id = ConnectionIdV1::parse("f123456789abcdef0123456789abcdef").unwrap();
@@ -493,9 +665,15 @@ mod tests {
                 &mut stream,
                 &snapshot,
                 Duration::from_millis(250),
+                true,
                 |_| true,
-                move |query, _| match query.action {
-                    Action::ListTools | Action::CallTool { .. } => {
+                move |query, _, _| match query.action {
+                    Action::ListTools
+                    | Action::CallTool { .. }
+                    | Action::ListWrites
+                    | Action::RequestWrite { .. }
+                    | Action::WithdrawWrite { .. }
+                    | Action::FinishWrite { .. } => {
                         custom_calls_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let _ = gate.lock().unwrap().recv();
                         Answer::Tools(Vec::new())

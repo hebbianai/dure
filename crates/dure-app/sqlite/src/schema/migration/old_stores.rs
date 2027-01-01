@@ -817,7 +817,14 @@ async fn main_v128_gains_notice_routes_and_keeps_the_schedule_pause() {
         .await
         .unwrap();
     assert!(store.notice_parents().await.unwrap().is_empty());
-    assert_eq!(store.schema_info().schema_version, 129);
+    assert_eq!(
+        store.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(
+        store.work_levels(None).await.unwrap(),
+        dure_app::WorkLevelsV1::empty()
+    );
     assert!(store.waiting_child_results().await.unwrap().is_empty());
     let pause: i64 = sqlx::query_scalar(
         "SELECT removal_pause_revision FROM schedules WHERE schedule_id='paused-by-removal'",

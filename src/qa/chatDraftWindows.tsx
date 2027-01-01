@@ -114,6 +114,19 @@ function draftMatches(
 	);
 }
 
+function Composer({ controller, session }: {
+	controller: AgentChatSessionController;
+	session: AgentChatSessionView;
+}) {
+	const snapshot = useSyncExternalStore(
+		controller.subscribe,
+		controller.getSnapshot,
+	);
+	return (
+		<ChatComposer session={{ ...session, ...snapshot }} disabled={false} />
+	);
+}
+
 /** The provider session is a fixture. Window transport, storage, Dockview and
  * composer are real; no provider submission or physical OS input is simulated. */
 export async function runChatDraftWindowsProbe(): Promise<void> {
@@ -464,15 +477,6 @@ export async function runChatDraftWindowsProbe(): Promise<void> {
 			queuedEditing = controller.dequeueMessage(id, restore);
 			return queuedEditing;
 		};
-		function Composer() {
-			const snapshot = useSyncExternalStore(
-				controller.subscribe,
-				controller.getSnapshot,
-			);
-			return (
-				<ChatComposer session={{ ...session, ...snapshot }} disabled={false} />
-			);
-		}
 		function queueEditButton() {
 			return [...element.querySelectorAll("button")].find(
 				(button) =>
@@ -490,7 +494,7 @@ export async function runChatDraftWindowsProbe(): Promise<void> {
 					init(parameters) {
 						if (parameters.api.id === panelId) {
 							root = createRoot(pane);
-							root.render(<Composer />);
+							root.render(<Composer controller={controller} session={session} />);
 						} else pane.textContent = "Reference pane";
 					},
 					dispose() {

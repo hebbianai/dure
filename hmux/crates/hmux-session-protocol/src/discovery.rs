@@ -89,7 +89,8 @@ pub struct ManifestCommon {
     pub schema_version: u16,
     pub host_build_version: String,
     pub supported_protocol: VersionRange,
-    pub capabilities: Vec<String>,
+    #[serde(flatten)]
+    pub capabilities: crate::ManifestCapabilities,
     pub lifetime: HostLifetimeIdentity,
     pub host_instance_id: String,
     pub provider_id: String,
@@ -423,7 +424,7 @@ fn validate_common(
             maximum: limits.max_capabilities,
         });
     }
-    for capability in &common.capabilities {
+    for capability in common.capabilities.iter() {
         bounded("capability", capability, limits.max_capability_bytes)?;
     }
     optional_bounded(
@@ -694,7 +695,7 @@ mod session_class_tests {
                 minimum: ProtocolVersion { major: 1, minor: 0 },
                 maximum: ProtocolVersion { major: 1, minor: 1 },
             },
-            capabilities: vec!["screen_snapshot".into()],
+            capabilities: vec!["screen_snapshot".into()].into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: "workspace".into(),
                 session_id: "session".into(),
@@ -721,24 +722,20 @@ mod session_class_tests {
     }
 
     #[test]
-    fn managed_common_omits_class_and_name_so_json_stays_byte_identical() {
-        // Why: this is the byte-identical guard. A managed manifest must serialize
-        // without the session_class or session_name keys so that adding the
-        // standalone class never changes a single managed on-disk byte and never
-        // trips fingerprint or golden-manifest comparisons elsewhere.
-        let json = serde_json::to_string(&managed_common()).unwrap();
-        assert!(
-            !json.contains("session_class"),
-            "managed manifest must omit session_class: {json}"
+    fn managed_common_without_additions_is_byte_identical() {
+        let original = concat!(
+            r#"{"schema_version":1,"host_build_version":"build","#,
+            r#""supported_protocol":{"minimum":{"major":1,"minor":0},"maximum":{"major":1,"minor":1}},"#,
+            r#""capabilities":["screen_snapshot"],"#,
+            r#""lifetime":{"workspace_id":"workspace","session_id":"session","#,
+            r#""runner_principal":"principal","runner_instance":"runner-1","channel_epoch":1},"#,
+            r#""host_instance_id":"host-1","provider_id":"codex","#,
+            r#""runtime_context":{"runtime_host":null,"worktree_alias":null,"branch":null},"#,
+            r#""claim_linkage":{"claim_id":null,"kickoff_action_id":null},"#,
+            r#""host_process":{"process_id":100,"start_marker":"start"},"#,
+            r#""created_unix_ms":1}"#,
         );
-        assert!(
-            !json.contains("session_name"),
-            "managed manifest must omit session_name: {json}"
-        );
-        assert!(
-            !json.contains("retirement_policy"),
-            "managed manifest must omit retirement_policy: {json}"
-        );
+        assert_eq!(serde_json::to_string(&managed_common()).unwrap(), original);
     }
 
     #[test]

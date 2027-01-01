@@ -263,14 +263,11 @@ export function NativeAgentChatComposer({
 						.filter(Boolean)
 						.join(" ") || undefined,
 			}}
+			launch={launchSelection && (
+				<NativeAgentLaunchControls agent={agent} surface={launchSelection} />
+			)}
 			controls={
 				<>
-					{launchSelection && (
-						<NativeAgentLaunchControls
-							agent={agent}
-							surface={launchSelection}
-						/>
-					)}
 					{onContinueInTerminal && !answersInTerminal && (
 						<ToolbarControl
 							label={t("agents.finalResponse.continueInTerminal")}

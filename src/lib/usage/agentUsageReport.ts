@@ -1,9 +1,11 @@
+import { compactDurationIn } from "@/lib/ui/compactDuration";
 import { shortIds } from "../../../cli/lib/short-id.mjs";
 import {
 	type AccountUsageAgentRow,
 	type AccountUsageBreakdown,
 	type AccountUsageByAgentProvider,
 	type AccountUsageByAgentSnapshot,
+	type AccountUsageCompaction,
 	type AccountUsageLoginRow,
 	type AccountUsageModelRow,
 	type AccountUsageTotals,
@@ -31,6 +33,8 @@ interface AgentUsageModelView {
 	readonly currentForkShare: number | null;
 	readonly previousModelShare: number | null;
 	readonly previousForkShare: number | null;
+	readonly currentCompaction: AccountUsageCompaction | null;
+	readonly previousCompaction: AccountUsageCompaction | null;
 }
 
 interface AgentUsageLoginView {
@@ -230,6 +234,8 @@ function buildModelViews(
 				previousComplete,
 			),
 			previousForkShare: accountUsageForkShare(pair.previous, previousComplete),
+			currentCompaction: pair.current?.compaction ?? null,
+			previousCompaction: pair.previous?.compaction ?? null,
 		}))
 		.sort(
 			(a, b) =>
@@ -443,4 +449,34 @@ export function buildAgentUsageReport(
  */
 export function missingWindowMetric(windowComplete: boolean): "zero" | "unavailable" {
 	return windowComplete ? "zero" : "unavailable";
+}
+
+/**
+ * Format a median elapsed compaction interval in milliseconds in the caller's
+ * language, keeping at most two adjacent units and rounding across boundaries
+ * (e.g. 59.6s → 1 min, 23h 59m 50s → 1 day).
+ */
+export function formatCompactionElapsedMs(ms: number, language: string): string {
+	const totalSeconds = Math.max(0, Math.round(ms / 1000));
+	if (totalSeconds < 60) {
+		return compactDurationIn(language, [[totalSeconds, "second"]]);
+	}
+	if (totalSeconds < 3600) {
+		return compactDurationIn(language, [
+			[Math.floor(totalSeconds / 60), "minute"],
+			[totalSeconds % 60, "second"],
+		]);
+	}
+	const totalMinutes = Math.round(ms / 60_000);
+	if (totalMinutes < 24 * 60) {
+		return compactDurationIn(language, [
+			[Math.floor(totalMinutes / 60), "hour"],
+			[totalMinutes % 60, "minute"],
+		]);
+	}
+	const totalHours = Math.round(ms / 3_600_000);
+	return compactDurationIn(language, [
+		[Math.floor(totalHours / 24), "day"],
+		[totalHours % 24, "hour"],
+	]);
 }

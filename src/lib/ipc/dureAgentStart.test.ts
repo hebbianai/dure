@@ -68,6 +68,84 @@ describe("shared New transport", () => {
 			createAgentStartClient(invoke).start(body, authority),
 		).rejects.toThrow();
 	});
+	it("previews a level with both overrides and returns the exact list revision the host used", async () => {
+		const login = { kind: "credential_reference", reference_id: "work", credential_generation: "g1" } as const;
+		const workLevel = { kind: "medium", providerId: "codex", executionProfile: login } as const;
+		const question = {
+			workLevel, effort: "high", permissionOverride: "require_approvals",
+			projectId: "proj-a", interactionPreference: "native_cli",
+		} as const;
+		const picked = { kind: "medium", levelRevision: 3, reason: "override", effort: "high" };
+		const result = {
+			schemaVersion: 1, providerId: "codex", executionProfile: login,
+			providerNotice: { reason: "room", window: "weekly", leftPercent: 72, workLevel: picked },
+			model: "opaque-id", effort: "high", levelRevision: 3,
+		};
+		const invoke = vi.fn(async () => response(result));
+		const client = createAgentStartClient(invoke);
+		await expect(client.suggestWorkLevel(question, authority)).resolves.toEqual({
+			provider: "codex", profile: login, levelRevision: 3,
+			model: "opaque-id", effort: "high", notice: result.providerNotice,
+		});
+		expect(invoke).toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({
+			operation: "agent_spawn.suggest_provider",
+			body: { schemaVersion: 1, providerId: "auto", hasSetupCommand: false, ...question },
+		}));
+		for (const changed of [
+			{ providerId: "claude" }, { model: undefined }, { levelRevision: 2 }, { effort: "low" },
+			{ model: "bad\nmodel" }, { providerNotice: result.providerNotice.workLevel },
+			{ providerNotice: { ...result.providerNotice, workLevel: { ...picked, reason: "fixed" } } },
+			{ executionProfile: { ...login, credential_generation: "g2" } },
+			{ providerNotice: { ...result.providerNotice, workLevel: { ...picked, kind: "easy" } } },
+		]) {
+			const other = createAgentStartClient(async () => response({ ...result, ...changed }));
+			await expect(other.suggestWorkLevel(question, authority)).rejects.toThrow();
+		}
+		await expect(client.suggestWorkLevel({ ...question, workLevel: { ...workLevel, levelRevision: 4 } }, authority)).rejects.toThrow();
+	});
+
+	it.each([
+		{ name: "a future reason", extra: { reason: "saved_capacity_v2" } },
+		{ name: "a future key", extra: { allocation: { version: 2 } } },
+	])("accepts $name in an effort notice without relaxing the requested effort", async ({ extra }) => {
+		const question = { workLevel: { kind: "easy" }, permissionOverride: "require_approvals" } as const;
+		const decision = { kind: "easy", levelRevision: 2, effort: "medium", reason: "fixed", ...extra };
+		const result = {
+			schemaVersion: 1, providerId: "codex", executionProfile: { kind: "provider_default" },
+			model: "fixture", effort: "medium", levelRevision: 2,
+			providerNotice: { reason: "only_login", workLevel: decision },
+		};
+		const client = createAgentStartClient(async () => response(result));
+		await expect(client.suggestWorkLevel(question, authority)).resolves.toMatchObject({
+			model: "fixture", effort: "medium", levelRevision: 2,
+		});
+		await expect(client.suggestWorkLevel({ ...question, effort: "medium" }, authority)).rejects.toThrow();
+		for (const reason of ["override", "bad code", "", null]) {
+			const other = createAgentStartClient(async () => response({
+				...result, providerNotice: { reason: "only_login", workLevel: { ...decision, reason } },
+			}));
+			await expect(other.suggestWorkLevel(question, authority)).rejects.toThrow();
+		}
+	});
+
+	it("does not retry a work level without its project or the required capabilities", async () => {
+		const invoke = vi.fn().mockRejectedValue({
+			code: "backend_transport_capability_missing",
+			message: "missing capability",
+			details: { capability: "project_accounts.v1" },
+		});
+		const client = createAgentStartClient(invoke);
+		await expect(client.suggestWorkLevel({
+			workLevel: { kind: "hard" }, projectId: "proj-a", permissionOverride: "require_approvals",
+		}, authority)).rejects.toThrow();
+		expect(invoke).toHaveBeenCalledOnce();
+		await expect(client.suggestWorkLevel({
+			workLevel: { kind: "easy", executionProfile: { kind: "provider_default" } },
+			permissionOverride: "require_approvals",
+		}, authority)).rejects.toThrow();
+		expect(invoke).toHaveBeenCalledOnce();
+	});
+
 	it("asks only the selected host for a provider, without a note or start key", async () => {
 		const result = {
 			schemaVersion: 1,
@@ -80,7 +158,7 @@ describe("shared New transport", () => {
 			"require_approvals",
 			authority,
 		);
-		expect(reply.result).toEqual(result);
+		expect(reply).toEqual({ provider: "codex", profile: result.executionProfile, notice: result.providerNotice });
 		expect(invoke).toHaveBeenCalledOnce();
 		expect(invoke).toHaveBeenCalledWith(
 			"dure_backend_request",
@@ -100,6 +178,7 @@ describe("shared New transport", () => {
 			schemaVersion: 1,
 			providerId: "claude",
 			executionProfile: { kind: "provider_default" },
+			providerNotice: { reason: "only_login" },
 		};
 		const invoke = vi
 			.fn()
@@ -114,7 +193,7 @@ describe("shared New transport", () => {
 			authority,
 			"proj-a",
 		);
-		expect(reply.result).toEqual(result);
+		expect(reply).toEqual({ provider: "claude", profile: result.executionProfile, notice: result.providerNotice });
 		expect(invoke).toHaveBeenCalledTimes(2);
 		expect(invoke).toHaveBeenNthCalledWith(
 			1,
@@ -193,4 +272,29 @@ describe("shared New transport", () => {
 			}),
 		);
 	});
+});
+
+it("checks the suggested model group and sends a terminal preference explicitly", async () => {
+	const result = {
+		schemaVersion: 1, providerId: "antigravity", executionProfile: { kind: "provider_default" },
+		providerNotice: { reason: "room", window: "weekly", leftPercent: 72 },
+	};
+	const profile = { kind: "credential_reference", reference_id: "one", credential_generation: "gen-1" };
+	const invoke = vi.fn(async () => response(result));
+	const client = createAgentStartClient(invoke);
+	invoke.mockResolvedValueOnce(response({ ...result, providerId: "kimi", executionProfile: profile }));
+	await expect(client.suggestProvider("require_approvals", authority, undefined, "native_cli")).rejects.toThrow();
+	invoke.mockResolvedValueOnce(response({ ...result, model: "gemini-model" }));
+	await expect(client.suggestProvider("require_approvals", authority, undefined, "native_cli")).rejects.toThrow();
+	invoke.mockResolvedValueOnce(response({ ...result, model: "gemini-model", executionProfile: profile }));
+	await expect(client.suggestProvider("require_approvals", authority, undefined, "native_cli")).resolves.toMatchObject({
+		provider: "antigravity", profile,
+	});
+	await expect(client.suggestProvider("require_approvals", authority, undefined, "native_cli")).rejects.toThrow();
+	expect(invoke).toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({
+		operation: "agent_spawn.suggest_provider",
+		route: { kind: "exact", authority },
+		body: { schemaVersion: 1, permissionOverride: "require_approvals",
+			interactionPreference: "native_cli", hasSetupCommand: false },
+	}));
 });

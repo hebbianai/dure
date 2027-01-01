@@ -20,7 +20,7 @@ export const BETA_SOURCE_DEPTH = 30;
  * those checks it gives `firstParents(sha, depth)`, a commit and those below
  * it along first parents, newest first and at most `depth` when given,
  * `followedTag(version, sha)`, the release whose checks `sha`'s are compared
- * with, `sourceCi`, the checks of one release's source and workflow commit,
+ * with, `tagHas(tag, sha)`, whether that release already has a commit, `sourceCi`, the checks of one release's source and workflow commit,
  * `contains(head, base)`, whether a commit, or main, is `base` or has it in its
  * history, and `requirePublishableSource`, what publication asks of a source.
  */
@@ -113,6 +113,16 @@ export function releaseSourceChecks({ gh, api, git, run, repository }) {
         }
       });
       return followed ?? newest;
+    },
+    // Whether the release `tag` already has `sha`: its tag commit is `sha` or
+    // has it in its history. A tag this checkout lacks has nothing.
+    tagHas(tag, sha) {
+      try {
+        git("merge-base", "--is-ancestor", sha, `refs/tags/${tag}^{commit}`);
+        return true;
+      } catch {
+        return false;
+      }
     },
     // A Beta's checks, by what changed since the version `since`, or else a
     // run of every suite on both commits.

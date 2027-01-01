@@ -2,7 +2,7 @@ import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfi
 import { describe, expect, it } from "vitest";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { servedLogin } from "@/test/loginUsageFixture";
-import { betaSetting, type PageId, settingsNavigationGroups } from "./settingsNav";
+import { type PageId, settingsNavigationGroups } from "./settingsNav";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
 import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { LANGUAGES } from "@/locales/languages";
@@ -48,7 +48,7 @@ describe("Settings by subject", () => {
     }
   });
 
-  it("lists the same destinations in both interface modes", () => {
+  it("lists the available destinations", () => {
     expect(nav.map(group => group.items.map(item => item.id))).toEqual([
       ["agents", "terminal", "shortcuts", "notifications"],
       ["apps", "mobile", "workspaces", "servers"],
@@ -56,12 +56,11 @@ describe("Settings by subject", () => {
     ]);
   });
 
-  it("omits retired rows from search and Beta labels", () => {
+  it("omits retired rows from search", () => {
     for (const label of ["구분선 두께", "미니맵", "고정된 탭을 닫기 전에 확인", "기본 차이점 보기",
       "기본 Diff 파일 트리", "자동 저장 지연", "Claude 스캔 중", "Codex 스캔 중",
       "Unread from this computer's agents", "이 컴퓨터 에이전트의 읽지 않은 메시지", "Channels tab", "채널 탭"]) {
       expect.soft(filterSettingsNavigation(nav, label), label).toEqual([]);
-      expect.soft(betaSetting(label), label).toBe(false);
     }
   });
 
@@ -204,37 +203,23 @@ it("keeps search destinations for the old agent labels and every folded section"
   }
 });
 
-describe("N7: Beta-only feature recognition in Settings search", () => {
-  it.each(LANGUAGES)("recognizes Automations, Pinpoint, and VM environments as Beta features in $id", async ({ id }) => {
+describe("Settings search destinations", () => {
+  it.each(LANGUAGES)("recognizes Automations, Pinpoint, and VM environments in $id", async ({ id }) => {
     const previous = currentLang();
     await ensureLangLoaded(id);
     setLang(id);
     try {
       const localizedNav = settingsNavigationGroups(true, true, true);
-      for (const label of [
-        t("settings.appearance.resourceMonitor.title"),
-        t("settings.appearance.section.statusBar"),
-        t("settings.terminal.finalResponseOnly.title"),
-        t("automations.title"),
-        "Automations",
-        t("settings.shortcuts.group.pinpoint"),
-        "Pinpoint",
-        t("settings.shortcuts.cmd.pinpointSelf"),
-        t("settings.shortcuts.cmd.pinpointBrowser"),
-        t("environments.title"),
-        t("environments.resume"),
-        "VM",
-      ]) {
-        expect(betaSetting(label), `${id}:${label}`).toBe(true);
-      }
-      for (const label of [
-        t("environments.suspend"),
-        t("environments.destroy"),
-        t("settings.recovery.title"),
-      ]) {
-        expect(betaSetting(label), `${id}:${label}`).toBe(false);
-      }
       for (const [query, expectedTarget] of [
+        [t("settings.appearance.resourceMonitor.title"), "appearance"],
+        [t("settings.appearance.section.statusBar"), "appearance"],
+        [t("settings.terminal.finalResponseOnly.title"), "terminal"],
+        [t("settings.shortcuts.cmd.pinpointSelf"), "shortcuts"],
+        [t("settings.shortcuts.cmd.pinpointBrowser"), "shortcuts"],
+        [t("environments.resume"), "environments"],
+        [t("environments.suspend"), "environments"],
+        [t("environments.destroy"), "environments"],
+        [t("settings.recovery.title"), "accounts"],
         [t("automations.title"), "general"],
         ["Automations", "general"],
         [t("settings.shortcuts.group.pinpoint"), "shortcuts"],

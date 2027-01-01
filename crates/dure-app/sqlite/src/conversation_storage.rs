@@ -289,7 +289,10 @@ impl SqliteDomainStore {
                 UNION ALL
                 SELECT json_extract(r.receipt_json, '$.plan.agentId'),
                        json_extract(r.receipt_json, '$.plan.request.providerId'),
-                       json_extract(r.receipt_json, '$.plan.request.providerConversationRef')
+                       COALESCE(
+                           json_extract(r.receipt_json, '$.plan.request.providerConversationRef'),
+                           json_extract(r.receipt_json, '$.plan.request.providerConversationFork.conversationRef')
+                       )
                 FROM agent_spawn_receipts AS r
                 UNION ALL
                 SELECT ctx.agent_id,

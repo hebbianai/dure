@@ -1,4 +1,11 @@
-import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
+import {
+	validLevelRequest,
+	readLevelSelection,
+	type WorkLevelRequest,
+} from "../../../cli/lib/contracts/work-level-launch.mjs";
+import { validAutomaticSelection, isProviderEffortSelection } from "../../../cli/lib/contracts/provider-launch-selection.mjs";
+import { validProviderNotice } from "../../../cli/lib/contracts/launch-provider.mjs";
+import { parseAgentExecutionProfileV1, type AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	createRunRequester,
 	type DureAgentRunPermissionOverrideV1,
@@ -21,8 +28,17 @@ export interface AgentStartRequestV1 extends Record<string, unknown> {
 		| { kind: "folder"; path: string }
 		| { kind: "no_project" };
 	providerId: string;
+	workLevel?: WorkLevelRequest;
 	executionProfile?: AgentExecutionProfileV1;
 	name?: string;
+}
+
+export interface WorkLevelQuestion {
+	workLevel: WorkLevelRequest;
+	permissionOverride: DureAgentRunPermissionOverrideV1;
+	effort?: string;
+	projectId?: string;
+	interactionPreference?: "native_cli";
 }
 
 /** The shared New operation, on an exact route. The native operation catalog
@@ -52,28 +68,57 @@ export function createAgentStartClient(invokeCommand?: DureBackendInvoke) {
 			permissionOverride: DureAgentRunPermissionOverrideV1,
 			authority: DureBackendRouteAuthorityV1,
 			projectId?: string,
+			interactionPreference?: "native_cli",
 		) {
 			const base = {
 				schemaVersion: 1,
 				permissionOverride,
 				hasSetupCommand: false,
+				...(interactionPreference ? { interactionPreference } : {}),
 			};
-			if (projectId) {
-				try {
-					return await request(
-						"agent_spawn.suggest_provider",
-						{ ...base, projectId },
-						{ kind: "exact", authority },
-					);
-				} catch (error) {
-					if (!dureBackendCapabilityMissing(error, PROJECT_ACCOUNTS_CAPABILITY))
-						throw error;
-				}
-			}
-			return request("agent_spawn.suggest_provider", base, {
-				kind: "exact",
-				authority,
+			const read = (project?: string) => request(
+				"agent_spawn.suggest_provider",
+				project ? { ...base, projectId: project } : base,
+				{ kind: "exact", authority },
+			);
+			const { result } = await read(projectId).catch((error) => {
+				if (!projectId || !dureBackendCapabilityMissing(error, PROJECT_ACCOUNTS_CAPABILITY)) throw error;
+				return read();
 			});
+			const profile = parseAgentExecutionProfileV1(result.executionProfile);
+			if (result.schemaVersion !== 1 || !profile ||
+				(profile.kind === "credential_reference" && !profile.credential_generation) ||
+				!validAutomaticSelection(result.providerId, profile, result.model) || !validProviderNotice(result.providerNotice))
+				throw invalidRunReceipt();
+			return { provider: result.providerId, notice: result.providerNotice, profile };
+		},
+		/** A project or login pin must never disappear on an older host. */
+		async suggestWorkLevel(
+			question: WorkLevelQuestion,
+			authority: DureBackendRouteAuthorityV1,
+		) {
+			const { workLevel, effort, projectId, interactionPreference, permissionOverride } = question;
+			if (!validLevelRequest(workLevel) || (effort !== undefined && !isProviderEffortSelection(effort)))
+				throw invalidRunReceipt();
+			const { result } = await request(
+				"agent_spawn.suggest_provider",
+				{
+					schemaVersion: 1,
+					providerId: "auto",
+					permissionOverride,
+					hasSetupCommand: false,
+					workLevel,
+					...(effort === undefined ? {} : { effort }),
+					...(projectId === undefined ? {} : { projectId }),
+					...(interactionPreference === undefined ? {} : { interactionPreference }),
+				},
+				{ kind: "exact", authority },
+			);
+			const profile = parseAgentExecutionProfileV1(result.executionProfile);
+			const selection = readLevelSelection(question, result, result.providerNotice);
+			if (result.schemaVersion !== 1 || !profile || !selection ||
+				result.levelRevision !== selection.levelRevision) throw invalidRunReceipt();
+			return { ...selection, profile };
 		},
 		async suggestName(
 			note: string,

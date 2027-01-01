@@ -27,7 +27,6 @@ const EVERYTHING: AppCommandContext = {
 	canUndoPaneMove: true,
 	hasNextUp: true,
 	devBuild: true,
-	proInterface: true,
 	views: [
 		{ key: "work", name: "Work", keywords: ["work"] },
 		{ key: "spaces", name: "Spaces", keywords: ["spaces"] },
@@ -50,7 +49,6 @@ const NOTHING: AppCommandContext = {
 	canUndoPaneMove: false,
 	hasNextUp: false,
 	devBuild: false,
-	proInterface: false,
 	views: [],
 	shownView: null,
 	sshHosts: [],
@@ -125,7 +123,6 @@ describe("app command context", () => {
 			"undo-pane-move",
 			"go-to-next-up",
 			"pinpoint-self",
-			"pinpoint-browser",
 		]) {
 			expect(itemFor(id, EVERYTHING), id).toBeDefined();
 			expect(itemFor(id, NOTHING), id).toBeUndefined();
@@ -133,7 +130,7 @@ describe("app command context", () => {
 	});
 
 	it("keeps context-free commands in an empty app", () => {
-		for (const id of ["new-terminal", "open-settings", "new-desktop"]) {
+		for (const id of ["new-terminal", "open-settings", "new-desktop", "pinpoint-browser"]) {
 			expect(itemFor(id, NOTHING), id).toBeDefined();
 		}
 	});

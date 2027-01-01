@@ -421,11 +421,49 @@ fn a_codex_answer_is_written_in_that_home_and_taken_back() {
         assert_eq!(trusted(), Ok(true));
         assert_eq!(homes.grants(), std::slice::from_ref(&answer));
         assert_eq!(std::fs::read(at(other)).unwrap(), before);
+        let once = std::fs::read(at(account)).unwrap();
+        assert_eq!(homes.grant(&answer), Ok(false));
+        assert_eq!(std::fs::read(at(account)).unwrap(), once);
+        assert_eq!(homes.grants(), std::slice::from_ref(&answer));
         homes.take_back(&answer).unwrap();
         assert_eq!(trusted(), Ok(false));
         let left = std::fs::read_to_string(at(account)).unwrap();
         assert_eq!(left.trim_end(), "# mine\nmodel = \"x\"");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_earlier_codex_answer_stays_in_its_account_until_taken_back() {
+    let homes = Homes::new().with_codex();
+    let old = homes.answer("codex", Some("codex-work"));
+    let work = homes.file("codex-work", "config.toml");
+    crate::codex_trust::trust_folder(&work, &old.folder).unwrap();
+    TrustLedger::open(&homes.dure())
+        .unwrap()
+        .add_grant(&old)
+        .unwrap();
+    let prepare = |account| {
+        let root = homes.file(account, "");
+        std::fs::create_dir_all(&root).unwrap();
+        crate::prepare_provider_profile_launch("codex", &homes.dure(), &homes.home, &root, None)
+            .unwrap();
+        crate::workspace_trusted("codex", &root, &homes.folder)
+    };
+    assert_eq!(prepare("codex-work"), Some(Ok(true)));
+    assert_eq!(prepare("codex-spare"), Some(Ok(false)));
+    assert_eq!(homes.grants(), std::slice::from_ref(&old));
+    let shared = homes.answer("codex", None);
+    assert_eq!(homes.grant(&shared), Ok(true));
+    assert_eq!(prepare("codex-work"), Some(Ok(true)));
+    assert_eq!(prepare("codex-spare"), Some(Ok(true)));
+    homes.take_back(&shared).unwrap();
+    assert_eq!(prepare("codex-work"), Some(Ok(true)));
+    assert_eq!(prepare("codex-spare"), Some(Ok(false)));
+    assert_eq!(homes.grants(), std::slice::from_ref(&old));
+    homes.take_back(&old).unwrap();
+    assert_eq!(prepare("codex-work"), Some(Ok(false)));
+    assert!(homes.grants().is_empty());
 }
 
 /// Trust in a project reaches every provider, and each answer goes on its own.

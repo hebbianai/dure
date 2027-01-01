@@ -83,6 +83,14 @@ impl<H: AntigravityUsageHost> AccountUsageReader for AntigravityUsage<H> {
             })
     }
 
+    fn comparable(login: &Self::Login, reading: &Self::Reading, at: u64) -> super::UsageComparison {
+        if login.as_ref().is_some_and(|files| files.len() == 1) {
+            super::UsageComparison::antigravity(reading, at)
+        } else {
+            super::UsageComparison::default()
+        }
+    }
+
     async fn login<'a>(_account: &'a UsageAccount, account: &'a Path) -> Self::Login {
         ANTIGRAVITY_ACCOUNT_INVOCATION_V1
             .login_files(account)

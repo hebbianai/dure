@@ -55,7 +55,7 @@ export function editGoesToAgent(message: TeamMessage): boolean {
 
 /** Match Rust split_whitespace, including its treatment of U+FEFF. */
 export function editedReceipt(held: TeamMessage, body: string) {
-	if (held.receipt !== "read" && held.receipt !== "answered") return held.receipt;
+	if (held.receipt !== "inSession" && held.receipt !== "read" && held.receipt !== "answered") return held.receipt;
 	const words = (text: string) => text.replace(/\p{White_Space}+/gu, " ").replace(/^ | $/g, "");
 	return words(held.body) === words(body) ? held.receipt : "sent";
 }
@@ -67,7 +67,7 @@ export function hasDeliveryWait(messages: readonly TeamMessage[]): boolean {
 /** A visible personal message still waits for its backend receipt to move. */
 export function hasUnansweredReceipt(messages: readonly TeamMessage[]): boolean {
 	return messages.some((message) => message.agentDelivery?.retractionTaken === false ||
-		(message.deletedAtMs === undefined && (message.receipt === "sent" || message.receipt === "read")));
+		(message.deletedAtMs === undefined && (message.receipt === "sent" || message.receipt === "inSession" || message.receipt === "read")));
 }
 
 /** A queue can drain between watches. Re-read only the displayed page while

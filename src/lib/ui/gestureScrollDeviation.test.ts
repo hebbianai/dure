@@ -139,6 +139,20 @@ describe("createGestureScrollDeviation", () => {
 		expect(state.shown).toBe(0);
 	});
 
+	it("keeps a correction released while hidden after the last gesture report", () => {
+		const { state, deviation, wheel } = surface();
+		wheel(950);
+		vi.advanceTimersByTime(GESTURE_IDLE_MS);
+		state.visible = false;
+		deviation.scrollTo(1000);
+		expect(state.writes).toEqual([]);
+		state.visible = true;
+		expect(deviation.offset()).toBe(1000);
+		deviation.release();
+		expect(state.writes).toEqual([1000]);
+		expect(state.shown).toBe(0);
+	});
+
 	it("ends the gesture for an explicit navigation", () => {
 		const { state, deviation, wheel } = surface();
 		wheel(950);

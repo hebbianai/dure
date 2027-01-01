@@ -1,119 +1,225 @@
-//! The oldest public `hmux` CLI (v0.2.29) still lists, observes and types into
-//! the sessions this build hosts. Hosts stop listing a capability only when no
-//! public peer still needs it (CONTRIBUTING.md, "Hmux capabilities"), and this
-//! is the end-to-end check against the oldest one.
-//!
-//! It needs that build, so it is ignored by default:
+//! Exercise the oldest public reader and the last one before implied
+//! capabilities. Build both the CLI and its sibling report/stop broker.
+//! From the repository root, for v0.2.29, v0.2.128, v0.2.129 and v0.2.130:
 //!
 //! ```text
-//! git archive v0.2.29 hmux crates/hebbian-process-sampler \
-//!     crates/hebbian-bounded-process | tar -x -C <dir>
-//! cargo build --manifest-path <dir>/hmux/Cargo.toml -p hmux-cli --bin hmux
-//! HMUX_OLDEST_PUBLIC_PEER=<dir>/hmux/target/debug/hmux \
-//!     cargo test -p hmux-runtime --test oldest_public_peer -- --ignored
+//! git archive <tag> hmux crates src-tauri/resources/managed-claude-hook.py | tar -x -C <dir>
+//! cargo build --locked --manifest-path <dir>/hmux/Cargo.toml -p hmux-cli -p hmux-runtime
+//! # Use an empty temporary directory as <home> for the test processes.
+//! env CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+//! HOME=<home> DURE_HOME=<home>/.dure HMUX_RUNTIME_ROOT=<home>/run \
+//! HMUX_OLDEST_PUBLIC_PEER=<v29-dir>/hmux/target/debug/hmux \
+//! HMUX_LAST_64_PEER=<v128-dir>/hmux/target/debug/hmux \
+//! HMUX_IMPLIED_PEER=<v130-dir>/hmux/target/debug/hmux \
+//! HMUX_LAST_EXPLICIT_PEER=<v129-dir>/hmux/target/debug/hmux \
+//! HMUX_OLDEST_PUBLIC_PEER_HOOK=<v29-dir>/src-tauri/resources/managed-claude-hook.py \
+//! HMUX_LAST_EXPLICIT_PEER_HOOK=<v129-dir>/src-tauri/resources/managed-claude-hook.py \
+//!     node scripts/run-hmux-tests.mjs -- cargo test --manifest-path hmux/Cargo.toml \
+//!     -p hmux-runtime --test oldest_public_peer -- --ignored
 //! ```
 #![cfg(unix)]
 
+#[path = "support/manifest_peer.rs"]
+mod manifest_peer;
 use hmux_client::{
-    LocalSessionCatalog, ManagedCreateRequest, ManagedSessionCreator, ManagedSessionStopper,
-    ManagedStopRequest, PermissionMode, SessionSelector, StandaloneCreateRequest,
+    ClientError, LocalSessionCatalog, LocalSessionObserver, ManagedCreateRequest,
+    ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest, ObserverAttachOptions,
+    PermissionMode, SessionDescriptor, SessionLifecycle, SessionSelector, StandaloneCreateRequest,
     StandaloneSessionCreator,
 };
 use hmux_host::local_protocol::RETIRED_CAPABILITIES_V1;
-use std::fs::{self, File};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use manifest_peer::{StopOnDrop, with_extended_manifest};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
 
-const OLDEST_PUBLIC_PEER_ENV: &str = "HMUX_OLDEST_PUBLIC_PEER";
-const COMMAND_DEADLINE: Duration = Duration::from_secs(15);
+const RUNTIME: &str = env!("CARGO_BIN_EXE_hmux-runtime");
 
-/// Runs the oldest public `hmux` with its output in files under `state`, so
-/// a full pipe can't stall it, and stops it if it outlives the deadline.
-fn oldest_public_hmux(state: &Path, discovery_root: &Path, args: &[&str]) -> String {
-    let executable = std::env::var_os(OLDEST_PUBLIC_PEER_ENV).unwrap_or_else(|| {
-        panic!("set {OLDEST_PUBLIC_PEER_ENV} to an hmux CLI built from v0.2.29")
+#[test]
+#[ignore = "needs HMUX_OLDEST_PUBLIC_PEER and its sibling runtime from v0.2.29"]
+fn oldest_public_peer() {
+    check_peer("HMUX_OLDEST_PUBLIC_PEER", "0.2.29");
+}
+
+#[test]
+#[ignore = "needs HMUX_LAST_EXPLICIT_PEER and its sibling runtime from v0.2.129"]
+fn last_peer_before_implied_capabilities() {
+    check_peer("HMUX_LAST_EXPLICIT_PEER", "0.2.129");
+}
+
+/// The oldest reader, both sides of the 64-name cutoff and the first
+/// release that understands implied capabilities.
+#[test]
+#[ignore = "needs all four tagged CLIs and their sibling runtimes"]
+fn extended_manifests() {
+    with_extended_manifest("extended_manifests", || {
+        for (variable, version) in [
+            ("HMUX_OLDEST_PUBLIC_PEER", "0.2.29"),
+            ("HMUX_LAST_64_PEER", "0.2.128"),
+            ("HMUX_LAST_EXPLICIT_PEER", "0.2.129"),
+            ("HMUX_IMPLIED_PEER", "0.2.130"),
+        ] {
+            eprintln!("extended manifest with v{version}");
+            // Exited standalone sessions can remain visible during their grace period.
+            peer(variable, version).standalone();
+            peer(variable, version).managed("fixture");
+        }
     });
-    let stdout_path = state.join("oldest-peer.stdout");
-    let stderr_path = state.join("oldest-peer.stderr");
-    let mut child = Command::new(PathBuf::from(executable))
-        .arg("--discovery-root")
-        .arg(discovery_root)
-        .args(args)
-        .env_remove("HMUX_DISCOVERY_ROOT")
-        .stdin(Stdio::null())
-        .stdout(File::create(&stdout_path).unwrap())
-        .stderr(File::create(&stderr_path).unwrap())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + COMMAND_DEADLINE;
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("the oldest public hmux did not finish `{}`", args.join(" "));
-        }
-        std::thread::sleep(Duration::from_millis(20));
+}
+
+struct Peer {
+    command: Command,
+    state: tempfile::TempDir,
+    discovery_root: PathBuf,
+}
+
+fn peer(variable: &str, version: &str) -> Peer {
+    let path = |key: &str| {
+        PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key} for v{version}")))
+            .canonicalize()
+            .unwrap()
     };
-    assert!(
-        status.success(),
-        "the oldest public hmux failed `{}`: {}",
-        args.join(" "),
-        fs::read_to_string(&stderr_path).unwrap_or_default()
-    );
-    fs::read_to_string(&stdout_path).unwrap()
-}
-
-/// Stops a session when the test ends, also when an assertion fails first.
-struct StopOnDrop<F: FnMut() -> Result<(), String>> {
-    stop: Option<F>,
-}
-
-impl<F: FnMut() -> Result<(), String>> StopOnDrop<F> {
-    fn new(stop: F) -> Self {
-        Self { stop: Some(stop) }
-    }
-
-    fn stop(mut self) {
-        let mut stop = self.stop.take().expect("a session is stopped once");
-        stop().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let mut command = Command::new("python3");
+    command
+        .args(["-I", "-B", "-c", include_str!("oldest_public_peer.py")])
+        .arg(version)
+        .arg(path(variable))
+        .env("HMUX_DISCOVERY_ROOT", &discovery_root)
+        .env_remove("PEER_FENCE")
+        .current_dir(state.path());
+    Peer {
+        command,
+        discovery_root,
+        state,
     }
 }
 
-impl<F: FnMut() -> Result<(), String>> Drop for StopOnDrop<F> {
-    fn drop(&mut self) {
-        if let Some(mut stop) = self.stop.take() {
-            let _ = stop();
-        }
+fn check_peer(variable: &str, version: &str) {
+    let mut peer = peer(variable, version);
+    let hook = PathBuf::from(std::env::var_os(format!("{variable}_HOOK")).unwrap());
+    peer.command.arg(hook.canonicalize().unwrap());
+    peer.standalone();
+    for provider in ["claude", "codex"] {
+        peer.managed(provider);
     }
 }
 
-/// The check proves nothing if the variable names a newer build.
-fn assert_is_the_oldest_public_hmux(state: &Path, discovery_root: &Path) {
-    let version = oldest_public_hmux(state, discovery_root, &["--version"]);
-    assert_eq!(
-        version.trim(),
-        "hmux 0.2.29",
-        "{OLDEST_PUBLIC_PEER_ENV} must name v0.2.29"
-    );
-}
-
-fn wait_for_output(state: &Path, discovery_root: &Path, args: &[&str], expected: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let output = oldest_public_hmux(state, discovery_root, args);
-        if output.contains(expected) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "`hmux {}` never showed {expected:?}; last output:\n{output}",
-            args.join(" ")
+impl Peer {
+    fn standalone(&mut self) {
+        let created = StandaloneSessionCreator::new(RUNTIME)
+            .with_discovery_root(&self.discovery_root)
+            .create(
+                StandaloneCreateRequest::new(
+                    self.state.path().canonicalize().unwrap(),
+                    Some("oldest-peer".into()),
+                    vec!["/bin/sh".into()],
+                    24,
+                    80,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let mut cleanup = StopOnDrop(Some(|| {
+            let _ = created.session().terminate_standalone(
+                &LocalSessionCatalog::new(&self.discovery_root),
+                Duration::from_secs(3),
+            );
+        }));
+        let descriptor = created.session().descriptor();
+        assert_lists_no_retired_capability(&descriptor.capabilities);
+        // The desktop's direct reader must still find and open this Host.
+        let catalog = LocalSessionCatalog::new(&self.discovery_root);
+        let listed = catalog.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].capabilities, descriptor.capabilities);
+        let selector = SessionSelector::new(
+            &descriptor.session_id,
+            Some(descriptor.workspace_id.clone()),
         );
-        std::thread::sleep(Duration::from_millis(50));
+        let opened = catalog.open(&selector).unwrap();
+        let observer =
+            LocalSessionObserver::connect(&catalog, &selector, ObserverAttachOptions::default())
+                .unwrap();
+        let snapshot = &observer.attachment().initial_snapshot;
+        assert_eq!(snapshot.terminal_epoch, opened.descriptor().terminal_epoch);
+        assert_eq!((snapshot.rows, snapshot.columns), (24, 80));
+        observer.detach().unwrap();
+        assert!(self.command.status().unwrap().success());
+        cleanup.0 = None;
+    }
+
+    fn managed(&mut self, provider: &str) {
+        let cwd = self.state.path().canonicalize().unwrap();
+        let session = &format!("peer-{provider}");
+        let workspace = "oldest-peer-workspace";
+        let created = ManagedSessionCreator::new(RUNTIME)
+            .with_discovery_root(&self.discovery_root)
+            .create(
+                ManagedCreateRequest::new(
+                    format!("create-{provider}"),
+                    session,
+                    workspace,
+                    provider,
+                    PermissionMode::Default,
+                    &cwd,
+                    vec!["/bin/sh".into()],
+                    24,
+                    80,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let descriptor = created.session().descriptor();
+        let fence = descriptor.fence().unwrap();
+        let mut cleanup = StopOnDrop(Some(|| {
+            let request = ManagedStopRequest::new(format!("stop-{provider}"), session, workspace)
+                .unwrap()
+                .with_expected_fence(
+                    &fence.runner_principal,
+                    &fence.runner_instance,
+                    fence.channel_epoch,
+                    &fence.host_instance_id,
+                    &fence.terminal_epoch,
+                )
+                .unwrap();
+            let _ = ManagedSessionStopper::new(RUNTIME, &cwd)
+                .with_discovery_root(&self.discovery_root)
+                .stop(request);
+        }));
+        assert_lists_no_retired_capability(&descriptor.capabilities);
+        let expected = serde_json::to_string(&fence).unwrap();
+        let status = self
+            .command
+            .env("PEER_PROVIDER", provider)
+            .env("PEER_FENCE", expected)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{provider} failed: {status}");
+        let stopped = LocalSessionCatalog::new(&self.discovery_root)
+            .find(&SessionSelector::new(session, Some(workspace.to_string())))
+            .unwrap();
+        assert_eq!(stopped.lifecycle, SessionLifecycle::Exited);
+        cleanup.0 = None;
+        if provider == "fixture" {
+            let forwarded = std::fs::read(self.state.path().join("listing.json")).unwrap();
+            let rows: Vec<SessionDescriptor> = serde_json::from_slice(&forwarded).unwrap();
+            let [remote] = rows.as_slice() else {
+                panic!("expected one session")
+            };
+            assert_eq!(remote.fence().unwrap(), fence);
+            assert_eq!(descriptor.capabilities.len(), 66);
+            assert_eq!(remote.capabilities, descriptor.capabilities[..64]);
+            for name in ["fixture_input_v2", "fixture_observation_v2"] {
+                descriptor.require_capability(name).unwrap();
+                stopped.require_capability(name).unwrap();
+                assert!(matches!(
+                    remote.require_capability(name),
+                    Err(ClientError::MissingCapability { capability }) if capability == name
+                ));
+            }
+        }
     }
 }
 
@@ -124,125 +230,4 @@ fn assert_lists_no_retired_capability(capabilities: &[String]) {
             "this build's Host still lists the retired capability {retired}"
         );
     }
-}
-
-#[test]
-#[ignore = "needs HMUX_OLDEST_PUBLIC_PEER: an hmux CLI built from v0.2.29"]
-fn the_oldest_public_hmux_lists_observes_and_types_into_a_standalone_session() {
-    let state = tempfile::tempdir().unwrap();
-    let state = state.path();
-    let discovery_root = state.join("discovery");
-    assert_is_the_oldest_public_hmux(state, &discovery_root);
-    let created = StandaloneSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
-        .with_discovery_root(&discovery_root)
-        .create(
-            StandaloneCreateRequest::new(
-                state.canonicalize().unwrap(),
-                Some("oldest-peer".into()),
-                vec!["/bin/sh".into()],
-                24,
-                80,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let session = StopOnDrop::new(|| {
-        created
-            .session()
-            .terminate_standalone(
-                &LocalSessionCatalog::new(&discovery_root),
-                Duration::from_secs(3),
-            )
-            .map(drop)
-            .map_err(|error| error.to_string())
-    });
-    assert_lists_no_retired_capability(&created.session().descriptor().capabilities);
-
-    let listed = oldest_public_hmux(state, &discovery_root, &["--json", "ls"]);
-    assert!(listed.contains("oldest-peer"), "{listed}");
-    // Typing needs a controller attach; the screen is read by an observer.
-    // The shell prints 42peer only if the keys arrived and ran.
-    oldest_public_hmux(
-        state,
-        &discovery_root,
-        &[
-            "send-keys",
-            "-t",
-            "oldest-peer",
-            "echo $((6*7))peer",
-            "Enter",
-        ],
-    );
-    wait_for_output(state, &discovery_root, &["screen", "oldest-peer"], "42peer");
-
-    session.stop();
-}
-
-#[test]
-#[ignore = "needs HMUX_OLDEST_PUBLIC_PEER: an hmux CLI built from v0.2.29"]
-fn the_oldest_public_hmux_lists_and_observes_a_managed_session() {
-    let state = tempfile::tempdir().unwrap();
-    let state = state.path();
-    let discovery_root = state.join("discovery");
-    let cwd = state.canonicalize().unwrap();
-    let session_id = "oldest-peer-managed";
-    let workspace_id = "oldest-peer-workspace";
-    assert_is_the_oldest_public_hmux(state, &discovery_root);
-    let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
-        .with_discovery_root(&discovery_root)
-        .create(
-            ManagedCreateRequest::new(
-                "oldest-peer-create",
-                session_id,
-                workspace_id,
-                "fixture-provider",
-                PermissionMode::Default,
-                &cwd,
-                vec![
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    "echo managed-$((6*7)); exec cat".into(),
-                ],
-                24,
-                80,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let session = StopOnDrop::new(|| {
-        let descriptor = LocalSessionCatalog::new(&discovery_root)
-            .find(&SessionSelector::new(
-                session_id,
-                Some(workspace_id.to_string()),
-            ))
-            .map_err(|error| error.to_string())?;
-        let request = ManagedStopRequest::new("oldest-peer-stop", session_id, workspace_id)
-            .and_then(|request| {
-                request.with_expected_fence(
-                    descriptor.runner_principal,
-                    descriptor.runner_instance,
-                    descriptor.channel_epoch.parse::<u64>().unwrap_or_default(),
-                    descriptor.host_instance_id,
-                    descriptor.terminal_epoch,
-                )
-            })
-            .map_err(|error| error.to_string())?;
-        ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-            .with_discovery_root(&discovery_root)
-            .stop(request)
-            .map(drop)
-            .map_err(|error| error.to_string())
-    });
-    assert_lists_no_retired_capability(&created.session().descriptor().capabilities);
-
-    let listed = oldest_public_hmux(state, &discovery_root, &["--json", "ls"]);
-    assert!(listed.contains(session_id), "{listed}");
-    wait_for_output(
-        state,
-        &discovery_root,
-        &["read", session_id, "--workspace", workspace_id],
-        "managed-42",
-    );
-
-    session.stop();
 }

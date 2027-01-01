@@ -30,10 +30,8 @@ export function sessionInboxMayExist(error) {
 
 // Only derive guidance from known codes. Backend messages may contain private
 // paths or provider output and must not be copied into CLI/MCP responses.
-// A goal continues a structured conversation, and the orchestration inbox
-// belongs to a native CLI Session. No refusal below changes by resending the
-// same request, so the hint is terminal even when an older backend still
-// reports retry_same.
+// No refusal below changes by resending the same request, so the hint is
+// terminal even when an older backend still reports retry_same.
 const TERMINAL_REFUSALS = Object.freeze({
   agent_goal_interaction_profile_unsupported:
     "This agent runs in a terminal (native CLI), and Dure goals go on only in Chat (a structured conversation). " +
@@ -44,16 +42,16 @@ const TERMINAL_REFUSALS = Object.freeze({
     "The backend has no conversation for this agentId, so it cannot store a goal for it. Use the agent ID from the Dure conversation context or run receipt; retrying the same request cannot succeed.",
   orchestration_interaction_profile_unsupported:
     "This agent runs on its Chat runtime (a structured conversation such as the app's chat), and the Dure orchestration inbox and completion reports reach only an agent that runs a native CLI (a provider terminal). Orchestration is unavailable for this agent: report your result in this conversation, and do not resend the lookup, restart the agent, or create another Run; retrying cannot succeed.",
+  orchestration_request_invalid:
+    "The request body is invalid. Correct it using the tool's input schema or the dure-orchestration skill before resubmitting; retrying the unchanged body cannot succeed.",
+  orchestration_idempotency_conflict:
+    "This idempotencyKey was already committed for a different request. Reuse an idempotencyKey only with the exact original request, or use a new idempotencyKey for a different operation; for an Event read, read without acknowledgement or acknowledge at or ahead of the current checkpoint. Retrying the same request cannot succeed.",
 });
 
 export function orchestrationFailureDetail(error) {
   const detail = backendTransportErrorReport(error).error;
   if (Object.hasOwn(TERMINAL_REFUSALS, detail.remoteCode)) {
     return { ...detail, disposition: "terminal", message: TERMINAL_REFUSALS[detail.remoteCode] };
-  }
-  if (detail.remoteCode === "orchestration_request_invalid") {
-    return { ...detail, disposition: "terminal", message:
-      "The request body is invalid. Correct it using the tool's input schema or the dure-orchestration skill before resubmitting; retrying the unchanged body cannot succeed." };
   }
   if (detail.remoteCode === "orchestration_method_unsupported") {
     return { ...detail, message:
@@ -93,6 +91,30 @@ export function orchestrationFailureDetail(error) {
       "`dure runs resume <agent>` shows whether that restart's binding is still unpublished and " +
       "prints the command that finishes it. Until the inbox opens, reach the agent without it, " +
       "for example with `dure send` without --track; resending the same message cannot succeed." };
+  }
+  if (!error?.details?.nextStep) {
+    if (detail.code === "backend_transport_malformed_response" && detail.reasonCode === "empty_response") {
+      return { ...detail, message:
+        "The backend closed the connection without returning a response. Retry the same request shortly (if this was a write, reuse the same idempotency key or check current state first)." };
+    }
+    const retryableDisposition = detail.disposition === undefined || detail.disposition === "retry_same";
+    if (retryableDisposition && detail.remoteCode === "orchestration_store_unavailable") {
+      return { ...detail, message: detail.reasonCode === "adapter_busy"
+        ? "The backend's orchestration store was busy with concurrent writes. Retry the same request shortly (if this was a write, reuse the same idempotency key or check current state first)."
+        : "The backend's orchestration store is temporarily unavailable. Retry the same request shortly (if this was a write, reuse the same idempotency key or check current state first)." };
+    }
+    if (retryableDisposition && detail.remoteCode === "backend_request_deadline_exceeded") {
+      return { ...detail, message:
+        "The backend did not finish the request before its response deadline while busy. Retry the same request shortly (if this was a write, reuse the same idempotency key or check current state first)." };
+    }
+    if (retryableDisposition && detail.remoteCode === "backend_busy") {
+      return { ...detail, message:
+        "All of the backend's request slots are in use; retry the same request shortly." };
+    }
+    if (retryableDisposition && detail.remoteCode === "recovering") {
+      return { ...detail, message:
+        "The backend is switching to a new generation; retry the same request shortly." };
+    }
   }
   if (detail.remoteCode !== "orchestration_session_unavailable") return detail;
   let message;

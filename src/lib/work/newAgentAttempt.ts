@@ -1,6 +1,6 @@
+import { validSavedAuto } from "./newAgentProvider";
 import {
 	type AccountChoice,
-	type AccountNotice,
 	allowsLaunchAccountChange,
 	validAccountNotice,
 } from "../../../cli/lib/contracts/launch-account.mjs";
@@ -10,34 +10,22 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { invalidRunReceipt } from "@/lib/ipc/dureAgentRun";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
-import { hereKey, type ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
+import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
 import { cloudProblem, keptPlace, sameCloudPlace, startCloud, type CloudPlace } from "./cloudPlace";
 import { validCheckouts, withCheckout } from "./newAgentCheckout";
 import { t } from "@/lib/i18n";
-import type { AgentStartRequestV1 } from "@/lib/ipc/dureAgentStart";
 import {
 	parseDureBackendRouteAuthority,
-	type DureBackendRouteAuthorityV1,
 } from "@/lib/ipc/dureBackendRoute";
 import { asRecord, nonEmptyString } from "@/lib/payloadGuards";
 import { clientStorage } from "@/lib/persistence/clientStorage";
 import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import { PROVIDERS } from "@/types";
-import type { StartNewAgentRequest } from "./newAgentDraft";
+import type { PreparedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 
 const KEY = "dure:work-new-attempt:v1";
 type AttemptStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-export interface PreparedNewAgent {
-	route: DureBackendRouteAuthorityV1;
-	body: AgentStartRequestV1;
-	accountNotice?: AccountNotice;
-	/** Dure's one decision for a start that asked for the cloud if possible. */
-	chosenPlace?: ChosenPlace;
-	/** What `askCloudOffer` sends once the start is through, where only the
-	 * person's choice was missing. Not read back from a kept attempt. */
-	cloudOffer?: Record<string, unknown>;
-}
 export interface NewAgentAttempt {
 	schemaVersion: 1;
 	request: StartNewAgentRequest;
@@ -151,7 +139,11 @@ export function readNewAgentAttempt(
 			body.schemaVersion !== 1 ||
 			body.idempotencyKey !== request.requestId ||
 			body.note !== request.body ||
-			body.providerId !== request.provider ||
+			(request.autoProvider !== undefined && request.autoProvider !== true && request.autoProvider !== false) ||
+			(request.autoProvider
+				? request.cloudIfPossible || prepared?.accountNotice !== undefined || !validSavedAuto(request, body, prepared?.providerNotice)
+				: request.workLevel !== undefined || body.workLevel !== undefined ||
+					body.providerId !== request.provider || prepared?.providerNotice !== undefined) ||
 			(request.cloudIfPossible !== undefined && request.cloudIfPossible !== true) ||
 			(request.cloudSetFor !== undefined && typeof request.cloudSetFor !== "string") ||
 			(prepared?.chosenPlace !== undefined &&
@@ -184,7 +176,7 @@ export function readNewAgentAttempt(
 			Object.assign(request, withCheckout(request as unknown as StartNewAgentRequest, { kind: "own" }));
 		return {
 			...value,
-			prepared: { route, body, accountNotice: prepared?.accountNotice, chosenPlace },
+			prepared: { route, body, accountNotice: prepared?.accountNotice, providerNotice: prepared?.providerNotice, chosenPlace },
 		} as unknown as NewAgentAttempt;
 	} catch {
 		// Never discard an unreadable pending key and silently admit a new one.

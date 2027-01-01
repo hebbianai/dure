@@ -110,6 +110,39 @@ pub enum AskState {
     Unknown,
 }
 
+/// The complete request a desktop saw on a server. The server compares it
+/// with its own card before admitting a value into the holder.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerCard {
+    pub conversation: crate::id::ResourceId,
+    pub seq: u64,
+    pub message: crate::id::ResourceId,
+    pub agent: crate::id::AgentRef,
+    pub label: String,
+    pub name: String,
+    pub command: String,
+    pub folder: String,
+}
+
+/// Only the value has different owners at the two ends of the connection.
+/// An inspection and a take-back cannot carry a value.
+#[derive(Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ServerAction<T> {
+    Inspect {},
+    Give {
+        submission_id: crate::id::ClientId,
+        latest_start_ms: i64,
+        value: T,
+    },
+    TakeBack {},
+}
+
 /// What the person can answer a question with: one or several of a few
 /// choices, a few fields to fill in, or a secret. Never two of them.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

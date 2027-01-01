@@ -37,8 +37,9 @@ export interface ManagedAgentRehostConvergenceReceipt {
 export async function convergeManagedAgentRehost(
 	agentId: string,
 	panelId?: string,
+	backendProfileId?: string,
 ): Promise<ManagedAgentRehostConvergenceReceipt | null> {
-	const reconciliation = await reconcileManagedAgentRehost(agentId, panelId);
+	const reconciliation = await reconcileManagedAgentRehost(agentId, panelId, backendProfileId);
 	if (!reconciliation) return null;
 	const committed =
 		await commitReconciledManagedAgentRehostReceipt(reconciliation);

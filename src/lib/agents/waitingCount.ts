@@ -211,6 +211,7 @@ export function followLocalUnread(changed: () => void): () => void {
 			state.displayStates !== previous.displayStates ||
 			state.waitingSince !== previous.waitingSince ||
 			state.waitingReviews !== previous.waitingReviews ||
+			state.appWrites !== previous.appWrites ||
 			state.recoveryWaits !== previous.recoveryWaits ||
 			state.waitsForLead !== previous.waitsForLead ||
 			state.restingAfterFailure !== previous.restingAfterFailure ||

@@ -166,10 +166,10 @@ async fn an_old_unconfirmed_fallback_does_not_hold_the_link_budget() {
     seed_old_fallback(&store, None).await;
     assert_eq!(
         store
-            .client_link_waiting("no-inbox-match", ("queued-input-", "-1"), 0)
+            .client_link_queued(("queued-input-", "-1"))
             .await
             .unwrap(),
-        (0, 0)
+        0
     );
     let input = AgentStartTurnIntentV1 {
         client_message_id: AgentClientMessageIdV1::new("queued-input-next-1").unwrap(),
@@ -178,10 +178,10 @@ async fn an_old_unconfirmed_fallback_does_not_hold_the_link_budget() {
     store.enqueue_agent_turn(&input, None).await.unwrap();
     assert_eq!(
         store
-            .client_link_waiting("no-inbox-match", ("queued-input-", "-1"), 0)
+            .client_link_queued(("queued-input-", "-1"))
             .await
             .unwrap(),
-        (0, 1)
+        1
     );
 }
 

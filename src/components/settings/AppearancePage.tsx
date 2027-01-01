@@ -6,7 +6,6 @@ import { NumberField } from "@/components/settings/NumberField";
 import { Segmented } from "@/components/ui/segmented";
 import { SettingRow, SettingSwitch, SettingsSection } from "@/components/settings/SettingsSection";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { ThemeSchemePicker } from "@/components/settings/ThemeSchemePicker";
 import { TerminalFontPreview } from "@/components/terminal/TerminalFontPreview";
@@ -141,7 +140,6 @@ export function TextSettings() {
 
 export function AppearancePage() {
   const { ui, setUi } = useAppearancePageState();
-  const interfaceMode = useInterfaceMode();
   return (
     <>
       <SettingsSection label={t("settings.appearance.theme.title")}>
@@ -165,11 +163,9 @@ export function AppearancePage() {
         {/* 스킴 갤러리는 제목·설명·카드 격자를 자기가 그린다 — 행 하나가 아니다. */}
         <ThemeSchemePicker />
       </SettingsSection>
-      {interfaceMode === "pro" && (
-        <SettingsSection label={t("settings.appearance.section.statusBar")}>
-          <SettingSwitch name="appearance.resourceMonitor" checked={ui.showResourceMonitor} onChange={(v) => setUi({ showResourceMonitor: v })} />
-        </SettingsSection>
-      )}
+      <SettingsSection label={t("settings.appearance.section.statusBar")}>
+        <SettingSwitch name="appearance.resourceMonitor" checked={ui.showResourceMonitor} onChange={(v) => setUi({ showResourceMonitor: v })} />
+      </SettingsSection>
     </>
   );
 }

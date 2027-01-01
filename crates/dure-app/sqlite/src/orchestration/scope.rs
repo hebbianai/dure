@@ -24,7 +24,7 @@ use serde::Serialize;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
-use super::{StoreError, corrupt, decode_store, encode_store, unavailable};
+use super::{StoreError, corrupt, decode_store, encode_store, sqlx_read_error};
 
 /// The recipient each delivery's JSON records, as a column an index can
 /// hold. Virtual, so the JSON stays the only copy. A row whose JSON is not
@@ -237,7 +237,7 @@ impl Keys {
         .bind(id.as_str())
         .fetch_optional(&mut *connection)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(sqlx_read_error)?;
         if let Some(dispatch_id) = dispatch_id {
             self.dispatches.insert(dispatch_id);
             self.interactions.insert(id.as_str().to_owned());
@@ -260,7 +260,7 @@ impl Keys {
         .bind(&operation_key)
         .fetch_optional(&mut *connection)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(sqlx_read_error)?;
         let Some(entry) = entry else {
             return Ok(());
         };
@@ -328,7 +328,7 @@ impl Keys {
         .bind(authority_key)
         .fetch_optional(&mut *connection)
         .await
-        .map_err(|_| unavailable())?
+        .map_err(sqlx_read_error)?
         .map_or(Ok(1), u64::try_from)
         .map_err(|_| corrupt())?;
         for request in requests {
@@ -518,7 +518,7 @@ impl StoredDelivery {
     }
 
     fn all(rows: Result<Vec<SqliteRow>, sqlx::Error>) -> Result<Vec<Self>, StoreError> {
-        rows.map_err(|_| unavailable())?
+        rows.map_err(sqlx_read_error)?
             .iter()
             .map(|row| {
                 Ok(Self {
@@ -639,6 +639,6 @@ impl<K: Serialize> Rows<K> {
         statement
             .fetch_all(&mut *connection)
             .await
-            .map_err(|_| unavailable())
+            .map_err(sqlx_read_error)
     }
 }

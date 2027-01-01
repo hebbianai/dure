@@ -23,6 +23,7 @@ const PROJECT_TRUST: &str = "folder_trust.projects.v1";
 /// Tells before a project move is offered that none can work. Without it the
 /// move is offered and its preview says so (#3893).
 const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
+pub(super) const WORK_LEVELS: &str = "work_levels.v1";
 /// Older hosts keep the manual list and the existing launch path.
 pub(super) const SUGGEST_PROVIDER: &str = "agent_spawn.suggest_provider.v1";
 const AGENT_LOAD: &str = "agent_runtime.load.v1";
@@ -81,6 +82,11 @@ fn names_claude(body: &serde_json::Value, list: &str) -> bool {
 
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &["agent_spawn.preview"],
+        applies: |body| body.get("providerConversationFork").is_some(),
+        capability: "agent_spawn.conversation_fork.v1",
+    },
     BodyCapability {
         operations: &[
             "agent_spawn.start",
@@ -522,7 +528,9 @@ const LOCAL_PROFILE: &str = "local";
 /// provider conversations after confirmation (#4898), or answering a pull
 /// request for the person (#4940). Settings opens in a full window, the main
 /// one or one torn out.
-const FULL_WINDOWS_ONLY: [&str; 8] = [
+const FULL_WINDOWS_ONLY: [&str; 10] = [
+    "agent_runtime.resume_choice.answer",
+    "agent_runtime.resume_choice.set",
     "agent_runtime.pr_review.person_answer.v1",
     "client_link.consent.ask",
     "client_link.consent.wait",
@@ -596,6 +604,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | PROJECT_TRUST
                     | MOVE_AVAILABILITY
                     | SUGGEST_PROVIDER
+                    | WORK_LEVELS
                     | "agent_runtime.inbox_wake_policy.v1"
                     | AGENT_LOAD
                     | REDUCE_CONTEXT
@@ -1073,6 +1082,9 @@ mod tests {
                 "agent_runtime.pr_review.person_answer.v1",
                 "agent_runtime.pr_review.waiting.v1",
                 "agent_runtime.reduce_context.v1",
+                "agent_runtime.resume_choice.answer",
+                "agent_runtime.resume_choice.get",
+                "agent_runtime.resume_choice.set",
                 "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
                 "agent_spawn.cloud_choice",
@@ -1123,6 +1135,7 @@ mod tests {
             super::PROJECT_TRUST,
             super::MOVE_AVAILABILITY,
             super::SUGGEST_PROVIDER,
+            super::WORK_LEVELS,
             super::AGENT_LOAD,
             super::REDUCE_CONTEXT,
             super::CONVERSATION_HOLDER,
@@ -1531,6 +1544,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn work_levels_read_and_edit_require_only_the_storage_capability() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::json;
+
+        for name in ["work_levels.get", "work_levels.put"] {
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            let body = json!({"schemaVersion":1});
+            let operation = SupportedOperation::parse(name, &body).unwrap();
+            assert!(operation.required(&selected, &body).is_err());
+            selected
+                .profile
+                .expected
+                .capabilities
+                .push(super::WORK_LEVELS.into());
+            assert!(operation
+                .required(&selected, &body)
+                .unwrap()
+                .contains(&super::WORK_LEVELS));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn provider_suggestion_and_start_require_their_own_capabilities() {
         use super::super::{ProfileEndpoint, SupportedOperation};
         use dure_backend_client::test_support::ssh_selected;
@@ -1562,6 +1602,20 @@ mod tests {
         selected.profile.expected.capabilities.push(choice.into());
         let required = plan.required(&selected, &body).unwrap();
         assert!(required.contains(&start) && required.contains(&choice));
+        let level = dure_backend_client::WORK_LEVEL_CAPABILITY;
+        let body = json!({"providerId":"auto","workLevel":{"kind":"easy"}});
+        for (name, capability) in [
+            ("agent_spawn.start", start),
+            ("agent_spawn.suggest_provider", super::SUGGEST_PROVIDER),
+        ] {
+            let operation = SupportedOperation::parse(name, &body).unwrap();
+            assert!(operation.required(&selected, &body).is_err());
+            selected.profile.expected.capabilities.push(level.into());
+            let required = operation.required(&selected, &body).unwrap();
+            assert!(required.contains(&capability) && required.contains(&level));
+            assert_eq!(required.contains(&choice), name == "agent_spawn.start");
+            selected.profile.expected.capabilities.pop();
+        }
     }
 
     #[cfg(unix)]
@@ -1630,6 +1684,16 @@ mod tests {
                 &serde_json::json!({"place":{"kind":"no_project"}})
             ),
             Some("agent_spawn.cloud_environments.v1")
+        );
+    }
+
+    #[test]
+    fn fork_preview_requires_conversation_fork_support() {
+        let body =
+            serde_json::json!({"providerConversationFork":{"sourceConversationRef":"source"}});
+        assert_eq!(
+            super::operation_body_capability("agent_spawn.preview", &body),
+            Some("agent_spawn.conversation_fork.v1")
         );
     }
 

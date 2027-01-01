@@ -129,7 +129,7 @@ fn lifecycle(item: &AgentTimelineItemDraftV1) -> Option<&AgentTimelineLifecycleS
     }
 }
 
-fn prompt_state(item: &AgentTimelineItemDraftV1) -> Option<AgentPromptStateV1> {
+pub(crate) fn prompt_state(item: &AgentTimelineItemDraftV1) -> Option<AgentPromptStateV1> {
     match &item.body {
         AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
             if kind == AGENT_PROMPT_STATE_EVIDENCE_KIND_V1 =>

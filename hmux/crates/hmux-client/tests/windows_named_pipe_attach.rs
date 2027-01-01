@@ -55,7 +55,8 @@ fn manifest(address: String) -> DiscoveryManifest {
                 "terminal_input".into(),
                 "terminal_resize".into(),
                 SHARED_TERMINAL_INPUT_CAPABILITY.into(),
-            ],
+            ]
+            .into(),
             lifetime: HostLifetimeIdentity {
                 workspace_id: "workspace-1".into(),
                 session_id: "session-1".into(),

@@ -17,6 +17,7 @@ import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
+import { useAgentMenuEntry } from "@/components/agents/AgentMenuEntry";
 import { localAgentProjectMovePort } from "@/lib/agents/agentProjectMovePort";
 import {
 	openAgentProjectMove,
@@ -165,7 +166,7 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 		}
 	};
 	const confirmOutsideMove = (replace = false) => {
-		if (!outsideConfirm || !prepared || !prepared.agentId) return;
+		if (!outsideConfirm || !prepared?.agentId) return;
 		const pending = outsideConfirm;
 		void run(async () => {
 			try {
@@ -421,14 +422,19 @@ function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialo
 	};
 }
 
-/** The pane toolbar's button. */
+/** The pane's menu and the large window's button share the same dialog. */
 export function AgentProjectMove({
 	port,
 	onBusyChange,
+	menuId,
 	...entry
-}: AgentProjectMoveEntryOptions & AgentProjectMoveDialogOptions) {
+}: AgentProjectMoveEntryOptions & AgentProjectMoveDialogOptions & { menuId?: string }) {
 	const move = useAgentProjectMoveDialog({ port, onBusyChange });
 	const refusal = useAgentProjectMoveRefusal(entry);
+	useAgentMenuEntry(menuId, "move", menuId ? (
+		<AgentProjectMoveItem {...entry} disabled={entry.disabled || move.busy} onMove={move.start} />
+	) : null);
+	if (menuId) return move.dialog;
 	// A move already attempted keeps its own next steps.
 	const reason = entry.disabled || !move.attempted ? refusal.reason : undefined;
 	const ask = () => {
@@ -456,7 +462,9 @@ export function AgentProjectMove({
 /** A dropdown menu's entry; its dialog is the window's
  * (`AgentProjectMoveDialogHost`). It asks as the menu opens, and says why it
  * can't be chosen below its name: a menu entry has no tooltip. */
-export function AgentProjectMoveItem({ agentId, ...entry }: AgentProjectMoveEntryOptions & { agentId: string }) {
+export function AgentProjectMoveItem(props: AgentProjectMoveEntryOptions & ({ agentId: string } | { onMove: () => void })) {
+	const entry = props;
+	const start = "onMove" in props ? props.onMove : () => openAgentProjectMove(props.agentId);
 	const { disabled, reason, ask } = useAgentProjectMoveRefusal(entry);
 	const first = useRef(ask);
 	useEffect(() => void first.current(), []);
@@ -464,7 +472,7 @@ export function AgentProjectMoveItem({ agentId, ...entry }: AgentProjectMoveEntr
 		<DropdownMenuItem
 			disabled={disabled}
 			// The dialog takes the focus after the closing menu gave it back.
-			onSelect={() => window.setTimeout(() => openAgentProjectMove(agentId), 0)}
+			onSelect={() => window.setTimeout(start, 0)}
 			className={reason ? "items-start data-disabled:opacity-100" : undefined}
 		>
 			<FolderInput className={reason ? "mt-0.5 opacity-50" : undefined} />

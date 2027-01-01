@@ -139,7 +139,6 @@ mod quick_message;
 mod release_download;
 mod remote_accounts;
 mod remote_git_checkout_helper;
-mod remote_login;
 mod remote_hmux;
 mod scm_write;
 mod remote_hmux_install;
@@ -394,59 +393,16 @@ async fn hmux_inspect_sessions_exact(
 }
 
 #[tauri::command]
-async fn list_existing_worktrees(
-    repo: String,
-    preferred_path: Option<String>,
-) -> Result<existing_worktree::ExistingWorktreeList, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        existing_worktree::list(&repo, preferred_path.as_deref())
-    })
-        .await
-        .map_err(|error| format!("list existing worktrees task failed: {error}"))?
-}
-
-#[tauri::command]
-async fn inspect_existing_worktree(
-    state: State<'_, AppState>,
-    repo: String,
-    reference: existing_worktree::ExistingWorktreeRef,
-) -> Result<existing_worktree::ExistingWorktreeCandidate, String> {
-    let hmux = Arc::clone(&state.hmux);
-    tauri::async_runtime::spawn_blocking(move || {
-        existing_worktree::inspect(&repo, reference, &hmux)
-    })
-    .await
-    .map_err(|error| format!("inspect existing worktree task failed: {error}"))?
-}
-
-#[tauri::command]
 async fn resolve_existing_worktree(
-    state: State<'_, AppState>,
     repo: String,
     reference: existing_worktree::ExistingWorktreeRef,
     receipt_id: String,
 ) -> Result<existing_worktree::ExistingWorktreeResolution, String> {
-    let hmux = Arc::clone(&state.hmux);
     tauri::async_runtime::spawn_blocking(move || {
-        existing_worktree::resolve(&repo, reference, &receipt_id, &hmux)
+        existing_worktree::resolve(&repo, reference, &receipt_id)
     })
     .await
     .map_err(|error| format!("resolve existing worktree task failed: {error}"))
-}
-
-#[tauri::command]
-async fn recover_existing_worktree_ownership(
-    state: State<'_, AppState>,
-    repo: String,
-    reference: existing_worktree::ExistingWorktreeRef,
-    expected_receipt_id: Option<String>,
-) -> Result<existing_worktree::ExistingWorktreeRecovery, String> {
-    let hmux = Arc::clone(&state.hmux);
-    tauri::async_runtime::spawn_blocking(move || {
-        existing_worktree::recover(&repo, reference, expected_receipt_id.as_deref(), &hmux)
-    })
-    .await
-    .map_err(|error| format!("recover existing worktree ownership task failed: {error}"))
 }
 
 #[tauri::command]
@@ -1070,12 +1026,6 @@ fn agent_diff_stat(path: String, base_ref: Option<String>) -> Result<diff::Agent
     diff::agent_diff_stat(&path, base_ref.as_deref())
 }
 
-/// 워크트리의 fork-point 대비 full unified diff.
-#[tauri::command(async)]
-fn agent_diff(path: String, base_ref: Option<String>) -> Result<String, String> {
-    diff::agent_diff(&path, base_ref.as_deref())
-}
-
 /// 리뷰를 부탁할 만한 사람들, 최근 함께 일한 순.
 #[tauri::command(async)]
 fn agent_reviewer_candidates(path: String) -> Option<Vec<forge::Reviewer>> {
@@ -1129,15 +1079,6 @@ fn agent_file_diff(
     commit: Option<String>,
 ) -> Result<diff::AgentFileDiff, String> {
     diff::agent_file_diff(&path, base_ref.as_deref(), &file, commit.as_deref())
-}
-
-/// 패널 새로고침용: 같은 스냅샷에서 stat + full diff를 한 번에.
-#[tauri::command(async)]
-fn agent_diff_review(
-    path: String,
-    base_ref: Option<String>,
-) -> Result<diff::AgentDiffReview, String> {
-    diff::agent_diff_review(&path, base_ref.as_deref())
 }
 
 /// Run a command in a login shell (so provider CLIs like `claude`/`codex` are
@@ -2494,12 +2435,15 @@ pub fn run() {
             hub::work_video::open_work_video,
             hub::work_video::close_work_video,
             mail::mail_supported,
+            mail::writes::app_write_requests,
+            mail::writes::app_write_answer,
             mail::mail_connections,
             mail::mail_connect,
             mail::issues_connect,
             mail::custom_connect,
             mail::mail_projects,
             mail::mail_project,
+            mail::mail_remove_rule,
             mail::mail_reconnect,
             mail::mail_disconnect,
             mail::mail_retry,
@@ -2530,7 +2474,6 @@ pub fn run() {
             hub::commands::hub_git_status_result,
             hub::commands::hub_file_diff_result,
             hub::commands::hub_remote_file_diff,
-            remote_login::remote_login_posture,
             server::launch_queries::cli_publish_launch_answers,
             server::cli_request_claim,
             server::cli_request_begin_decision,
@@ -2580,10 +2523,7 @@ pub fn run() {
             hmux_list_sessions,
             hmux_inspect_sessions_exact,
             hmux_local_state_gc,
-            list_existing_worktrees,
-            inspect_existing_worktree,
             resolve_existing_worktree,
-            recover_existing_worktree_ownership,
             external_workspace::external_workspace_targets,
             external_workspace::open_external_workspace,
             hmux_resolve_managed_rehost,
@@ -2812,7 +2752,6 @@ pub fn run() {
             project_accounts::server_project_accounts_sign_move,
             design_mode::design_mode_open_browser,
             design_mode::design_mode_screenshot,
-            design_mode::design_mode_close_browser,
             feedback_capture::feedback_capture_main_window,
             feedback_capture::feedback_environment,
             telemetry::telemetry_state,
@@ -2865,8 +2804,6 @@ pub fn run() {
             agent_pull_request_create,
             agent_commits,
             agent_diff_stat,
-            agent_diff,
-            agent_diff_review,
             agent_file_diff,
             agent_commit_detail,
             agent_reviewer_candidates,
@@ -2878,7 +2815,6 @@ pub fn run() {
             diff_review_store::diff_review_target_record,
             diff_review_store::diff_review_targets_reconcile,
             diff_review_store::diff_review_snapshot,
-            plugin_catalog::dure_plugin_catalog,
             plugin_catalog::dure_plugin_catalog_v2,
             plugin_catalog::dure_plugin_settings_get,
             plugin_catalog::dure_plugin_settings_update,

@@ -385,7 +385,13 @@ describe("connected apps over the MCP bridge", () => {
     const bin = path.dirname(cli);
     const catalogue = JSON.parse(fs.readFileSync(path.join(bin, "orchestration-mcp-catalogue.json"), "utf8"));
     const tools = catalogue.tools.tools.filter(({ name }) => name.startsWith("apps"));
-    expect(tools).toHaveLength(1);
+    expect(tools).toHaveLength(2);
+    expect(tools[1]).toMatchObject({
+      name: "apps_write",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      inputSchema: { additionalProperties: false, required: ["action", "connectionId"],
+        properties: { action: { enum: ["list", "request", "result", "withdraw"] } } },
+    });
     expect(tools[0]).toMatchObject({
       name: "apps", inputSchema: {
         additionalProperties: false, required: ["action"],
@@ -465,6 +471,166 @@ describe("connected apps over the MCP bridge", () => {
       await expect(handleMcpRequest(call("list"), env)).rejects.toThrow("unavailable");
     });
     await expect(handleMcpRequest(call("call_tool", args), setup().env)).rejects.toThrow("unavailable");
+  });
+
+  it("asks once, returns immediately and reads the outcome without accepting any decision or replacement arguments", async () => {
+    const capability = "apps.write.v1";
+    const custom = "apps.custom.v1";
+    const { profile, env } = setup([...capabilities, custom, capability]);
+    const { connectionId } = account;
+    const ticket = "12".repeat(16);
+    const args = { connectionId, tool: "add_comment", arguments: { text: "Ready" } };
+    const write = (action, input = {}) => ({
+      jsonrpc: "2.0", method: "tools/call", params: { name: "apps_write", arguments: { action, connectionId, ...input } },
+    });
+    const execute = async (action, input) => (await handleMcpRequest(write(action, input), env)).structuredContent;
+    const connection = { ...account, service: "custom", writeRequests: true };
+    const tools = [{ name: args.tool, description: text, inputSchema: { type: "object" } }];
+    let reply = { connections: [connection] };
+    const respond = vi.fn(() => ({
+      ...backendReply(profile.expected), result: { schemaVersion: 1, ...account, ...reply },
+    }));
+    await withLocalBackend(profile, respond, async () => {
+      for (const extra of [{ approve: true }, { ticket }, { caller: session }, { arguments: [] }, { tool: "x/y" }]) {
+        await expect(execute("request", { ...args, ...extra })).rejects.toThrow();
+      }
+      await expect(execute("result", { ticket, ...args })).rejects.toThrow();
+      await expect(execute("result", { ticket, approve: true })).rejects.toThrow();
+      await expect(execute("approve", { ticket })).rejects.toThrow();
+      await expect(handleMcpRequest(call("request_write", args), env)).rejects.toThrow();
+      expect(respond).not.toHaveBeenCalled();
+      expect((await handleMcpRequest(call("list"), env)).structuredContent).toEqual(reply);
+      reply = { tools };
+      expect(await execute("list")).toEqual({ ...account, untrustedData: { tools } });
+      reply = { pending: ticket };
+      expect(await execute("request", args)).toEqual({ ...account, status: "asked", ticket });
+      expect(await execute("result", { ticket })).toEqual({ ...account, status: "pending", ticket });
+      expect(respond.mock.calls.map(([r]) => [r.operation, r.expected.requiredCapabilities, r.body])).toEqual([
+        ["apps.list", [custom, "apps.list.v1", capability], { schemaVersion: 1, session }],
+        ["apps.list_writes", [capability], { schemaVersion: 1, session, connectionId }],
+        ["apps.request_write", [capability], { schemaVersion: 1, session, ...args }],
+        ["apps.finish_write", [capability], { schemaVersion: 1, session, connectionId, ticket }],
+      ]);
+      for (const status of ["declined", "changed", "noAccess", "reconnect", "uncertain"]) {
+        reply = { status };
+        const result = await execute("result", { ticket });
+        expect(result.status).toBe(status);
+        if (status === "uncertain") expect(result.guidance).toContain("Do not retry");
+        if (status === "reconnect") expect(result.guidance).toMatch(/Nothing was sent.*apps_write list.*ask again with a new request/u);
+      }
+      reply = { status: "refused", reason: text, token: "private" };
+      expect(await execute("result", { ticket })).toEqual({
+        ...account, status: "refused", guidance: expect.stringContaining("Check the service"), untrustedData: { reason: text },
+      });
+      reply = { status: "refused", reason: "" };
+      expect(await execute("result", { ticket })).not.toHaveProperty("untrustedData");
+      reply = { status: "refused", reason: "x".repeat(256 * 1024 + 1) };
+      await expect(execute("result", { ticket })).rejects.toThrow("Do not retry");
+      reply = { toolResult: { text, token: "private" } };
+      expect(await execute("result", { ticket })).toEqual({ ...account, untrustedData: { text } });
+      reply = { pending: "ab".repeat(16) };
+      await expect(execute("result", { ticket })).rejects.toThrow("Do not retry");
+      expect(respond.mock.calls.filter(([r]) => r.operation === "apps.request_write")).toHaveLength(1);
+      reply = { status: "reconnect", account: undefined };
+      expect(await execute("result", { ticket })).toEqual({
+        connectionId, status: "reconnect", guidance: expect.stringContaining("Nothing was sent"),
+      });
+      expect(await execute("request", args)).toEqual({
+        connectionId, status: "reconnect", guidance: expect.stringContaining("Reconnect in Apps"),
+      });
+    });
+    const older = setup([...capabilities, custom]);
+    await withLocalBackend(older.profile, () => ({
+      ...backendReply(older.profile.expected), result: { schemaVersion: 1, connections: [connection] },
+    }), async () => {
+      expect((await handleMcpRequest(call("list"), older.env)).structuredContent)
+        .toEqual({ connections: [{ ...account, service: "custom" }] });
+      await expect(handleMcpRequest(write("request", args), older.env)).rejects.toThrow("unavailable");
+    });
+  });
+
+  it("withdraws only by ticket and never treats a lost reply or a late withdrawal as cancellation", async () => {
+    const capability = "apps.withdraw.v1";
+    const writes = [...capabilities, "apps.custom.v1", "apps.write.v1"];
+    const { profile, env } = setup([...writes, capability]);
+    const { connectionId } = account;
+    const ticket = "ab".repeat(16);
+    const withdraw = (extra = {}, environment = env) => handleMcpRequest({
+      jsonrpc: "2.0", method: "tools/call",
+      params: { name: "apps_write", arguments: { action: "withdraw", connectionId, ticket, ...extra } },
+    }, environment);
+    let reply = { result: { schemaVersion: 1, ...account, status: "withdrawn" } };
+    const respond = vi.fn(() => ({ ...backendReply(profile.expected), ...reply }));
+    await withLocalBackend(profile, respond, async () => {
+      for (const extra of [{ approve: false }, { tool: "send" }, { arguments: {} }, { caller: session }, { ticket: "bad" }]) {
+        await expect(withdraw(extra)).rejects.toThrow();
+      }
+      expect(respond).not.toHaveBeenCalled();
+      expect((await withdraw()).structuredContent).toEqual({ ...account, status: "withdrawn" });
+      expect(respond.mock.calls[0][0]).toMatchObject({
+        operation: "apps.withdraw_write", expected: { requiredCapabilities: [capability] },
+        body: { schemaVersion: 1, session, connectionId, ticket },
+      });
+      for (const code of ["backend_busy", "backend_operation_failed", "backend_operation_unavailable"]) {
+        reply = backendReply(profile.expected, { code, message: "private" });
+        expect((await withdraw()).structuredContent).toEqual({
+          connectionId, ticket, status: "unconfirmed", guidance: expect.stringMatching(/result.*Do not resubmit/u),
+        });
+      }
+      reply = { result: { schemaVersion: 1, ...account, toolResult: { text: "private" } } };
+      expect((await withdraw()).structuredContent.status).toBe("unconfirmed");
+      expect(respond.mock.calls.map(([r]) => r.operation)).toEqual(Array(5).fill("apps.withdraw_write"));
+    });
+    const older = setup(writes);
+    const unexpected = vi.fn();
+    await withLocalBackend(older.profile, unexpected, async () => {
+      expect((await withdraw({}, older.env)).structuredContent.status).toBe("unconfirmed");
+      expect(unexpected).not.toHaveBeenCalled();
+    });
+  });
+
+  it("recovers a lost result lookup by checking only the same single-use ticket", async () => {
+    const { profile, env } = setup([...capabilities, "apps.custom.v1", "apps.write.v1"]);
+    const { connectionId } = account;
+    const ticket = "ed".repeat(16);
+    const respond = vi.fn()
+      .mockReturnValueOnce(backendReply(profile.expected, { code: "backend_operation_failed", message: "private" }))
+      .mockReturnValueOnce({ ...backendReply(profile.expected), result: { schemaVersion: 1, ...account, status: "uncertain" } });
+    await withLocalBackend(profile, respond, async () => {
+      const reply = await handleMcpRequest({
+        jsonrpc: "2.0", method: "tools/call", params: { name: "apps_write", arguments: { action: "result", connectionId, ticket } },
+      }, env);
+      expect(reply.structuredContent).toMatchObject({ status: "uncertain", guidance: expect.stringContaining("Do not retry") });
+      expect(respond.mock.calls.map(([request]) => [request.operation, request.body])).toEqual(
+        Array(2).fill(["apps.finish_write", { schemaVersion: 1, session, connectionId, ticket }]),
+      );
+    });
+  });
+
+  it("distinguishes a busy request from a lost reply without recommending another write", async () => {
+    const { profile, env } = setup([...capabilities, "apps.custom.v1", "apps.write.v1"]);
+    const { connectionId } = account;
+    const check = (action, input) => handleMcpRequest({
+      jsonrpc: "2.0", method: "tools/call", params: { name: "apps_write", arguments: { action, connectionId, ...input } },
+    }, env);
+    let code = "backend_busy";
+    const respond = vi.fn(() => backendReply(profile.expected, { code, message: "private" }));
+    await withLocalBackend(profile, respond, async () => {
+      const args = { tool: "add_comment", arguments: {} };
+      await expect(check("request", args)).rejects.toThrow(/^Dure is busy\..*Do not resubmit it\.$/u);
+      const ticket = "ef".repeat(16);
+      const busy = await check("result", { ticket });
+      expect(busy.structuredContent).toMatchObject({ connectionId, ticket, status: "busy" });
+      expect(busy.structuredContent.guidance).toMatch(/result again.*Do not resubmit/u);
+      code = "backend_operation_failed";
+      await expect(check("request", args)).rejects.toThrow(/^Dure could not confirm the request\..*Do not resubmit it\.$/u);
+      await expect(check("result", { ticket })).rejects.toThrow(
+        /^Dure couldn't check this ticket\. Do not retry the action\. It may already have run\. Check result again with this ticket/u,
+      );
+      expect(respond.mock.calls.map(([request]) => request.operation)).toEqual([
+        "apps.request_write", "apps.finish_write", "apps.request_write", "apps.finish_write", "apps.finish_write",
+      ]);
+    });
   });
 
   it("lists three connections on demand and keeps only attributed issue data", async () => {
@@ -2142,36 +2308,71 @@ setTimeout(() => {
     ]);
   });
 
-  it("sends an orchestration request again while the backend refuses it at admission, and nothing else (#3152)", async () => {
+  it("retries pre-execution refusals, local backend switches, and idempotent read contention (#3152, #5502)", async () => {
     const root = fixture();
-    fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
-      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [
-        localProfile(root, { generation: "local-generation-1" }),
-      ],
+    const sshProfile = {
+      id: "ssh-worker",
+      default: false,
+      transport: {
+        kind: "ssh",
+        host: "worker.example.test",
+        port: 22,
+        user: "worker",
+        endpoint: { kind: "tcp", host: "127.0.0.1", port: 4317 },
+        batchMode: true,
+        strictHostKeyChecking: "yes",
+        connectTimeoutMs: 1_000,
+      },
+      auth: { kind: "identity_file", reference: "credential-profile:worker" },
+      trust: { kind: "known_hosts", reference: "known-hosts-profile:worker" },
+      expected: {
+        backendId: "dure-remote",
+        generation: "remote-generation-1",
+        protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+        capabilities: ["backend.transport.ssh_gateway", "orchestration.invoke"],
+      },
+      deadlineMs: 1_000,
+    };
+    const writeCatalog = (profile) => fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
+      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [profile, sshProfile],
     }), { mode: 0o600 });
+    writeCatalog(localProfile(root, { generation: "local-generation-1" }));
     const semantic = createOrchestrationRequest({
       method: "events.read",
       body: { schemaVersion: 1, authority: { workspaceId: "workspace-1" }, after: 0, limit: 10 },
     });
+    const mutation = createOrchestrationRequest({
+      method: "interaction.message.open.exact-session",
+      body: { schemaVersion: 1, idempotencyKey: "open-1" },
+    });
     const read = { apiVersion: "dure.orchestration/v1", method: "events.read",
       receipt: { events: [], deliveries: [], nextCursor: 0 } };
-    const refused = (code) => new BackendTransportError("backend_transport_remote_error", {
-      details: { code, disposition: "retry_same" },
+    const refused = (code, reasonCode, disposition = "retry_same", extra = {}) =>
+      new BackendTransportError("backend_transport_remote_error", {
+        details: { code, ...(reasonCode ? { reasonCode } : {}), disposition, ...extra },
+      });
+    const emptyReply = () => new BackendTransportError("backend_transport_malformed_response", {
+      details: { reasonCode: "empty_response" },
     });
-    const ask = (answers) => {
+    const ask = (answers, request = semantic, { endpoint = "backend-profile:local", onAttempt, signal, pause, clock } = {}) => {
       const asked = [];
+      const generations = [];
       const pauses = [];
-      const result = requestOrchestrationThroughBackendProfile("backend-profile:local", semantic, {
+      const result = requestOrchestrationThroughBackendProfile(endpoint, request, {
         environment: { DURE_HOME: root },
-        pause: async (ms) => { pauses.push(ms); },
+        signal,
+        ...(clock ? { clock } : {}),
+        ...(pause === false ? {} : { pause: pause ?? (async (ms) => { pauses.push(ms); }) }),
         performRequest: async (profile, transportRequest) => {
           asked.push(transportRequest);
+          generations.push(profile.expected.generation);
+          onAttempt?.(asked.length);
           const answer = answers[asked.length - 1];
           if (answer instanceof Error) throw answer;
           return { result: answer };
         },
       });
-      return { result, asked, pauses };
+      return { result, asked, generations, pauses };
     };
 
     const busy = ask([refused("backend_busy"), refused("recovering"), read]);
@@ -2179,17 +2380,163 @@ setTimeout(() => {
     expect(busy.asked.map((request) => request.body)).toEqual([semantic, semantic, semantic]);
     expect(busy.pauses).toEqual([250, 1_000]);
 
-    const stays = ask(Array.from({ length: 4 }, () => refused("backend_busy")));
+    // Exhausted retries cover the ~7 s contention window and name each cause.
+    const stays = ask(Array.from({ length: 5 }, () => refused("backend_busy")));
     await expect(stays.result).rejects.toThrow(
-      "All its request slots stayed in use for about 4 s; run the same command again shortly");
-    expect(stays.asked).toHaveLength(4);
+      "All its request slots stayed in use for about 7 s; run the same command again shortly");
+    expect(stays.asked).toHaveLength(5);
+    expect(stays.pauses).toEqual([250, 1_000, 3_000, 3_000]);
 
-    // Past admission the backend may have acted: that is never sent again.
-    for (const failure of [new BackendTransportError("backend_transport_timeout"), refused("orchestration_request_invalid")]) {
+    const waitsForPrevious = refused("recovering", undefined, "retry_same", { waitsForPrevious: { waitedMs: 60_000 } });
+    const keptWait = ask(Array.from({ length: 5 }, () => waitsForPrevious));
+    await expect(keptWait.result).rejects.toBe(waitsForPrevious);
+
+    // Exhausted store-busy, store-unavailable, empty-response, and generation-switch messages.
+    for (const [failure, expectedText] of [
+      [refused("orchestration_store_unavailable", "adapter_busy"),
+        "Its orchestration store stayed busy with concurrent writes for about 7 s; run the same command again shortly"],
+      [refused("orchestration_store_unavailable", "adapter_unavailable"),
+        "Its orchestration store stayed unavailable for about 7 s; run the same command again shortly"],
+      [emptyReply(),
+        "The backend closed the connection without a response for about 7 s; run the same command again shortly"],
+      [new BackendTransportError("backend_transport_generation_mismatch"),
+        "The local backend was still switching generations after about 7 s; run the same command again shortly"],
+    ]) {
+      const exhausted = ask(Array.from({ length: 5 }, () => failure));
+      await expect(exhausted.result).rejects.toThrow(expectedText);
+      expect(exhausted.asked).toHaveLength(5);
+    }
+
+    // Slow store-busy attempts stop once the elapsed retry budget (~12 s) is
+    // exceeded and report the actual elapsed duration instead of stacking 5 waits.
+    let nowMs = 1_000;
+    const slowPauses = [];
+    const slowBusy = ask(Array.from({ length: 5 }, () => refused("orchestration_store_unavailable", "adapter_busy")), semantic, {
+      clock: () => nowMs,
+      onAttempt: () => { nowMs += 6_500; },
+      pause: async (ms) => { slowPauses.push(ms); nowMs += ms; },
+    });
+    await expect(slowBusy.result).rejects.toThrow(
+      "Its orchestration store stayed busy with concurrent writes for about 13 s; run the same command again shortly");
+    expect(slowBusy.asked).toHaveLength(2);
+    expect(slowPauses).toEqual([250]);
+
+    // Re-reads backend-profiles.json on retry so a local generation switch succeeds.
+    const switched = ask([new BackendTransportError("backend_transport_generation_mismatch"), read], semantic, {
+      onAttempt: (attempt) => {
+        if (attempt === 1) writeCatalog(localProfile(root, { generation: "local-generation-2" }));
+      },
+    });
+    await expect(switched.result).resolves.toEqual(read);
+    expect(switched.generations).toEqual(["local-generation-1", "local-generation-2"]);
+    writeCatalog(localProfile(root, { generation: "local-generation-1" }));
+
+    // A concurrent catalog rewrite (`backend_profiles_config_changed`) retries cleanly.
+    const catalogChanged = Object.assign(new Error("changed"), { code: "backend_profiles_config_changed" });
+    const recoveredCatalog = ask([catalogChanged, read]);
+    await expect(recoveredCatalog.result).resolves.toEqual(read);
+    expect(recoveredCatalog.pauses).toEqual([250]);
+
+    // A stopped local backend (unchanged endpoint) fails fast after one retry,
+    // while a generation change in backend-profiles.json continues retrying.
+    const stoppedLocal = ask(Array.from({ length: 5 }, () => new BackendTransportError("backend_transport_unavailable")));
+    await expect(stoppedLocal.result).rejects.toMatchObject({ code: "backend_transport_unavailable" });
+    expect(stoppedLocal.asked).toHaveLength(2);
+    expect(stoppedLocal.pauses).toEqual([250]);
+
+    const restartedLocal = ask([
+      new BackendTransportError("backend_transport_unavailable"),
+      new BackendTransportError("backend_transport_unavailable"),
+      read,
+    ], semantic, {
+      onAttempt: (attempt) => {
+        if (attempt === 1) writeCatalog(localProfile(root, { generation: "local-generation-2" }));
+      },
+    });
+    await expect(restartedLocal.result).resolves.toEqual(read);
+    expect(restartedLocal.generations).toEqual(["local-generation-1", "local-generation-2", "local-generation-2"]);
+    writeCatalog(localProfile(root, { generation: "local-generation-1" }));
+
+    // Idempotent reads recover from store contention, empty local socket replies,
+    // and a single backend deadline exceedance.
+    for (const failure of [
+      refused("orchestration_store_unavailable", "adapter_busy"),
+      refused("orchestration_store_unavailable", "adapter_unavailable"),
+      emptyReply(),
+      refused("backend_request_deadline_exceeded"),
+    ]) {
+      const recovered = ask([failure, read]);
+      await expect(recovered.result).resolves.toEqual(read);
+      expect(recovered.asked).toHaveLength(2);
+    }
+
+    // Backend deadline exceedance retries at most once on idempotent reads.
+    const twoDeadlines = ask([
+      refused("backend_request_deadline_exceeded"),
+      refused("backend_request_deadline_exceeded"),
+      read,
+    ]);
+    await expect(twoDeadlines.result).rejects.toMatchObject({
+      code: "backend_transport_remote_error",
+      details: expect.objectContaining({ code: "backend_request_deadline_exceeded" }),
+    });
+    expect(twoDeadlines.asked).toHaveLength(2);
+
+    // Mutations NEVER retry post-commit / store-busy / transport failures where the backend may have acted.
+    for (const failure of [
+      refused("orchestration_store_unavailable", "adapter_busy"),
+      refused("orchestration_store_unavailable", "adapter_unavailable"),
+      emptyReply(),
+      new BackendTransportError("backend_transport_unavailable"),
+      refused("backend_request_deadline_exceeded"),
+    ]) {
+      const once = ask([failure, { receipt: { ok: true } }], mutation);
+      await expect(once.result).rejects.toBe(failure);
+      expect(once.asked).toHaveLength(1);
+    }
+
+    // SSH profiles do not retry local-only generation mismatch, empty reply, or unavailable transport.
+    for (const failure of [
+      new BackendTransportError("backend_transport_generation_mismatch"),
+      emptyReply(),
+      new BackendTransportError("backend_transport_unavailable"),
+    ]) {
+      const once = ask([failure, read], semantic, { endpoint: "backend-profile:ssh-worker" });
+      await expect(once.result).rejects.toBe(failure);
+      expect(once.asked).toHaveLength(1);
+    }
+
+    // Client timeout, non-empty corrupt JSON, terminal/stale dispositions, and
+    // session observation refusals (owned by sessionStartRequest) never retry.
+    for (const failure of [
+      new BackendTransportError("backend_transport_timeout"),
+      new BackendTransportError("backend_transport_malformed_response"),
+      refused("orchestration_request_invalid", undefined, "terminal"),
+      refused("orchestration_store_unavailable", "adapter_busy", "terminal"),
+      refused("orchestration_store_unavailable", "adapter_busy", "stale_generation"),
+      refused("orchestration_session_unavailable", "hmux_descriptor_timeout", "retry_same"),
+    ]) {
       const once = ask([failure, read]);
       await expect(once.result).rejects.toBe(failure);
       expect(once.asked).toHaveLength(1);
     }
+
+    // Aborting mid-backoff stops with backend_transport_aborted; pre-aborted signal never retries.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const busyBeforeAbort = refused("backend_busy");
+    const noRetry = ask([busyBeforeAbort, read], semantic, { signal: preAborted.signal });
+    await expect(noRetry.result).rejects.toBe(busyBeforeAbort);
+    expect(noRetry.asked).toHaveLength(1);
+
+    const midAbort = new AbortController();
+    const midRun = ask([refused("backend_busy"), read], semantic, {
+      signal: midAbort.signal,
+      pause: false,
+      onAttempt: () => { setTimeout(() => midAbort.abort(), 10); },
+    });
+    await expect(midRun.result).rejects.toMatchObject({ code: "backend_transport_aborted" });
+    expect(midRun.asked).toHaveLength(1);
   });
 
   it("keeps the Dure CLI a thin client of the selected canonical authority", async () => {
@@ -2788,6 +3135,7 @@ setTimeout(() => {
         { name: "app_pane_close" },
         { name: "jev_evaluate" },
         { name: "apps" },
+        { name: "apps_write" },
       ],
     });
     const eventRead = result.tools.find(

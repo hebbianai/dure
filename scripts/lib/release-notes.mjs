@@ -33,6 +33,8 @@ const REMOTE_MESSAGES_120_AN_HOUR = "245c4dc2a2a1d49b7db2e46d651b081aac2355f3";
 // #4811: Chat's Claude Code 2.1.358 runs Opus 5.6 and Sonnet 5.6 for the provider's
 // model names, at medium effort when none is picked.
 const CHAT_MODELS_5_6 = "abd86a060c5ae3d26d323e39aa8209211cc70e41";
+// #5536: Hmux Hosts leave four implied names out of their manifests.
+const SHORTER_HOST_MANIFEST = "5335e7175ea94cb563f5a2ab9bf98db582e82c90";
 
 const COMPATIBILITY_NOTES = Object.freeze([
   {
@@ -66,6 +68,10 @@ const COMPATIBILITY_NOTES = Object.freeze([
   {
     appliesTo: (source) => source.contains(CHAT_MODELS_5_6),
     text: "In Claude Chat, Default and Opus now run Opus 5.6 and Sonnet runs Sonnet 5.6 (both were 5.5); an agent set to an exact model stays on it. With no effort picked they start at medium, and an effort saved in Claude Code for 5.5 doesn't carry over. This comes from the Claude runtime.",
+  },
+  {
+    appliesTo: (source) => source.contains(SHORTER_HOST_MANIFEST),
+    text: "On a shared server, Dure before 0.2.131 may refuse to stop an idle agent or leave an interrupted start pending. Before 0.2.130 it can also miss a status update. Update and restart older copies.",
   },
 ]);
 
@@ -138,5 +144,5 @@ export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification,
   const compatibility = releaseCompatibilityNotes(releaseSource(sourceSha, { env }), publishedReleaseNotes(read))
     .map((note) => `- ${note}\n`)
     .join("");
-  return `Dure ${tag} Public Beta for ${platforms}.\n\nBasic and Beta interfaces. ${signing} Installation and restart require your explicit action.\n\n${compatibility && `Compatibility:\n${compatibility}\n`}${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
+  return `Dure ${tag} Public Beta for ${platforms}.\n\n${signing} Installation and restart require your explicit action.\n\n${compatibility && `Compatibility:\n${compatibility}\n`}${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
 }

@@ -2279,6 +2279,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
     crate::agent_spawn_lookup::CREATE_SESSIONS_BY_AGENT,
     crate::agent_timeline::CREATE_USER_MESSAGE_INDEX,
+    crate::agent_history_index::CREATE,
     crate::app_selected_accounts::CREATE_APP_SELECTED_ACCOUNTS,
     crate::agent_recovery_pin::ADD_PIN_CHOICE,
     crate::client_outbox::CREATE_ALL[0],
@@ -2323,6 +2324,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_spawn::CREATE_STATE_AGENT_NAME_INDEX,
     crate::orchestration::message_progress::CREATE_OPENED_INTERACTION_INDEX,
     crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
+    crate::work_levels::CREATE_WORK_LEVELS,
+    crate::work_levels::CREATE_START_CHOICES,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4640,6 +4643,42 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     129,
                     &statements,
                     "migrate_v128_to_v129",
+                )
+                .await?;
+            }
+            129 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    129,
+                    130,
+                    &[crate::work_levels::CREATE_WORK_LEVELS],
+                    "migrate_v129_to_v130",
+                )
+                .await?;
+            }
+            130 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    130,
+                    131,
+                    &[crate::work_levels::CREATE_START_CHOICES],
+                    "migrate_v130_to_v131",
+                )
+                .await?;
+            }
+            131 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    131,
+                    132,
+                    &[crate::agent_history_index::CREATE],
+                    "migrate_v131_to_v132",
                 )
                 .await?;
             }

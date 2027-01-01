@@ -1,7 +1,10 @@
-//! Whether Claude Code keeps a login for one config directory, answered
-//! without reading the secret: its credential file, or on macOS the Keychain
-//! item Claude Code names after that directory.
+//! Where Claude Code stores a login for one config directory and what
+//! Claude Code itself reports for a launch with that login.
 
+use crate::login_usage::{LoginSignedOutV1, SignedOutObservation};
+use crate::usage_check::launch::{LaunchError, Launches};
+use hmux_runtime_contract::ProviderStateEnvironment;
+use serde_json::Value;
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -66,6 +69,128 @@ pub fn stored_login(file: StoredCredential, keychain: Option<StoredCredential>) 
         (StoredCredential::Absent, None | Some(StoredCredential::Absent)) => Some(false),
         _ => None,
     }
+}
+
+/// What Claude Code's `auth status --json` reported about the login.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudeAuthStatus {
+    SignedIn { login_expires_at_ms: Option<i64> },
+    NotSignedIn,
+    Expired { expired_at_ms: i64 },
+}
+
+impl ClaudeAuthStatus {
+    pub fn is_signed_in(self) -> bool {
+        matches!(self, Self::SignedIn { .. })
+    }
+
+    pub fn login_expires_at_ms(self) -> Option<i64> {
+        match self {
+            Self::SignedIn {
+                login_expires_at_ms,
+            } => login_expires_at_ms,
+            Self::NotSignedIn | Self::Expired { .. } => None,
+        }
+    }
+
+    pub fn signed_out_detail(self) -> Option<LoginSignedOutV1> {
+        match self {
+            Self::SignedIn { .. } => None,
+            Self::NotSignedIn => Some(LoginSignedOutV1 {
+                since_ms: None,
+                last_seen: Some(SignedOutObservation::NotSignedIn),
+            }),
+            Self::Expired { expired_at_ms } => Some(LoginSignedOutV1 {
+                since_ms: Some(expired_at_ms),
+                last_seen: Some(SignedOutObservation::LoginExpired),
+            }),
+        }
+    }
+}
+
+/// Claude Code's own `auth status --json` answer: not logged in, or a login
+/// past `loginExpiresAt` (its refresh token's end), is signed out. A future
+/// `loginExpiresAt` is kept alongside `SignedIn`.
+pub fn claude_auth_status_detail(output: &[u8], observed_at_ms: i64) -> Option<ClaudeAuthStatus> {
+    let status: Value = serde_json::from_slice(output).ok()?;
+    if !status.get("loggedIn")?.as_bool()? {
+        return Some(ClaudeAuthStatus::NotSignedIn);
+    }
+    let expires_at = status
+        .get("loginExpiresAt")
+        .and_then(Value::as_str)
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.timestamp_millis());
+    Some(match expires_at {
+        Some(expired_at_ms) if expired_at_ms <= observed_at_ms => {
+            ClaudeAuthStatus::Expired { expired_at_ms }
+        }
+        login_expires_at_ms => ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms,
+        },
+    })
+}
+
+/// Ask through the desktop launch adapter, applying the same state roots and
+/// credential removals as a managed launch without preparing or writing a profile.
+pub async fn auth_status<L: Launches>(
+    home: &str,
+    scoped_config_root: Option<&str>,
+    observed_at_ms: i64,
+) -> Result<ClaudeAuthStatus, LaunchError> {
+    let selection = match scoped_config_root {
+        Some(root) => crate::provider_state_environment("claude", home, root.into()),
+        None => crate::provider_default_state_environment("claude"),
+    }
+    .map_err(|_| LaunchError::Failed)?;
+    let launch = L::launch_command("claude", Path::new(home)).await?;
+    let ambient = launch
+        .environment
+        .into_iter()
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect();
+    ask_claude_auth_status_detail(&launch.executable, ambient, &selection, observed_at_ms)
+        .await
+        .ok_or(LaunchError::Failed)
+}
+
+/// Run the provider's status command with this host's launch environment
+/// and the login's selection. Only the parsed status leaves this function.
+pub async fn ask_claude_auth_status_detail(
+    executable: &Path,
+    ambient: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    environment: &ProviderStateEnvironment,
+    observed_at_ms: i64,
+) -> Option<ClaudeAuthStatus> {
+    use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
+    let mut command = CommandSpec::new(executable);
+    command
+        .args(["auth", "status", "--json"])
+        .clear_env()
+        .on_output_limit(OutputLimitAction::TerminateProcessTree);
+    for (name, value) in ambient {
+        if name.to_str().is_none_or(|name| {
+            !environment.removals().contains(name) && !environment.values().contains_key(name)
+        }) {
+            command.env(name, value);
+        }
+    }
+    for (name, value) in environment.values() {
+        command.env(name, value);
+    }
+    let output = run_async(
+        &command,
+        std::time::Duration::from_secs(10),
+        64 * 1024,
+        tokio::time::sleep,
+    )
+    .await
+    .ok()?;
+    // Claude Code exits 1 when it is not logged in.
+    if !output.status.success() && output.status.code() != Some(1) {
+        return None;
+    }
+    claude_auth_status_detail(&output.stdout, observed_at_ms)
 }
 
 #[cfg(test)]

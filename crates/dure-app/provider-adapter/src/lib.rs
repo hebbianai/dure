@@ -1158,6 +1158,35 @@ fn selection_options(
     Ok(options)
 }
 
+/// Whether a fork takes an ID chosen before launch. Validate the same source
+/// the launch will use, before the backend journals a plan or creates a checkout.
+pub fn native_provider_fork_takes_id(
+    provider: &ProviderIdV1,
+    source: &str,
+) -> Result<bool, ExtensionFailureCodeV1> {
+    let adapter = adapter(provider).ok_or_else(|| failure("conversation_fork_unsupported"))?;
+    let takes_id = match adapter.provider_id {
+        "grok" | "pi" => true,
+        "claude" | "codex" => false,
+        _ => return Err(failure("conversation_fork_unsupported")),
+    };
+    if !fork_identity(adapter).accepts(source) {
+        return Err(failure("conversation_resume_identity_invalid"));
+    }
+    Ok(takes_id)
+}
+
+fn fork_identity(adapter: &NativeProviderAdapter) -> ExactIdentity {
+    // Forks enforce the UUID requirement. The UUID-or-ULID rule guards
+    // against prefix matching on resume and does not apply to forks.
+    match adapter.exact_identity {
+        ExactIdentity::Uuid => ExactIdentity::Uuid,
+        ExactIdentity::Any | ExactIdentity::UuidOrUlid | ExactIdentity::UuidOrSnowflake => {
+            ExactIdentity::Any
+        }
+    }
+}
+
 /// The reviewed ways to start a new conversation with another one's history,
 /// the same ones as `conversationFork` in the CLI's provider catalog.
 fn fork_arguments(
@@ -1165,14 +1194,7 @@ fn fork_arguments(
     source: &str,
     conversation: Option<&str>,
 ) -> Result<Vec<String>, ExtensionFailureCodeV1> {
-    // Forks enforce the UUID requirement. The UUID-or-ULID rule guards
-    // against prefix matching on resume and does not apply to forks.
-    let identity = match adapter.exact_identity {
-        ExactIdentity::Uuid => ExactIdentity::Uuid,
-        ExactIdentity::Any | ExactIdentity::UuidOrUlid | ExactIdentity::UuidOrSnowflake => {
-            ExactIdentity::Any
-        }
-    };
+    let identity = fork_identity(adapter);
     if !identity.accepts(source) || conversation.is_some_and(|id| !identity.accepts(id)) {
         return Err(failure("conversation_resume_identity_invalid"));
     }

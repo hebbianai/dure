@@ -1,7 +1,14 @@
-import type { AccountChoice } from "../../../cli/lib/contracts/launch-account.mjs";
+import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
+import type { ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
+import type { ProviderNotice } from "../../../cli/lib/contracts/launch-provider.mjs";
+import type { WorkLevelRequest } from "../../../cli/lib/contracts/work-level-launch.mjs";
+import type { AgentStartRequestV1 } from "@/lib/ipc/dureAgentStart";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { AccountChoice, AccountNotice } from "../../../cli/lib/contracts/launch-account.mjs";
 import type { LaunchAccountNotice } from "./launchAccountNotice";
 import type { TeamDraftFile } from "@/lib/team/teamModel";
 import type { CloudPlace } from "./cloudPlace";
+import type { LaunchProviderNotice } from "./launchProviderNotice";
 import type { StartPlaceNotice } from "./startPlaceNotice";
 import type { Provider } from "@/types";
 import type { LaunchPermissionSelection } from "@/lib/agents/providerPermissions";
@@ -75,6 +82,13 @@ export interface NewAgentChoices {
 	/** The person picked where this start runs, so no lasting choice decides. */
 	placeChosen?: true;
 	provider: Provider;
+	/** The displayed provider is only a preview until prepareOnly resolves Auto. */
+	autoProvider?: boolean;
+	/** Only explicit pins live on the draft. The preview adds its revision at submission. */
+	workLevel?: WorkLevelRequest;
+	workLevelRoute?: DureBackendRouteAuthorityV1;
+	/** Keep the same terminal requirement from the suggestion through apply. */
+	interactionPreference?: "native_cli";
 	accountId: string | null;
 	/** Only the app's own selection may move: the one New opens with, and the one
 	 * another provider or computer brings. An older saved pick stays fixed. */
@@ -84,6 +98,20 @@ export interface NewAgentChoices {
 	permission: LaunchPermissionSelection;
 	name: string | null;
 	reportsTo: string | null;
+}
+
+/** Ignore a changing suggestion while keeping every explicit launch choice. */
+export function workLevelPins(level: NewAgentChoices["workLevel"]) {
+	if (!level) return;
+	const { kind, executionProfile, providerId } = level;
+	return { kind, providerId, executionProfile };
+}
+
+export function launchIntent(choices: NewAgentChoices) {
+	if (!choices.autoProvider) return choices;
+	const { workLevel, workLevelRoute: _route, ...intent } = choices;
+	if (!workLevel) return { ...intent, provider: "auto" };
+	return { ...intent, provider: "auto", workLevel: workLevelPins(workLevel) };
 }
 
 /** A place on another computer must not carry a local login or parent with it. */
@@ -115,6 +143,10 @@ export function changeNewAgentChoices(
 					permission: "inherit" as const,
 				}
 			: {}),
+		...(moved && current.workLevel ? { workLevel: { kind: current.workLevel.kind }, workLevelRoute: undefined } : {}),
+		...(current.workLevel && (patch.autoProvider === false || patch.model || patch.cloud || patch.cloudIfPossible)
+			? { workLevel: undefined, workLevelRoute: undefined }
+			: {}),
 		...(moved || providerChanged || patch.cloud
 			? { cloudIfPossible: undefined }
 			: {}),
@@ -133,7 +165,7 @@ export function changeNewAgentChoices(
 				: {}),
 		...("folderPath" in patch ? { folderIsRepo: undefined } : {}),
 		...patch,
-		...(moved || providerChanged
+		...(patch.autoProvider || patch.accountChoice === "app_selected" || moved || providerChanged
 			? { accountChoice: "app_selected" as const }
 			: patch.accountId !== undefined
 				? { accountChoice: "fixed" as const }
@@ -142,11 +174,27 @@ export function changeNewAgentChoices(
 }
 
 export interface StartNewAgentRequest extends NewAgentChoices {
+	/** A person explicitly chose this registered login after an Auto refusal. */
+	manualLogin?: AgentExecutionProfileV1;
 	requestId: string;
 	/** Reopening an unsettled request only reads its receipt. */
 	checkOnly?: boolean;
+	/** A press on the alternative offered for a kept cloud start. */
+	startOn?: string;
 	body: string;
 	files: readonly TeamDraftFile[];
+}
+
+export interface PreparedNewAgent {
+	route: DureBackendRouteAuthorityV1;
+	body: AgentStartRequestV1;
+	accountNotice?: AccountNotice;
+	providerNotice?: ProviderNotice;
+	/** Dure's one decision for a start that asked for the cloud if possible. */
+	chosenPlace?: ChosenPlace;
+	/** What `askCloudOffer` sends once the start is through, where only the
+	 * person's choice was missing. Not read back from a kept attempt. */
+	cloudOffer?: Record<string, unknown>;
 }
 
 export interface StartedNewAgent {
@@ -162,6 +210,7 @@ export interface StartedNewAgent {
 	/** True when the agent launched in a cloud destination. */
 	cloud?: true;
 	accountNotice?: LaunchAccountNotice;
+	providerNotice?: LaunchProviderNotice;
 	placeNotice?: StartPlaceNotice;
 	/** The start stayed here only because nobody chose the cloud. */
 	cloudOffer?: { provider: Provider; body: Record<string, unknown> };

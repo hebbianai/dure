@@ -469,47 +469,6 @@ async fn unknown_provider_account_does_not_count_as_inside_recovery_group() {
     );
 }
 
-pub(crate) fn write_codex_account(
-    home: &Path,
-    directory: Option<&str>,
-    workspace_id: &str,
-    user_id: Option<&str>,
-    plan: &str,
-) {
-    use base64::Engine as _;
-    let dir = match directory {
-        Some(directory) => {
-            let accounts_dir = home.join("accounts");
-            fs::create_dir_all(&accounts_dir).unwrap();
-            let dir = accounts_dir.join(directory);
-            if !dir.exists() {
-                dure_private_files::create_private_directory(&dir).unwrap();
-            }
-            dir
-        }
-        None => {
-            let dir = home.join(".codex");
-            fs::create_dir_all(&dir).unwrap();
-            dir
-        }
-    };
-    let mut auth_claims = serde_json::Map::new();
-    auth_claims.insert("chatgpt_plan_type".into(), json!(plan));
-    if let Some(user_id) = user_id {
-        auth_claims.insert("chatgpt_user_id".into(), json!(user_id));
-    }
-    let claims = json!({ "https://api.openai.com/auth": auth_claims });
-    let token = format!(
-        "header.{}.signature",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
-    );
-    fs::write(
-        dir.join("auth.json"),
-        json!({ "tokens": { "account_id": workspace_id, "id_token": token } }).to_string(),
-    )
-    .unwrap();
-}
-
 /// One person's Claude `accountUuid` in a personal plan must never count as
 /// their company-organization login inside a recovery group: company work on
 /// `work-2` stays on `work-2` with `held: "outside_group"` instead of moving

@@ -37,7 +37,7 @@ fn fixture_common(session_id: &str, host_process: ProcessProof) -> ManifestCommo
             minimum: ProtocolVersion { major: 1, minor: 0 },
             maximum: ProtocolVersion { major: 1, minor: 1 },
         },
-        capabilities: Vec::new(),
+        capabilities: Default::default(),
         lifetime: HostLifetimeIdentity {
             workspace_id: "workspace".into(),
             session_id: session_id.into(),

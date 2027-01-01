@@ -4,6 +4,7 @@ import {
 	sharingNotAgreed,
 } from "@/lib/agents/accountSwitchFailure";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -89,7 +90,8 @@ function harness(overrides: Partial<SessionAccountPorts> = {}) {
 	const ports: SessionAccountPorts = {
 		agentForSession: (sessionId) =>
 			sessionId === "hmux-1" ? current : undefined,
-		agentById: (agentId) => (agentId === current.id ? current : undefined),
+		agentById: ({ agentId }) => (agentId === current.id ? current : undefined),
+		sessionIdOf: (agent) => agent.runtimeBinding?.sessionId,
 		accounts: () => accounts,
 		projects: () => projects,
 		usage: async () => {
@@ -137,12 +139,81 @@ function press(
 }
 
 describe("createHubSessionAccountAnswerer", () => {
+	it.each([true, false])("keeps the session's backend for Cancel, switch and retry (remote first: %s)", async (first) => {
+		const other = agent();
+		const remote = remoteAgent("server");
+		const onServer = (sessionId: string, credentialId: string) => ({
+			...remote, id: other.id,
+			runtimeBinding: { ...remote.runtimeBinding!, sessionId, credentialId },
+		}) as Agent;
+		let current: Agent = {
+			...onServer("server-1", "acct-work"),
+			atRest: { changeId: "change", choice: { account: { id: "acct-spare" } } } as Agent["atRest"],
+		};
+		const agents = () => first ? [current, other] : [other, current];
+		const owner = { agentId: other.id, backendProfileId: "server" };
+		const keepAccount = vi.fn(async () => { current = { ...current, atRest: undefined }; });
+		const switchAccount = vi.fn(async () => {
+			current = onServer("server-2", "acct-spare");
+			return { kind: "completed" as const, conversationId: null };
+		});
+		const registry = vi.fn(async (_profile: string) => registryOf(null, accounts.map(({ id }) => ranOn(id))));
+		const { answer, replies } = harness({
+			agentForSession: (id) => agents().find((one) => one.runtimeBinding?.sessionId === id),
+			agentById: ({ agentId, backendProfileId }) => {
+				const found = resolveBackendAgentTarget(agents(), projects, agentId, backendProfileId);
+				return found.kind === "match" ? found.agent : undefined;
+			},
+			keepAccount, switchAccount, registry,
+		});
+		const send = (account: string, action: string) => answer({ ...press(account, action), session_id: "server-1" });
+		await send("acct-work", "keep");
+		await send("acct-spare", "change");
+		await send("acct-spare", "change");
+		await send("acct-work", "late-cancel");
+		expect(replies[3]).toMatchObject({ outcome: "refused", code: "session_missing", accounts: [] });
+		expect(replies[3]).not.toHaveProperty("sessionId");
+		expect(keepAccount).toHaveBeenCalledExactlyOnceWith(owner);
+		expect(switchAccount).toHaveBeenCalledExactlyOnceWith(owner, "acct-spare");
+		expect(replies[0]).toMatchObject({ outcome: "switched", sessionId: "server-1" });
+		for (const reply of replies.slice(1, 3)) {
+			expect(reply).toMatchObject({ outcome: "switched", sessionId: "server-2" });
+			expect(reply.accounts.find((one) => one.current)?.accountId).toBe("acct-spare");
+		}
+		expect(registry.mock.calls.every(([profile]) => profile === "server")).toBe(true);
+	});
+
+	it("names the session from the same record even if the store changes during the list read", async () => {
+		let current = agent("acct-spare");
+		const agentById = vi.fn(() => current);
+		const { answer, replies } = harness({
+			agentById,
+			usage: async () => {
+				current = { ...agent(), runtimeBinding: { ...agent().runtimeBinding!, sessionId: "later" } };
+				throw new Error("offline");
+			},
+		});
+		await answer(press("acct-spare"));
+		expect(agentById).toHaveBeenCalledOnce();
+		expect(replies[0].sessionId).toBe("hmux-1");
+		expect(replies[0].accounts.find((one) => one.current)?.accountId).toBe("acct-spare");
+	});
+
+	it("keeps a direct SSH switch without a backend", async () => {
+		const direct = remoteAgent(undefined);
+		const switchAccount = vi.fn(async () => ({ kind: "completed" as const, conversationId: null }));
+		const { answer } = harness({ agentForSession: () => direct, agentById: () => direct, switchAccount });
+		await answer(press("acct-spare"));
+		expect(switchAccount).toHaveBeenCalledExactlyOnceWith({ agentId: direct.id, backendProfileId: undefined }, "acct-spare");
+	});
+
 	it("lists the selector's accounts without usage when usage cannot be read", async () => {
 		const { answer, replies } = harness();
 		await answer(read);
 		expect(replies).toEqual([
 			{
 				outcome: "listed",
+				sessionId: "hmux-1",
 				accounts: [
 					{ accountId: null, current: false, pending: false },
 					{
@@ -385,7 +456,7 @@ describe("createHubSessionAccountAnswerer", () => {
 		await answer(press("claude-work", "press-2"));
 		expect(registry).toHaveBeenCalledWith("remote-box", "claude", false);
 		expect(switchAccount).toHaveBeenCalledExactlyOnceWith(
-			"agent-remote",
+			{ agentId: "agent-remote", backendProfileId: "remote-box" },
 			"claude-work",
 		);
 	});
@@ -431,8 +502,9 @@ describe("createHubSessionAccountAnswerer", () => {
 		);
 		const { answer, replies } = harness({ switchAccount });
 		await answer(press("acct-spare"));
-		expect(switchAccount).toHaveBeenCalledWith("agent-1", "acct-spare");
+		expect(switchAccount).toHaveBeenCalledWith({ agentId: "agent-1", backendProfileId: "local" }, "acct-spare");
 		expect(replies[0].outcome).toBe("switched");
+		expect(replies[0].sessionId).toBe("hmux-1");
 	});
 
 	it("reports a switch queued behind a running turn as scheduled", async () => {
@@ -444,6 +516,7 @@ describe("createHubSessionAccountAnswerer", () => {
 		});
 		await answer(press(null));
 		expect(replies[0].outcome).toBe("scheduled");
+		expect(replies[0].sessionId).toBe("hmux-1");
 	});
 
 	it("hands a retry of the same press the switch already taken", async () => {
@@ -477,6 +550,7 @@ describe("createHubSessionAccountAnswerer", () => {
 		await answer(press("acct-spare", "press-1", 0));
 		expect(replies[0]).toMatchObject({
 			outcome: "in_progress",
+			sessionId: "hmux-1",
 			code: "still_switching",
 		});
 		finish({ kind: "completed", conversationId: "conv-1" });
@@ -607,7 +681,7 @@ describe("createHubSessionAccountAnswerer", () => {
 				["acct-spare", true],
 			]);
 			await answer(press("acct-work"));
-			expect(keepAccount).toHaveBeenCalledWith("agent-1");
+			expect(keepAccount).toHaveBeenCalledWith({ agentId: "agent-1", backendProfileId: "local" });
 			expect(switchAccount).not.toHaveBeenCalled();
 			// The session is on the account the phone named, and nothing waits.
 			expect(replies[1].outcome).toBe("switched");
@@ -738,7 +812,7 @@ describe("createHubSessionAccountAnswerer", () => {
 		await answer(read);
 		expect(replies[0].accounts?.filter((choice) => choice.current)).toEqual([]);
 		await answer(press(null));
-		expect(switchAccount).toHaveBeenCalledExactlyOnceWith("agent-1", null);
+		expect(switchAccount).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", backendProfileId: "local" }, null);
 		expect(replies[1].outcome).toBe("switched");
 	});
 
@@ -761,7 +835,7 @@ describe("createHubSessionAccountAnswerer", () => {
 		await answer(read);
 		expect(replies[0].accounts?.filter((choice) => choice.current)).toEqual([]);
 		await answer(press(null));
-		expect(switchAccount).toHaveBeenCalledExactlyOnceWith("agent-remote", null);
+		expect(switchAccount).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-remote", backendProfileId: "remote-box" }, null);
 	});
 
 	it("refuses a session this computer does not hold", async () => {

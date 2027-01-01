@@ -417,14 +417,14 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             }
         }
         let request = &receipt.plan.request;
-        let account = account(state, &receipt).await;
+        let account = account(state, &receipt, &start.folder).await;
         let schedule = crate::schedule_runtime::asking_schedule(state, &start.operation_id).await?;
         questions.push(json!({
             "operationId": start.operation_id,
             "folder": start.folder,
             "providerId": request.provider_id,
-            // The account's folder in the Dure home; none is the person's own
-            // login.
+            // The account's folder in the Dure home. None is the person's own
+            // login, whose answer reaches every Codex account.
             "account": account.as_ref().ok(),
             "accountGone": account.is_err(),
             "agentId": receipt.plan.agent_id,
@@ -443,12 +443,13 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
     Ok(json!({ "schemaVersion": 1, "questions": questions }))
 }
 
-/// The account's folder this start launches with, or none for the person's own
+/// The account the answer for `folder` counts for, or none for the person's own
 /// login, as the launch looks it up. A start whose account is gone, or signed in
 /// anew, can't launch any more: the person can only end it.
 async fn account(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
+    folder: &str,
 ) -> Result<Option<String>, AccountGone> {
     let request = &receipt.plan.request;
     let profile = state
@@ -462,8 +463,17 @@ async fn account(
     let name = profile
         .directory()
         .file_name()
-        .and_then(|name| name.to_str());
-    name.map(|name| Some(name.to_string())).ok_or(AccountGone)
+        .and_then(|name| name.to_str())
+        .ok_or(AccountGone)?;
+    Ok(state
+        .credential_profiles
+        .folder_trust_account(
+            &request.provider_id,
+            &request.execution_profile,
+            name,
+            folder,
+        )
+        .await)
 }
 
 struct AccountGone;
@@ -517,7 +527,8 @@ async fn asked_start(
     if over(receipt) {
         return Ok(None);
     }
-    Ok(account(state, receipt).await.ok().map(|account| Asked {
+    let account = account(state, receipt, &start.folder).await;
+    Ok(account.ok().map(|account| Asked {
         folder: start.folder,
         provider: receipt.plan.request.provider_id.as_str().into(),
         account,

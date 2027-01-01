@@ -33,6 +33,7 @@ on:
       - scripts/build-hmux-product-runtime.sh
       - scripts/build-remote-git-checkout-helper.sh
       - scripts/ensure-ghostty-vt-proof.mjs
+      - scripts/lib/host-tools.mjs
       - scripts/qa/lib/windows-desktop.mjs
       - scripts/qa/windows-*
       - scripts/remote-git-checkout-helper-artifact.mjs

@@ -14,6 +14,7 @@ import {
 	parsePhoneQueueUndo,
 	phoneQueueKey,
 	phoneQueueMatchesSearch,
+	phoneQueueProviderLabel,
 	QUEUE_CAPABILITY,
 	type PhoneQueuedEntry,
 	type PhoneQueuedStartSummary,
@@ -161,7 +162,9 @@ describe("workQueue", () => {
 			"claude",
 			"en",
 		);
-		expect(busy).toBe("Waits for room on Studio (4 of 4 working).");
+		expect(busy).toBe(
+			"Waits for room on Studio (4 of 4 working). Press Start now, or raise the limit in Settings › Agents on Studio.",
+		);
 		expect(busy.toLowerCase()).not.toContain("this computer");
 
 		const memory = formatPhoneQueueWaitReason(
@@ -200,7 +203,35 @@ describe("workQueue", () => {
 			"claude",
 			"ko",
 		);
-		expect(busyKo).toBe("Studio에 자리가 날 때까지 기다립니다(4/4 작업 중).");
+		expect(busyKo).toBe(
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 Studio의 설정 › 에이전트에서 한도를 늘리세요.",
+		);
+	});
+
+	it.each([
+		[
+			"en",
+			"Waits for room on Studio (4 of 4 working).",
+			"Waits for room on Studio (4 of 4 working). Press Start now, or raise the limit on Studio with `dure runs queue limit`.",
+			"Waits for free memory on Studio.",
+			"Waits until Studio is less busy.",
+		],
+		[
+			"ko",
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중).",
+			"Studio에 자리가 날 때까지 기다립니다(4/4 작업 중). 지금 시작을 누르거나 Studio에서 `dure runs queue limit` 명령으로 한도를 늘리세요.",
+			"Studio에 메모리 여유가 생길 때까지 기다립니다.",
+			"Studio의 부하가 줄어들 때까지 기다립니다.",
+		],
+	] as const)("gives the server command only for working limits in %s", (language, rowShort, limit, memory, load) => {
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language });
+		const busy = { kind: "computer_busy", workingAgents: 4, maxWorking: 4, loadCritical: true } as const;
+		expect(formatPhoneQueueWaitReason(makeItem().waitReason, "Studio", 0, "claude", language, true)).toBe(limit);
+		for (const isServer of [false, true]) {
+			expect(formatPhoneQueueWaitReason(makeItem().waitReason, "Studio", 0, "claude", language, isServer, "row")).toBe(rowShort);
+			expect(formatPhoneQueueWaitReason({ ...busy, memoryCritical: true }, "Studio", 0, "claude", language, isServer)).toBe(memory);
+			expect(formatPhoneQueueWaitReason({ ...busy, memoryCritical: false }, "Studio", 0, "claude", language, isServer)).toBe(load);
+		}
 	});
 
 	it("uses account wording rather than login in both languages and marks every action-needed wait reason as warning", () => {
@@ -314,6 +345,47 @@ describe("workQueue", () => {
 			),
 		).toBe(true);
 		expect(canStartPhoneQueuedItemNow(makeItem({ unreadable: true, canStartNow: true }))).toBe(false);
+	});
+
+	describe("a start that waits while the computer checks its accounts", () => {
+		const checking = { kind: "start_blocked", code: "agent_spawn_provider_checking", fromLaunch: false } as const;
+		const failedStart = { ...checking, fromLaunch: true } as const;
+
+		it("reads as a wait that ends by itself, in both languages", () => {
+			const now = Date.UTC(2026, 11, 30, 10, 0);
+			saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+			expect(formatPhoneQueueWaitReason(checking, "Studio", now, "auto", "en")).toBe(
+				"Waits while Dure on Studio checks accounts.",
+			);
+			saveSettingsPreferences({ ...loadSettingsPreferences(), language: "ko" });
+			expect(formatPhoneQueueWaitReason(checking, "Studio", now, "auto", "ko")).toBe(
+				"Studio의 Dure가 계정을 확인하는 동안 기다립니다.",
+			);
+			expect(isPhoneQueueWarningReason(checking)).toBe(false);
+		});
+
+		it("offers Start now only where the computer does", () => {
+			expect(canStartPhoneQueuedItemNow(makeItem({ canStartNow: true, waitReason: checking }))).toBe(true);
+			expect(canStartPhoneQueuedItemNow(makeItem({ canStartNow: false, waitReason: checking }))).toBe(false);
+		});
+
+		it("still says a start failed once it was launched, or for another reason", () => {
+			const now = Date.UTC(2026, 11, 30, 10, 0);
+			saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+			for (const reason of [failedStart, { ...checking, code: "agent_spawn_no_provider_room" }]) {
+				expect(formatPhoneQueueWaitReason(reason, "Studio", now, "auto", "en")).toBe(
+					"Couldn't start. Press Start now to try again, or take it out of line.",
+				);
+				expect(isPhoneQueueWarningReason(reason)).toBe(true);
+			}
+		});
+	});
+
+	it("names a start on Auto in the phone's language, not by its ID", () => {
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "en" });
+		expect(phoneQueueProviderLabel("auto")).toBe("Auto");
+		saveSettingsPreferences({ ...loadSettingsPreferences(), language: "ko" });
+		expect(phoneQueueProviderLabel("auto")).toBe("자동");
 	});
 
 	it("stays forward-compatible with unreadable entries, limits above 32, bad room payloads, and unknown wait reasons", () => {

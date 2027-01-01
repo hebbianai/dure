@@ -213,7 +213,7 @@ impl HostReader for QueueTerminalReader {
     }
 
     fn read(&mut self, _: &ServiceState, r: &HostReading) {
-        if r.working() {
+        if r.turn_running() {
             self.seen.insert(r.agent_id.clone());
         }
     }
@@ -513,6 +513,7 @@ impl QueuedStartHost for QueueHost<'_> {
             agent_spawn_preview::check_auto_provider_room(
                 self.state,
                 s,
+                c.work_level.as_ref(),
                 parent_agent.as_ref(),
                 parent.as_ref(),
             )

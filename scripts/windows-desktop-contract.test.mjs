@@ -383,7 +383,7 @@ describe("Windows desktop build gate", () => {
     ).jobs;
     expect(build["runs-on"]).toBe("windows-2025");
     expect(
-      build.steps.some((step) => step.run === "corepack pnpm app:windows:build"),
+      build.steps.some((step) => step.run?.includes("corepack pnpm app:windows:build ")),
     ).toBe(true);
     const upload = build.steps.find((step) =>
       step.uses?.startsWith("actions/upload-artifact@"),

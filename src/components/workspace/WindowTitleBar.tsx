@@ -2,7 +2,7 @@ import { PanelLeft, Search } from "lucide-react";
 import { NextUpChip } from "@/components/agents/NextUpChip";
 import { PaneHistoryNav } from "@/components/workspace/PaneHistoryNav";
 import { BackendNoticeChips } from "@/components/workspace/BackendNoticeChips";
-import { PinpointButton } from "@/components/design/PinpointButton";
+import { PinpointLauncher } from "@/components/design/PinpointLauncher";
 import { windowChromeDragHandler } from "@/components/workspace/SecondaryWindowShell";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
@@ -135,9 +135,7 @@ export function WorkspaceTitleBar({
         {/* Which agent needs you spans every Space, so it lives here too and
             draws nothing while nothing waits (NextUpChip). */}
         <NextUpChip />
-        {/* Pinpoint는 pane이 아니라 앱 전역 모드라 창 chrome에 둔다 —
-            PinpointButton 헤더 참조. */}
-        <PinpointButton />
+        <PinpointLauncher />
         {/* A backend out of step with this app, its own or a configured
             profile's, draws a chip only while it is (BackendNoticeChips). */}
         <BackendNoticeChips />

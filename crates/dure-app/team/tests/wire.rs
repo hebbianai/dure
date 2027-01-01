@@ -1320,6 +1320,7 @@ fn a_refusal_and_an_answer_say_what_they_are() {
         receipts: Vec::new(),
         agent_deliveries: Vec::new(),
         progress: Some(dure_team::host::ConversationProgress {
+            explicit: true,
             summary: Some("Found the root cause in retry loop.".into()),
             updated_at_ms: Some(1_700_000_120_000),
             activity_at_ms: Some(1_700_000_180_000),
@@ -1335,6 +1336,7 @@ fn a_refusal_and_an_answer_say_what_they_are() {
             "with": {
                 "messages": [],
                 "progress": {
+                    "explicit": true,
                     "summary": "Found the root cause in retry loop.",
                     "updatedAtMs": 1_700_000_120_000_i64,
                     "activityAtMs": 1_700_000_180_000_i64,

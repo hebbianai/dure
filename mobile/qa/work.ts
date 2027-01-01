@@ -134,12 +134,15 @@ const sheet = sheetComputers({
 });
 /** The conversation the list stands over. */
 const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
+const queueComputer = query.get("computer")?.trim() || "MacBook Pro";
+const queueServer = query.has("server");
 const queueEntries: PhoneQueuedEntry[] = queueScene
 	? [
 			{
 				key: phoneQueueKey("laptop", "queue-1"),
 				hubId: "laptop",
-				computer: "MacBook Pro",
+				computer: queueComputer,
+				...(queueServer ? { isServer: true } : {}),
 				reachable: scene !== "queue-detail-away",
 				item: {
 					queueId: "queue-1",

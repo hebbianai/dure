@@ -156,6 +156,10 @@ function presentableRunPlan(report) {
         "Could not verify the exact runtime identity of the Run.",
       );
     }
+    // A Run started on an existing conversation (runs resume --conversation)
+    // names it, so the app records which conversation the Agent runs. A fork
+    // names only its own, never its source.
+    const providerConversationRef = request.providerConversationFork?.conversationRef ?? request.providerConversationRef;
     return {
       interactionProfile: "native_cli",
       receipt,
@@ -165,11 +169,7 @@ function presentableRunPlan(report) {
       launchIdempotencyKey,
       runtimeGeneration,
       workspace,
-      // A Run started on an existing conversation (runs resume --conversation)
-      // names it, so the app records which conversation the Agent runs.
-      ...(typeof request.providerConversationRef === "string"
-        ? { providerConversationRef: request.providerConversationRef }
-        : {}),
+      ...(providerConversationRef ? { providerConversationRef } : {}),
     };
   }
   const binding = receipt.completed.find(

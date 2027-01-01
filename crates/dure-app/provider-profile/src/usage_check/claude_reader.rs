@@ -116,6 +116,18 @@ impl<H: ClaudeUsageHost> AccountUsageReader for ClaudeUsage<H> {
         H::client().ok_or("claude_usage_client_unavailable")
     }
 
+    fn comparable(login: &Self::Login, reading: &Self::Reading, at: u64) -> super::UsageComparison {
+        if login
+            .iter()
+            .any(|stamp| !matches!(stamp, StoredLoginStamp::Absent | StoredLoginStamp::Unknown))
+            && !login.contains(&StoredLoginStamp::Unknown)
+        {
+            super::UsageComparison::claude(reading, at)
+        } else {
+            super::UsageComparison::default()
+        }
+    }
+
     async fn login<'a>(account: &'a UsageAccount, directory: &'a Path) -> Self::Login {
         H::login_stamp(directory, account.credential_id.is_some()).await
     }

@@ -11,14 +11,22 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
 use crate::provider_login_observation::ProviderLoginObservationV1;
+use crate::provider_model_catalog::work::offers;
 use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_catalog};
 
+mod checks;
+mod effort;
 pub(crate) mod lookup;
 pub(crate) mod suggest;
+pub(crate) mod work;
+
+/// The catalog uses the same login boundary without making a selection.
+pub(crate) mod catalog_levels;
 
 pub(crate) use suggest::Settings as AutoSettings;
 use suggest::Settings;
 
+#[derive(Clone)]
 struct Candidate {
     provider_id: ProviderIdV1,
     execution_profile: AgentExecutionProfileV1,
@@ -33,12 +41,14 @@ pub(super) async fn choose(
     request: &mut AgentSpawnPreviewIntentV1,
     existing: Option<&AgentSpawnJournalReceiptV1>,
     project_set: &dure_app::EffectiveAccountSetV1,
-) -> Result<Value, BackendDispatchError> {
+    level: Option<work::Request>,
+) -> Result<(Value, Option<dure_app::WorkLevelStartV1>), BackendDispatchError> {
     if matches!(
         request.worktree,
         AgentSpawnWorktreePolicyV1::Cloud { .. }
             | AgentSpawnWorktreePolicyV1::ExistingWorkspace { .. }
     ) || request.provider_conversation_ref.as_option().is_some()
+        || request.provider_conversation_fork.is_some()
     {
         return Err("agent_spawn_request_invalid".into());
     }
@@ -51,31 +61,67 @@ pub(super) async fn choose(
         if planned.interaction_preference != request.interaction_preference {
             return Err("agent_spawn_idempotency_conflict".into());
         }
+        // Check the original instruction first. A change in the saved list
+        // after preparation must not invalidate or alter a retry.
+        let saved = state
+            .store
+            .recorded_work_level(&receipt.operation_id)
+            .await
+            .map_err(crate::agent_spawn_support::store_error)?;
+        if !dure_app::same_work_level_start(saved.as_ref(), level.as_ref(), request.effort.as_ref())
+        {
+            return Err("agent_spawn_idempotency_conflict".into());
+        }
+        let mut notice = json!({"reason":"planned"});
+        if let Some(record) = &saved {
+            request.model = planned.model.clone();
+            request.effort = planned.effort.clone();
+            notice["workLevel"] = json!({"kind":record.request.kind, "levelRevision":record.level_revision,
+                "effort":planned.effort, "reason":record.effort_reason});
+        }
         if request.model.is_none() && planned.provider_id.as_str() == "antigravity" {
             request.model = planned.model.clone();
         }
         request.provider_id = planned.provider_id.clone();
         request.execution_profile = planned.execution_profile.clone();
-        return Ok(json!({"reason":"planned"}));
+        return Ok((notice, saved));
     }
-    let settings = Settings::from(&*request);
     let (chosen, notice) = select(
         state,
-        settings,
+        Settings::from(&*request),
         Some(request),
         project_set,
+        level.as_ref(),
         Instant::now() + CHECK_TIME,
     )
     .await?;
     request.provider_id = chosen.provider_id;
     request.execution_profile = chosen.execution_profile;
     request.model = chosen.settings.model;
-    Ok(notice)
+    let record = if let Some(level) = level {
+        let decision = &notice["workLevel"];
+        Some(dure_app::WorkLevelStartV1 {
+            request: level,
+            explicit_effort: request.effort.clone(),
+            level_revision: decision["levelRevision"]
+                .as_u64()
+                .ok_or("agent_spawn_plan_invalid")?,
+            effort_reason: decision["reason"]
+                .as_str()
+                .ok_or("agent_spawn_plan_invalid")?
+                .to_owned(),
+        })
+    } else {
+        None
+    };
+    request.effort = chosen.settings.effort;
+    Ok((notice, record))
 }
 
 pub(crate) async fn check_room(
     state: &ServiceState,
     settings: Settings,
+    level: Option<&work::Request>,
     parent_agent: Option<&dure_app::AgentSpawnParentAgentV1>,
     parent_session: Option<&dure_app::AgentSpawnParentV1>,
 ) -> Result<(), BackendDispatchError> {
@@ -91,6 +137,7 @@ pub(crate) async fn check_room(
         settings,
         None,
         &start_set.set,
+        level,
         Instant::now() + CHECK_TIME,
     )
     .await?;
@@ -129,13 +176,23 @@ async fn select(
     settings: Settings,
     request: Option<&AgentSpawnPreviewIntentV1>,
     project_set: &dure_app::EffectiveAccountSetV1,
+    level: Option<&work::Request>,
     deadline: Instant,
 ) -> Result<(Candidate, Value), BackendDispatchError> {
     let now = crate::now_ms().map_err(|_| "agent_spawn_clock_unavailable")?;
+    let pool = work::Pool::read(state, &settings, level).await?;
     let mut candidates = Vec::new();
     let mut skipped = None;
+    let mut has_listed_provider = false;
     for provider in state.agent_providers.provider_ids() {
+        if !pool.includes(provider) {
+            continue;
+        }
+        has_listed_provider = true;
         for (profile, account) in allowed_logins(state, provider, project_set, now).await? {
+            if !pool.allows(&profile) {
+                continue;
+            }
             if project_set.needs_check()
                 && let Err(error) = crate::project_accounts::check_account_start(
                     state,
@@ -157,6 +214,10 @@ async fn select(
             };
             candidates.push((candidate, account));
         }
+    }
+    // A list or provider pin can leave no service before account policy is applied.
+    if level.is_some() && !has_listed_provider {
+        return Err(pool.refusal(state, Vec::new(), now).await);
     }
     if candidates.is_empty()
         && let Some(error) = skipped.take()
@@ -180,13 +241,13 @@ async fn select(
         return Err(BackendDispatchError::deadline_exceeded());
     }
     let checks = candidates.iter_mut().map(|(candidate, account)| {
-        check(
+        pool.check_login(
             state,
             candidate,
             account.as_ref(),
             now,
             deadline,
-            request.is_none(),
+            request.map(|r| r.idempotency_key.as_str()),
         )
     });
     let results = together(checks, deadline).await;
@@ -194,21 +255,30 @@ async fn select(
     let mut choices = Vec::new();
     let mut logins = Vec::new();
     let mut left_out = Vec::new();
+    let mut checking = false;
     for (index, result) in results.into_iter().enumerate() {
         let (candidate, account) = &candidates[index];
         let mut detail = match result {
-            Ok((room, notice)) => {
+            Ok(rows) => {
+                let notice = &rows[0].notice;
                 let reason = match notice["reason"].as_str() {
                     Some("paid") => "paid",
                     Some("unconfirmed") => "unconfirmed",
+                    Some("checking") => "checking",
                     _ => "unknown",
                 };
-                rooms.push(room);
-                choices.push((index, notice));
+                for row in rows {
+                    rooms.push(row.room.clone());
+                    choices.push(row);
+                }
                 json!({"reason":reason})
             }
             Err(reason) => reason,
         };
+        if detail["reason"] == "checking" {
+            checking = true;
+            detail["reason"] = json!("unconfirmed");
+        }
         detail["providerId"] = json!(candidate.provider_id);
         detail["executionProfile"] = json!(candidate.execution_profile);
         if let Some(account) = account {
@@ -224,27 +294,52 @@ async fn select(
         .best_provider_for_launch(request, &rooms, now)
         .await
         .map_err(crate::agent_spawn_support::store_error)?;
-    let Some((index, fresh)) = best.filter(|(_, fresh)| *fresh || sole_login(&logins)) else {
-        if !logins.iter().any(|v| v["reason"] == "limit")
-            && let Some(error) = skipped
-        {
-            return Err(error);
+    let Some(allocation) = best.filter(|result| result.fresh || sole_login(&logins)) else {
+        if level.is_none() || checking || skipped.is_some() {
+            return Err(refusal(logins, checking, skipped, now));
         }
-        return Err(no_room(logins, now));
+        return Err(pool.refusal(state, logins, now).await);
     };
-    let (index, mut notice) = choices.swap_remove(index);
-    let chosen = candidates.swap_remove(index).0;
-    if fresh {
+    let (chosen, mut notice) = pool.resolve(choices, &allocation, &settings);
+    if allocation.fresh {
         if !left_out.is_empty() {
             notice["leftOut"] = json!(left_out);
         }
         Ok((chosen, notice))
     } else {
-        Ok((
-            chosen,
-            json!({"reason":"only_login","accountName":notice["accountName"]}),
-        ))
+        let mut only = json!({"reason":"only_login","accountName":notice["accountName"]});
+        if let Some(level) = notice.get("workLevel") {
+            only["workLevel"] = level.clone();
+        }
+        Ok((chosen, only))
     }
+}
+
+// Keep a missing account or broken launch links distinct from a read
+// that may still answer. Both use the existing "unconfirmed" wire reason.
+fn pending_check() -> Value {
+    json!({"reason":"checking"})
+}
+
+fn refusal(
+    logins: Vec<Value>,
+    checking: bool,
+    skipped: Option<BackendDispatchError>,
+    now: i64,
+) -> BackendDispatchError {
+    if checking {
+        return BackendDispatchError::retry_same(
+            dure_app::PROVIDER_CHECKING_CODE,
+            "Dure is still checking accounts.",
+        )
+        .with_details(json!({"logins":logins}));
+    }
+    if !logins.iter().any(|v| v["reason"] == "limit")
+        && let Some(error) = skipped
+    {
+        return error;
+    }
+    no_room(logins, now)
 }
 
 async fn together<T>(
@@ -254,19 +349,31 @@ async fn together<T>(
     futures_util::future::join_all(checks.map(|check| async move {
         timeout_at(deadline, check)
             .await
-            .unwrap_or_else(|_| Err(json!({"reason":"unconfirmed"})))
+            .unwrap_or_else(|_| Err(pending_check()))
     }))
     .await
 }
 
+// Only the POSIX launcher installs Antigravity's turn-end plugin.
+fn reports_turn_end(provider: &str, windows: bool) -> bool {
+    !windows || provider != "antigravity"
+}
+
 fn sole_login(logins: &[Value]) -> bool {
+    sole_login_on_host(logins, cfg!(windows))
+}
+
+fn sole_login_on_host(logins: &[Value], windows: bool) -> bool {
     logins
         .iter()
-        .filter(|entry| {
-            !matches!(
-                entry["reason"].as_str(),
-                Some("signed_out" | "not_installed" | "first_setup_open")
-            )
+        .filter(|entry| match entry["reason"].as_str() {
+            Some("signed_out" | "not_installed" | "first_setup_open") => false,
+            // Other unsupported requests still count: they may be a model,
+            // effort or permission mismatch on an otherwise usable login.
+            Some("unsupported") => entry["providerId"]
+                .as_str()
+                .is_none_or(|id| reports_turn_end(id, windows)),
+            _ => true,
         })
         .count()
         == 1
@@ -293,36 +400,12 @@ async fn check(
     account: Option<&ProviderRecoveryAccountV1>,
     now: i64,
     deadline: Instant,
-    suggestion: bool,
+    start_key: Option<&str>,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
     let provider = &candidate.provider_id;
-    let profile = &candidate.execution_profile;
-    if state.credential_profiles.program_missing(provider) {
-        return Err(json!({"reason":"not_installed"}));
-    }
-    let unconfirmed = || json!({"reason":"unconfirmed"});
-    let signed_out = || json!({"reason":"signed_out"});
     let unsupported = || json!({"reason":"unsupported"});
-    if profile.reference_id().is_some() && account.is_none() {
-        return Err(unconfirmed());
-    }
-    // In a terminal the task would wait behind the provider's own questions.
-    if candidate.settings.interaction_preference.is_some()
-        && state
-            .credential_profiles
-            .first_setup_open(provider, profile)
-            .await
-    {
-        return Err(json!({"reason":"first_setup_open"}));
-    }
-    let login = state
-        .credential_profiles
-        .observe_profile_login(provider, profile, now)
-        .await
-        .ok_or_else(unconfirmed)?;
-    if login.signed_in == Some(false) {
-        return Err(signed_out());
-    }
+    let unconfirmed = || json!({"reason":"unconfirmed"});
+    let login = checks::observe(state, candidate, account, now).await?;
     let requested = candidate.settings.model.as_ref().map(|m| m.as_str());
     let model = quota_model(provider, requested)?;
     let automatic_group = requested.is_none() && model.is_some();
@@ -330,86 +413,19 @@ async fn check(
     if !automatic_group && !supported(state, candidate) {
         return Err(unsupported());
     }
-    state
-        .credential_profiles
-        .check_launch_links(provider, profile)
-        .await
-        .map_err(|_| unconfirmed())?;
-    if Instant::now() >= deadline {
-        return apply_check_result(room, true, automatic_group);
-    }
-    let needs_catalog = model.is_some() || candidate.settings.effort.is_some();
-    let mut inconclusive = false;
-    let mut refreshing = false;
-    let source = lookup::Source::new(state, provider, profile);
-    room.0.superseded_sign_out_at_ms = source.check_report(&login, now).await?;
-    let listing = if suggestion {
-        // A managed profile's old list can only hint at an unnamed model.
-        // Explicit choices and the actual launch require their own checks.
-        let allow_hint = automatic_group && candidate.settings.effort.is_none();
-        let models = source
-            .suggest(&login, now, needs_catalog, allow_hint, &mut room.0)
-            .await?;
-        inconclusive = needs_catalog && models.is_none();
-        match models {
-            Some(ModelList::Current(list)) => Some(list),
-            Some(ModelList::Refreshing(list)) => {
-                refreshing = true;
-                Some(list)
-            }
-            None => None,
-        }
-    } else if needs_catalog && provider.as_str() == "codex" {
-        let runtime = state
-            .structured_runtimes
-            .resolve(provider)
-            .ok_or_else(unconfirmed)?;
-        match timeout_at(deadline, runtime.login_catalog(provider, profile)).await {
-            Ok(Ok(Some(models))) => Some(provider_model_catalog::catalog_response(
-                models,
-                state.structured_runtimes.runtime_version(provider),
-            )),
-            Ok(Err(error)) => {
-                state
-                    .credential_profiles
-                    .runtime_error(provider, profile, &error);
-                return Err(if error.code == "codex_app_server_credential_unavailable" {
-                    signed_out()
-                } else {
-                    unconfirmed()
-                });
-            }
-            Ok(Ok(None)) | Err(_) => {
-                inconclusive = true;
-                None
-            }
-        }
+    let catalog = if automatic_group && candidate.settings.effort.is_none() {
+        checks::Catalog::Hint
+    } else if model.is_some() || candidate.settings.effort.is_some() {
+        checks::Catalog::Required
     } else {
-        let sign_in = source.prepare(now);
-        let listing = async {
-            if needs_catalog {
-                source.catalog().await
-            } else {
-                Ok(None)
-            }
-        };
-        let (sign_in, listing) =
-            tokio::join!(timeout_at(deadline, sign_in), timeout_at(deadline, listing));
-        let (confirmed, login_expires_at_ms) = sign_in.unwrap_or(Ok((false, None)))?;
-        inconclusive = !confirmed;
-        room.0.login_expires_at_ms = login_expires_at_ms;
-        match listing {
-            Ok(result) => {
-                let models = result?;
-                inconclusive |= needs_catalog && models.is_none();
-                models
-            }
-            Err(_) => {
-                inconclusive = true;
-                None
-            }
-        }
+        checks::Catalog::Skip
     };
+    let checked =
+        checks::verify(state, candidate, &login, now, deadline, start_key, catalog).await?;
+    checked.apply(&mut room.0);
+    let mut inconclusive = checked.inconclusive;
+    let refreshing = checked.refreshing;
+    let listing = checked.listing;
     if let Some(catalog) = listing {
         let effort = candidate.settings.effort.as_ref().map(|e| e.as_str());
         let chat = candidate.settings.interaction_preference.is_none();
@@ -430,7 +446,7 @@ async fn check(
             if !refreshing {
                 return Err(unsupported());
             }
-            inconclusive = true;
+            inconclusive = Some(unconfirmed());
         }
     }
     apply_check_result(room, inconclusive, automatic_group)
@@ -438,17 +454,17 @@ async fn check(
 
 fn apply_check_result(
     mut room: (ProviderLaunchRoomV1, Value),
-    inconclusive: bool,
+    inconclusive: Option<Value>,
     automatic_group: bool,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
-    if inconclusive {
+    if let Some(mut reason) = inconclusive {
         // No answer is never evidence of sign-in or spare room. The ordinary
         // start can still validate this exact login if no other is possible.
         if automatic_group {
-            return Err(json!({"reason":"unconfirmed"}));
+            return Err(reason);
         }
         room.0.reading = None;
-        room.1["reason"] = json!("unconfirmed");
+        room.1["reason"] = reason["reason"].take();
     }
     Ok(room)
 }
@@ -480,6 +496,24 @@ fn gemini_model<'a>(catalog: &'a Value, effort: Option<&str>, chat: bool) -> Opt
         })
 }
 
+fn checks_system_login(provider: &ProviderIdV1) -> bool {
+    matches!(provider.as_str(), "claude" | "codex")
+}
+
+fn checks_registered_login(provider: &ProviderIdV1) -> bool {
+    checks_system_login(provider)
+        || dure_app::provider_account_invocation_v1(provider.as_str())
+            .zip(dure_app::provider_credential_environment_policy_v1(
+                provider.as_str(),
+            ))
+            .is_some_and(|(invocation, environment)| {
+                !invocation.status_arguments().is_empty()
+                    && environment
+                        .state_roots()
+                        .contains(&invocation.state_variable())
+            })
+}
+
 /// With no switching list, a direct start's selection is the entire pool.
 /// A selected reference that disappeared never falls back to the system login.
 /// When a project account set restricts the start, ONLY logins allowed by that
@@ -494,18 +528,7 @@ async fn allowed_logins(
     use crate::agent_spawn_support::store_error;
     // A supported sign-in check may time out. A service without a check
     // must never enter the pool, even under the single-login rule.
-    let system_login = matches!(provider.as_str(), "claude" | "codex");
-    let account_check = dure_app::provider_account_invocation_v1(provider.as_str())
-        .zip(dure_app::provider_credential_environment_policy_v1(
-            provider.as_str(),
-        ))
-        .is_some_and(|(invocation, environment)| {
-            !invocation.status_arguments().is_empty()
-                && environment
-                    .state_roots()
-                    .contains(&invocation.state_variable())
-        });
-    if !system_login && !account_check {
+    if !checks_registered_login(provider) {
         return Ok(Vec::new());
     }
     let policy = state
@@ -526,7 +549,7 @@ async fn allowed_logins(
             &grants,
             provider,
             preferred,
-            system_login,
+            checks_system_login(provider),
             now,
         )
         .await;
@@ -548,7 +571,7 @@ async fn allowed_logins(
         .find(|s| s.app_channel == channel);
     let Some(selected) = selected else {
         // The invocation can check only a selected profile.
-        return Ok(if system_login {
+        return Ok(if checks_system_login(provider) {
             vec![(AgentExecutionProfileV1::ProviderDefault, None)]
         } else {
             Vec::new()
@@ -717,36 +740,6 @@ fn included_room(
     ))
 }
 
-fn offers(catalog: &Value, model: Option<&str>, effort: Option<&str>, chat: bool) -> bool {
-    catalog["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|row| {
-            model.map_or_else(|| row["isDefault"] == true, |id| row["value"] == id)
-                && effort.is_none_or(|level| {
-                    row["supportedEffortLevels"]
-                        .as_array()
-                        .is_some_and(|levels| levels.iter().any(|v| v == level))
-                })
-                && (!chat
-                    || row["minimumRuntimeVersion"].is_null()
-                    || version(&catalog["chatRuntimeVersion"])
-                        .zip(version(&row["minimumRuntimeVersion"]))
-                        .is_some_and(|(actual, minimum)| actual >= minimum))
-        })
-}
-
-fn version(value: &Value) -> Option<[u64; 3]> {
-    let mut parts = value.as_str()?.split('.');
-    let version = [
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    ];
-    parts.next().is_none().then_some(version)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -905,6 +898,7 @@ mod tests {
                 manual.settings,
                 None,
                 &dure_app::EffectiveAccountSetV1::Unrestricted,
+                None,
                 Instant::now() + CHECK_TIME,
             )
             .await;
@@ -941,9 +935,16 @@ mod tests {
         };
         let reason = async |settings: Value| {
             let mut candidate = default_login("antigravity", settings);
-            check(&state, &mut candidate, None, 200, Instant::now(), false)
-                .await
-                .unwrap_err()
+            check(
+                &state,
+                &mut candidate,
+                None,
+                200,
+                Instant::now(),
+                Some("start"),
+            )
+            .await
+            .unwrap_err()
         };
         let terminal = || json!({"schemaVersion":1, "interactionPreference":"native_cli"});
         answered(false);
@@ -952,12 +953,14 @@ mod tests {
         // It can't take the task, so the other login is the only one.
         assert!(sole_login(&[open, json!({"reason":"unknown"})]));
         // A Chat needs no setup, and a finished one no longer matters.
-        assert_eq!(
-            reason(json!({"schemaVersion":1})).await["reason"],
-            "unconfirmed"
-        );
+        let expected = if cfg!(windows) {
+            "unsupported"
+        } else {
+            "checking"
+        };
+        assert_eq!(reason(json!({"schemaVersion":1})).await["reason"], expected);
         answered(true);
-        assert_eq!(reason(terminal()).await["reason"], "unconfirmed");
+        assert_eq!(reason(terminal()).await["reason"], expected);
     }
 
     #[tokio::test]
@@ -967,11 +970,18 @@ mod tests {
             "codex",
             json!({"schemaVersion":1, "interactionPreference":"native_cli"}),
         );
-        let (room, notice) = check(&state, &mut candidate, None, 200, Instant::now(), false)
-            .await
-            .unwrap();
+        let (room, notice) = check(
+            &state,
+            &mut candidate,
+            None,
+            200,
+            Instant::now(),
+            Some("start"),
+        )
+        .await
+        .unwrap();
         assert!(room.reading.is_none());
-        assert_eq!(notice["reason"], "unconfirmed");
+        assert_eq!(notice["reason"], "checking");
         assert!(sole_login(&[notice]));
     }
 
@@ -1088,6 +1098,28 @@ mod tests {
     }
 
     #[test]
+    fn provider_choice_needs_turn_end_reports_on_the_execution_host() {
+        let eligible = |windows| {
+            ["antigravity", "claude"]
+                .into_iter()
+                .filter(|provider| reports_turn_end(provider, windows))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(eligible(true), ["claude"]);
+        assert_eq!(eligible(false), ["antigravity", "claude"]);
+
+        let mut logins = [
+            json!({"providerId":"antigravity","reason":"unsupported"}),
+            json!({"providerId":"claude","reason":"unknown"}),
+        ];
+        assert!(sole_login_on_host(&logins, true));
+        assert!(!sole_login_on_host(&logins, false));
+        assert!(!sole_login_on_host(&logins[..1], true));
+        logins[0]["providerId"] = json!("codex");
+        assert!(!sole_login_on_host(&logins, true));
+    }
+
+    #[test]
     fn provider_choice_pins_a_listed_gemini_model_and_only_counts_its_quota_group() {
         use dure_provider_profile::login_usage::GroupUsageWindowV1;
         let catalog = json!({"models":[{"value":"other"}, {"value":"gemini-test","supportedEffortLevels":["high"]}]});
@@ -1116,7 +1148,12 @@ mod tests {
                 } else {
                     let (room, notice) = result.unwrap();
                     assert!(
-                        apply_check_result((room.clone(), notice.clone()), true, true).is_err()
+                        apply_check_result(
+                            (room.clone(), notice.clone()),
+                            Some(pending_check()),
+                            true
+                        )
+                        .is_err()
                     );
                     assert_eq!(room.reading, Some((10.0, 100)));
                     assert_eq!(notice["window"], "5h");
@@ -1170,8 +1207,26 @@ mod tests {
         )
         .await;
         assert_eq!(results[1], Ok(42));
-        assert_eq!(results[0], Err(json!({"reason":"unconfirmed"})));
+        assert_eq!(results[0], Err(pending_check()));
         assert_eq!(results[2], results[0]);
+    }
+
+    #[test]
+    fn provider_choice_unfinished_check_precedes_kept_account_refusal() {
+        let kept = || {
+            Some(BackendDispatchError::terminal(
+                "project_accounts_not_allowed",
+            ))
+        };
+        let logins = vec![json!({"reason":"unconfirmed"})];
+        assert_eq!(
+            refusal(logins.clone(), true, kept(), 100).code,
+            "agent_spawn_provider_checking"
+        );
+        assert_eq!(
+            refusal(logins, false, kept(), 100).code,
+            "project_accounts_not_allowed"
+        );
     }
 
     #[test]

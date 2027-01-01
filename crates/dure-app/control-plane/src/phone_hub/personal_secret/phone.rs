@@ -218,7 +218,7 @@ impl Recipient {
                     label: label.clone(),
                     deadline_ms,
                     source,
-                    entry: None,
+                    origin: Origin::default(),
                 };
                 offer::stage(secrets(state), &self.opened, self.home.clone(), post)
                     .await
@@ -299,7 +299,7 @@ impl Recipient {
                     self.agent.as_str(),
                     label,
                     deadline_ms,
-                    value.text(),
+                    (value.text(), None),
                 ) {
                     Repeat::Same => seq,
                     Repeat::Pending => return Err(Failure::Unconfirmed),

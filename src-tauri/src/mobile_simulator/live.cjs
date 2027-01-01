@@ -4,14 +4,17 @@ const { readFileSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { setTimeout: delay } = require("node:timers/promises");
 
+function openDevice({ SimCapture, SimHID }, device) {
+  // Only foldable simulators use the guest helper. Dure ships the addon alone.
+  return { capture: new SimCapture(device), hid: new SimHID(device, "") };
+}
+
 async function main() {
   const config = JSON.parse(readFileSync(0, "utf8"));
   if (Number(process.versions.node.split(".")[0]) < 20) throw Error("Live iOS requires Node.js 20 or newer");
   const addon = { exports: {} };
   process.dlopen(addon, config.addon);
-  const { SimCapture, SimHID } = addon.exports;
-  const capture = new SimCapture(config.device);
-  const hid = new SimHID(config.device);
+  const { capture, hid } = openDevice(addon.exports, config.device);
   let latest;
   let publishedAt = 0;
   let acting = false;
@@ -82,7 +85,9 @@ async function input(hid, action, frame) {
     const { start, end, width, height } = action;
     if (![start.x, start.y, end.x, end.y].every((n) => Number.isFinite(n) && n >= 0 && n <= 1)) throw Error("Invalid touch coordinates");
     // The pinned native HID API takes normalized coordinates; w/h are ABI fields.
-    const touch = (type, p) => hid.touch(type, p.x, p.y, width, height, 0);
+    const touch = async (type, p) => {
+      if (await hid.touch(type, p.x, p.y, width, height, 0) === false) throw Error(`Simulator refused touch ${type}`);
+    };
     await touch("begin", start);
     try {
       if (Math.hypot(start.x - end.x, start.y - end.y) > 0.005) {
@@ -90,7 +95,7 @@ async function input(hid, action, frame) {
       } else await delay(30);
     } finally { await touch("end", end); }
   } else if (action.kind === "button" && action.button === "home") {
-    await hid.button("home");
+    if (await hid.button("home") === false) throw Error("Simulator refused Home");
   } else if (action.kind === "rotate" && typeof action.landscape === "boolean") {
     if (!await hid.orientation(action.landscape ? 3 : 1)) throw Error("Simulator refused rotation");
   } else if (action.kind === "paste") {
@@ -122,4 +127,4 @@ function key(character) {
 }
 
 if (require.main === module) main().catch((error) => { console.error(String(error)); process.exit(1); });
-module.exports = { input, key };
+module.exports = { openDevice, input, key };

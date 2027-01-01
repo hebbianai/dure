@@ -110,6 +110,24 @@ describe("giving a value before the agent asks", () => {
 		await waitFor(() => expect(give).toHaveBeenCalledWith("Release token", { project, entry: "a" }, new Date(2026, 0, 1, 10, 30).getTime()));
 	});
 
+	it("shows the checked server login and folder before giving a saved entry ahead", async () => {
+		const give = vi.fn().mockResolvedValue({ taken: true });
+		const project = "/srv/atlas";
+		const computer = "deploy@stage:22";
+		const kept = { taken: true as const, project, values: [{ id: "release", label: "Release", project, computer }] };
+		show(async () => ({ taken: true, agent: "Mint", server: { project, computer, kept, user: "deploy", host: "stage", port: 22 }, give }));
+		await screen.findByRole("combobox");
+		expect(document.body.textContent).toContain(t("team.secret.onceFor", { agent: t("team.secret.agentOnServer", { agent: "Mint", server: "stage" }) }));
+		expect(document.body.textContent).toContain(t("team.secret.keptForServer", { login: "deploy", server: "stage", project: "atlas" }));
+		expect(document.body.textContent).not.toContain(computer);
+		expect(document.body.textContent).not.toContain(t("common.backend.thisComputer"));
+		expect(document.querySelector('input[type="password"]')).toBeNull();
+		expect(give).not.toHaveBeenCalled();
+		await waitFor(() => expect(field("team.secret.visibleLabel").value).toBe("Release"));
+		press("team.secret.give");
+		await waitFor(() => expect(give).toHaveBeenCalledExactlyOnceWith("Release", { project, entry: "release" }, undefined));
+	});
+
 	it("shows the project the agent moved to once nothing was given or kept", async () => {
 		const marker = crypto.randomUUID();
 		const give = vi.fn().mockResolvedValue({ taken: false, notice: { reason: "hosting.kept_moved" } });
@@ -170,6 +188,23 @@ describe("giving a value before the agent asks", () => {
 		expect(document.querySelector("input")).toBeNull();
 		expect(give.mock.calls.length).toBe(1);
 		expect(refresh).toHaveBeenCalledOnce();
+	});
+
+	it("rechecks a missing receipt without keeping the form or repeating the give", async () => {
+		const untilMs = Date.now() + 60_000;
+		const give = vi.fn().mockResolvedValue({ taken: false, notice: { reason: "secret.unknown", untilMs } });
+		const prepare = vi.fn().mockResolvedValueOnce({ taken: true, agent: "Mint", give })
+			.mockResolvedValueOnce({ taken: false, notice: { reason: "secret.unknown", card: { conversation: "dm", seq: 3 } } });
+		show(prepare);
+		await screen.findByLabelText(t("team.secret.value"));
+		type("team.secret.visibleLabel", "Publishing");
+		type("team.secret.value", crypto.randomUUID());
+		press("team.secret.give");
+		await screen.findByText(untilTime(untilMs));
+		expect(document.querySelector("input")).toBeNull();
+		press("common.recheck");
+		expect(await screen.findByText(t("team.secret.checkMessage"))).toBeTruthy();
+		expect(give).toHaveBeenCalledOnce();
 	});
 
 	it("points to the original message when the backend can identify it", async () => {

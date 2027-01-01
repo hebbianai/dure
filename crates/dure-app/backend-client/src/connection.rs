@@ -1,9 +1,13 @@
 //! One persistent connection to a backend: its local socket, or an SSH child
 //! running the backend's gateway, with bounded request and response frames.
+mod server_once;
+pub use server_once::*;
+
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 
 use dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1;
+use hebbian_bounded_process::without_console_window;
 use serde_json::json;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -24,7 +28,9 @@ use crate::{
 /// cancels the reader even if another process inherited the pipe.
 pub struct SshChild {
     process: Child,
-    stderr: JoinSet<bool>,
+    stderr: JoinSet<Option<Refused>>,
+    /// Held to one of the profile's keys, so another may still be the server's.
+    may_try_another_key: bool,
     profile_id: String,
     app_host_id: Option<String>,
 }
@@ -37,35 +43,51 @@ impl SshChild {
     }
 }
 
+/// Why `ssh` ended before the server's command started.
+#[derive(Clone, Copy)]
+enum Refused {
+    /// The server took none of the keys offered.
+    Login,
+    /// The server showed none of the keys the profile pins.
+    ServerKey,
+}
+
 /// Remember just a match, even across reads. Never collect diagnostics,
 /// which may name private files or contain arbitrary server output.
-async fn login_denied(mut stderr: tokio::process::ChildStderr) -> bool {
-    const DENIED: [&[u8]; 2] = [b"Permission denied (", b"Too many authentication failures"];
-    let mut prefixes = [0; DENIED.len()];
-    let mut denied = false;
+async fn refusal(mut stderr: tokio::process::ChildStderr) -> Option<Refused> {
+    const SAID: [(&[u8], Refused); 3] = [
+        (b"Permission denied (", Refused::Login),
+        (b"Too many authentication failures", Refused::Login),
+        (b"Host key verification failed.", Refused::ServerKey),
+    ];
+    let mut prefixes = [0; SAID.len()];
+    let mut refused = None;
     let mut buffer = [0; 4096];
     while let Ok(n) = stderr.read(&mut buffer).await {
         if n == 0 {
             break;
         }
-        if denied {
+        if refused.is_some() {
             continue;
         }
-        denied = DENIED.iter().zip(&mut prefixes).any(|(phrase, matched)| {
-            for &byte in &buffer[..n] {
-                if byte == phrase[*matched] {
-                    *matched += 1;
-                    if *matched == phrase.len() {
-                        return true;
+        refused = SAID
+            .iter()
+            .zip(&mut prefixes)
+            .find_map(|((phrase, refused), matched)| {
+                for &byte in &buffer[..n] {
+                    if byte == phrase[*matched] {
+                        *matched += 1;
+                        if *matched == phrase.len() {
+                            return Some(*refused);
+                        }
+                    } else {
+                        *matched = usize::from(byte == phrase[0]);
                     }
-                } else {
-                    *matched = usize::from(byte == phrase[0]);
                 }
-            }
-            false
-        });
+                None
+            });
     }
-    denied
+    refused
 }
 
 pub enum PersistentConnection {
@@ -118,11 +140,30 @@ async fn ssh_ended(
     // Once the first frame released the startup material, login already succeeded.
     if code == Some(255)
         && let Some(materials) = materials
-        && matches!(
-            tokio::time::timeout(ENDED_STATUS_WAIT, child.stderr.join_next()).await,
-            Ok(Some(Ok(true)))
-        )
+        && let Ok(Some(Ok(Some(refused)))) =
+            tokio::time::timeout(ENDED_STATUS_WAIT, child.stderr.join_next()).await
     {
+        if matches!(refused, Refused::ServerKey) {
+            if child.may_try_another_key {
+                return DureBackendTransportError::new("backend_transport_ssh_failed", message);
+            }
+            return DureBackendTransportError::with_details(
+                "backend_transport_ssh_failed",
+                &ssh::server_key_refused(&child.profile_id, child.app_host_id.as_deref()),
+                Some(json!({ "serverKey": "refused" })),
+            );
+        }
+        #[cfg(windows)]
+        if materials.identity_file().is_none()
+            && let Some(home) = std::env::home_dir()
+            && let Some(passed_over) = ssh::passed_over_default_key(&home)
+        {
+            return DureBackendTransportError::with_details(
+                "backend_transport_ssh_failed",
+                &passed_over.message,
+                Some(json!({ "login": "denied", "keyFile": "refused" })),
+            );
+        }
         return DureBackendTransportError::with_details(
             "backend_transport_ssh_failed",
             &ssh::login_failure(
@@ -373,7 +414,6 @@ async fn spawn_ssh(
             "the selected backend endpoint is unsupported",
         ));
     };
-    ssh::servers_supported()?;
     let references = selected.ssh_references.as_ref().ok_or_else(|| {
         DureBackendTransportError::new(
             "backend_transport_reference_unavailable",
@@ -404,20 +444,27 @@ async fn spawn_ssh(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut process = command.spawn().map_err(|_| {
+    without_console_window(command.as_std_mut());
+    let mut process = command.spawn().map_err(|error| {
+        let missing = cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound;
         DureBackendTransportError::new(
             "backend_transport_ssh_unavailable",
-            "the SSH backend transport could not be started",
+            if missing {
+                "Windows' OpenSSH Client is missing; add it in Settings > System > Optional features, then try again"
+            } else {
+                "the SSH backend transport could not be started"
+            },
         )
     })?;
     let mut stderr = JoinSet::new();
     if let Some(pipe) = process.stderr.take() {
-        stderr.spawn(login_denied(pipe));
+        stderr.spawn(refusal(pipe));
     }
     Ok((
         Box::new(SshChild {
             process,
             stderr,
+            may_try_another_key: one_key.is_some(),
             profile_id: selected.profile.id.clone(),
             app_host_id: selected.app_host_id.clone(),
         }),

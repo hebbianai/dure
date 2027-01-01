@@ -22,7 +22,7 @@ pub(crate) async fn expire(
     .bind(now_ms)
     .fetch_all(&store.pool)
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(sqlx_read_error)?;
     let mut count = 0;
     let mut failure = None;
     for row in rows {

@@ -350,7 +350,6 @@ async fn query_answer(
         super::personal_delivery::annotate(state, opened, answer, Duration::from_secs(1)).await;
         if let Answer::Messages(page) = answer {
             let _ = super::personal_receipts::annotate(state, opened, page).await;
-            let _ = super::personal_progress::annotate(state, opened, page).await;
         }
     }
     let answer = decided(
@@ -481,6 +480,7 @@ pub(super) fn features() -> Vec<&'static str> {
             super::personal_secret::UNTIL,
             super::personal_secret::SEND_FIRST_UNTIL,
             super::personal_secret::KEPT,
+            dure_backend_client::SERVER_KEPT,
         ]);
     }
     features

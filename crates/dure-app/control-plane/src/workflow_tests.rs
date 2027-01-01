@@ -1,8 +1,19 @@
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod interaction_progress;
+#[cfg_attr(
+    all(feature = "test-service", not(feature = "test-workflow")),
+    path = "workflow_tests/new_agent_fixture.rs"
+)]
 pub(crate) mod new_agent_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod phone_new_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 #[path = "project_accounts_tests.rs"]
 mod project_accounts_tests;
+#[cfg_attr(
+    all(feature = "test-workflow", not(feature = "test-service")),
+    path = "workflow_tests/project_move_fixture.rs"
+)]
 mod project_move_tests;
 pub(crate) mod provider_move_tests;
 
@@ -57,99 +68,194 @@ use crate::fixture_executable::write_fixture_executable;
 use crate::service_fixture::{invoke_fixture_orchestration as invoke_orchestration, *};
 use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod admitted_login_check_tests;
 mod agent_conversation_activity_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod agent_conversation_history_tests;
+#[cfg_attr(
+    all(feature = "test-service", not(feature = "test-workflow")),
+    path = "workflow_tests/agent_conversation_recovery_fixture.rs"
+)]
 mod agent_conversation_recovery_tests;
 mod agent_goal_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod agent_lifecycle_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 #[path = "agent_manager/move_tests.rs"]
 mod agent_manager_move_tests;
+#[cfg_attr(
+    all(feature = "test-service", not(feature = "test-workflow")),
+    path = "workflow_tests/agent_manager_fixture.rs"
+)]
 mod agent_manager_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod agent_mute_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod agent_name_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod agent_read_tests;
+#[cfg_attr(
+    all(feature = "test-service", not(feature = "test-workflow")),
+    path = "workflow_tests/agent_recovery_fixture.rs"
+)]
 pub(crate) mod agent_recovery_tests;
 mod agent_stake_tests;
 mod child_limit_stop_tests;
+#[cfg_attr(
+    all(feature = "test-workflow", not(feature = "test-service")),
+    path = "workflow_tests/child_result_delivery_fixture.rs"
+)]
 pub(crate) mod child_result_delivery_tests;
 mod child_result_policy_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod claude_goal_smoke;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod client_link_delivery_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod client_link_tests;
 mod client_outbox_tests;
 mod convergence;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod conversation_lookup_tests;
 mod conversation_resume_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod deliver_input_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod desktop_operations_tests;
+#[cfg_attr(
+    all(feature = "test-service", not(feature = "test-workflow")),
+    path = "workflow_tests/dispatch_stop_fixture.rs"
+)]
 mod dispatch_stop_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod event_canary_tests;
 mod first_prompt_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod gateway_relay_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod graph_runtime_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod heavy_turn_tests;
 pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod lead_limit_notice_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod mail_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod managed_create_reconcile_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod managed_rehost_sweep_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod message_sender_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod native_default_profile_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod native_group_limit_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod native_limit_dialog_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod native_passing_fault_tests;
 mod native_session_lookup_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod notice_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod notice_versions_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod orchestration_completion_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod orchestration_interaction_answer_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod orchestration_interaction_open_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod orchestration_observation_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod phone_hub_authority_tests;
 mod phone_hub_chat_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod phone_hub_seat_tests;
+#[cfg_attr(
+    all(feature = "test-service", not(feature = "test-workflow")),
+    path = "workflow_tests/phone_resume_fixture.rs"
+)]
 mod phone_resume_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod prompt_recovery_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod pull_request_claim_tests;
 mod real_hmux;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod refused_start_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod reread_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod run_conversation_observation_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_close_recovery_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_close_retirement_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_close_successor_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_idle_policy_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_native_rehost_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_preflight_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_recovery_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_stop_disposition_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_transition_conversation_tests;
 mod runtime_transition_deferred_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod runtime_transition_fresh_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_transition_hmux_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_transition_in_place_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_transition_noop_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_transition_repair_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod runtime_transition_resume_tests;
+#[cfg_attr(
+    all(feature = "test-service", not(feature = "test-workflow")),
+    path = "workflow_tests/schedule_runtime_fixture.rs"
+)]
 pub(crate) mod schedule_runtime_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod secret_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod spawn_children_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod spawn_destination_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod spawn_host_check_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod spawn_parent_agent_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod spawn_parent_claim_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod spawn_send_delivery_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod storage_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod storage_warning_tests;
 mod team_personal_files_tests;
 mod team_personal_phone_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod team_personal_route_tests;
 mod team_personal_tests;
 mod terminal_inbox_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod work_claim_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
+mod work_levels_tests;
 mod worktree_trust;
 
 /// What the backend answers for the start of the runtime the Agent is on
@@ -3538,13 +3644,9 @@ async fn worker_done_requires_the_exact_session_and_replays_one_completion() {
     let mut conflicting_request = backend_request.clone();
     conflicting_request.request_id = "worker-done-conflict".into();
     conflicting_request.body["result"] = serde_json::json!("A different result.");
-    assert_eq!(
-        dispatch(&state, &conflicting_request)
-            .await
-            .unwrap_err()
-            .code,
-        "orchestration_idempotency_conflict"
-    );
+    let conflict = dispatch(&state, &conflicting_request).await.unwrap_err();
+    assert_eq!(conflict.code, "orchestration_idempotency_conflict");
+    assert_eq!(conflict.disposition, BackendFailureDispositionV1::Terminal);
     assert_eq!(
         receipt(
             &show_delegate_once(
@@ -5463,6 +5565,10 @@ async fn existing_exact_session_creates_one_durable_reporting_run_without_pty_de
     .await
     .unwrap_err();
     assert_eq!(idempotency_error.code, "orchestration_idempotency_conflict");
+    assert_eq!(
+        idempotency_error.disposition,
+        BackendFailureDispositionV1::Terminal
+    );
 }
 
 #[tokio::test]
@@ -7996,4 +8102,25 @@ pub(super) async fn known_agent(state: &ServiceState, agent: &str, project: &str
         .unwrap();
     agent_id
 }
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod pr_review;
+
+/// A full five-hour usage window for a login, or the person's own without a credential.
+fn record_full_window_for(state: &ServiceState, credential_id: Option<&str>, resets_at_ms: i64) {
+    let now_s = now_ms().unwrap() / 1000;
+    let snapshots = serde_json::json!({"schemaVersion": 1, "snapshots": [{
+        "credentialId": credential_id, "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
+        "error": null, "rateLimits": [{"limitId": "codex",
+            "usedPercent": 100.0, "resetsAt": resets_at_ms / 1000,
+            "usedPercentWeekly": 40.0, "weeklyResetsAt": now_s + 3 * 24 * 60 * 60}]}]});
+    fs::write(
+        state
+            .descriptor
+            .database_path
+            .parent()
+            .unwrap()
+            .join("codex-usage-snapshots.json"),
+        serde_json::to_vec(&snapshots).unwrap(),
+    )
+    .unwrap();
+}

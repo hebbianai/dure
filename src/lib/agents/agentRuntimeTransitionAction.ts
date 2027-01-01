@@ -251,6 +251,7 @@ async function transitionOnce(
 	const rehostConvergence = convergeManagedAgentRehost(
 		agentId,
 		`agent:${agentId}`,
+		backendProfileId,
 	);
 	await rehostConvergence.catch(() => null);
 	const {

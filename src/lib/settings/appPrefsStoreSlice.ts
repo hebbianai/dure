@@ -43,6 +43,8 @@ export interface AppPrefsStoreSlice {
 	terminalPrefs: TerminalPrefs;
 	/** 외관 설정 (테마·글꼴·pane 표시) */
 	uiPrefs: UiPrefs;
+	/** One upgrade from first available to usage-based Auto. */
+	defaultProviderUpgrade?: "pending" | "moved";
 	/** 알림 설정 */
 	notifyPrefs: NotifyPrefs;
 	/** 누적 활동 통계 (통계 및 사용량 페이지) */
@@ -124,6 +126,7 @@ export function createAppPrefsStoreSlice(set: SliceSet): AppPrefsStoreSlice {
 						? normalizeSessionsViewOptions(p.sessionsViewOptions)
 						: s.uiPrefs.sessionsViewOptions;
 				return {
+					...("defaultProvider" in p ? { defaultProviderUpgrade: undefined } : {}),
 					uiPrefs: {
 						...uiPrefs,
 						...(p.quickCommands !== undefined ? { quickCommands: normalizeQuickCommands(p.quickCommands) } : {}),

@@ -93,6 +93,12 @@ pub(super) async fn open(options: &GatewayOptions) -> Result<LocalStream, Contro
     let stream = LocalStream::connect(&options.socket_path).await?;
     serves_this_account(&stream)
         .map_err(|_| ControlPlaneError::Invalid("gateway backend peer is not the current owner"))?;
+    if options.server_once {
+        let peer = dure_backend_client::peer::request_process(&stream);
+        if !peer.is_some_and(|peer| peer.process_id == descriptor.process_id) {
+            return Err(ControlPlaneError::Invalid("Work gateway backend changed"));
+        }
+    }
     let observed = read_descriptor(&descriptor_path)?
         .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
     // Replaced while the gateway connected: the same answer as before it did.

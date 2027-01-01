@@ -301,7 +301,7 @@ async fn a_refusal_is_proven_only_when_codex_surely_has_nothing() {
             "cloud_sign_in",
             false,
         ),
-        ("exit 1".into(), "cloud_turn_failed", true),
+        ("exit 1".into(), "cloud_start_refused", true),
         ("exit 0".into(), "cloud_turn_failed", false),
         (environment.into(), "cloud_environment_unavailable", true),
         (unknown.into(), "cloud_turn_failed", false),

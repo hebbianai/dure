@@ -356,6 +356,8 @@ describe("listDureBackendProfiles", () => {
 		protocolSupported: true,
 		takesFolderAnswers: true,
 		offersProviderChoice: true,
+		storesWorkLevels: true,
+		offersWorkLevelChoice: true,
 	};
 
 	it("reads what each profile's backend lacks of what the app asks for", async () => {
@@ -364,6 +366,67 @@ describe("listDureBackendProfiles", () => {
 			profiles: [entry],
 		});
 		await expect(listDureBackendProfiles()).resolves.toEqual([entry]);
+	});
+
+	it("offers both resume choices on compatible hosts and saves only on this computer", async () => {
+		const support = { offersResumeChoice: true, remembersResumeChoice: true } as const;
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [
+				testDureBackendProfile("local", "local", support),
+				{ ...entry, ...support },
+				{ ...entry, ...support, id: "older", protocolSupported: false },
+			],
+		});
+		const [local, remote, older] = await listDureBackendProfiles();
+		expect(local).toMatchObject(support);
+		expect(remote.offersResumeChoice).toBe(true);
+		expect(remote.remembersResumeChoice).toBeUndefined();
+		expect(older.offersResumeChoice).toBeUndefined();
+		expect(older.remembersResumeChoice).toBeUndefined();
+	});
+
+	it("requires the start capability in addition to a compatible Auto host", async () => {
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [
+				{ ...entry, offersWorkLevelChoice: undefined },
+				{ ...entry, id: "second", protocolSupported: false },
+				{ ...entry, id: "third", offersProviderChoice: false },
+			],
+		});
+		const profiles = await listDureBackendProfiles();
+		expect(profiles.map((profile) => profile.offersWorkLevelChoice)).toEqual([undefined, undefined, undefined]);
+		expect(profiles[0].storesWorkLevels).toBe(true);
+	});
+
+	it("offers a queued kind only on the compatible host that declared both choices", async () => {
+		const queued = { ...entry, offersQueuedWorkLevelChoice: true };
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [
+				queued,
+				{ ...entry, id: "direct" },
+				{ ...entry, id: "invalid", offersQueuedWorkLevelChoice: "true" },
+				{ ...queued, id: "older", offersWorkLevelChoice: false },
+				{ ...queued, id: "manual", offersProviderChoice: false },
+				{ ...queued, id: "different", protocolSupported: false },
+			],
+		});
+		const [capable, ...others] = await listDureBackendProfiles();
+		expect(capable).toEqual(queued);
+		expect(others[0].offersWorkLevelChoice).toBe(true);
+		for (const profile of others)
+			expect(profile.offersQueuedWorkLevelChoice).toBeUndefined();
+	});
+
+	it.each([undefined, false, "true"])("requires a compatible profile and explicit work level storage, received %s", async (flag) => {
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [{ ...entry, storesWorkLevels: flag }, { ...entry, id: "other", protocolSupported: false }],
+		});
+		const profiles = await listDureBackendProfiles();
+		expect(profiles.map((profile) => profile.storesWorkLevels)).toEqual([undefined, undefined]);
 	});
 
 	it.each([undefined, false, "true"])("requires explicit support for Auto, received %s", async (flag) => {

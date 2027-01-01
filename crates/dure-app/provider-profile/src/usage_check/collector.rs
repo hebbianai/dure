@@ -37,7 +37,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use super::{
     AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome, SignedOutObservation,
-    SnapshotSignedOut,
+    SnapshotSignedOut, UsageComparison, pace::History,
 };
 use crate::login_usage::{LoginUsageLocation, LoginUsageV1, read_login_usage};
 
@@ -110,8 +110,13 @@ pub trait AccountUsageReader: Send + Sync + 'static {
     /// What one collection prepares once for all of this provider's accounts.
     type Context: Send + Sync;
     /// Which login an account's directory holds. A sign-in, sign-out or
-    /// account switch changes it; it is compared, never stored.
+    /// account switch changes it. It is compared in memory only.
     type Login: PartialEq + Send;
+
+    /// Only an identified login can join two successful usage checks.
+    fn comparable(_login: &Self::Login, _reading: &Self::Reading, _at: u64) -> UsageComparison {
+        UsageComparison::default()
+    }
 
     /// The provider's own state directory for its default login.
     fn default_directory(home: &Path) -> PathBuf;
@@ -206,7 +211,8 @@ impl UsageAccount {
     }
 }
 
-struct AccountsInner<T> {
+struct AccountsInner<T, L> {
+    histories: BTreeMap<String, History<L>>,
     loaded: bool,
     /// The file as last loaded, to load again only once it changed.
     loaded_stamp: Option<crate::platform::CacheStamp>,
@@ -214,9 +220,10 @@ struct AccountsInner<T> {
     snapshots: BTreeMap<String, AccountUsageSnapshot<T>>,
 }
 
-impl<T> Default for AccountsInner<T> {
+impl<T, L> Default for AccountsInner<T, L> {
     fn default() -> Self {
         Self {
+            histories: BTreeMap::new(),
             loaded: false,
             loaded_stamp: None,
             accounts: BTreeMap::new(),
@@ -377,7 +384,7 @@ const ERROR_PACE: ErrorPace = ErrorPace {
 
 /// One provider's accounts and readings inside the shared owner.
 pub struct ProviderAccounts<R: AccountUsageReader> {
-    inner: Mutex<AccountsInner<R::Reading>>,
+    inner: Mutex<AccountsInner<R::Reading, R::Login>>,
     refresh: AsyncMutex<LastRound>,
     signals: ScheduleSignals,
     /// An agent stopped on an unexplained error since the last round began.
@@ -466,7 +473,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// Loads the readings from the file: once while this host checks, as
     /// only it writes them then, and again each time the other host wrote
     /// them while this host defers.
-    fn load_if_needed(&self, inner: &mut AccountsInner<R::Reading>) {
+    fn load_if_needed(&self, inner: &mut AccountsInner<R::Reading, R::Login>) {
         if inner.loaded && self.checks_here() {
             return;
         }
@@ -480,6 +487,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         }
         inner.loaded = true;
         inner.loaded_stamp = stamp;
+        inner.histories.clear();
         inner.snapshots.clear();
         if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_CACHE_BYTES) {
             return;
@@ -509,7 +517,30 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         let mut inner = self.inner.lock().unwrap();
         self.load_if_needed(&mut inner);
         let changed = inner.accounts != accounts;
-        inner.accounts = accounts;
+        // A changed directory, ownership handoff or different account ID
+        // cannot carry evidence of a continuous login across the change.
+        let mut dropped = false;
+        if changed {
+            let previous = std::mem::replace(&mut inner.accounts, accounts);
+            for (id, account) in &previous {
+                if inner.accounts.get(id) != Some(account) {
+                    inner.histories.remove(id);
+                }
+            }
+            if self.checks_here() {
+                let AccountsInner {
+                    snapshots,
+                    accounts,
+                    ..
+                } = &mut *inner;
+                for (id, snapshot) in snapshots {
+                    if previous.get(id) != accounts.get(id) && !snapshot.pace.is_empty() {
+                        snapshot.pace = UsageComparison::default();
+                        dropped = true;
+                    }
+                }
+            }
+        }
         let current: BTreeSet<_> = inner.accounts.keys().cloned().collect();
         let mut taken_over = false;
         let without_reading: Vec<_> = inner
@@ -534,6 +565,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                 })
                 .map(|(other, _)| other.clone());
             if let Some(mut snapshot) = earlier.and_then(|other| inner.snapshots.remove(&other)) {
+                snapshot.pace = UsageComparison::default();
                 snapshot.credential_id = account.credential_id;
                 inner.snapshots.insert(key, snapshot);
                 taken_over = true;
@@ -541,7 +573,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         }
         let snapshot_count = inner.snapshots.len();
         inner.snapshots.retain(|key, _| current.contains(key));
-        let unchanged = inner.snapshots.len() == snapshot_count && !taken_over;
+        let unchanged = inner.snapshots.len() == snapshot_count && !taken_over && !dropped;
         let persisted = if unchanged || !self.checks_here() {
             Ok(())
         } else {
@@ -962,7 +994,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                     }
                     Err(_) => {}
                 }
-                self.record_result(account, attempted_at, result);
+                self.record_checked(account, attempted_at, result, Some(login));
                 return Some(outcome);
             }
         }
@@ -1025,6 +1057,16 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         attempted_at: u64,
         result: Result<R::Reading, &'static str>,
     ) {
+        self.record_checked(account, attempted_at, result, None);
+    }
+
+    fn record_checked(
+        &self,
+        account: &UsageAccount,
+        attempted_at: u64,
+        result: Result<R::Reading, &'static str>,
+        login: Option<R::Login>,
+    ) {
         let key = credential_key(account.credential_id.as_deref());
         let Some(mut inner) = self.writable() else {
             return;
@@ -1036,6 +1078,28 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if current.directory != account.directory {
             return;
         }
+        // The last successful reading and its comparison belong together.
+        // A failed check adds no evidence. A different login, if observed
+        // even during a failure, invalidates the old history immediately.
+        let pace = match result.as_ref() {
+            Ok(reading) => {
+                let samples = login
+                    .as_ref()
+                    .map(|login| R::comparable(login, reading, attempted_at))
+                    .unwrap_or_default();
+                Some(History::observe(&mut inner.histories, &key, login, samples))
+            }
+            Err(_)
+                if login
+                    .as_ref()
+                    .zip(inner.histories.get(&key))
+                    .is_some_and(|(login, history)| !history.belongs_to(login)) =>
+            {
+                inner.histories.remove(&key);
+                Some(UsageComparison::default())
+            }
+            Err(_) => None,
+        };
         let snapshot = inner
             .snapshots
             .entry(key)
@@ -1047,6 +1111,9 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if let Some(name) = account.profile_directory_name() {
             snapshot.profile_directory_name = Some(name);
         }
+        if let Some(pace) = pace {
+            snapshot.pace = pace;
+        }
         apply_check(snapshot, attempted_at, result);
         let _ = self.persist(&inner.snapshots);
     }
@@ -1054,7 +1121,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// The readings, to change and write, unless this host defers: the
     /// other host's then, they are never changed here. Decided under the
     /// lock [`Self::check_here`] changes it under.
-    fn writable(&self) -> Option<std::sync::MutexGuard<'_, AccountsInner<R::Reading>>> {
+    fn writable(&self) -> Option<std::sync::MutexGuard<'_, AccountsInner<R::Reading, R::Login>>> {
         let inner = self.inner.lock().unwrap();
         self.checks_here().then_some(inner)
     }

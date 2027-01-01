@@ -36,23 +36,6 @@ function page(id: PageId, icon: typeof Bot, label: string, sections: Partial<Rec
   return { id, icon, label, sections };
 }
 
-export function betaSetting(label: string) {
-  return [
-    t("settings.appearance.resourceMonitor.title"),
-    t("settings.appearance.section.statusBar"),
-    t("settings.terminal.finalResponseOnly.title"),
-    t("automations.title"),
-    "Automations",
-    t("settings.shortcuts.group.pinpoint"),
-    "Pinpoint",
-    t("settings.shortcuts.cmd.pinpointSelf"),
-    t("settings.shortcuts.cmd.pinpointBrowser"),
-    t("environments.title"),
-    t("environments.resume"),
-    "VM",
-  ].includes(label);
-}
-
 export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = [], usage: UsageRecentReport | null = null, apps = false) {
   const at = (part: AgentPart, ...labels: string[]) => labels.map(label => ({ part, label }));
   const features = providerLaunchFeatureNames().map(name => t(`settings.general.launchFeature.${name}.title`));
@@ -61,6 +44,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
       page("agents", Bot, t("common.agent"), {
         agents: [...titles("general", "defaultProvider"), t("settings.general.defaultProvider.auto"), t("settings.agents.new"),
           ...at("pane", t("settings.general.defaultAgentPane.title"), t("settings.general.defaultAgentPane.chat"), t("settings.nav.keyword.agentPane")),
+          ...at("resumeChoice", t("agents.resumeChoice.title", { provider: PROVIDERS.claude.label }), t("agents.resumeChoice.summary"), t("agents.resumeChoice.full")),
           ...at("workingAgents", t("settings.agents.workingLimit.title")),
           ...at("heavyTurns", t("settings.agents.heavyTurns.title"), "dure turn"),
           ...at("permissions", t("settings.agents.permissions"), t("settings.nav.keyword.permissionPrompts"), t("agents.chat.permissionDefault"), t("agents.chat.permissionSkip"), t("settings.providers.capability.skipPermissions"),
@@ -93,7 +77,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           ...titles("general", "autoSaveFiles diffWordWrap markdownReviewNotes")],
       }),
       page("shortcuts", Keyboard, t("settings.shortcuts.title"), {
-        shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), t("settings.shortcuts.group.pinpoint"), "Pinpoint", ...allShortcuts().map(s => t(s.command))],
+        shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), { label: t("settings.shortcuts.group.pinpoint"), keywords: ["Pinpoint"] }, ...allShortcuts().map(s => t(s.command))],
       }),
       page("notifications", Bell, t("settings.notifications.title"), {
         notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send"),
@@ -126,16 +110,16 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           "Port forwarding",
           "SSH",
         ],
-        environments: [t("environments.title"), t("environments.suspend"), t("environments.resume"), t("environments.destroy"), "VM"],
+        environments: [{ label: t("environments.title"), keywords: ["VM"] }, t("environments.suspend"), t("environments.resume"), t("environments.destroy")],
       }),
     ] },
     { group: "Dure", items: [
       page("appearance", Palette, t("settings.nav.appearance"), {
-        appearance: [t("settings.appearance.title"), ...titles("appearance","theme scheme resourceMonitor"),
+        appearance: [{ label: t("settings.appearance.title"), keywords: keywords("settings.nav.keyword.legacyInterface") }, ...titles("appearance","theme scheme resourceMonitor"),
           t("settings.appearance.scheme.lightTitle"), t("settings.appearance.scheme.import.action"), t("settings.appearance.section.statusBar")],
-        general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder hiddenControls interfaceMode"),
+        general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder hiddenControls"),
           t("settings.general.dictation.section"), t("settings.general.dictation.model.title"), t("settings.nav.keyword.speechToText"), "Whisper",
-          t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro"), t("automations.title"), "Automations"],
+          { label: t("automations.title"), keywords: ["Automations"] }],
       }),
       page("storage", HardDrive, t("settings.nav.storage"), {
         storage: [...labels("storage"), t("settings.nav.keyword.paths"), t("settings.nav.keyword.settingsFileLocation"),
