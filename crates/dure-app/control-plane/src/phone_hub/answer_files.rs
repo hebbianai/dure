@@ -406,8 +406,8 @@ struct Places {
     /// The folders for temporary files. Others can put things in some, such
     /// as the shared `/tmp`.
     temporary: Vec<PathBuf>,
-    /// On Windows, what else an agent calls a temporary folder, with the name
-    /// the disk keeps for it.
+    /// On Windows, what an agent may call these places, each with the name the
+    /// disk keeps for it.
     called: Vec<(PathBuf, PathBuf)>,
     /// The person's home folder: no place, though one may be in it.
     home: FileId,
