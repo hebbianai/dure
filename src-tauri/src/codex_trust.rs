@@ -129,8 +129,8 @@ fn read_config(path: &Path) -> Result<Option<(String, std::fs::Permissions)>, St
 
 /// Only the user's own regular file under one name is replaced: a new file in
 /// place of a link would leave the file it names behind. On Windows one that
-/// other accounts may change stays too: if it was moved in from a shared
-/// folder, a new file hides that, and their settings pass for the user's.
+/// other accounts own or may change stays too: a new file belongs to the user
+/// and can hide what the old one allowed, so their settings pass for the user's.
 fn require_replaceable(path: &Path) -> Result<(), String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -143,9 +143,11 @@ fn require_replaceable(path: &Path) -> Result<(), String> {
         metadata.nlink() == 1 && metadata.uid() == unsafe { libc::geteuid() }
     };
     #[cfg(not(unix))]
-    let own = !dure_private_files::Entry::at(path)
-        .map_err(|error| format!("read Codex config.toml failed: {error}"))?
-        .others_may_write();
+    let own = {
+        let entry = dure_private_files::Entry::at(path)
+            .map_err(|error| format!("read Codex config.toml failed: {error}"))?;
+        entry.is_this_accounts() && !entry.others_may_write()
+    };
     if metadata.is_file() && own {
         Ok(())
     } else {
@@ -651,7 +653,24 @@ mod tests {
         assert!(ensure_trusted_with_hook(home.path(), &project, || open(&config, "M")).is_err());
         stays_as_it_is();
         std::fs::remove_file(&config).unwrap();
+        // The system owns it. What the Administrators group owns is the user's.
         std::fs::write(&config, EXISTING).unwrap();
+        let entry = || dure_private_files::Entry::at(&config).unwrap();
+        for (owner, theirs) in [("*S-1-5-18", false), ("*S-1-5-32-544", true)] {
+            let given = std::process::Command::new("icacls")
+                .arg(&config)
+                .args(["/setowner", owner])
+                .output()
+                .unwrap();
+            assert!(given.status.success());
+            assert!(!entry().others_may_write());
+            assert_eq!(entry().is_this_accounts(), theirs);
+            if !theirs {
+                assert!(trust().is_err());
+                assert_eq!(std::fs::read_to_string(&config).unwrap(), EXISTING);
+                assert!(!entry().is_this_accounts());
+            }
+        }
         assert_eq!(trust(), Ok(CodexWorkspaceTrust::Added));
     }
 
