@@ -83,6 +83,19 @@ export function listedAgentBackend(agent) {
   return backendProfileQueryContext({ backendSpecified: true, backend: placed ?? APP_BACKEND_ID });
 }
 
+/** Profile IDs recorded in this host's backend catalog, or `[]` when no
+ * catalog is readable. Never starts, updates, or connects to any backend. */
+export async function configuredBackendProfileIds(environment = process.env) {
+  try {
+    const { loadBackendProfiles } = await import("./backend-profiles.mjs");
+    const homeDirectory = process.platform !== "win32" && environment?.HOME ? environment.HOME : undefined;
+    return loadBackendProfiles({ environment, ...(homeDirectory ? { homeDirectory } : {}) })
+      .profiles.map((profile) => profile.id);
+  } catch {
+    return [];
+  }
+}
+
 const performRequest = async (...request) => (await import("./backend-transport.mjs")).performBackendProfileRequest(...request);
 
 /** `requestBackend` with a command's own `deadlineMs` for each request, when

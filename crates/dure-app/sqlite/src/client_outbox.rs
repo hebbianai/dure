@@ -1844,6 +1844,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plain_word_names_go_only_to_a_computer_that_accepts_them() {
+        let (_root, store) = store().await;
+        read(&store, LAPTOP, 0, 0).await;
+        send(&store, 1, "work-3", "dure lead", 0).await.unwrap();
+        send(&store, 2, "work-3", "claude-1", 0).await.unwrap();
+        // An older computer advertising only `message` gets the plain-token
+        // entry and settles the multi-word one `unsupported`.
+        let page = read(&store, LAPTOP, 0, 0).await;
+        let handed = entries(&page);
+        assert_eq!(handed.len(), 1);
+        assert_eq!(
+            handed[0].recipient,
+            ClientOutboxRecipientV1::Name("claude-1".into())
+        );
+        assert_eq!(
+            state(&store, 1, 0).await,
+            Some(ClientOutboxStateV1::Unsupported)
+        );
+        // A current computer advertising `recipient_words` receives it.
+        send(&store, 3, "work-3", "dure lead", 0).await.unwrap();
+        let page = store
+            .client_outbox_read(
+                &read_request(LAPTOP, page.next_sequence, &["message", "recipient_words"]),
+                "epoch-a",
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let handed = entries(&page);
+        assert_eq!(handed.len(), 1);
+        assert_eq!(
+            handed[0].recipient,
+            ClientOutboxRecipientV1::Name("dure lead".into())
+        );
+    }
+
+    #[tokio::test]
     async fn schema_sixty_seven_gains_the_outbox() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");

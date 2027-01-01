@@ -2616,6 +2616,11 @@ async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
             .iter()
             .any(|kind| kind == "child_result")
     );
+    assert!(
+        log.lock().unwrap().accepts[0]
+            .iter()
+            .any(|kind| kind == "recipient_words")
+    );
     let queued = state
         .store
         .read_queued_agent_turns(&chat.binding.interaction_session_id, 0)

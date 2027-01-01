@@ -2555,3 +2555,610 @@ async fn stale_chat_queued_input_does_not_hold_back_a_terminal_agent() {
         "delivered"
     );
 }
+
+/// Remote messages addressed by name reach agents renamed via `given_name`
+/// (including multi-word names and case differences), disambiguate `project/name`
+/// across projects, and pick a unique live or launching agent over
+/// stopped-with-keep namesakes.
+#[tokio::test]
+async fn a_recipient_is_found_by_given_name_project_name_and_live_over_stopped() {
+    use super::child_result_delivery_tests::RecordingCommands;
+    use dure_app::{
+        AgentNameInputV1, AgentNamedByV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1,
+        WorkspaceRecordV1,
+    };
+
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let budgets = budgets();
+    let delivered_count = |chat: &ChatConversation, provider: &RecordingCommands| {
+        let state = &state;
+        let session_id = chat.binding.interaction_session_id.clone();
+        let immediate = provider.inputs().len() + provider.steered().len();
+        async move {
+            let queued = state
+                .store
+                .read_queued_agent_turns(&session_id, 0)
+                .await
+                .unwrap()
+                .inputs
+                .len();
+            immediate + queued
+        }
+    };
+    let chat_agent_in_workspace = |ws_id: &'static str,
+                                   agent: &'static str,
+                                   name: &'static str,
+                                   conversation: &'static str,
+                                   interaction: &'static str| {
+        let state = &state;
+        async move {
+            let agent_id = AgentIdV1::new(agent).unwrap();
+            let provider = ProviderIdV1::new("codex").unwrap();
+            state
+                .store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent_id.clone(),
+                    workspace_id: WorkspaceIdV1::new(ws_id).unwrap(),
+                    provider_id: provider.clone(),
+                    display_name: name.into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .await
+                .unwrap();
+            let (_, binding) = initialize_structured_source_as(
+                state,
+                agent_id,
+                provider,
+                Some(conversation),
+                None,
+                AgentExecutionProfileV1::ProviderDefault,
+                interaction,
+            )
+            .await;
+            let commands = Arc::new(RecordingCommands::default());
+            state
+                .agent_conversation_runtimes
+                .register(binding.clone(), commands.clone())
+                .unwrap();
+            (
+                ChatConversation {
+                    binding,
+                    sequence: 0,
+                },
+                commands,
+            )
+        }
+    };
+
+    // 1. Renamed agents (single-token and multi-word given_name).
+    let (lead_mobile, mobile_provider) = chat_agent(
+        &state,
+        "agent-lead-mobile",
+        "claude-9",
+        "conversation-mobile",
+        "interaction-mobile",
+    )
+    .await;
+    state
+        .store
+        .rename_agent(
+            &lead_mobile.binding.agent_id,
+            Some(&AgentNameInputV1::new("lead-mobile").unwrap()),
+            AgentNamedByV1::Person,
+            false,
+        )
+        .await
+        .unwrap();
+    let (dure_lead, dure_lead_provider) = chat_agent(
+        &state,
+        "agent-dure-lead",
+        "claude-10",
+        "conversation-dure-lead",
+        "interaction-dure-lead",
+    )
+    .await;
+    state
+        .store
+        .rename_agent(
+            &dure_lead.binding.agent_id,
+            Some(&AgentNameInputV1::new("dure lead").unwrap()),
+            AgentNamedByV1::Person,
+            false,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(1, named("lead-mobile"), "ping 1"),
+            &budgets
+        )
+        .await,
+        DELIVERED
+    );
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(2, named("Lead-Mobile"), "ping 2"),
+            &budgets
+        )
+        .await,
+        DELIVERED
+    );
+    assert_eq!(delivered_count(&lead_mobile, &mobile_provider).await, 2);
+
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(3, named("dure lead"), "ping 3"),
+            &budgets
+        )
+        .await,
+        DELIVERED
+    );
+    assert_eq!(delivered_count(&dure_lead, &dure_lead_provider).await, 1);
+
+    // 2. Two agents in separate projects sharing a name: bare name is
+    // ambiguous, while `project/name` delivers to the named project's agent,
+    // even when 70 unrelated agents in another project share the same name.
+    let mut project_agents = Vec::new();
+    for (proj_id, proj_name, ws_id, agent_id, conv, inter) in [
+        (
+            "project-alpha",
+            "Project Alpha",
+            "workspace-alpha",
+            "agent-worker-alpha",
+            "conversation-alpha",
+            "interaction-alpha",
+        ),
+        (
+            "project-beta",
+            "Project Beta",
+            "workspace-beta",
+            "agent-worker-beta",
+            "conversation-beta",
+            "interaction-beta",
+        ),
+    ] {
+        state
+            .store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: ProjectIdV1::new(proj_id).unwrap(),
+                root_path: format!("/workspace/{proj_id}"),
+                display_name: proj_name.into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        state
+            .store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: WorkspaceIdV1::new(ws_id).unwrap(),
+                project_id: ProjectIdV1::new(proj_id).unwrap(),
+                root_path: format!("/workspace/{proj_id}"),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        project_agents.push(chat_agent_in_workspace(ws_id, agent_id, "worker", conv, inter).await);
+    }
+    // 70 present `worker` agents in a third project must not exhaust the cap
+    // before Project Alpha's or Project Beta's `worker` is matched, while
+    // `Project Noise/worker` itself hits the per-project cap.
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: ProjectIdV1::new("project-noise").unwrap(),
+            root_path: "/workspace/project-noise".into(),
+            display_name: "Project Noise".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("workspace-noise").unwrap(),
+            project_id: ProjectIdV1::new("project-noise").unwrap(),
+            root_path: "/workspace/project-noise".into(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    for n in 0..70_u32 {
+        state
+            .store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: AgentIdV1::new(format!("agent-0000noise-{n:03}")).unwrap(),
+                workspace_id: WorkspaceIdV1::new("workspace-noise").unwrap(),
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                display_name: "worker".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(4, named("worker"), "ambiguous"),
+            &budgets
+        )
+        .await,
+        NOT_DELIVERED
+    );
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(5, named("Project Alpha/worker"), "for alpha"),
+            &budgets
+        )
+        .await,
+        DELIVERED
+    );
+    assert_eq!(
+        delivered_count(&project_agents[0].0, &project_agents[0].1).await,
+        1
+    );
+    assert_eq!(
+        delivered_count(&project_agents[1].0, &project_agents[1].1).await,
+        0
+    );
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(6, named("project beta/worker"), "for beta"),
+            &budgets
+        )
+        .await,
+        DELIVERED
+    );
+    assert_eq!(
+        delivered_count(&project_agents[1].0, &project_agents[1].1).await,
+        1
+    );
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(10, named("Project Noise/worker"), "over cap in noise"),
+            &budgets
+        )
+        .await,
+        NOT_DELIVERED
+    );
+
+    // Ambiguous `project/name` when two live agents share the name inside the
+    // same project settles as NOT_DELIVERED.
+    let (_alpha_twin, _alpha_twin_provider) = chat_agent_in_workspace(
+        "workspace-alpha",
+        "agent-worker-alpha-2",
+        "worker",
+        "conversation-alpha-2",
+        "interaction-alpha-2",
+    )
+    .await;
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(7, named("Project Alpha/worker"), "ambiguous in alpha"),
+            &budgets
+        )
+        .await,
+        NOT_DELIVERED
+    );
+
+    // Direct literal `foo/bar` name takes precedence over `bar` in project `foo`.
+    let (literal_slash, literal_provider) = chat_agent(
+        &state,
+        "agent-literal-slash",
+        "Project Beta/worker",
+        "conversation-literal-slash",
+        "interaction-literal-slash",
+    )
+    .await;
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(8, named("Project Beta/worker"), "to literal"),
+            &budgets
+        )
+        .await,
+        DELIVERED
+    );
+    assert_eq!(delivered_count(&literal_slash, &literal_provider).await, 1);
+    assert_eq!(
+        delivered_count(&project_agents[1].0, &project_agents[1].1).await,
+        1
+    );
+
+    // 3. Lone stopped-with-keep agent waits without pinning `held.recipient`,
+    // and delivers to a newly started live namesake on re-check.
+    let (stopped_lead, stopped_provider) = chat_agent(
+        &state,
+        "agent-lead-remote-old",
+        "lead-remote",
+        "conversation-remote-old",
+        "interaction-remote-old",
+    )
+    .await;
+    stopped_lead.stop(&state).await;
+    let mut held_for_lead = entry(9, named("lead-remote"), "to live lead");
+    let gate = state.client_links.gate(&consent.profile_id);
+    let generation = *gate.read().await;
+    let waited = decide(
+        &state,
+        &consent,
+        (&gate, generation),
+        &mut held_for_lead,
+        &budgets,
+        &HashMap::new(),
+        Instant::now(),
+    )
+    .await;
+    assert!(
+        matches!(
+            &waited,
+            Decision::Wait {
+                recipient: Some(lane),
+                ..
+            } if lane.agent == stopped_lead.binding.agent_id
+        ),
+        "{waited:?}"
+    );
+    assert_eq!(held_for_lead.recipient, None);
+
+    // 4. Two stopped-with-keep namesakes + one launching namesake: launching
+    // wins the wait lane instead of settling as NOT_DELIVERED.
+    let (stopped_lead_2, _) = chat_agent(
+        &state,
+        "agent-lead-remote-old-2",
+        "lead-remote",
+        "conversation-remote-old-2",
+        "interaction-remote-old-2",
+    )
+    .await;
+    let selection_2 = state
+        .store
+        .agent_runtime_selection(&stopped_lead_2.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let close_2 = OperationIdV1::new("child-chat-stop-2").unwrap();
+    state
+        .store
+        .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
+            schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+            operation_id: close_2.clone(),
+            idempotency_key: "child-chat-stop-key-2".into(),
+            source: selection_2,
+            source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                binding: stopped_lead_2.binding.clone(),
+            },
+            stopped_transition: None,
+            requested_at_ms: 100,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+            schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+            operation_id: close_2,
+            expected_journal_revision: 1,
+            advance: AgentRuntimeCloseAdvanceV1::Stopped,
+            advanced_at_ms: 101,
+        })
+        .await
+        .unwrap();
+    let launching_id = AgentIdV1::new("agent-lead-remote-launching").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: launching_id.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            display_name: "lead-remote".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let launching_guard = state.agent_operations.try_acquire(&launching_id).unwrap();
+    let waited_launching = decide(
+        &state,
+        &consent,
+        (&gate, generation),
+        &mut held_for_lead,
+        &budgets,
+        &HashMap::new(),
+        Instant::now(),
+    )
+    .await;
+    assert!(
+        matches!(
+            &waited_launching,
+            Decision::Wait {
+                recipient: Some(lane),
+                ..
+            } if lane.agent == launching_id
+        ),
+        "{waited_launching:?}"
+    );
+    assert_eq!(held_for_lead.recipient, None);
+    drop(launching_guard);
+
+    // Now start a live namesake and re-decide the same held entry: it delivers
+    // to the live agent and ignores the stopped-with-keep namesakes.
+    let (live_lead, live_provider) = chat_agent(
+        &state,
+        "agent-lead-remote-new",
+        "lead-remote",
+        "conversation-remote-new",
+        "interaction-remote-new",
+    )
+    .await;
+    let settled = decide(
+        &state,
+        &consent,
+        (&gate, generation),
+        &mut held_for_lead,
+        &budgets,
+        &HashMap::new(),
+        Instant::now(),
+    )
+    .await;
+    assert_eq!(settled, DELIVERED);
+    assert_eq!(delivered_count(&live_lead, &live_provider).await, 1);
+    assert_eq!(delivered_count(&stopped_lead, &stopped_provider).await, 0);
+}
+
+/// Under `scope = "introduced"`, `given_name` and `project/name` resolution
+/// only considers agents introduced to this backend.
+#[tokio::test]
+async fn introduced_scope_filters_given_name_and_project_name_resolution() {
+    use dure_app::{
+        AgentNameInputV1, AgentNamedByV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1,
+        WorkspaceRecordV1,
+    };
+
+    let (_root, state, _deliverer, _context, consent) = consented("introduced").await;
+    let budgets = budgets();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: ProjectIdV1::new("project-gamma").unwrap(),
+            root_path: "/workspace/gamma".into(),
+            display_name: "Gamma".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("workspace-gamma").unwrap(),
+            project_id: ProjectIdV1::new("project-gamma").unwrap(),
+            root_path: "/workspace/gamma".into(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let agent_id = AgentIdV1::new("agent-gamma-lead").unwrap();
+    let provider = ProviderIdV1::new("codex").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-gamma").unwrap(),
+            provider_id: provider.clone(),
+            display_name: "claude-gamma".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let (_, binding) = initialize_structured_source_as(
+        &state,
+        agent_id.clone(),
+        provider,
+        Some("conversation-gamma"),
+        None,
+        AgentExecutionProfileV1::ProviderDefault,
+        "interaction-gamma",
+    )
+    .await;
+    state
+        .agent_conversation_runtimes
+        .register(
+            binding,
+            Arc::new(super::child_result_delivery_tests::RecordingCommands::default()),
+        )
+        .unwrap();
+    state
+        .store
+        .rename_agent(
+            &agent_id,
+            Some(&AgentNameInputV1::new("dure lead").unwrap()),
+            AgentNamedByV1::Person,
+            false,
+        )
+        .await
+        .unwrap();
+
+    // Not introduced yet: neither `given_name` nor `project/name` reaches it.
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(1, named("dure lead"), "unintroduced"),
+            &budgets
+        )
+        .await,
+        NOT_DELIVERED
+    );
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(2, named("Gamma/dure lead"), "unintroduced"),
+            &budgets
+        )
+        .await,
+        NOT_DELIVERED
+    );
+
+    // Introduce the agent to remote-a: now both forms deliver.
+    link_request(
+        &state,
+        "client_link.introduce",
+        json!({
+            "schemaVersion": 1,
+            "profileId": "remote-a",
+            "agent": { "agentId": agent_id.as_str() },
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(3, named("dure lead"), "introduced"),
+            &budgets
+        )
+        .await,
+        DELIVERED
+    );
+    assert_eq!(
+        decided(
+            &state,
+            &consent,
+            &entry(4, named("Gamma/dure lead"), "introduced"),
+            &budgets
+        )
+        .await,
+        DELIVERED
+    );
+}

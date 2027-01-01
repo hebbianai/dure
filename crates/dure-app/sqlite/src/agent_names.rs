@@ -1,6 +1,6 @@
 //! The name in plain words somebody gave an Agent (#1978), and who. Its
-//! display name stays the one it is registered and addressed by: link
-//! delivery and the client outbox take it as a token.
+//! display name stays its registered handle; link delivery and CLI selectors
+//! match either name via [`agent_name_key`].
 
 use dure_app::{
     AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1, ProjectIdV1,
