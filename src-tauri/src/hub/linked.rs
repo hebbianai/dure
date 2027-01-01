@@ -87,7 +87,7 @@ fn linked<T: ScreenKind + 'static, R: Runtime>(
     )
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
@@ -98,9 +98,9 @@ mod tests {
     use dure_hub_protocol::start_agent::HubStartAgentResult;
     use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
     use dure_phone_hub::roundtrip::RoundTrip;
+    use dure_phone_hub::screen_link::test_link;
     use dure_phone_hub::screen_link::wire::RoundTripRequest;
     use std::io::Write as _;
-    use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
     use tauri::Listener as _;
 
@@ -111,7 +111,7 @@ mod tests {
         within_ms: u64,
         request: serde_json::Value,
     ) -> Option<T> {
-        let (mut hub, screen) = UnixStream::pair().unwrap();
+        let (mut hub, screen) = test_link::pair();
         let question = RoundTripRequest {
             answer_within_ms: within_ms,
             request,
@@ -142,7 +142,7 @@ mod tests {
         ];
         expected.sort_unstable();
         assert_eq!(serves, expected);
-        let (_, screen) = UnixStream::pair().unwrap();
+        let (_, screen) = test_link::pair();
         assert!(!answers.answer("remote-attach", screen));
     }
 
@@ -185,7 +185,7 @@ mod tests {
         use dure_phone_hub::screen_link::wire::MAX_OLDER_SESSION_FILE_BYTES;
         let app = tauri::test::mock_app();
         let answers = LinkedRoundTrips::of(app.handle(), &HubState::default());
-        let (hub, screen) = UnixStream::pair().unwrap();
+        let (hub, screen) = test_link::pair();
         let question = RoundTripRequest {
             answer_within_ms: 16_000,
             request: serde_json::json!({

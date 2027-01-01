@@ -38,9 +38,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a connection may take to say what it is.
-const HELLO_LIMIT: Duration = Duration::from_secs(2);
+pub(super) const HELLO_LIMIT: Duration = Duration::from_secs(2);
 /// How many may be about to say it.
-const MAX_UNNAMED: usize = 16;
+pub(super) const MAX_UNNAMED: usize = 16;
 /// How long the screen may take to dial a stream it was asked for.
 const DIAL_LIMIT: Duration = Duration::from_secs(2);
 /// Two for each of the relay's eight phone connections.
