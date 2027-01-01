@@ -617,7 +617,20 @@ mod tests {
                 .unwrap();
             assert!(granted.status.success());
         };
-        let trust = || ensure_workspace_trusted(home.path(), &home.path().join("project"));
+        let project = home.path().join("project");
+        let trust = || ensure_workspace_trusted(home.path(), &project);
+        let stays_as_it_is = || {
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), EXISTING);
+            assert!(dure_private_files::Entry::at(&config)
+                .unwrap()
+                .others_may_write());
+            let mut left: Vec<_> = std::fs::read_dir(&codex)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            left.sort();
+            assert_eq!(left, ["config.toml", "config.toml.hebbian.lock"]);
+        };
         open(&shared, "(OI)(CI)M");
         for moved in [false, true] {
             if moved {
@@ -629,13 +642,15 @@ mod tests {
             }
             for _ in 0..2 {
                 assert!(trust().is_err(), "moved: {moved}");
-                assert_eq!(std::fs::read_to_string(&config).unwrap(), EXISTING);
-                assert!(dure_private_files::Entry::at(&config)
-                    .unwrap()
-                    .others_may_write());
+                stays_as_it_is();
             }
             std::fs::remove_file(&config).unwrap();
         }
+        // Opened to them while the new file was written.
+        std::fs::write(&config, EXISTING).unwrap();
+        assert!(ensure_trusted_with_hook(home.path(), &project, || open(&config, "M")).is_err());
+        stays_as_it_is();
+        std::fs::remove_file(&config).unwrap();
         std::fs::write(&config, EXISTING).unwrap();
         assert_eq!(trust(), Ok(CodexWorkspaceTrust::Added));
     }
