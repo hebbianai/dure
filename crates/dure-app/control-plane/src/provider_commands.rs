@@ -157,8 +157,33 @@ async fn register(
             provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED,
         ));
     }
-    let profile = state.credential_profiles.register(body).await?;
+    let folder = body.profile_directory_name.clone();
+    let registered = state.credential_profiles.register(body).await;
+    let profile = registered.map_err(|error| registration_refusal(state, &folder, error))?;
     Ok(json!({ "schemaVersion": 1, "profile": profile }))
+}
+
+/// Why `folder` couldn't be registered. The app registers the account a person
+/// picks before it starts an agent there, so a folder that other accounts may
+/// change is refused in the words of a start.
+fn registration_refusal(
+    state: &ServiceState,
+    folder: &str,
+    error: provider_credential_profile::ProviderCredentialProfileErrorV1,
+) -> BackendDispatchError {
+    use provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable;
+    let changeable = matches!(error, Unavailable)
+        .then(|| {
+            dure_provider_profile::account_folder_others_may_change(
+                state.credential_profiles.dure_home(),
+                folder,
+            )
+        })
+        .flatten();
+    match changeable {
+        Some(refusal) => crate::agent_spawn_preview::account_refusal(refusal),
+        None => error.into(),
+    }
 }
 
 /// A refused account removal, with the check that refused it as its reason.
