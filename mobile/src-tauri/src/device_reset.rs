@@ -103,6 +103,7 @@ pub fn reset(roots: &[PathBuf]) -> Result<(), DeviceResetError> {
     if let (true, Some(config)) = (config_left, roots.first()) {
         result = result.and(forget_credentials(config));
     }
+    crate::work_catalog::WORK.reset();
     CONFIG_GENERATION.fetch_add(1, Ordering::AcqRel);
     result
 }

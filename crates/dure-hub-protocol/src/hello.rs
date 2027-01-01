@@ -5,6 +5,7 @@
 //! 리스너(`src-tauri`)와 클라이언트(`mobile/src-tauri`) 각각이고, 이 모듈은
 //! 두 쪽이 같은 바이트를 뜻하게만 한다.
 
+use crate::catalog_changes::{Mark, Request as ListRequest};
 use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -108,6 +109,11 @@ pub struct HubHello {
     /// names on and get them; older hubs ignore this and send them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_no_capabilities: bool,
+    /// Work can apply changes to a list it holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub list_changes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Mark>,
     /// This app shows and acknowledges per-file changes on Chat cards.
     /// Absent on older phones, ignored by older hubs. Sent on the read and
     /// the answer so both choose the same presentation independently.
@@ -1134,6 +1140,7 @@ impl std::fmt::Debug for HubHello {
             .field("tells_held_hosts", &self.tells_held_hosts)
             .field("shows_turn_failures", &self.shows_turn_failures)
             .field("reads_no_capabilities", &self.reads_no_capabilities)
+            .field("list_changes", &self.list_changes)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
             .field("shows_chat_context", &self.shows_chat_context)
             .field("shows_cloud_changes", &self.shows_cloud_changes)
@@ -1198,7 +1205,7 @@ pub fn encode_hello(token: &str) -> Result<Vec<u8>, FrameError> {
 }
 
 pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
-    encode_greeting(token, request, false, false)
+    encode_greeting(token, request, false, false, ListRequest::Whole)
 }
 
 /// The phone app's greeting: [`encode_hello_for`] that also asks for the
@@ -1209,7 +1216,7 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 /// ([`HubHello::shows_cloud_changes`]), says which messages were deleted
 /// ([`HubHello::shows_deleted_messages`]) and answers alerts ([`HubHello::answers_chat_alerts`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
-    encode_greeting(token, request, true, false)
+    encode_greeting(token, request, true, false, ListRequest::Whole)
 }
 
 /// A composer able to tell the person that a terminal prompt waits.
@@ -1221,7 +1228,18 @@ pub fn encode_phone_hello_with_hold(
     token: &str,
     request: HubRequest,
 ) -> Result<Vec<u8>, FrameError> {
-    encode_greeting(token, request, true, true)
+    encode_greeting(token, request, true, true, ListRequest::Whole)
+}
+
+/// Only Work opts into changes. Its first read has no mark.
+pub fn encode_list_changes(token: &str, mark: Option<&Mark>) -> Result<Vec<u8>, FrameError> {
+    encode_greeting(
+        token,
+        HubRequest::Catalog,
+        true,
+        false,
+        ListRequest::Changes(mark),
+    )
 }
 
 fn encode_greeting(
@@ -1229,12 +1247,18 @@ fn encode_greeting(
     request: HubRequest,
     from_the_phone_app: bool,
     keep_during_handover: bool,
+    list: ListRequest<'_>,
 ) -> Result<Vec<u8>, FrameError> {
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
             shows_turn_failures: from_the_phone_app && request.is_catalog(),
             reads_no_capabilities: from_the_phone_app && request.is_catalog(),
+            list_changes: matches!(list, ListRequest::Changes(_)),
+            mark: match list {
+                ListRequest::Changes(mark) => mark.cloned(),
+                ListRequest::Whole => None,
+            },
             shows_chat_context: from_the_phone_app
                 && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             agent_load_v1: (keep_during_handover
@@ -2545,6 +2569,8 @@ mod tests {
                 tells_held_hosts: false,
                 shows_turn_failures: false,
                 reads_no_capabilities: false,
+                list_changes: false,
+                mark: None,
                 shows_chat_diffs: false,
                 shows_chat_context: false,
                 shows_cloud_changes: false,
@@ -2598,6 +2624,8 @@ mod tests {
             tells_held_hosts: true,
             shows_turn_failures: false,
             reads_no_capabilities: false,
+            list_changes: false,
+            mark: None,
             shows_chat_diffs: false,
             shows_chat_context: false,
             shows_cloud_changes: false,

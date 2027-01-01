@@ -38,6 +38,7 @@ pub mod allow;
 pub mod attach;
 pub mod background_work;
 pub mod catalog;
+pub mod catalog_changes;
 pub mod conversation;
 pub mod fault_choice;
 pub mod file_diff;

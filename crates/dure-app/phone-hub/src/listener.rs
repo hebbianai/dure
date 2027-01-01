@@ -106,6 +106,8 @@ pub struct AuthenticatedHello<'a> {
     pub request: HubRequest,
     pub shows_turn_failures: bool,
     pub reads_no_capabilities: bool,
+    pub list_changes: bool,
+    pub mark: Option<dure_hub_protocol::catalog_changes::Mark>,
     pub takes: crate::agent_chat::PhoneTakes,
     pub agent_load_v1: bool,
 }
@@ -136,6 +138,8 @@ pub fn authenticate(
         request: hello.request,
         shows_turn_failures: hello.shows_turn_failures,
         reads_no_capabilities: hello.reads_no_capabilities,
+        list_changes: hello.list_changes,
+        mark: hello.mark,
         takes: crate::agent_chat::PhoneTakes {
             chat_diffs: hello.shows_chat_diffs,
             chat_context: hello.shows_chat_context,

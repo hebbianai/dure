@@ -39,6 +39,14 @@ pub fn through_relay(relay_endpoint: &str, server_id: &str) -> Result<TcpStream,
     phone
         .set_read_timeout(Some(Duration::from_secs(20)))
         .map_err(|error| error.to_string())?;
+    pair(&mut phone, server_id)?;
+    Ok(phone)
+}
+
+pub(crate) fn pair(
+    phone: &mut (impl std::io::Read + std::io::Write),
+    server_id: &str,
+) -> Result<(), String> {
     let hello = frame::encode(
         &RelayHello {
             relay_protocol_version: RELAY_PROTOCOL_VERSION,
@@ -53,8 +61,8 @@ pub fn through_relay(relay_endpoint: &str, server_id: &str) -> Result<TcpStream,
         .write_all(&hello)
         .and_then(|()| phone.flush())
         .map_err(|error| error.to_string())?;
-    match frame::read::<RelayAnswer, _>(&mut phone, MAX_RELAY_FRAME_BYTES) {
-        Ok(RelayAnswer::Paired) => Ok(phone),
+    match frame::read::<RelayAnswer, _>(phone, MAX_RELAY_FRAME_BYTES) {
+        Ok(RelayAnswer::Paired) => Ok(()),
         other => Err(format!("the relay did not pair this phone: {other:?}")),
     }
 }
@@ -93,11 +101,11 @@ pub fn pinned(transport: TcpStream, pin: &str) -> PhoneStream {
 }
 
 /// [`pinned`], offering only `versions` of TLS.
-pub fn pinned_over(
-    transport: TcpStream,
+pub fn pinned_over<S: std::io::Read + std::io::Write>(
+    transport: S,
     pin: &str,
     versions: &[&'static rustls::SupportedProtocolVersion],
-) -> PhoneStream {
+) -> rustls::StreamOwned<rustls::ClientConnection, S> {
     #[derive(Debug)]
     struct Pinned {
         fingerprint: String,

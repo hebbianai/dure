@@ -69,6 +69,7 @@ mod terminal_attach;
 #[cfg(test)]
 mod test_desk;
 mod unpair;
+mod work_catalog;
 
 use catalog::{CatalogEnum, DiscoveredSession, RemoteSession};
 use census::{CensusTarget, ProbeOutcome, ServerReport};
@@ -1191,7 +1192,7 @@ async fn hub_probe(
     // 붙는 것은 블로킹이다. 여기서 그대로 돌면 webview 가 그동안 멈춘다.
     let path = hub_store_path(&app)?;
     let label = device_label.clone();
-    let probe = tauri::async_runtime::spawn_blocking(move || {
+    let mut probe = tauri::async_runtime::spawn_blocking(move || {
         hub_pairing::pair(&offer, &label, &path, || {
             Ok(device_reset::mutation_guard(generation)?)
         })
@@ -1202,7 +1203,10 @@ async fn hub_probe(
         message: error.to_string(),
     })??;
 
-    let mut probe = remember_layout(&app, probe, generation);
+    {
+        let _guard = device_reset::mutation_guard(generation)?;
+        remember_layout(&mut probe, || layout_store_path(&app));
+    }
     app.state::<census::HubCoverage>().answered(
         &probe.id,
         asked,
@@ -1225,9 +1229,11 @@ async fn hub_probe(
         }
     }
     if let Ok(path) = hub_store_path(&app) {
-        if let Ok(document) = hub_store::load(&path) {
-            let named_boxes = hub_store::named_box_labels(&document);
-            rename_servers_from_boxes(&app, &mut probe, &named_boxes, generation);
+        if let Ok(_guard) = device_reset::mutation_guard(generation) {
+            if let Ok(document) = hub_store::load(&path) {
+                let named_boxes = hub_store::named_box_labels(&document);
+                rename_servers_from_boxes(&app, &mut probe, &named_boxes);
+            }
         }
     }
     Ok(probe)
@@ -1252,15 +1258,32 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
     let app = app.clone();
     let id = id.to_string();
     let generation = device_reset::current_generation();
-    let entry = hub_target(&app, &id)?;
+    let (entry, read) = {
+        let _guard = device_reset::mutation_guard(generation)?;
+        let entry = hub_target(&app, &id)?;
+        let read = work_catalog::WORK.begin(&id, &entry.token, entry.account.as_ref());
+        (entry, read)
+    };
     let asked_with = entry.token.clone();
 
-    let mut probe = match tauri::async_runtime::spawn_blocking(move || connect_to(&entry))
-        .await
-        .map_err(|error| CommandError {
-            code: "hub_join".to_string(),
-            message: error.to_string(),
-        })? {
+    let (mut probe, read, held) = match tauri::async_runtime::spawn_blocking(move || {
+        let (ack, held) = read
+            .fetch(|request| {
+                hub_client::fetch_catalog_with(
+                    catalog_relay(&entry),
+                    &entry.fingerprint,
+                    &entry.token,
+                    request,
+                )
+            })
+            .map_err(|error| hub_conversation::client_error(&error))?;
+        Ok::<_, CommandError>((probe_for(&entry, ack, &held.catalog), read, held))
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })? {
         Ok(probe) => probe,
         Err(refusal) => {
             // 컴퓨터가 이 기기를 취소했다. 이것만은 네트워크 실패가 아니라
@@ -1278,8 +1301,14 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
         }
     };
 
-    remember_catalog(&app, &mut probe, generation);
-    Ok(remember_layout(&app, probe, generation))
+    let _guard = device_reset::mutation_guard(generation)?;
+    read.keep(held, || {
+        remember_layout(&mut probe, || layout_store_path(&app));
+        probe.layout_note.is_none()
+    });
+    // Also an overtaken answer: the screen counts its asks itself and may show it.
+    remember_catalog_locked(&app, &mut probe);
+    Ok(probe)
 }
 
 fn now_unix_ms() -> u64 {
@@ -1319,16 +1348,21 @@ pub(crate) fn remember_catalog(
     probe: &mut HubProbe,
     generation: device_reset::ConfigGeneration,
 ) {
+    if let Ok(_guard) = device_reset::mutation_guard(generation) {
+        remember_catalog_locked(app, probe);
+    }
+}
+
+fn remember_catalog_locked(app: &AppHandle, probe: &mut HubProbe) {
     let mut named_boxes = Vec::new();
     if let Ok(path) = hub_store_path(app) {
-        let guard = || device_reset::mutation_guard(generation);
-        hub_store::change(&path, guard, |document| {
+        hub_store::change_locked(&path, |document| {
             let changed = probe.teach(document);
             named_boxes = hub_store::named_box_labels(document);
             changed
         });
     }
-    rename_servers_from_boxes(app, probe, &named_boxes, generation);
+    rename_servers_from_boxes(app, probe, &named_boxes);
 }
 
 static HOST_LABELS_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1349,14 +1383,11 @@ fn rename_servers_from_boxes(
     app: &AppHandle,
     probe: &mut HubProbe,
     named_boxes: &[dure_hub_protocol::catalog::HubBox],
-    generation: device_reset::ConfigGeneration,
 ) {
     if !named_boxes.is_empty() {
         if let Ok(path) = store_path(app) {
-            if let Ok(_guard) = device_reset::mutation_guard(generation) {
-                if server_store::rename_from_boxes(&path, named_boxes).unwrap_or(false) {
-                    bump_host_labels_revision();
-                }
+            if server_store::rename_from_boxes(&path, named_boxes).unwrap_or(false) {
+                bump_host_labels_revision();
             }
         }
     }
@@ -2886,51 +2917,42 @@ fn hub_target(app: &AppHandle, id: &str) -> Result<hub_store::HubEntry, CommandE
 /// 그렇다고 삼키지도 않는다. 삼키면 읽을 수 없게 된 파일 하나 때문에 오프라인
 /// 묶음이 영영 죽어 있고 아무 데도 그 이유가 안 나온다. [`HubProbe::layout_note`]
 /// 로 화면까지 올라간다.
-fn remember_layout(
-    app: &AppHandle,
-    mut probe: HubProbe,
-    generation: device_reset::ConfigGeneration,
-) -> HubProbe {
+/// Called under the device mutation guard, only for a received layout or a retry.
+fn remember_layout(probe: &mut HubProbe, path: impl FnOnce() -> Result<PathBuf, CommandError>) {
     // 못 받았으면 아무것도 안 한다. 파일을 열지도 않는다 — `None` 은 "사이드바가
     // 비었다" 가 아니라 "화면이 아직 안 보냈다" 이고, 그 사실로는 기억을 바꿀
     // 것이 없다(`layout_store::remember` 머리말).
     let Some(layout) = probe.layout.clone() else {
-        return probe;
+        return;
     };
-    let remembered = layout_store_path(app)
-        .map_err(|error| error.message)
-        .and_then(|path| {
-            let _guard =
-                device_reset::mutation_guard(generation).map_err(|error| error.to_string())?;
-            let mut document =
-                layout_store::load_or_reset(&path).map_err(|error| error.to_string())?;
-            layout_store::remember(
-                &mut document,
-                &probe.id,
-                Some(layout_store::HubLayout {
-                    placements: layout
-                        .placements
-                        .into_iter()
-                        .map(|(session_id, seat)| {
-                            (
-                                session_id,
-                                layout_store::Placement {
-                                    desktop: seat.desktop,
-                                    project: seat.project,
-                                    order: seat.order,
-                                    branch: seat.branch,
-                                },
-                            )
-                        })
-                        .collect(),
-                    desktop_order: layout.desktop_order,
-                }),
-            )
-            .map_err(|error| error.to_string())?;
-            layout_store::save(&path, &document).map_err(|error| error.to_string())
-        });
+    let remembered = path().map_err(|error| error.message).and_then(|path| {
+        let mut document = layout_store::load_or_reset(&path).map_err(|error| error.to_string())?;
+        layout_store::remember(
+            &mut document,
+            &probe.id,
+            Some(layout_store::HubLayout {
+                placements: layout
+                    .placements
+                    .into_iter()
+                    .map(|(session_id, seat)| {
+                        (
+                            session_id,
+                            layout_store::Placement {
+                                desktop: seat.desktop,
+                                project: seat.project,
+                                order: seat.order,
+                                branch: seat.branch,
+                            },
+                        )
+                    })
+                    .collect(),
+                desktop_order: layout.desktop_order,
+            }),
+        )
+        .map_err(|error| error.to_string())?;
+        layout_store::save(&path, &document).map_err(|error| error.to_string())
+    });
     probe.layout_note = remembered.err();
-    probe
 }
 
 /// 저장된 컴퓨터 목록. 토큰은 나가지 않는다.
@@ -3014,39 +3036,45 @@ fn hub_layouts(app: AppHandle) -> Result<BTreeMap<String, HubLayout>, CommandErr
 
 /// 저장된 항목 하나로 붙어 목록을 받는다. [`hub_probe`] 와 같은 길이다.
 fn connect_to(entry: &hub_store::HubEntry) -> Result<HubProbe, CommandError> {
-    let relay = match (&entry.relay_endpoint, &entry.server_id) {
-        (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
-        _ => None,
+    hub_client::fetch_catalog(catalog_relay(entry), &entry.fingerprint, &entry.token)
+        .map(|(ack, catalog)| probe_for(entry, ack, &catalog))
+        .map_err(|error| hub_conversation::client_error(&error))
+}
+
+fn catalog_relay(entry: &hub_store::HubEntry) -> Option<(&str, &str)> {
+    entry
+        .relay_endpoint
+        .as_deref()
+        .zip(entry.server_id.as_deref())
+}
+
+fn probe_for(
+    entry: &hub_store::HubEntry,
+    ack: dure_hub_protocol::HubHelloAck,
+    catalog: &dure_hub_protocol::HubCatalog,
+) -> HubProbe {
+    let mut probe = HubProbe {
+        account: entry.account.clone(),
+        ..describe(
+            &entry.id,
+            &entry.box_label,
+            entry.relay_endpoint.is_some(),
+            ack,
+            catalog,
+        )
     };
-    hub_client::fetch_catalog(relay, &entry.fingerprint, &entry.token)
-        .map(|(ack, catalog)| {
-            let mut probe = HubProbe {
-                account: entry.account.clone(),
-                ..describe(
-                    &entry.id,
-                    &entry.box_label,
-                    entry.relay_endpoint.is_some(),
-                    ack,
-                    &catalog,
-                )
-            };
-            // On a directly-paired full Host, its own sessions ("this-laptop")
-            // take the Host's stored display name (#2690) instead of its own
-            // hostname so Session Info and screen headers never show stale
-            // pairing labels or "<old> via <new>".
-            if entry.account.is_some() && !entry.box_label.trim().is_empty() {
-                for session in &mut probe.sessions {
-                    if session.box_id == hub_personal::OWN_BOX {
-                        session.box_label = entry.box_label.clone();
-                    }
-                }
+    // On a directly-paired full Host, its own sessions ("this-laptop")
+    // take the Host's stored display name (#2690) instead of its own
+    // hostname so Session Info and screen headers never show stale
+    // pairing labels or "<old> via <new>".
+    if entry.account.is_some() && !entry.box_label.trim().is_empty() {
+        for session in &mut probe.sessions {
+            if session.box_id == hub_personal::OWN_BOX {
+                session.box_label = entry.box_label.clone();
             }
-            probe
-        })
-        .map_err(|error| CommandError {
-            code: error.code().to_string(),
-            message: error.to_string(),
-        })
+        }
+    }
+    probe
 }
 
 /// 붙은 결과 하나를 화면이 그릴 모양으로 옮긴다.
@@ -4038,6 +4066,7 @@ mod tests {
         let catalog = dure_hub_protocol::catalog::HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            changes: None,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             now_unix_ms: None,
             sessions: Vec::new(),
@@ -4092,6 +4121,7 @@ mod tests {
         let catalog = dure_hub_protocol::catalog::HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            changes: None,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             now_unix_ms: None,
             sessions: Vec::new(),
@@ -4291,6 +4321,7 @@ mod tests {
         let catalog = dure_hub_protocol::catalog::HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            changes: None,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             now_unix_ms: None,
             sessions: vec![HubCatalogEntry {
@@ -4399,6 +4430,7 @@ mod tests {
         dure_hub_protocol::HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            changes: None,
             hub_catalog_version: dure_hub_protocol::HUB_CATALOG_VERSION,
             now_unix_ms: None,
             sessions: Vec::new(),
@@ -4436,6 +4468,43 @@ mod tests {
             newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         describe("hub-1", "Laptop", false, ack, catalog)
+    }
+
+    #[test]
+    fn an_unchanged_layout_retries_a_failed_write_then_never_opens_the_file() {
+        use dure_hub_protocol::catalog_changes::{answer, Mark};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("layouts.json");
+        let temporary = path.with_extension("json.tmp");
+        std::fs::create_dir(&temporary).unwrap();
+        let mut list = catalog_with_a_chat_agent();
+        list.layout = Some(Default::default());
+        let cache = work_catalog::Catalogs::default();
+        let mut snapshot = None;
+        for step in 0..4 {
+            let read = cache.begin("hub-1", "token", None);
+            let (wire, next) = answer(&list, Mark(step.to_string()), snapshot.as_ref()).unwrap();
+            let (_, held) = read.fetch(|_| Ok(((), wire.clone()))).unwrap();
+            let mut probe = probe_of(&held.catalog);
+            assert!(read.keep(held, || {
+                remember_layout(&mut probe, || {
+                    assert!(step < 3, "no file access after a successful write");
+                    Ok(path.clone())
+                });
+                probe.layout_note.is_none()
+            }));
+            assert_eq!(probe.layout_note.is_some(), step < 2);
+            if step == 1 {
+                std::fs::remove_dir(&temporary).unwrap();
+            }
+            if step == 2 {
+                assert!(layout_store::load(&path)
+                    .unwrap()
+                    .hubs
+                    .contains_key("hub-1"));
+            }
+            snapshot = Some(next);
+        }
     }
 
     #[test]

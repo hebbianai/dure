@@ -186,7 +186,6 @@ mod tests {
             ssh_references::material_identity_with_hook(keys, || {}).unwrap();
         let pins = crate::pinned_keys_of(&selected).unwrap();
         let tried = root.join("tried");
-        let sent = root.join("sent");
         for (index, (greeting, current)) in [
             ("exit 2", true),
             ("exit 255", true),
@@ -198,6 +197,9 @@ mod tests {
         .enumerate()
         {
             let ssh_command = root.join(format!("ssh-{index}"));
+            // Dropping the ssh child ends only the script's shell, so a `wc`
+            // from an earlier try can still write after this one starts.
+            let sent = root.join(format!("sent-{index}"));
             let script = format!(
                 r#"#!/bin/sh
 for option; do

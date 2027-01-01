@@ -2365,6 +2365,7 @@ pub(super) mod tests {
         let catalog = dure_hub_protocol::catalog::HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            changes: None,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             now_unix_ms: None,
             sessions: sessions.iter().map(entry).collect(),

@@ -843,6 +843,7 @@ pub(super) mod tests {
         let catalog = HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            changes: None,
             hub_catalog_version: HUB_CATALOG_VERSION,
             now_unix_ms: None,
             sessions: entries,
@@ -3061,6 +3062,7 @@ pub(super) mod tests {
         let catalog = HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            changes: None,
             hub_catalog_version: HUB_CATALOG_VERSION,
             now_unix_ms: None,
             sessions: vec![entry("managed_1", Some("Fix the login"), presentation)],
@@ -3131,6 +3133,7 @@ pub(super) mod tests {
         let catalog = HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
+            changes: None,
             hub_catalog_version: HUB_CATALOG_VERSION,
             now_unix_ms: None,
             sessions: vec![session],

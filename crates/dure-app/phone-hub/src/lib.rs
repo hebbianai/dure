@@ -43,6 +43,7 @@ mod attached_pictures;
 pub mod attention;
 pub mod box_access;
 pub mod catalog;
+mod catalog_history;
 pub mod conversation;
 pub mod conversation_watch;
 pub mod devices;
