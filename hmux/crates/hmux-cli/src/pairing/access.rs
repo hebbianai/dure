@@ -33,10 +33,29 @@ pub(crate) struct ChangeArgs {
     device_id: String,
     #[arg(long)]
     host_id: String,
+    /// Require the selected server's destination SHA-256 from the time of selection.
+    ///
+    /// Hash compact UTF-8 JSON [host,port,user,sshConfigAlias,knownHostsName].
+    /// Trim the alias. Use null for blank or missing values in the last two
+    /// fields and for knownHostsName without an alias.
+    #[arg(long, value_parser = parse_sha256)]
+    destination_sha256: Option<String>,
     #[arg(long, value_enum)]
     set: Switch,
     #[arg(long, default_value = installer::DEFAULT_REMOTE_HMUX)]
     remote_hmux: String,
+}
+
+fn parse_sha256(value: &str) -> Result<String, &'static str> {
+    if value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(value.to_owned())
+    } else {
+        Err("expected 64 lowercase hexadecimal digits")
+    }
 }
 
 #[derive(Serialize)]
@@ -94,13 +113,31 @@ enum Outcome {
     UpdateRequired,
     Unreachable,
     IdentityChanged,
+    DestinationChanged,
     NotSent,
 }
 
 pub(super) fn change(args: ChangeArgs) -> CommandResult {
+    let outcome = change_access(args)?;
+    cli_println!(
+        "{}",
+        serde_json::json!({"schemaVersion": 1, "outcome": outcome})
+    )?;
+    Ok(())
+}
+
+fn change_access(args: ChangeArgs) -> Result<Outcome, CliError> {
     let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
     let hosts = inventory::load_configured_hosts(&args.list.path()?)?;
-    let host = inventory::selected_host(&hosts, &args.host_id)?;
+    let host = inventory::selected_host(&hosts, &args.host_id);
+    if let Some(expected) = args.destination_sha256
+        && !host
+            .as_ref()
+            .is_ok_and(|host| host.destination_sha256() == expected)
+    {
+        return Ok(Outcome::DestinationChanged);
+    }
+    let host = host?;
     let entry = registry
         .devices()
         .iter()
@@ -111,12 +148,7 @@ pub(super) fn change(args: ChangeArgs) -> CommandResult {
     let home =
         dirs::home_dir().ok_or_else(|| CliError("Could not locate the home directory".into()))?;
     let installer = SshExecInstaller::new(home, args.remote_hmux, None);
-    let outcome = set(&mut registry, host, &hosts, &entry, args.set, &installer)?;
-    cli_println!(
-        "{}",
-        serde_json::json!({"schemaVersion": 1, "outcome": outcome})
-    )?;
-    Ok(())
+    set(&mut registry, host, &hosts, &entry, args.set, &installer)
 }
 
 fn set(

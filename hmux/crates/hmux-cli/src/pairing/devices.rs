@@ -18,6 +18,7 @@
 //! the desktop app already holds. The file is still written 0600 in a 0700
 //! directory, because it is a map of which device can reach which server.
 
+use super::entry::{AuthorizedKeyEntry, DEVICE_MARKER, KeyRefusal, PhonePublicKey};
 use super::{
     HostTarget, PairingDeadline, SshInvocation, authorized_keys, inventory::InventoryHost,
 };
@@ -103,10 +104,34 @@ pub(super) struct PhoneHost<'a> {
 }
 
 impl PairedDevice {
-    /// Persisting a retry can reorder the registry. Break millisecond ties
-    /// by the immutable pairing ID so the choice survives a retry.
+    pub(super) fn new(
+        device_id: String,
+        device_name: String,
+        key: &PhonePublicKey,
+        forced_command: &str,
+        paired_at: std::time::SystemTime,
+        hosts: &[InventoryHost],
+    ) -> Result<Self, KeyRefusal> {
+        let entry = AuthorizedKeyEntry::build(key, forced_command, &device_id)?;
+        Ok(Self {
+            device_id,
+            device_name,
+            fingerprint: key.fingerprint().to_owned(),
+            authorized_keys_entry: entry.line().to_owned(),
+            paired_at_unix_ms: super::unix_millis(paired_at),
+            hosts: hosts.iter().map(super::pending_record).collect(),
+        })
+    }
+
+    /// Keep millisecond ties stable when a retry reorders the file or
+    /// setting a key aside changes its registry ID.
     pub(super) fn pairing_order(&self) -> (u64, &str) {
-        (self.paired_at_unix_ms, &self.device_id)
+        let original = self
+            .authorized_keys_entry
+            .rsplit_once(' ')
+            .and_then(|(_, comment)| comment.strip_prefix(DEVICE_MARKER))
+            .unwrap_or(&self.device_id);
+        (self.paired_at_unix_ms, original)
     }
 
     /// A pin is evidence of a possible installation even without an error
@@ -385,15 +410,16 @@ impl DeviceRegistry {
     /// An ambiguous prefix is an error rather than a first match: revoking the
     /// wrong phone is a silent lockout of a device the owner still has.
     pub(crate) fn find(&self, selector: &str) -> Result<&PairedDevice, CliError> {
-        let matches: Vec<&PairedDevice> = self
+        let mut matches: Vec<&PairedDevice> = self
             .devices
             .iter()
             .filter(|device| {
-                device.device_id == selector
-                    || device.device_name == selector
-                    || device.device_id.starts_with(selector)
+                device.device_name == selector || device.device_id.starts_with(selector)
             })
             .collect();
+        if matches.iter().any(|device| device.device_id == selector) {
+            matches.retain(|device| device.device_id == selector);
+        }
         match matches.as_slice() {
             [single] => Ok(single),
             [] => Err(CliError(format!(
@@ -407,13 +433,14 @@ impl DeviceRegistry {
     }
 
     /// Writes the registry atomically, 0600 in a 0700 directory.
-    fn write(&self, devices: &[PairedDevice]) -> Result<(), CliError> {
+    fn replace(&mut self, devices: Vec<PairedDevice>) -> Result<(), CliError> {
         let directory = registry_directory(&self.path)?;
-        let encoded = serde_json::to_vec_pretty(&RegistryFile {
+        let registry = RegistryFile {
             version: REGISTRY_VERSION,
-            devices: devices.to_vec(),
-        })
-        .map_err(|error| CliError(format!("could not encode the device registry: {error}")))?;
+            devices,
+        };
+        let encoded = serde_json::to_vec_pretty(&registry)
+            .map_err(|error| CliError(format!("could not encode the device registry: {error}")))?;
         let temporary = append_suffix(&self.path, ".tmp");
         let mut file = OpenOptions::new()
             .create(true)
@@ -442,7 +469,9 @@ impl DeviceRegistry {
             let _ = std::fs::remove_file(&temporary);
             CliError(format!("could not update {}: {error}", self.path.display()))
         })?;
-        sync_directory(&directory)
+        sync_directory(&directory)?;
+        self.devices = registry.devices;
+        Ok(())
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -450,7 +479,47 @@ impl DeviceRegistry {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum RecordOutcome {
+    Recorded,
+    Known,
+    Conflict,
+}
+
 impl DeviceRegistryLease {
+    pub(super) fn record(
+        &mut self,
+        device: PairedDevice,
+        set_aside: Option<String>,
+    ) -> Result<(RecordOutcome, bool), CliError> {
+        if let Some(id) = &set_aside
+            && (id == &device.device_id || self.devices().iter().any(|d| &d.device_id == id))
+        {
+            return Err(CliError(
+                "--set-aside requires a different, unused device ID".into(),
+            ));
+        }
+        let mut devices = self.registry.devices.clone();
+        let mut moved = false;
+        if let Some(existing) = devices.iter_mut().find(|d| d.device_id == device.device_id) {
+            let key = device
+                .key()
+                .ok_or_else(|| CliError("Invalid paired key entry".into()))?;
+            if existing.key() == Some(key) {
+                return Ok((RecordOutcome::Known, false));
+            }
+            let Some(id) = set_aside else {
+                return Ok((RecordOutcome::Conflict, false));
+            };
+            existing.device_id = id;
+            moved = true;
+        }
+        devices.push(device);
+        self.registry.replace(devices)?;
+        Ok((RecordOutcome::Recorded, moved))
+    }
+
     /// Update all pairings in one write. Retain each distinct route when
     /// a common pin is the only evidence that two aliases reach this account.
     pub(super) fn set_access(
@@ -497,9 +566,7 @@ impl DeviceRegistryLease {
             device.hosts.retain(|row| !matches(row));
             device.hosts.extend_from_slice(&routes);
         }
-        self.registry.write(&devices)?;
-        self.registry.devices = devices;
-        Ok(())
+        self.registry.replace(devices)
     }
 
     /// A shared key survives revoking either pairing. Keep the last
@@ -536,8 +603,7 @@ impl DeviceRegistryLease {
             }
         }
         if changed {
-            self.registry.write(&devices)?;
-            self.registry.devices = devices;
+            self.registry.replace(devices)?;
         }
         Ok(())
     }
@@ -547,18 +613,14 @@ impl DeviceRegistryLease {
         let mut devices = self.registry.devices.clone();
         devices.retain(|existing| existing.device_id != device.device_id);
         devices.push(device.clone());
-        self.registry.write(&devices)?;
-        self.registry.devices = devices;
-        Ok(())
+        self.registry.replace(devices)
     }
 
     /// Removes one device in memory only after the complete file is durable.
     pub(crate) fn forget(&mut self, device_id: &str) -> Result<(), CliError> {
         let mut devices = self.registry.devices.clone();
         devices.retain(|device| device.device_id != device_id);
-        self.registry.write(&devices)?;
-        self.registry.devices = devices;
-        Ok(())
+        self.registry.replace(devices)
     }
 }
 

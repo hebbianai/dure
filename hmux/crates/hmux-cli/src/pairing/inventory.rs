@@ -26,6 +26,7 @@
 
 use crate::CliError;
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -74,6 +75,21 @@ pub(crate) struct InventoryHost {
     /// for Hosts saved since the app records it.
     pub(crate) known_hosts_name: Option<String>,
     pub(crate) target: HostTarget,
+}
+
+impl InventoryHost {
+    /// agents.json also changes with sessions and pane titles.
+    pub(super) fn destination_sha256(&self) -> String {
+        let (alias, known_as) = match &self.target {
+            HostTarget::Remote(SshInvocation::ConfigAlias(alias)) => {
+                (Some(alias), self.known_hosts_name.as_ref())
+            }
+            _ => (None, None),
+        };
+        let bytes = serde_json::to_vec(&(&self.host, self.port, &self.user, alias, known_as))
+            .expect("strings and a port serialize to JSON");
+        format!("{:x}", Sha256::digest(bytes))
+    }
 }
 
 #[derive(Deserialize)]
