@@ -55,7 +55,9 @@ async fn updated_backend(old: &crate::ServiceState, chat: &Fixture) -> crate::Se
     state
 }
 
-async fn interrupted() -> (
+async fn interrupted(
+    received: bool,
+) -> (
     TempDir,
     Fixture,
     crate::ServiceState,
@@ -64,13 +66,22 @@ async fn interrupted() -> (
     use crate::service_fixture::goal_runtime_fixture;
 
     let (root, mut old) = goal_runtime_fixture().await;
-    let chat = driver_fixture(
+    let mut chat = driver_fixture(
         ManagedProviderKind::Codex,
         None,
         Some("completed"),
         Some(&mut old),
     )
     .await;
+    if received {
+        let (mut launch, receipt) = chat.released.take().unwrap();
+        launch.complete(receipt).unwrap();
+    } else {
+        frame(
+            &chat.hmux_runtime.with_extension("create-reconcile"),
+            &ManagedCreateReconcileBrokerResponse::Pending,
+        );
+    }
     let state = updated_backend(&old, &chat).await;
     let agent = &chat.selection.agent_id;
     let wake = state
@@ -85,7 +96,7 @@ async fn interrupted() -> (
 
 #[tokio::test]
 async fn an_update_during_wake_adopts_the_running_chat_in_one_pass() {
-    let (_root, chat, state, wake) = interrupted().await;
+    let (_root, chat, state, wake) = interrupted(true).await;
     let agent = &chat.selection.agent_id;
     let _guard = state.agent_operations.acquire(agent).await;
     let outcome = drive_locked(&state, wake, None).await;
@@ -126,7 +137,7 @@ async fn an_update_during_wake_adopts_the_running_chat_in_one_pass() {
 
 #[tokio::test]
 async fn an_adopted_chat_that_temporarily_refuses_attach_keeps_its_session() {
-    let (_root, chat, state, wake) = interrupted().await;
+    let (_root, chat, state, wake) = interrupted(true).await;
     let _guard = state
         .agent_operations
         .acquire(&chat.selection.agent_id)
@@ -146,18 +157,11 @@ async fn an_adopted_chat_that_temporarily_refuses_attach_keeps_its_session() {
     assert!(chat.hmux_calls().is_empty(), "{}", chat.hmux_calls());
 }
 
-#[tokio::test]
-async fn a_completed_launch_that_exited_before_the_update_advances_once() {
-    use hmux_host::local_discovery::{DiscoveryKey, DiscoveryManifest, ExitedManifest};
-    use hmux_host::provider_epoch::{ExitTombstone, ProviderExitKind};
-    let (_root, chat, state, wake) = interrupted().await;
-    let _guard = state
-        .agent_operations
-        .acquire(&chat.selection.agent_id)
-        .await;
-    let root = &state.hmux_identity.discovery_root;
+fn driver_session(chat: &Fixture) -> hmux_host::local_discovery::SessionDiscovery {
+    use hmux_host::local_discovery::DiscoveryKey;
+    let root = &chat.manager.configuration.discovery_root;
     let fence = chat.descriptor.fence().unwrap();
-    let session = DiscoveryRoot::open(root)
+    DiscoveryRoot::open(root)
         .unwrap()
         .open_session(
             DiscoveryKey::new(
@@ -168,7 +172,80 @@ async fn a_completed_launch_that_exited_before_the_update_advances_once() {
             )
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_unreadable_manifest_never_authorizes_retiring_a_running_chat() {
+    let (_root, chat, state, wake) = interrupted(true).await;
+    let _guard = state
+        .agent_operations
+        .acquire(&chat.selection.agent_id)
+        .await;
+    let manifest = driver_session(&chat).manifest_path();
+    let hidden = manifest.with_extension("hidden");
+    fs::rename(&manifest, &hidden).unwrap();
+    assert_eq!(
+        drive_locked(&state, wake.clone(), None).await.unwrap_err(),
+        DISCOVERY_UNAVAILABLE
+    );
+    fs::rename(&hidden, &manifest).unwrap();
+    let outcome = drive_locked(&state, wake, None).await;
+    assert!(
+        matches!(outcome, Ok(TransitionDriveOutcome::Committed(_))),
+        "{outcome:?}"
+    );
+    assert!(chat.hmux_calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_late_launch_receipt_is_adopted_without_stopping_the_host() {
+    let (_root, mut chat, state, wake) = interrupted(false).await;
+    let _guard = state
+        .agent_operations
+        .acquire(&chat.selection.agent_id)
+        .await;
+    let _ = backend_log::take_recorded();
+    for _ in 0..2 {
+        assert_eq!(
+            drive_locked(&state, wake.clone(), None).await.unwrap_err(),
+            WAITING_FOR_RECEIPT
+        );
+    }
+    assert_eq!(
+        backend_log::take_recorded()
+            .into_iter()
+            .filter(|event| event.name() == "chat_wake_blocked"
+                && event.field("cause") == Some(&json!(WAITING_FOR_RECEIPT)))
+            .count(),
+        1
+    );
+    let (mut launch, receipt) = chat.released.take().unwrap();
+    launch.complete(receipt).unwrap();
+    let outcome = drive_locked(&state, wake, None).await;
+    assert!(
+        matches!(outcome, Ok(TransitionDriveOutcome::Committed(_))),
+        "{outcome:?}"
+    );
+    assert_eq!(chat.asked("thread/resume"), 1);
+    assert_eq!(
+        chat.hmux_calls().lines().collect::<Vec<_>>(),
+        vec![MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND; 2]
+    );
+}
+
+#[tokio::test]
+async fn a_completed_launch_that_exited_before_the_update_advances_once() {
+    use hmux_host::local_discovery::{DiscoveryManifest, ExitedManifest};
+    use hmux_host::provider_epoch::{ExitTombstone, ProviderExitKind};
+    let (_root, chat, state, wake) = interrupted(true).await;
+    let _guard = state
+        .agent_operations
+        .acquire(&chat.selection.agent_id)
+        .await;
+    let root = &state.hmux_identity.discovery_root;
+    let fence = chat.descriptor.fence().unwrap();
+    let session = driver_session(&chat);
     let DiscoveryManifest::Ready(ready) = session.read_manifest().unwrap() else {
         panic!("driver was running")
     };
@@ -492,7 +569,7 @@ fn previous_launcher(files: &managed_connection_driver::RuntimeFiles) {
 }
 
 #[tokio::test]
-async fn a_pending_launch_logs_the_reason_once_without_inventing_a_holder() {
+async fn a_changed_launch_reconciles_a_pre_spawn_reservation_before_any_replay() {
     use crate::agent_runtime_transition_apply::deferred::{WakeBodyV1, wake};
     let (_root, old) = crate::service_fixture::goal_runtime_fixture().await;
     let chat = fixture(None, "completed").await;
@@ -553,7 +630,7 @@ async fn a_pending_launch_logs_the_reason_once_without_inventing_a_holder() {
     assert_eq!(first.code, "managed_provider_recovery_pending");
     assert_eq!(
         drive_locked(&state, step, None).await.unwrap_err(),
-        first.code
+        WAITING_FOR_RECEIPT
     );
     assert_eq!(
         chat.hmux_calls().lines().last(),
@@ -564,7 +641,8 @@ async fn a_pending_launch_logs_the_reason_once_without_inventing_a_holder() {
         .into_iter()
         .filter(|event| event.name() == "chat_wake_blocked")
         .collect();
-    assert_eq!(logged.len(), 1);
+    assert_eq!(logged.len(), 2);
+    assert_eq!(logged[1].field("cause"), Some(&json!(WAITING_FOR_RECEIPT)));
     assert_eq!(logged[0].field("cause"), Some(&json!(first.code)));
     assert_eq!(logged[0].field("session"), Some(&Value::Null));
 }

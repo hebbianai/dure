@@ -55,6 +55,10 @@ pub(super) enum FailedLogin {
 pub(super) struct Fixture {
     _root: TempDir,
     host: LifetimeLock,
+    released: Option<(
+        hmux_client::recovery_journal::managed_create_ledger::ManagedCreateLedgerReservation,
+        String,
+    )>,
     hmux_runtime: PathBuf,
     pub(super) manager: Arc<ManagedStructuredRuntimeManager<SqliteDomainStore>>,
     pub(super) binding: AgentInteractionBindingV1,
@@ -419,7 +423,7 @@ async fn driver_fixture(
             kind.id(),
         )
     };
-    if waking {
+    let released = if waking {
         // A new installation has a different launcher command. Replaying
         // create cannot reproduce the earlier request digest.
         managed_create_checkpoint::prepare_managed_create_checkpoint(
@@ -451,10 +455,10 @@ async fn driver_fixture(
             })
             .unwrap();
         launch.release_with_barrier_proof().unwrap();
-        launch
-            .complete(serde_json::to_string(&receipt).unwrap())
-            .unwrap();
-    }
+        Some((launch, serde_json::to_string(&receipt).unwrap()))
+    } else {
+        None
+    };
     frame(
         &hmux_runtime.with_extension("create-reconcile"),
         &ManagedCreateReconcileBrokerResponse::Completed(Box::new(receipt)),
@@ -517,6 +521,7 @@ async fn driver_fixture(
     Fixture {
         _root: root,
         host,
+        released,
         hmux_runtime,
         manager: Arc::new(manager),
         binding,

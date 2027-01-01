@@ -171,6 +171,13 @@ pub(super) fn resolve_managed_create_checkpoint(
     })
 }
 
+pub(crate) const WAITING_FOR_RECEIPT: &str = "managed_provider_wake_receipt_pending";
+pub(crate) const DISCOVERY_UNAVAILABLE: &str = "managed_provider_wake_discovery_unavailable";
+
+fn wake_pending(reason: &'static str) -> Error {
+    super::error(super::ErrorKind::RuntimeUnavailable, reason)
+}
+
 /// An update can change the launch command after Hmux started the target,
 /// before either its receipt or TargetStarted reached the backend. Follow
 /// only the exact binding's durable create chain. A conversation match
@@ -222,8 +229,8 @@ pub(super) async fn recover_wake(
                 receipt.session_id(),
                 receipt.idempotency_key(),
             )?;
-            // A completed receipt may outlive its generation. Only Hmux can
-            // authorize an advance past it if it can no longer be opened.
+            // Advancing with a different command can retire a live session.
+            // An unreadable manifest is never evidence that a session exited.
             let driver = match CreatedManagedSession::from_completed_receipt(*receipt) {
                 Ok(live)
                     if live.session().descriptor().lifecycle
@@ -239,7 +246,8 @@ pub(super) async fn recover_wake(
                     }
                     Some(descriptor.clone())
                 }
-                _ => None,
+                Ok(_) => None, // Exited. Hmux owns the advance.
+                Err(_) => return Err(wake_pending(DISCOVERY_UNAVAILABLE)),
             };
             (next, driver)
         }
@@ -254,6 +262,12 @@ pub(super) async fn recover_wake(
                 digest.clone_into(&mut next.request_digest);
             }
             (next, None)
+        }
+        // The Host can be Ready before its broker writes the receipt.
+        // A changed launcher cannot replay the old command. The ledger
+        // has no proof the broker died, so wait for its receipt (#5623).
+        Chain::Pending { .. } | Chain::UnbornSuccessor { .. } if changed => {
+            return Err(wake_pending(WAITING_FOR_RECEIPT));
         }
         // Let the original, fenced create settle unfinished launches. A
         // changed command cannot replace them on a guess.

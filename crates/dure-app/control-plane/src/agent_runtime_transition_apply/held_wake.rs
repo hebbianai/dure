@@ -37,10 +37,14 @@ async fn writer(
 
 // Never write an arbitrary provider diagnostic, login or command to the log.
 fn cause(code: &str) -> &'static str {
-    use crate::managed_structured_runtime::{CREATE_REJECTED, RECOVERY_REQUIRED};
+    use crate::managed_structured_runtime::{
+        CREATE_REJECTED, DISCOVERY_UNAVAILABLE, RECOVERY_REQUIRED, WAITING_FOR_RECEIPT,
+    };
     [
         HELD,
         CREATE_REJECTED,
+        DISCOVERY_UNAVAILABLE,
+        WAITING_FOR_RECEIPT,
         RECOVERY_REQUIRED,
         "managed_provider_recovery_pending",
         "managed_provider_attach_pending",

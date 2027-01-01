@@ -66,6 +66,7 @@ mod managed_connection_driver;
 #[cfg(test)]
 mod managed_connection_driver_tests;
 mod managed_create_checkpoint;
+pub(crate) use managed_create_checkpoint::{DISCOVERY_UNAVAILABLE, WAITING_FOR_RECEIPT};
 
 use binding::*;
 use managed_connection_driver::*;
