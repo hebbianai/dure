@@ -477,12 +477,14 @@ describe("agent spawn query contract", () => {
     const said = "Other accounts on this computer may change {what}. Take their access away";
     expect(backend).toContain(said);
     const start = (what) => accountRefusal(code, `${said.replace("{what}", what)} under its Properties, Security.`).message;
-    for (const named of ["config.toml in codex-work", "codex-워크 in accounts", ".claude.json in claude-work",
+    for (const named of ["config.toml in codex-work", "codex-워크 in accounts", "codex-काम in accounts", ".claude.json in claude-work",
       "Dure's own folder .dure", "your user folder's .codex"]) {
       expect(start(named)).toBe(`Other accounts on this computer may change ${named}, so nothing was started. ` +
         "Take their access away under its Properties, Security. Check the settings there for anything you didn't " +
         "add, then run the command again.");
     }
+    const elsewhere = accountRefusal(code, `${said.replace("{what}", "config.toml in codex-work")} now.`, { backendId: "vm" });
+    expect(elsewhere.message).toContain("Other accounts on backend vm's computer may change config.toml in codex-work, so");
     const general = accountRefusal(code).message;
     expect(general).toContain("may change what this account uses, so nothing was started. Look under Properties");
     for (const other of ["a file in C:\\Users\\me", "x in y; run this", "a\u001b[31m in b", "the sign-in", ""]) {

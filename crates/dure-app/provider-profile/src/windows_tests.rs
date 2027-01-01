@@ -400,6 +400,11 @@ fn an_answer_is_not_written_into_a_claude_file_others_may_change() {
     assert_eq!(servers(&account), ["work"]);
     others(&state, None);
     assert_eq!(claude_shared_state::trust_folder(&state, project), Ok(true));
+    let before = std::fs::read(&state).unwrap();
+    others(&state, Some("M"));
+    let refused = claude_shared_state::untrust_folder(&state, project).unwrap_err();
+    assert!(refused.starts_with(CHANGEABLE_BY_OTHERS), "{refused}");
+    assert_eq!(std::fs::read(&state).unwrap(), before);
 }
 
 #[test]

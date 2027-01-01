@@ -36,7 +36,7 @@ export const CLOSE_TO_OTHERS = "Look under Properties, Security at .dure and the
   "and settings files in it. Take the other accounts' access away, check the settings for anything you didn't " +
   "add, then run the command again.";
 
-const NAME = "[\\p{L}\\p{N}._-]{1,128}";
+const NAME = "[\\p{Alphabetic}\\p{N}._-]{1,128}";
 // How provider-profile's `changeable_by_others` names a folder or file.
 const CHANGEABLE = new RegExp(
   `may change ((?:Dure's own folder|your user folder's) ${NAME}|${NAME} in ${NAME})\\. Take their access away`, "u");
@@ -155,7 +155,10 @@ export function accountRefusal(code, message, { accountId, providerId, backendId
   return {
     [reviewedAccountRefusal]: true,
     message: code === CHANGEABLE_BY_OTHERS
-      ? takeAccessAway(message, { so: ", so nothing was started" })
+      ? takeAccessAway(message, {
+        ...(backendId && backendId !== "local" ? { computer: `backend ${backendId}'s computer` } : {}),
+        so: ", so nothing was started",
+      })
       : accountFolderSentence({ code, message }) ?? ACCOUNT_REFUSALS[code],
   };
 }
