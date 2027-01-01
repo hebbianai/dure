@@ -36,13 +36,27 @@ export const CLOSE_TO_OTHERS = "Look under Properties, Security at .dure and the
   "and settings files in it. Take the other accounts' access away, check the settings for anything you didn't " +
   "add, then run the command again.";
 
+const NAME = "[\\p{L}\\p{N}._-]{1,128}";
+// How provider-profile's `changeable_by_others` names a folder or file.
+const CHANGEABLE = new RegExp(
+  `may change ((?:Dure's own folder|your user folder's) ${NAME}|${NAME} in ${NAME})\\. Take their access away`, "u");
+
+/** What to do about a folder or file that other accounts of `computer` may
+ * change. Names the one that the backend's `message` names, and nothing else of
+ * it; `uses` says it without one, and `so` what didn't happen. */
+export function takeAccessAway(message, { computer = "this computer", uses = "what this account uses", so = "" } = {}) {
+  const named = typeof message === "string" ? CHANGEABLE.exec(message)?.[1] : undefined;
+  return `Other accounts on ${computer} may change ${named ?? uses}${so}. ` + (named
+    ? "Take their access away under its Properties, Security. Check the settings there for anything you didn't " +
+      "add, then run the command again."
+    : CLOSE_TO_OTHERS);
+}
+
 const ACCOUNT_REFUSALS = {
   [MULTIPLE_ACCOUNTS_UNSUPPORTED]: `${ONE_SIGN_IN_ON_WINDOWS} Run the command again without --account.`,
   credential_overlay_wrong_type: BLOCKED_LINK,
   credential_overlay_wrong_target: BLOCKED_LINK,
-  // The app shows the backend's own sentence, which names the folder.
-  [CHANGEABLE_BY_OTHERS]: "Other accounts on this computer may change what this account uses, so nothing " +
-    `was started. ${CLOSE_TO_OTHERS}`,
+  [CHANGEABLE_BY_OTHERS]: takeAccessAway(undefined, { so: ", so nothing was started" }),
   credential_overlay_io: "Dure couldn't inspect the account's shared folders. Check that the backend user can " +
     "read and enter both the provider's and the account's folders, then try again.",
   credential_overlay_source_untrusted: "Dure couldn't verify the provider's shared files. Check that the backend " +
@@ -140,7 +154,9 @@ export function accountRefusal(code, message, { accountId, providerId, backendId
   }
   return {
     [reviewedAccountRefusal]: true,
-    message: accountFolderSentence({ code, message }) ?? ACCOUNT_REFUSALS[code],
+    message: code === CHANGEABLE_BY_OTHERS
+      ? takeAccessAway(message, { so: ", so nothing was started" })
+      : accountFolderSentence({ code, message }) ?? ACCOUNT_REFUSALS[code],
   };
 }
 

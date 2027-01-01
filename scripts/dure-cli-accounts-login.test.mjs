@@ -241,7 +241,7 @@ test.skipIf(process.platform !== "win32")("no sign-in starts on what others may 
     icacls(path, "/grant", `*S-1-1-0:${inside}M`);
     const refused = f.run("success");
     assert.equal(refused.status, 2);
-    assert.match(refused.stderr, /^Other accounts on this computer may change what this account uses/u);
+    assert.ok(refused.stderr.startsWith(`Other accounts on this computer may change ${path}, so Dure`), refused.stderr);
     icacls(path, "/remove:g", "*S-1-1-0");
   }
   // No folder is made for a new account where others may put theirs.
@@ -566,10 +566,10 @@ posix("Windows uses ProgramData, ignores legacy managed settings and names Crede
 });
 
 posix.each([
-  ["changeable", ".dure", /^Other accounts on this computer may change what this account uses/u],
-  ["changeable", "auth.json", /^Other accounts on this computer may change what this account uses/u],
-  ["changeable", "config.toml", /^Other accounts on this computer may change what this account uses/u],
-  ["changeable", ".codex", /^Other accounts on this computer may change what this account uses/u],
+  ["changeable", ".dure", /^Other accounts on this computer may change .*\.dure, so Dure didn't start the sign-in\. Take their/u],
+  ["changeable", "auth.json", /^Other accounts on this computer may change .*auth\.json, so Dure didn't start the sign-in\. Take their/u],
+  ["changeable", "config.toml", /^Other accounts on this computer may change .*config\.toml, so Dure didn't start the sign-in\. Take their/u],
+  ["changeable", ".codex", /^Other accounts on this computer may change .*\.codex, so Dure didn't start the sign-in\. Take their/u],
   ["unknown", "codex-work", /^Dure couldn't make sure that only you can open .*codex-work, so it didn't start the sign-in/u],
 ])("Windows starts no sign-in where the answer is %s for %s", async (stands, name, says) => {
   const f = fixture();
@@ -612,7 +612,7 @@ posix("Windows makes no folder for a new account where others may change the one
   vi.unstubAllGlobals();
   assert.equal(ok, false);
   // Making the folder first would end in another sentence here.
-  assert.match(errors.join("\n"), /^Other accounts on this computer may change what this account uses/u);
+  assert.match(errors.join("\n"), /^Other accounts on this computer may change .*, so Dure didn't start the sign-in/u);
   assert.equal(fs.existsSync(f.home), false);
   assert.equal(started.mock.calls.length, 0);
 });

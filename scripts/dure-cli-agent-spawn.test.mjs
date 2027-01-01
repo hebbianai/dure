@@ -471,6 +471,25 @@ describe("agent spawn query contract", () => {
     expect(json).toEqual({ code: "backend_transport_remote_error", remoteCode, message });
   });
 
+  it("names the one folder or file that others may change, and nothing else of the backend's text", () => {
+    const code = "credential_changeable_by_others";
+    const backend = readFileSync(new URL("../crates/dure-app/provider-profile/src/lib.rs", import.meta.url), "utf8");
+    const said = "Other accounts on this computer may change {what}. Take their access away";
+    expect(backend).toContain(said);
+    const start = (what) => accountRefusal(code, `${said.replace("{what}", what)} under its Properties, Security.`).message;
+    for (const named of ["config.toml in codex-work", "codex-워크 in accounts", ".claude.json in claude-work",
+      "Dure's own folder .dure", "your user folder's .codex"]) {
+      expect(start(named)).toBe(`Other accounts on this computer may change ${named}, so nothing was started. ` +
+        "Take their access away under its Properties, Security. Check the settings there for anything you didn't " +
+        "add, then run the command again.");
+    }
+    const general = accountRefusal(code).message;
+    expect(general).toContain("may change what this account uses, so nothing was started. Look under Properties");
+    for (const other of ["a file in C:\\Users\\me", "x in y; run this", "a\u001b[31m in b", "the sign-in", ""]) {
+      expect(start(other), other).toBe(general);
+    }
+  });
+
   it("says what a refused account login means instead of a bare backend refusal", () => {
     const refused = (remoteCode) => formatAgentSpawnQuery({ kind: "dure.agent_spawn.error",
       error: { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" } });

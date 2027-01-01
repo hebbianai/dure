@@ -212,6 +212,12 @@ test("a directory that other accounts may change says where to take their access
   const f = fixture(() => { throw remoteError("credential_changeable_by_others"); });
   assert.equal(await runAccountsCommand(["register", "codex", "--dir", "codex-work", "--backend", "vm"], f.options), false);
   assert.match(f.errors[0], /may change what codex-work uses\. Look under Properties, Security/u);
+  const named = fixture(() => {
+    throw Object.assign(remoteError("credential_changeable_by_others"),
+      { message: "Other accounts on this computer may change auth.json in codex-work. Take their access away" });
+  });
+  assert.equal(await runAccountsCommand(["register", "codex", "--dir", "codex-work", "--backend", "vm"], named.options), false);
+  assert.match(named.errors[0], /backend vm's computer may change auth\.json in codex-work\. Take their access away/u);
 });
 
 test("a directory the app already registered points at its existing account ID", async () => {
