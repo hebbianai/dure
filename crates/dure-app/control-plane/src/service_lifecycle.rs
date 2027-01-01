@@ -1099,32 +1099,38 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_panicked_loop_restarts_and_stops_with_the_backend() {
-        let mut tasks = JoinSet::new();
-        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
-        let mut first = true;
-        tasks.spawn(supervise(BackgroundLoop::PullRequests, async move || {
-            started.send(tokio::time::Instant::now()).unwrap();
-            assert!(!std::mem::take(&mut first), "first attempt failed");
-            std::future::pending::<()>().await;
-        }));
-        let first = starts.recv().await.unwrap();
-        let second = starts.recv().await.expect("loop did not restart");
-        assert_eq!(second - first, Duration::from_secs(1));
-        tasks.shutdown().await;
-        assert_eq!(starts.recv().await, None);
+        for stop_during_backoff in [true, false] {
+            let mut tasks = JoinSet::new();
+            let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+            let mut first = true;
+            tasks.spawn(supervise(BackgroundLoop::PullRequests, async move || {
+                started.send(()).unwrap();
+                assert!(!std::mem::take(&mut first), "first attempt failed");
+                std::future::pending::<()>().await;
+            }));
+            starts.recv().await.unwrap();
+            if !stop_during_backoff {
+                starts.recv().await.expect("loop did not restart");
+            }
+            tasks.shutdown().await;
+            assert_eq!(starts.recv().await, None);
+        }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn repeated_panics_back_off_until_a_normal_return() {
-        let mut attempts = 0;
-        let started = tokio::time::Instant::now();
+    async fn retries_back_off_to_a_minute_and_reset_after_a_healthy_minute() {
+        let mut waits = Vec::new();
+        let mut since = tokio::time::Instant::now();
         supervise(BackgroundLoop::Schedules, async || {
-            attempts += 1;
-            assert!(attempts >= 4, "retry");
+            waits.push(since.elapsed().as_secs());
+            if waits.len() == 8 {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            since = tokio::time::Instant::now();
+            assert!(waits.len() >= 9, "retry");
         })
         .await;
-        assert_eq!(attempts, 4);
-        assert_eq!(started.elapsed(), Duration::from_secs(1 + 2 + 4));
+        assert_eq!(waits, [0, 1, 2, 4, 8, 16, 32, 60, 1]);
     }
 
     fn descriptor(
