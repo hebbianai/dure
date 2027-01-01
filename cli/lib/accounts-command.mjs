@@ -5,11 +5,10 @@ import { listAccountAgents, readAccountSessions } from "./accounts-list-agents.m
 import { loginCodex } from "./accounts-login.mjs";
 import { forgetAccount, forgetGuidance } from "./accounts-forget.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
-import { addAccount, requestRegistration, signInGuidance, terminalCodeReader } from "./accounts-sign-in.mjs";
+import { addAccount, oneSignInGuidance, requestRegistration, signInGuidance, terminalCodeReader } from "./accounts-sign-in.mjs";
 import { showUsage, usageGuidance } from "./accounts-usage.mjs";
 import { processInterrupt } from "./process-interrupt.mjs";
 import { environmentValue } from "./program-launch.mjs";
-import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -145,12 +144,7 @@ you open Settings → Agents, the new-agent dialog or an agent's account menu.`;
 
 function registerGuidance({ code, remoteCode }, { providerId, directory }, profile, platform) {
   const backendId = profile?.id;
-  if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) {
-    // This release knows more of Windows than the backend that refused.
-    return PROVIDERS[providerId]?.accountsOnWindows
-      ? `Backend ${backendId} predates several ${providerId} accounts on Windows. ${backendUpdateAdvice(profile)}.`
-      : ONE_SIGN_IN_ON_WINDOWS;
-  }
+  if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) return oneSignInGuidance(providerId, profile);
   if (remoteCode === CHANGEABLE_BY_OTHERS) {
     return `Other accounts on backend ${backendId}'s computer may change what ${directory} uses. ${CLOSE_TO_OTHERS}`;
   }

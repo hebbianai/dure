@@ -1798,15 +1798,39 @@ where
         let resolved = self
             .resolve_with_detail(provider_id, execution_profile, AccountLookup::Bound)
             .await?;
-        if let Some(account) = &resolved {
-            dure_provider_profile::close_account_to_others(
-                provider_id.as_str(),
-                &self.home,
-                account.directory(),
-            )
-            .map_err(ProviderCredentialLaunchFailureV1::unavailable)?;
-        }
+        self.close_to_others(provider_id, resolved.as_ref())?;
         Ok(resolved)
+    }
+
+    /// `inspect_launch_profile` for a program that asks who is signed in there.
+    pub async fn inspect_launch_profile_to_start(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
+    {
+        let seen = self
+            .inspect_launch_profile(provider_id, execution_profile)
+            .await?;
+        self.close_to_others(provider_id, seen.as_ref())?;
+        Ok(seen)
+    }
+
+    fn close_to_others(
+        &self,
+        provider_id: &ProviderIdV1,
+        account: Option<&ResolvedProviderCredentialProfileV1>,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        let Some(account) = account else {
+            return Ok(());
+        };
+        dure_provider_profile::close_account_to_others(
+            provider_id.as_str(),
+            self.launch_preparer.platform_home(),
+            &self.home,
+            account.directory(),
+        )
+        .map_err(ProviderCredentialLaunchFailureV1::unavailable)
     }
 
     async fn inspect_registration(

@@ -556,12 +556,15 @@ async fn the_default_login_and_an_account_reach_the_probe_on_windows() {
             .unwrap()
             .owner_only()
     };
-    for (rights, answer, kept_closed) in [
-        ("R", "codex_usage_probe_spawn_failed", true),
-        ("M", UNAVAILABLE, false),
+    let dure = home.join(".dure");
+    let copy = account.join(".tmp/marketplaces/.staging/marketplace-upgrade-a");
+    for (open, rights, answer, kept_closed) in [
+        (&sign_in, "R", "codex_usage_probe_spawn_failed", true),
+        (&sign_in, "M", UNAVAILABLE, false),
+        (&dure, "M", UNAVAILABLE, true),
     ] {
-        crate::windows_tests::others(&sign_in, Some(rights));
-        assert!(!closed());
+        abandon(&copy);
+        crate::windows_tests::others(open, Some(rights));
         assert_eq!(
             read_profile(&missing, "1.2.3", home, &default, true, &account)
                 .await
@@ -569,7 +572,25 @@ async fn the_default_login_and_an_account_reach_the_probe_on_windows() {
             answer
         );
         assert_eq!(closed(), kept_closed, "{rights}");
+        // Nothing is removed in a folder that others may have changed.
+        assert_eq!(copy.exists(), rights == "M", "{rights}");
+        crate::windows_tests::others(open, None);
     }
+}
+
+/// A copy of a marketplace that was left behind two hours ago.
+#[cfg(windows)]
+fn abandon(copy: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    std::fs::create_dir_all(copy).unwrap();
+    let folder = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(copy)
+        .unwrap();
+    let left = SystemTime::now() - 2 * MARKETPLACE_STAGING_ABANDONED_AFTER;
+    folder.set_modified(left).unwrap();
 }
 
 #[cfg(unix)]

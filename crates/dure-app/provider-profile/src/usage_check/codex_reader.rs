@@ -176,7 +176,8 @@ async fn read_profile(
         let dure_home = profile.ancestors().nth(2);
         if registered
             && !dure_home.is_some_and(|dure_home| {
-                crate::close_account_to_others(PROVIDER, dure_home, &profile).is_ok()
+                crate::close_account_to_others(PROVIDER, Some(&shared_home), dure_home, &profile)
+                    .is_ok()
             })
         {
             return false;

@@ -637,6 +637,14 @@ describe("AccountsPage", () => {
 		expect(document.body.textContent).not.toContain("credential_changeable_by_others");
 	});
 
+	it("keeps what a refusal says is in the way", async () => {
+		const said = "credential_overlay_wrong_type: plugins is the account's own";
+		createAccountDirMock.mockRejectedValue(said);
+		render(<AccountsPage />);
+		submitFirstProvider();
+		expect(await screen.findByText(said)).toBeTruthy();
+	});
+
 	it("이름 입력의 Escape는 폼만 닫고 위로 새지 않는다", () => {
 		render(<AccountsPage />);
 		fireEvent.click(screen.getAllByRole("button", { name: /계정 추가/ })[0]);

@@ -2052,6 +2052,8 @@ mod move_availability_tests;
 mod antigravity_tests;
 #[cfg(test)]
 mod conformance_support;
+#[cfg(all(test, windows))]
+mod login_check_tests;
 #[cfg(test)]
 mod opencode_tests;
 #[cfg(test)]
