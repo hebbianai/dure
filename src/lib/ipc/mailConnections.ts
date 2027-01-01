@@ -6,12 +6,12 @@ import { appServerTarget } from "@/lib/ipc/appServer";
 import { asRecord } from "@/lib/payloadGuards";
 
 // Subscribe before the first read so a grant change cannot fall between them.
-export function watchMailConnections(refresh: () => void, used?: () => void) {
+export function watchMailConnections(refresh: () => void, { used, remote }: { used?: () => void; remote?: boolean } = {}) {
 	let active = true;
 	const read = () => { if (active) refresh(); };
 	const unlisten = listen("mail-connections-changed", event => {
 		if (event?.payload === "usage") used?.();
-		else read();
+		else if (event?.payload !== "server" || remote) read();
 	});
 	void unlisten.then(read, read);
 	return () => {

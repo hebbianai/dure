@@ -262,13 +262,13 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 		}
 		// Last use changes no grants. Keep the confirmation in place.
 		let usage = 0;
-		const stop = watchMailConnections(refresh, () => {
+		const stop = watchMailConnections(refresh, { used: () => {
 			const seen = latest.current;
 			const read = ++usage;
 			void mailConnections({ command: "mail_connections" }).then(list => {
 				if (current && read === usage && list && seen === latest.current) setApps(list);
 			}, () => {});
-		});
+		} });
 		return () => {
 			current = false;
 			stop();

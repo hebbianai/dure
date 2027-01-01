@@ -377,8 +377,14 @@ pub(super) fn start(app: AppHandle) {
                 continue;
             }
             tokio::select! {
-                _=CHANGED.notified()=>(),
-                update=proofs.changed()=>if update.is_err(){break},
+                _ = CHANGED.notified() => (),
+                update = proofs.changed() => {
+                    if update.is_err() {
+                        break;
+                    }
+                    // A restored terminal can be visible before the first proof.
+                    let _ = app.emit("mail-connections-changed", "server");
+                },
             }
         }
         for (_, worker) in workers {

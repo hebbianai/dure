@@ -33,7 +33,7 @@ function TerminalApps({ agentId, sessionId, workspaceId, profile }: {
 	useEffect(() => watchMailConnections(() => {
 		setRows([]);
 		setRevision(n => n + 1);
-	}), []);
+	}, { remote: profile !== "local" }), [profile]);
 	useEffect(() => {
 		if (!revision) return;
 		let current = true;

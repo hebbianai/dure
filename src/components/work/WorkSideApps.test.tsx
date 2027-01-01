@@ -103,6 +103,7 @@ it("shows only granted IDs, ignores usage, and hides the section on revocation",
 	expect(screen.queryByRole("button")).toBeNull();
 	const changed = listen.mock.calls[0][1];
 	await act(async () => changed({ payload: "usage" }));
+	await act(async () => changed({ payload: "server" }));
 	expect(grants).toHaveBeenCalledTimes(1);
 	connections = [];
 	await act(async () => changed({}));
@@ -115,13 +116,20 @@ it("uses the terminal profile even when another profile granted access without f
 	const project = { ...studio, remote };
 	connections = [mail, { ...custom, projects: [], serverProjects: [project] },
 		{ ...expired, id: "c".repeat(32), projects: [], serverProjects: [{ ...studio, remote: { ...remote, key: "2".repeat(64) } }] }];
-	grants.mockResolvedValue([custom.id]);
+	grants.mockRejectedValueOnce("unavailable").mockResolvedValue([custom.id]);
 	const onServer = managedAgentFixture({ runtimeBinding: { ...managedBindingFixture(), source: "ssh", hostId: "host",
 		backendProfileId: "alias", createIdempotencyKey: "key", commandBridgeNonce: "nonce" } });
 	render(<WorkSideApps agent={onServer} />);
+	await waitFor(() => expect(grants).toHaveBeenCalledTimes(1));
+	expect(screen.queryByRole("region")).toBeNull();
+	const changed = listen.mock.calls[0][1];
+	await act(async () => changed({ payload: "server" }));
 	await screen.findByText(custom.name);
 	expect(grants).toHaveBeenCalledWith({ agentId: agent.id, profile: "alias", session: { sessionId: "session-1", workspaceId: "workspace-1" } });
 	expect(screen.queryByText(t("settings.mail.title"))).toBeNull();
+	grants.mockRejectedValueOnce("unavailable");
+	await act(async () => changed({ payload: "server" }));
+	expect(screen.queryByRole("region")).toBeNull();
 });
 
 it.each([
