@@ -931,11 +931,8 @@ fn phones_are_reached_again_after_a_restart_renumbers_the_volume() {
     until("the phones' hub is at the relay", registered);
     // As an older app asks: the phone is on the list without a real one.
     let transport = Transport(DureBackendTransportState::default());
-    let paired = crate::hub::ask::<Value>(
-        &transport,
-        "phone_hub.pair",
-        json!({ "label": "My phone" }),
-    );
+    let paired =
+        crate::hub::ask::<Value>(&transport, "phone_hub.pair", json!({ "label": "My phone" }));
     tauri::async_runtime::block_on(paired).unwrap();
     let generation = backend.generation(&roots);
     backend.stop("TERM");
