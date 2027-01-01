@@ -199,9 +199,6 @@ pub(super) async fn create_managed_connection_driver(
     // On a replay the source may still carry the exit of an earlier attempt.
     let first_attempt = matches!(checkpoint, ManagedCreateCheckpointResolution::Missing);
     let (source_session_id, source_idempotency_key) = match checkpoint {
-        ManagedCreateCheckpointResolution::Missing => {
-            (files.session_id.clone(), files.idempotency_key.clone())
-        }
         ManagedCreateCheckpointResolution::Prepared {
             session_id,
             idempotency_key,
@@ -209,7 +206,9 @@ pub(super) async fn create_managed_connection_driver(
         | ManagedCreateCheckpointResolution::Effective {
             session_id,
             idempotency_key,
-        } => (session_id, idempotency_key),
+        } if !waking => (session_id, idempotency_key),
+        // Wake follows the whole chain. Hmux admits the first hop as a root.
+        _ => (files.session_id.clone(), files.idempotency_key.clone()),
     };
     let mut request = ManagedCreateRequest::new(
         &source_idempotency_key,

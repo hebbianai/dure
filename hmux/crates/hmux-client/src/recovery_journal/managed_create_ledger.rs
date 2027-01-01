@@ -1258,10 +1258,19 @@ impl ManagedCreateLaunchedGenerationEvidence {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManagedCreateCompletedGenerationEvidence {
     receipt: ManagedCreateReceipt,
+    observed_conversation: Option<ProviderConversationIdentitySeed>,
     conversation_identity: Option<ProviderConversationIdentitySeed>,
 }
 
 impl ManagedCreateCompletedGenerationEvidence {
+    /// Fresh launches can learn a conversation only after thread start.
+    /// If the Host has recorded it, it fences resumption like a create seed.
+    #[must_use]
+    pub fn known_conversation(&self) -> Option<&ProviderConversationIdentitySeed> {
+        self.conversation_identity()
+            .or(self.observed_conversation.as_ref())
+    }
+
     #[must_use]
     pub fn receipt(&self) -> &ManagedCreateReceipt {
         &self.receipt
@@ -2061,6 +2070,8 @@ fn resolve_successor_chain_with_mode(
                 ManagedCreateSuccessorInspection::Found { source_record, .. } => matches!(
                     source_record.state,
                     ManagedCreateLedgerRecordState::SuccessorLineagePending
+                        // Activation precedes the writer handoff in the same admission.
+                        | ManagedCreateLedgerRecordState::PreSpawnAbsenceUnverified
                 ),
             }
         {
@@ -4367,6 +4378,7 @@ fn read_completed_generation(
     }
     Ok(Some(ManagedCreateCompletedGenerationEvidence {
         receipt,
+        observed_conversation: record.observed_conversation_identity.clone(),
         conversation_identity: record.conversation_identity.clone(),
     }))
 }

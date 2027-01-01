@@ -143,6 +143,8 @@ fn an_exit_exposes_the_successor_reserved_before_the_source_retired() {
     let launch = identity(&fixture.request);
     fixture.programs.let_go();
     fixture.wait_for_exited(&source);
+    // The Host releases the lifetime lock after publishing Exited.
+    wait_for_exact_process_absence(&source.host_process, "original Host");
     fixture.programs.hold();
     let old = with_another_permission_mode(&fixture.request);
     let (cut, _) = run_managed_create_advance(

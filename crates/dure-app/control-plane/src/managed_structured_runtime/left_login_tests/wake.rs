@@ -55,14 +55,18 @@ async fn updated_backend(old: &crate::ServiceState, chat: &Fixture) -> crate::Se
     state
 }
 
-async fn interrupted(
-    received: bool,
-) -> (
+type Interrupted = (
     TempDir,
     Fixture,
     crate::ServiceState,
     AgentRuntimeTransitionRecordV1,
-) {
+);
+
+async fn interrupted(received: bool) -> Interrupted {
+    interrupted_with_seed(received, Some("thread-left")).await
+}
+
+async fn interrupted_with_seed(received: bool, seed: Option<&str>) -> Interrupted {
     use crate::service_fixture::goal_runtime_fixture;
 
     let (root, mut old) = goal_runtime_fixture().await;
@@ -71,6 +75,7 @@ async fn interrupted(
         None,
         Some("completed"),
         Some(&mut old),
+        seed,
     )
     .await;
     if received {
@@ -92,6 +97,21 @@ async fn interrupted(
         .unwrap();
     assert_eq!(wake.journal_revision, 3);
     (root, chat, state, wake)
+}
+
+#[tokio::test]
+async fn wake_accepts_the_first_conversation_allocated_after_a_fresh_launch() {
+    let (_root, chat, state, wake) = interrupted_with_seed(true, None).await;
+    let _guard = state
+        .agent_operations
+        .acquire(&chat.selection.agent_id)
+        .await;
+    assert!(matches!(
+        drive_locked(&state, wake, None).await,
+        Ok(TransitionDriveOutcome::Committed(_))
+    ));
+    assert_eq!(chat.asked("thread/resume"), 1);
+    assert!(chat.hmux_calls().is_empty());
 }
 
 #[tokio::test]
@@ -258,7 +278,13 @@ async fn wake_finishes_the_retirement_interrupted_before_archival() {
     recover_exited_launch(ExitCase::Interrupted, "provider_exit").await;
 }
 
+#[tokio::test]
+async fn wake_finishes_interrupted_retirement_even_without_a_create_receipt() {
+    recover_exited_launch(ExitCase::BeforeReceipt, "provider_exit").await;
+}
+
 enum ExitCase {
+    BeforeReceipt,
     Current,
     Archived,
     Interrupted,
@@ -267,7 +293,8 @@ enum ExitCase {
 async fn recover_exited_launch(case: ExitCase, reason: &str) {
     use hmux_host::local_discovery::{DiscoveryManifest, ExitedManifest};
     use hmux_host::provider_epoch::{ExitTombstone, ProviderExitKind};
-    let (_root, mut chat, state, wake) = interrupted(true).await;
+    let (_root, mut chat, state, wake) =
+        interrupted(!matches!(case, ExitCase::BeforeReceipt)).await;
     let _guard = state
         .agent_operations
         .acquire(&chat.selection.agent_id)
@@ -303,7 +330,7 @@ async fn recover_exited_launch(case: ExitCase, reason: &str) {
             },
         )
         .unwrap();
-    if matches!(case, ExitCase::Interrupted) {
+    if matches!(case, ExitCase::Interrupted | ExitCase::BeforeReceipt) {
         use hmux_client::recovery_journal::managed_create_ledger::{
             ManagedCreateSuccessorChainResolution as Chain, resolve_successor_chain,
         };
@@ -317,7 +344,26 @@ async fn recover_exited_launch(case: ExitCase, reason: &str) {
         // While the Host still owns its lifetime lock, the first attempt
         // checkpoints the exact exit but cannot finalize retirement.
         let chain = resolve_successor_chain(root, &launch).unwrap();
-        assert!(chain.reconcile_completed_exit(root).unwrap());
+        if matches!(case, ExitCase::BeforeReceipt) {
+            use hmux_client::{
+                ExitedSessionRetirementGeneration, ExitedSessionRetirementMode,
+                ExitedSessionRetirementTarget, LocalSession,
+            };
+            let exited = LocalSession::from_manifest(session.read_manifest().unwrap()).unwrap();
+            let generation =
+                ExitedSessionRetirementGeneration::from_descriptor(exited.descriptor()).unwrap();
+            let target = ExitedSessionRetirementTarget::new(
+                launch.workspace_id(),
+                launch.session_id(),
+                None,
+            )
+            .with_generation(generation);
+            LocalSessionCatalog::new(root)
+                .retire_exited_sessions(vec![target], ExitedSessionRetirementMode::Apply)
+                .unwrap();
+        } else {
+            assert!(chain.reconcile_completed_exit(root).unwrap());
+        }
         assert!(matches!(
             resolve_successor_chain(root, &launch).unwrap(),
             Chain::Retiring { .. }
@@ -755,4 +801,82 @@ async fn wake_rejects_another_agents_launch_or_another_conversation() {
     assert_eq!(fs::read(&files.managed_create_identity).unwrap(), prior);
     assert!(chat.hmux_calls().is_empty());
     assert_eq!(chat.asked("thread/resume"), 0);
+}
+
+#[tokio::test]
+async fn a_wake_after_its_effective_successor_exits_advances_from_the_original_root() {
+    use crate::managed_create_recovery_test_support::{
+        publish_managed_create_successor_edge, successor_session_in_source_shard,
+    };
+    use hmux_client::recovery_journal::managed_create_ledger as ledger;
+    use managed_create_checkpoint as checkpoint;
+
+    let chat = fixture(None, "completed").await;
+    let config = &chat.manager.configuration;
+    let files = runtime_files(config, &chat.binding).unwrap();
+    let root = &config.discovery_root;
+    let workspace = &chat.descriptor.workspace_id;
+    let target = successor_session_in_source_shard(
+        workspace,
+        &files.session_id,
+        &files.idempotency_key,
+        "ended-chat",
+    );
+    let key = "ended-create";
+    let (_host, receipt) = publish_target(root, workspace, &target, key);
+    publish_managed_create_successor_edge(
+        root,
+        &files.session_id,
+        &files.idempotency_key,
+        &receipt,
+    );
+    let digest = digest("original launcher");
+    checkpoint::prepare_managed_create_checkpoint(
+        &files,
+        workspace,
+        &files.session_id,
+        &files.idempotency_key,
+        &digest,
+    )
+    .unwrap();
+    checkpoint::persist_effective_managed_create_identity(&files, workspace, &digest, &target, key)
+        .unwrap();
+    let fence = receipt.generation_fence().unwrap();
+    let stop = ManagedStopRequest::new("retire-successor", &target, workspace)
+        .unwrap()
+        .with_expected_fence(
+            fence.runner_principal(),
+            fence.runner_instance(),
+            fence.channel_epoch(),
+            fence.host_instance_id(),
+            fence.terminal_epoch(),
+        )
+        .unwrap();
+    let stopped =
+        ManagedStopReceipt::from_request(&stop, ManagedStopOutcome::Stopped, "ended").unwrap();
+    ledger::checkpoint_retirement_exact(root, &stopped).unwrap();
+    ledger::finalize_retirement_exact(root, &stopped).unwrap();
+
+    chat.answer_creates(&hmux_client::ManagedCreateAdvanceBrokerResponse::Pending);
+    let _ = managed_connection_driver::create_managed_connection_driver(
+        config,
+        &chat.binding,
+        (workspace, &chat.base()),
+        &files,
+        Default::default(),
+        &ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+        ManagedLaunchMode::TransitionEnsure { waking: true },
+    )
+    .await;
+    assert_eq!(
+        chat.hmux_calls().trim(),
+        MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND
+    );
+    assert_eq!(
+        checkpoint::resolve_managed_create_checkpoint(&files, workspace).unwrap(),
+        checkpoint::ManagedCreateCheckpointResolution::Prepared {
+            session_id: files.session_id,
+            idempotency_key: files.idempotency_key,
+        }
+    );
 }

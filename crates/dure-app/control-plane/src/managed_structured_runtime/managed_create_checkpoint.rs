@@ -206,12 +206,23 @@ pub(super) async fn recover_wake(
     let changed = checkpoint.request_digest != digest;
     let conversation = request.conversation_identity().cloned();
     let provider = configuration.provider.kind.id();
-    let requested = ManagedCreateReconcileRequest::new(
-        request.idempotency_key(),
-        request.session_id(),
-        request.workspace_id(),
-    )
-    .map_err(|_| recovery_pending())?;
+    if request.session_id() != launch.session_id()
+        || request.idempotency_key() != launch.idempotency_key()
+        || request.workspace_id() != workspace_id
+    {
+        return Err(recovery_pending());
+    }
+    let requested = match &checkpoint.status {
+        ManagedCreateIdentityCheckpointStatusV1::Prepared {
+            source_session_id: session,
+            source_idempotency_key: key,
+        }
+        | ManagedCreateIdentityCheckpointStatusV1::Effective {
+            current_session_id: session,
+            current_idempotency_key: key,
+        } => ManagedCreateReconcileRequest::new(key, session, workspace_id)
+            .map_err(|_| recovery_pending())?,
+    };
     let chain = tokio::task::spawn_blocking(move || -> Result<_, Error> {
         let read = || {
             let resolved = if changed {
@@ -239,7 +250,9 @@ pub(super) async fn recover_wake(
                 if evidence.receipt() != receipt.as_ref()
                     || receipt.provider_id() != provider
                     || receipt.discovery_root() != root
-                    || evidence.conversation_identity() != conversation.as_ref()
+                    // An exact fresh launch may have acquired its first
+                    // conversation since admission. Never override a known one.
+                    || evidence.known_conversation().is_some_and(|known| Some(known) != conversation.as_ref())
                 {
                     return Err(recovery_pending());
                 }
@@ -287,15 +300,15 @@ pub(super) async fn recover_wake(
             (next, Some(descriptor.clone()))
         }
         Chain::NotFound | Chain::TerminalWithoutSuccessor { .. } => {
-            // Hmux proves that no generation can still use the old command.
-            // Keep the same launch identity even across a launcher update.
-            let mut next = checkpoint.clone();
-            if matches!(
-                next.status,
-                ManagedCreateIdentityCheckpointStatusV1::Prepared { .. }
-            ) {
-                digest.clone_into(&mut next.request_digest);
-            }
+            // An effective successor that exited is never a new root.
+            // Advance through the original chain with the current launcher.
+            let next = ManagedCreateIdentityCheckpointV1::prepared(
+                files,
+                workspace_id,
+                &files.session_id,
+                &files.idempotency_key,
+                digest,
+            )?;
             (next, None)
         }
         // A starting Host or a legacy release without receipt inputs still

@@ -47,7 +47,14 @@ pub(super) fn completed_conversation_writer_has_exited(
                 .to_string(),
         );
     }
-    match completed_manifest(discovery_root, &receipt, fence)? {
+    match launch_manifest(
+        discovery_root,
+        receipt.workspace_id(),
+        receipt.session_id(),
+        receipt.idempotency_key(),
+        Some(receipt.provider_id()),
+        fence,
+    )? {
         Some(DiscoveryManifest::Exited(_)) => Ok(true),
         // A reboot or crash ends the Host before it can publish its tombstone.
         Some(DiscoveryManifest::Ready(ready)) => {
@@ -58,15 +65,18 @@ pub(super) fn completed_conversation_writer_has_exited(
 }
 
 /// Resolve the same exact tombstone before and after discovery archives it.
-fn completed_manifest(
+fn launch_manifest(
     discovery_root: &Path,
-    receipt: &ManagedCreateReceipt,
+    workspace: &str,
+    session_id: &str,
+    create_key: &str,
+    provider: Option<&str>,
     fence: &ManagedCreateGenerationFence,
 ) -> Result<Option<DiscoveryManifest>, String> {
     let root = DiscoveryRoot::open(discovery_root).map_err(discovery_error)?;
     let key = DiscoveryKey::new(
-        receipt.workspace_id(),
-        receipt.session_id(),
+        workspace,
+        session_id,
         fence.runner_instance(),
         fence.channel_epoch(),
     )
@@ -82,8 +92,8 @@ fn completed_manifest(
         Some(other) => return Ok(Some(other)),
         None => {
             let expected = SessionFence {
-                workspace_id: receipt.workspace_id().to_owned(),
-                session_id: receipt.session_id().to_owned(),
+                workspace_id: workspace.to_owned(),
+                session_id: session_id.to_owned(),
                 runner_principal: fence.runner_principal().to_string(),
                 runner_instance: fence.runner_instance().to_string(),
                 channel_epoch: fence.channel_epoch(),
@@ -102,8 +112,8 @@ fn completed_manifest(
     };
     let common = &exited.common;
     if common.session_class != SessionClass::Managed
-        || common.provider_id != receipt.provider_id()
-        || common.claim_linkage.kickoff_action_id.as_deref() != Some(receipt.idempotency_key())
+        || provider.is_some_and(|id| id != common.provider_id)
+        || common.claim_linkage.kickoff_action_id.as_deref() != Some(create_key)
         || !fence.matches_generation(
             &common.lifetime.runner_principal,
             &common.lifetime.runner_instance,
@@ -131,35 +141,46 @@ impl super::ManagedCreateSuccessorChainResolution {
             ExitedSessionRetirementGeneration, ExitedSessionRetirementMode,
             ExitedSessionRetirementTarget, LocalSession, LocalSessionCatalog,
         };
-        let historical;
-        let receipt = match self {
-            Self::Completed { receipt, .. } => receipt.as_ref(),
-            Self::Retiring { chain, .. } => {
-                let launch = chain.effective();
-                let Some(receipt) = super::historical_create_receipt(
-                    root,
-                    launch.workspace_id(),
-                    launch.session_id(),
-                )?
-                else {
-                    return Ok(false);
-                };
-                if receipt.idempotency_key() != launch.idempotency_key() {
-                    return Err("retiring launch changed identity".into());
+        let retiring_fence;
+        let (launch, fence, provider) = match self {
+            Self::Completed { chain, receipt } => {
+                if receipt.discovery_root() != root {
+                    return Err("completed launch changed discovery root".into());
                 }
-                historical = receipt;
-                &historical
+                (
+                    chain.effective(),
+                    receipt
+                        .generation_fence()
+                        .ok_or("missing managed create generation")?,
+                    Some(receipt.provider_id()),
+                )
+            }
+            Self::Retiring {
+                chain,
+                stop_receipt,
+            } => {
+                // Even before create completion, the stop checkpoint already
+                // matched the exact Host, provider generation and create key.
+                retiring_fence = ManagedCreateGenerationFence::new(
+                    stop_receipt.runner_principal(),
+                    stop_receipt.runner_instance(),
+                    stop_receipt.channel_epoch(),
+                    stop_receipt.host_instance_id(),
+                    stop_receipt.terminal_epoch(),
+                )
+                .map_err(|error| error.to_string())?;
+                (chain.effective(), &retiring_fence, None)
             }
             _ => return Ok(false),
         };
-        if receipt.discovery_root() != root {
-            return Err("completed launch changed discovery root".into());
-        }
-        let fence = receipt
-            .generation_fence()
-            .ok_or("missing managed create generation")?;
-        let Some(manifest @ DiscoveryManifest::Exited(_)) =
-            completed_manifest(root, receipt, fence)?
+        let Some(manifest @ DiscoveryManifest::Exited(_)) = launch_manifest(
+            root,
+            launch.workspace_id(),
+            launch.session_id(),
+            launch.idempotency_key(),
+            provider,
+            fence,
+        )?
         else {
             return Ok(false);
         };
@@ -167,7 +188,7 @@ impl super::ManagedCreateSuccessorChainResolution {
         let generation = ExitedSessionRetirementGeneration::from_descriptor(session.descriptor())
             .map_err(|error| error.to_string())?;
         let target =
-            ExitedSessionRetirementTarget::new(receipt.workspace_id(), receipt.session_id(), None)
+            ExitedSessionRetirementTarget::new(launch.workspace_id(), launch.session_id(), None)
                 .with_generation(generation);
         LocalSessionCatalog::new(root)
             .retire_exited_sessions(vec![target], ExitedSessionRetirementMode::Apply)

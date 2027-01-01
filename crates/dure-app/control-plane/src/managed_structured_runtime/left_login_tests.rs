@@ -241,7 +241,7 @@ pub(super) async fn chat_fixture(
     failed: Option<FailedLogin>,
     status: Option<&'static str>,
 ) -> Fixture {
-    driver_fixture(kind, failed, status, None).await
+    driver_fixture(kind, failed, status, None, None).await
 }
 
 #[cfg(unix)]
@@ -250,6 +250,7 @@ async fn driver_fixture(
     failed: Option<FailedLogin>,
     status: Option<&'static str>,
     wake: Option<&mut crate::ServiceState>,
+    launch_thread: Option<&str>,
 ) -> Fixture {
     let root = tempfile::Builder::new()
         .prefix("dll")
@@ -437,8 +438,8 @@ async fn driver_fixture(
         use hmux_client::recovery_journal::managed_create_ledger::{
             ManagedCreateLedgerState, reserve_with_rehost_recipe_and_conversation,
         };
-        let conversation =
-            hmux_client::ProviderConversationIdentitySeed::new(kind.id(), "thread-left").unwrap();
+        let conversation = launch_thread
+            .map(|id| hmux_client::ProviderConversationIdentitySeed::new(kind.id(), id).unwrap());
         let ManagedCreateLedgerState::Prepared(mut launch) =
             reserve_with_rehost_recipe_and_conversation(
                 &discovery_root,
@@ -447,7 +448,7 @@ async fn driver_fixture(
                 &files.idempotency_key,
                 &"a".repeat(64),
                 None,
-                Some(&conversation),
+                conversation.as_ref(),
             )
             .unwrap()
         else {
