@@ -598,6 +598,7 @@ fn render_launchd_plist(
         label = escape_xml(label),
         exe = escape_xml(exe),
         service = escape_xml(service_name),
+        associated_bundle = associated_bundle,
     ))
 }
 
