@@ -1243,9 +1243,14 @@ describe("immutable generic orchestration integration", () => {
       // An answer that can't be read stops nothing.
       stands = "unknown";
       expect(run("update", newer.cli).every(({ status }) => status === "current")).toBe(true);
-      // Taking Dure's entries out is never refused.
+      // Taking Dure's entries out is never refused, and hides nothing either.
       stands = "changeable";
+      const files = SETTINGS.map((name) => inHome(homeDirectory, name));
+      const same = (earlier) => files.map((name, at) => fs.statSync(name).ino === earlier[at]);
+      const earlier = files.map((name) => fs.statSync(name).ino);
       expect(run("uninstall", newer.cli).every(({ status }) => status === "removed")).toBe(true);
+      expect(same(earlier)).toEqual(SETTINGS.map((name) => name === file));
+      for (const name of files) expect(fs.readFileSync(name, "utf8")).not.toContain("dure-orchestration");
     });
 
     it("asks nothing for a project's own install, or on another system", () => {
@@ -1270,15 +1275,23 @@ describe("immutable generic orchestration integration", () => {
       });
       run("install");
       const before = everything(root);
+      const icacls = (file, ...change) =>
+        expect(spawnSync("C:\\Windows\\System32\\icacls.exe", [inHome(root, file), ...change]).status).toBe(0);
       for (const file of SETTINGS) {
-        const icacls = (...change) =>
-          expect(spawnSync("C:\\Windows\\System32\\icacls.exe", [inHome(root, file), ...change]).status).toBe(0);
-        icacls("/grant", "*S-1-1-0:M");
+        icacls(file, "/grant", "*S-1-1-0:M");
         for (let again = 0; again < 2; again++) expect(() => run("update"), file).toThrow(says(root, file));
         expect(everything(root)).toEqual(before);
-        icacls("/remove:g", "*S-1-1-0");
+        icacls(file, "/remove:g", "*S-1-1-0");
       }
       expect(run("update").every(({ status }) => status === "current")).toBe(true);
+      // Taking it out and putting it in again is no way around it.
+      for (const file of SETTINGS) {
+        icacls(file, "/grant", "*S-1-1-0:M");
+        expect(run("uninstall").every(({ status }) => status === "removed")).toBe(true);
+        expect(() => run("install"), file).toThrow(says(root, file));
+        icacls(file, "/remove:g", "*S-1-1-0");
+        expect(run("install").every(({ status }) => status === "current")).toBe(true);
+      }
     });
   });
 

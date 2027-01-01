@@ -21,7 +21,7 @@ import {
   removeClaudeServer,
   removeHooks,
 } from "./orchestration-integration-entries.mjs";
-import { assertSafeTarget, dureHomeOf, RECEIPT, selectedProviders, targetFor } from "./orchestration-integration-target.mjs";
+import { assertSafeTarget, dureHomeOf, othersMayChange, RECEIPT, selectedProviders, targetFor } from "./orchestration-integration-target.mjs";
 
 /** Between a payload's name and the process that set it aside to delete it. */
 const SET_ASIDE = ".remove-";
@@ -443,8 +443,14 @@ function replaceEntries(file, edit, first = () => {}) {
 }
 
 /** Writes a new file beside `file` and puts it in its place if `isCurrent`
- * still holds then. Returns whether it did. */
+ * still holds then. Returns whether it did. What other accounts may change is
+ * written where it is: a new file would hide that from the next install. */
 function writeWhole(file, content, mode, isCurrent) {
+  if (othersMayChange(file)) {
+    if (!isCurrent()) return false;
+    fs.writeFileSync(file, content);
+    return true;
+  }
   const temporary = path.join(
     path.dirname(file),
     `.${path.basename(file)}${UNFINISHED}${process.pid}-${crypto.randomUUID()}`,
