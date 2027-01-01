@@ -92,7 +92,9 @@ fn apply<'a>(
 }
 
 /// Drop only this computer's withdrawn grants. An invitation may have
-/// installed entries before we ever received a list from the computer.
+/// installed entries before we ever received a list from the computer. After a
+/// pairing that sent the key, the servers of an earlier one arrive one by one,
+/// so only a server that a list has shown since can be withdrawn.
 fn changes<'a>(
     document: &mut ServerDocument,
     computer: &HubEntry,
@@ -122,7 +124,11 @@ fn changes<'a>(
         }
     }
     let gone = server_store::take_back_where(document, &computer.id, false, |server| {
-        server.paired && !granted.contains(server.id.as_str())
+        let shown = computer
+            .direct_hosts
+            .as_ref()
+            .is_none_or(|previous| previous.iter().any(|row| row.id == server.id));
+        server.paired && shown && !granted.contains(server.id.as_str())
     });
     (incoming, gone)
 }
