@@ -46,7 +46,7 @@ async fn a_start_says_which_folder_others_may_change_and_what_to_do() {
     registration.expected.required_capabilities = vec![register.into()];
     registration.body = json!({
         "schemaVersion": 1, "providerId": "codex",
-        "referenceId": policy.accounts[0].reference_id, "profileDirectoryName": "codex-work"
+        "referenceId": policy.accounts[0].profile.reference_id, "profileDirectoryName": "codex-work"
     });
     for (request, disposition) in [
         (&registration, BackendFailureDispositionV1::RetrySame),
