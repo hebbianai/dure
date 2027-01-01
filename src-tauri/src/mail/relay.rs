@@ -1,6 +1,7 @@
 //! The desktop dials this computer's backend. One stream carries one grant
 //! snapshot. A change drops that stream, including any answer still in flight.
 
+use super::retry_store;
 use crate::dure_backend_transport::{alone::backend_program, app_root};
 use dure_app::app_sign_in::relay::{
     ActionV1 as Action, QueryV1 as Query, ServiceV1 as Service, SnapshotV1 as Snapshot, CAPABILITY,
@@ -61,26 +62,11 @@ pub(super) fn start(app: AppHandle) {
     });
 }
 
-/// A locked store is not an empty set of grants. Retry without requiring
-/// the person to edit a setting, and keep blocking reads off the executor.
-async fn load_snapshot(
-    load: impl Fn() -> Result<Vec<Grant>, &'static str> + Clone + Send + 'static,
-) -> Vec<Grant> {
-    let mut retry = Duration::from_secs(1);
-    loop {
-        if let Ok(Ok(grants)) = spawn_blocking(load.clone()).await {
-            return grants;
-        }
-        sleep(retry).await;
-        retry = (retry * 2).min(Duration::from_secs(60));
-    }
-}
-
 async fn run(app: &AppHandle) {
     let mut retry = Duration::from_secs(1);
     loop {
         let owner = app.clone();
-        let grants = load_snapshot(move || super::snapshot(&owner)).await;
+        let grants = retry_store(Duration::ZERO, move || super::snapshot(&owner)).await;
         if grants.is_empty() {
             // No socket and no periodic wake while no agent has access.
             return std::future::pending().await;
@@ -522,19 +508,22 @@ mod tests {
         let reads = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&reads);
         let load = move || {
+            assert!(!crate::keystore::prompts_allowed());
             if count.fetch_add(1, Ordering::SeqCst) == 0 {
                 Err("locked")
             } else {
                 Ok(grants())
             }
         };
-        let snapshot = timeout(Duration::from_secs(5), load_snapshot(load))
+        let snapshot = timeout(Duration::from_secs(5), retry_store(Duration::ZERO, load))
             .await
             .unwrap();
         assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert_eq!(snapshot.len(), 1);
         assert!(snapshot[0].projects.contains(&chosen()));
-        assert!(load_snapshot(|| Ok(Vec::new())).await.is_empty());
+        assert!(retry_store(Duration::ZERO, || Ok(Vec::<Grant>::new()))
+            .await
+            .is_empty());
     }
 
     #[test]
