@@ -460,10 +460,12 @@ describe("agent spawn query contract", () => {
     const message = "On Windows, only Codex and Claude can have more than one account for now. Other agents use this computer's sign-in. " +
       "Run the command again without --account.";
     expect(accountRefusal(remoteCode, error.message)?.message).toBe(message);
-    expect(accountRefusal(remoteCode, error.message, { providerId: "claude" })?.message).toBe(message);
-    // This release knows that Codex can, so the backend that refused is older.
-    expect(accountRefusal(remoteCode, error.message, { providerId: "codex" })?.message)
-      .toContain("The backend predates several codex accounts on Windows. Update Dure there");
+    expect(accountRefusal(remoteCode, error.message, { providerId: "antigravity" })?.message).toBe(message);
+    // This release knows that these two can, so the backend that refused is older.
+    for (const providerId of ["codex", "claude"]) {
+      expect(accountRefusal(remoteCode, error.message, { providerId })?.message)
+        .toContain(`The backend predates several ${providerId} accounts on Windows. Update Dure there`);
+    }
     expect(spawnUnavailableText(error)).toBe(`Dure agent spawn unavailable: ${remoteCode}\n${message}`);
     const json = JSON.parse(JSON.stringify(spawnFailureDetail({ ...error })));
     expect(json).toEqual({ code: "backend_transport_remote_error", remoteCode, message });
