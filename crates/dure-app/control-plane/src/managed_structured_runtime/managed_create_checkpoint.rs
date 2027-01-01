@@ -172,7 +172,7 @@ pub(super) fn resolve_managed_create_checkpoint(
 }
 
 pub(crate) const WAITING_FOR_RECEIPT: &str = "managed_provider_wake_receipt_pending";
-pub(crate) const DISCOVERY_UNAVAILABLE: &str = "managed_provider_wake_discovery_unavailable";
+pub(crate) const DISCOVERY_UNAVAILABLE: &str = "hmux_descriptor_unavailable";
 
 fn wake_pending(reason: &'static str) -> Error {
     super::error(super::ErrorKind::RuntimeUnavailable, reason)
