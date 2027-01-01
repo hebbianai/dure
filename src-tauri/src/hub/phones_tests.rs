@@ -317,7 +317,7 @@ fn old_device_ids_take_back_only_unused_registrations_and_their_invites() {
     let left = open.left_open(super::super::open_codes::now_ms()).unwrap();
     assert_eq!(left.len(), 2);
     for (id, wait) in left {
-        assert_eq!(wait, CODE_LIFETIME);
+        assert_eq!(wait, super::super::open_codes::INVITED_FOR);
         let invited = open.has_invite(&id).unwrap();
         assert_eq!(invited, Some(true));
         let outcome = codes.withdraw(&registry, &id).unwrap();
