@@ -51,6 +51,7 @@ import {
 	supportsLimitResetContinuation,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
+import { accountCheckWords } from "@/lib/agents/ownLoginCause";
 import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { registryKeeps, directoryName, loginReferenceIds } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
@@ -192,7 +193,8 @@ export function AccountsPage({
 			setAdding(null);
 			signIn(provider, acc.name, acc, created);
 		} catch (e) {
-			setError({ provider, message: String(e) });
+			const said = String(e);
+			setError({ provider, message: accountCheckWords(said) ?? said });
 		} finally {
 			setSubmitting(false);
 		}

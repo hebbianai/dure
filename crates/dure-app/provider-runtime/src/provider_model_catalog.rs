@@ -211,7 +211,8 @@ async fn read_in(
             )
         })
         .transpose()?;
-    // Read-only resolution: never register, prepare, or copy credential state to probe it.
+    // Never register, prepare, or copy credential state to probe it. On Windows
+    // it closes what others could read, and refuses what they may change.
     let environment = dure_provider_profile::managed_provider_state_environment(
         &request.provider_id,
         home,

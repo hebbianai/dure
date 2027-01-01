@@ -173,15 +173,18 @@ impl CodexCloud {
         // turn is the Agent's own, so a forgotten account keeps serving it.
         let login = self
             .profiles
-            .resolve_bound(&binding.provider_id, &binding.execution_profile)
+            .resolve_bound_to_start(&binding.provider_id, &binding.execution_profile)
             .await
             .and_then(|profile| {
                 native_provider_state_environment(&binding.provider_id, profile.as_ref())
+                    .map_err(Into::into)
             })
-            .map_err(|error| {
+            .map_err(|failure| {
                 CommandError::new(
-                    error.code(),
-                    "This agent needs its original Codex login. Sign back in to continue.",
+                    failure.error.code(),
+                    failure.changeable_by_others().unwrap_or(
+                        "This agent needs its original Codex login. Sign back in to continue.",
+                    ),
                 )
             })?;
         let mut command = Command::new(&self.program);

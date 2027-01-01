@@ -645,6 +645,37 @@ fn what_others_may_have_changed_is_refused_and_stays() {
     }
 }
 
+/// A list of models starts Codex on the account too, with no launch before it.
+#[test]
+fn an_account_is_closed_or_refused_before_anything_else_starts_on_it() {
+    let (_root, home, account) = codex_account();
+    let sign_in = account.join("auth.json");
+    std::fs::write(&sign_in, "sign-in").unwrap();
+    let environment = || {
+        managed_provider_state_environment(
+            "codex",
+            home.to_str().unwrap(),
+            Some("work"),
+            account.to_str(),
+        )
+    };
+    for path in [&account, &sign_in] {
+        others(path, Some("RX"));
+    }
+    environment().unwrap();
+    assert!(owner_only(&account) && owner_only(&sign_in));
+    for (path, named) in [
+        (&account, "codex-work in accounts"),
+        (&sign_in, "auth.json in codex-work"),
+        (&home.join(".dure"), "Dure's own folder .dure"),
+    ] {
+        others(path, Some("M"));
+        says_which_folder_and_what_to_do(&environment().unwrap_err(), named);
+        others(path, None);
+    }
+    environment().unwrap();
+}
+
 /// Taking others' access away doesn't help where one of them is the owner.
 #[test]
 fn a_folder_of_another_account_is_refused_for_its_owner() {

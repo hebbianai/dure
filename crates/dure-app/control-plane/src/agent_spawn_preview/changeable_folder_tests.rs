@@ -62,6 +62,16 @@ async fn a_start_says_which_folder_others_may_change_and_what_to_do() {
         assert_eq!(refused.disposition, disposition);
     }
 
+    // A turn in the cloud starts Codex on the account without a launch.
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let refused = state
+        .credential_profiles
+        .resolve_bound_to_start(&codex, &policy.accounts[0].execution_profile())
+        .await
+        .unwrap_err();
+    let sentence = refused.changeable_by_others().unwrap();
+    assert!(sentence.contains("codex-work in accounts"), "{sentence}");
+
     icacls(&["/remove:g", "*S-1-1-0"]);
     dispatch(&state, &registration).await.unwrap();
     dispatch(&state, &wire).await.unwrap();

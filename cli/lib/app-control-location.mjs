@@ -537,6 +537,13 @@ function openTo({ user, rules }, rights = WINDOWS_READ_OR_WRITE) {
   return [...new Set(open.map((rule) => rule.sid))];
 }
 
+/** Whether another account of this computer owns `folder` or may change it, or
+ * who may can't be read. Asked on Windows only. */
+export function othersMayChange(folder, { run = spawnSync, systemRoot = process.env.SystemRoot } = {}) {
+  const read = readWindowsSecurity(folder, { run, systemRoot });
+  return !read || !ownedHere(read) || openTo(read, WINDOWS_WRITE).length > 0;
+}
+
 /**
  * Why Windows' own ssh doesn't use the private key at `path`: its drive keeps
  * no access lists, another account owns it, or an entry of its access list allows anyone but this account,

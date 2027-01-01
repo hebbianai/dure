@@ -20,6 +20,7 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validAnswer, validProfileDirectory, validSignIn } from "./contracts/provider-sign-in.mjs";
 import { accountRows, onThisComputer, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS, wordList }
   from "./recovery-accounts.mjs";
+import { CHANGEABLE_BY_OTHERS, CLOSE_TO_OTHERS } from "./spawn-credential-refusal.mjs";
 
 const OPERATIONS = {
   start: "provider_credential_profile.sign_in.start",
@@ -92,6 +93,9 @@ export function signInGuidance(failure, { providerId, directory, signInId }, pro
     case "provider_sign_in_canceled":
       return `The sign-in in ${directory} on backend ${backendId} was canceled.`;
     case "provider_credential_profile_unavailable":
+      if (failure.message?.includes(CHANGEABLE_BY_OTHERS)) {
+        return `Other accounts on backend ${backendId}'s computer may change what ${directory} uses. ${CLOSE_TO_OTHERS}`;
+      }
       return `Folder ${directory} can't be signed in on backend ${backendId}.${said}`;
     case "provider_executable_not_found":
     case "provider_executable_not_executable":
