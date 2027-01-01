@@ -14,21 +14,11 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import {
 	type BackendCatalog,
 	backendHostRows,
-	hostsCanHaveBackends,
 } from "@/lib/platform/backendHostRows";
 import { useBackendRemovalStore } from "@/lib/platform/backendRemoval";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { commandMessagesEnabled } from "@/lib/settings/notifyPrefs";
 import { useStore } from "@/store";
-
-const NO_HOSTS: never[] = [];
-
-/** The registered SSH Hosts this app can set a backend up on. */
-function useBackendHosts() {
-	return useStore((state) =>
-		hostsCanHaveBackends() ? state.sshHosts : NO_HOSTS,
-	);
-}
 
 /** The profile catalog, read when the page opens and again after each pass
  * of the backends watch, which follows every change to it. A read keeps
@@ -96,7 +86,7 @@ export function useBackendsPageState() {
 	const appVersion = useBackendCompatibilityStore(
 		(state) => state.compatibility?.backend?.packageVersion,
 	);
-	const hosts = useBackendHosts();
+	const hosts = useStore((state) => state.sshHosts);
 	const catalog = useBackendCatalog(backends);
 	const phones = useCommandMessagePhones();
 	const runs = useBackendActionStore((state) => state.runs);
@@ -136,7 +126,7 @@ export function useBackendsPageShown(): boolean {
 	const backends = useBackendCompatibilityStore(
 		(state) => state.backends.length > 0,
 	);
-	const hosts = useBackendHosts().length > 0;
+	const hosts = useStore((state) => state.sshHosts).length > 0;
 	const previous = usePreviousBackendStore(
 		(state) => state.shown.backend !== null || state.shown.updatingData,
 	);

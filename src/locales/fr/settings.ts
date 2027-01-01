@@ -397,6 +397,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.status.shared": "Adresse partagée",
 	"settings.backends.status.ambiguous": "Non choisi",
 	"settings.backends.host.password": "Se connecte avec un mot de passe que seule cette application garde. Pour configurer un backend, utilisez un fichier de clé ou l'agent SSH.",
+	"settings.backends.host.ssh_config": "Suit un alias de la configuration SSH, et Dure pour Windows ne peut pas encore configurer de backend par ce moyen. Pour configurer un backend, modifiez cet hôte et saisissez son adresse à la main.",
 	"settings.backends.host.unreadable": "Les profils de backend de cet ordinateur ne peuvent pas être lus pour le moment : impossible de savoir si cet hôte en a un.",
 	"settings.backends.serverId.first": "Cette application n'a pas encore confirmé l'ID de ce serveur : les réponses que vous donnez ici, comme autoriser un téléphone ou faire confiance à un dossier, ne lui parviennent pas. Confirmez-le si vous avez configuré ce serveur.",
 	"settings.backends.serverId.id": "Ce serveur indique un nouvel ID : les réponses que vous donnez ici, comme autoriser un téléphone ou faire confiance à un dossier, ne lui parviennent pas. Confirmez-le uniquement si vous avez reconfiguré le serveur.",

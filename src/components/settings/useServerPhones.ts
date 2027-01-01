@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PairedDevice } from "@/lib/ipc";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import { hubHostPhoneRemove, hubHostPhones } from "@/lib/ipc/hostPhones";
-import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
 import {
 	type PhoneServer,
 	phoneServers,
@@ -98,7 +97,6 @@ export function useServerPhones(shown: boolean) {
 
 	useEffect(() => {
 		if (!shown) return;
-		if (!hostsCanHaveBackends()) { setLoaded(true); return; }
 		let current = true;
 		setLoaded(false);
 		void listDureBackendProfilesIfAny().then(

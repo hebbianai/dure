@@ -37,7 +37,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { askBackendSetup } from "@/lib/platform/backendActions";
-import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
+import { whyNoBackend } from "@/lib/platform/backendHostRows";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { Badge } from "@/components/ui/badge";
 import { SshFailure } from "@/components/ssh/SshRefusalNotice";
@@ -302,9 +302,9 @@ export function AddSshHostDialog({
       },
     });
 
-  // A new Host can have a backend set up, unless it signs in with a
-  // password, which only this app holds.
-  const offersBackend = !existing && auth !== "password" && hostsCanHaveBackends();
+  const offersBackend =
+    !existing &&
+    !whyNoBackend({ auth, followsSshConfig: alias === undefined ? undefined : true });
 
   const submit = async () => {
     if (!host.trim() || !user.trim() || !parsedPort.ok) return;

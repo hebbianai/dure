@@ -359,7 +359,7 @@ export const work: Record<string, string> = {
 	"work.new.offline": "{host}处于离线状态",
 	"work.new.needsBackend": "要在 {host} 上运行智能体，需要先设置 Dure 后端。",
 	"work.new.backendPassword": "由于 {host} 使用密码登录，Dure 无法在该服务器上设置后端。改用密钥登录后即可设置。",
-	"work.new.backendWindows": "Windows 版 Dure 暂时无法在 {host} 上设置后端。",
+	"work.new.backendSshConfig": "{host} 使用 SSH 配置中的别名，因此 Windows 版 Dure 暂时无法在那里设置后端。编辑此主机并手动输入地址后即可设置。",
 	"work.new.startInTerminal": "在终端中启动",
 	"work.new.terminalCheckout": "要在终端中启动，请选择当前文件夹或基于当前提交新建的工作树。",
 	"work.new.serverSignInRetry": "然后重试即可发送消息。",

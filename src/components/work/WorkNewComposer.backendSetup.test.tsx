@@ -490,15 +490,19 @@ it("does not race a pending lookup with a send that could ask for an update", as
 	kept();
 });
 
-it.each(["password", "windows"] as const)(
+it.each(["password", "alias on Windows"] as const)(
 	"offers only a terminal start for %s and still blocks Send",
 	async (why) => {
-		if (why === "windows") setDesktopPlatform("windows");
-		else useStore.setState({ sshHosts: [{ ...build, auth: "password" }] });
+		if (why === "alias on Windows") {
+			setDesktopPlatform("windows");
+			useStore.setState({
+				sshHosts: [{ ...build, sshConfigAlias: "build", followsSshConfig: true }],
+			});
+		} else useStore.setState({ sshHosts: [{ ...build, auth: "password" }] });
 		await show();
 		const message = t(
-			why === "windows"
-				? "work.new.backendWindows"
+			why === "alias on Windows"
+				? "work.new.backendSshConfig"
 				: "work.new.backendPassword",
 			{ host: build.name },
 		);

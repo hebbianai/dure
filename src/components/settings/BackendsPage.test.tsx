@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as system from "@/lib/ipc/system";
 import * as hostPhones from "@/lib/ipc/hostPhones";
 import { useServerPhones } from "./useServerPhones";
-import { setLang } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import {
 	checkDureBackendSetup,
 	pinDureBackendAgain,
@@ -196,6 +196,10 @@ const COPY_LINGERING = "Copy sudo loginctl enable-linger $USER";
 
 const hostRow = (hostId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-host-row="${hostId}"]`);
+const buttonsOf = (hostId: string) =>
+	within(hostRow(hostId) as HTMLElement)
+		.queryAllByRole("button")
+		.map((button) => button.textContent);
 
 describe("a backend another page sent the person to", () => {
 	const two = ["build-vm", "gpu-box"].map((profileId) => ({
@@ -798,11 +802,11 @@ describe("BackendsPage with SSH Hosts", () => {
 			),
 		).toEqual(["ssh-gpu", "ssh-laptop"]);
 		expect(hostRow("ssh-gpu")?.textContent).toBe("GPUNo backendSet up…");
-		// A password Host says why, whole, and offers nothing.
+		// A password Host says why, whole, and offers to change it.
 		expect(hostRow("ssh-laptop")?.textContent).toContain(
 			"Signs in with a password, which only this app holds.",
 		);
-		expect(hostRow("ssh-laptop")?.querySelector("button")).toBeNull();
+		expect(buttonsOf("ssh-laptop")).toEqual(["Edit host"]);
 	});
 
 	const keyless: BackendStatus = {
@@ -919,6 +923,19 @@ describe("BackendsPage with SSH Hosts", () => {
 			"Its backend was set up for the address it had before.",
 		);
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("says why a Host whose backend is gone can't have another, and offers to forget it", async () => {
+		await showRead(
+			[pinned()],
+			[{ profileId: "build", remote, kind: "gone" }],
+			[{ ...build, auth: "password" }],
+		);
+
+		const text = hostRow("ssh-build")?.textContent;
+		expect(text).toContain("No backend there any more");
+		expect(text).toContain(t("settings.backends.host.password"));
+		expect(buttonsOf("ssh-build")).toEqual(["Edit host", "Forget it on this computer…"]);
 	});
 
 	it("offers Set up, as the profile it has, on a Host whose backend is gone, and no messages", async () => {
@@ -1861,9 +1878,12 @@ describe("BackendsPage with SSH Hosts", () => {
 			);
 		});
 
-		it("asks to forget, from removing its Host, a backend that nobody can look at any more", async () => {
+		it.each([
+			["one that can have another", build],
+			["one that signs in with a password", { ...build, auth: "password" }],
+		] as const)("asks to forget, from removing its Host, %s, a backend that nobody can look at any more", async (_host, host) => {
 			askBackendRemoval("ssh-build");
-			await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [build]);
+			await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [host]);
 			expect(screen.getByRole("dialog").textContent).toContain(
 				"Forget the backend on Build box here?",
 			);
@@ -1880,10 +1900,18 @@ describe("BackendsPage with SSH Hosts", () => {
 		});
 	});
 
-	it("lists no Host in the Windows app", async () => {
+	it("offers Set up in the Windows app, and to edit a Host that follows an SSH config alias", async () => {
 		setDesktopPlatform("windows");
-		await showRead([], [], [gpu]);
-		expect(hostRow("ssh-gpu")).toBeNull();
+		const alias: SshHostConfig = { ...build, sshConfigAlias: "build", followsSshConfig: true };
+		await showRead([], [], [gpu, alias]);
+		expect(hostRow("ssh-gpu")?.textContent).toContain("Set up");
+		expect(hostRow("ssh-build")?.textContent).toContain("Follows an SSH config alias");
+		expect(buttonsOf("ssh-build")).toEqual(["Edit host"]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit host" }));
+		const dialog = within(screen.getByRole("dialog"));
+		expect(dialog.getByText("Edit SSH Host")).toBeTruthy();
+		expect(dialog.getByDisplayValue("Build box")).toBeTruthy();
 	});
 
 	describe("a server's ID that this app hasn't pinned (#3460)", () => {
