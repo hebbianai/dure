@@ -21,7 +21,7 @@ import {
   removeClaudeServer,
   removeHooks,
 } from "./orchestration-integration-entries.mjs";
-import { assertSafeTarget, dureHomeOf, othersMayChange, RECEIPT, selectedProviders, targetFor } from "./orchestration-integration-target.mjs";
+import { assertSafeTarget, closeMadeFolder, dureHomeOf, othersMayChange, RECEIPT, selectedProviders, targetFor } from "./orchestration-integration-target.mjs";
 
 /** Between a payload's name and the process that set it aside to delete it. */
 const SET_ASIDE = ".remove-";
@@ -29,6 +29,9 @@ const SET_ASIDE = ".remove-";
 const REPLACED = ".previous-";
 /** Between a file's name and the process that writes a new one beside it. */
 const UNFINISHED = ".next-";
+/** Between a file's name and the process that writes into the file itself, for
+ * the folder with what the file held before. Never deleted by another process. */
+const AS_IT_WAS = ".as-it-was-";
 const PROCESS_AND_ID = /^(\d+)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** A provider that writes its settings while Dure does: read them again. */
 const WRITE_ATTEMPTS = 3;
@@ -53,10 +56,10 @@ function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs }) {
   const settings = () => (payload || everywhere ? settingsFiles(target, installRoots, payload, everywhere && dureHome) : []);
   assertChangeable(settings(), target, payload);
 
-  const remove = () => {
+  const remove = (inPlace) => {
     const own = settings().filter(({ account }) => account === undefined);
     // Until all of it is out or put back: putting back writes the file too.
-    holdingClaudes(own[0], timeoutMs, () => removeFromHome(target, payload, own));
+    holdingClaudes(own[0], timeoutMs, () => removeFromHome(target, payload, own, inPlace));
     // The accounts are listed only now: a launch that makes one from here on
     // reads a home without Dure's entries.
     const files = settings();
@@ -64,8 +67,11 @@ function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs }) {
     for (const { file } of files) removeUnfinished(file);
   };
   return () => {
-    if (everywhere && target.adapter.nativeConfig === "claude-json") holdingClaudeSharedState({ dureHome, timeoutMs }, remove);
-    else remove();
+    keepingOthersAccess(settings(), (inPlace) => {
+      const removing = () => remove(inPlace);
+      if (everywhere && target.adapter.nativeConfig === "claude-json") holdingClaudeSharedState({ dureHome, timeoutMs }, removing);
+      else removing();
+    });
     for (const left of setAsidePayloads(target)) fs.rmSync(left, { recursive: true, force: true });
   };
 }
@@ -113,12 +119,12 @@ export function prepareCheckpointHookRemoval({ homeDirectory }) {
       throw new Error(`nothing was removed: Dure's hook can't be taken out of ${file} (${error.message})`);
     }
   }
-  return () => {
+  return () => keepingOthersAccess(files.map((file) => ({ file })), (inPlace) => {
     for (const file of files) {
-      replaceEntries(file, edit);
+      replaceEntries(file, edit, { place: inPlace.get(file) });
       removeUnfinished(file);
     }
-  };
+  });
 }
 
 /** What each settings file of every provider, in the home and in the accounts of
@@ -198,13 +204,14 @@ function holdingClaudes(entry, timeoutMs, work) {
   return holdingClaudeFile({ file: entry.file, timeoutMs }, work);
 }
 
-function removeFromHome(target, payload, files) {
+function removeFromHome(target, payload, files, inPlace) {
   const undo = [];
   try {
     for (const { file, edit, keepsCopy } of files) {
-      const change = replaceEntries(file, edit, () => keepsCopy && keepSettingsCopy(file));
+      const place = inPlace.get(file);
+      const change = replaceEntries(file, edit, { place, first: () => keepsCopy && keepSettingsCopy(file) });
       // A newer file than Dure's is the provider's, and stays.
-      if (change) undo.push(() => writeWhole(file, change.before, change.mode, () => holds(file, change.after)));
+      if (change) undo.push(() => writeWhole(file, change.before, change.mode, () => holds(file, change.after), place));
     }
     if (!payload) return;
     const skill = installedSkill(target, payload);
@@ -432,43 +439,95 @@ function assertReplaceable(file) {
 
 /** Takes Dure's entries out of `file` after `first`. Returns the change, or null
  * when there was nothing to take out. */
-function replaceEntries(file, edit, first = () => {}) {
+function replaceEntries(file, edit, { first = () => {}, place } = {}) {
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
     const change = readEntries(file, edit);
     if (change === null) return null;
     first();
-    if (writeWhole(file, change.after, change.mode, () => holds(file, change.before))) return change;
+    if (writeWhole(file, change.after, change.mode, () => holds(file, change.before), place)) return change;
   }
   throw new Error("it kept changing");
 }
 
-/** Writes a new file beside `file` and puts it in its place if `isCurrent`
- * still holds then. Returns whether it did. What other accounts may change is
- * written where it is: a new file would hide that from the next install. */
-function writeWhole(file, content, mode, isCurrent) {
-  if (othersMayChange(file)) {
-    if (!isCurrent()) return false;
-    fs.writeFileSync(file, content);
-    return true;
+/**
+ * Runs `work` with the settings in `files` that other accounts of a Windows
+ * computer may change. They are written where they are: a new file would hide
+ * that from the next install. Each comes with an empty folder beside it that
+ * only this account can open. Windows is asked here, before `work` takes a lock.
+ */
+function keepingOthersAccess(files, work) {
+  const inPlace = new Map();
+  try {
+    for (const { file } of files) {
+      if (!othersMayChange(file)) continue;
+      const folder = `${file}${AS_IT_WAS}${process.pid}-${crypto.randomUUID()}`;
+      fs.mkdirSync(folder);
+      inPlace.set(file, { folder, copy: path.join(folder, path.basename(file)), hasCopy: false, isWhole: true });
+      closeMadeFolder(folder);
+    }
+    return work(inPlace);
+  } finally {
+    for (const { folder, isWhole } of inPlace.values()) {
+      if (isWhole) fs.rmSync(folder, { recursive: true, force: true });
+    }
   }
+}
+
+/** Writes `file` if `isCurrent` still holds then, and returns whether it did:
+ * into the file itself with a `place` of `keepingOthersAccess`, else as a new
+ * file beside it that takes its place. */
+function writeWhole(file, content, mode, isCurrent, place) {
+  if (place) return writeInto(file, content, isCurrent, place);
   const temporary = path.join(
     path.dirname(file),
     `.${path.basename(file)}${UNFINISHED}${process.pid}-${crypto.randomUUID()}`,
   );
   try {
-    const descriptor = fs.openSync(temporary, "wx", 0o600);
-    try {
-      fs.writeFileSync(descriptor, content);
-      fs.fchmodSync(descriptor, mode);
-      fs.fsyncSync(descriptor);
-    } finally {
-      fs.closeSync(descriptor);
-    }
+    writeThrough(temporary, "wx", content, mode);
     if (!isCurrent()) return false;
     fs.renameSync(temporary, file);
     return true;
   } finally {
     fs.rmSync(temporary, { force: true });
+  }
+}
+
+/** Writes over what `file` holds. The copy keeps what it held before Dure's
+ * first write, and stays if neither that nor `content` can be written whole. */
+function writeInto(file, content, isCurrent, place) {
+  if (!isCurrent()) return false;
+  const before = fs.readFileSync(file);
+  if (!place.hasCopy) {
+    writeThrough(place.copy, "wx", before, 0o600);
+    place.hasCopy = true;
+  }
+  place.isWhole = false;
+  try {
+    writeThrough(file, "r+", content);
+  } catch (error) {
+    try {
+      if (!holds(file, before)) writeThrough(file, "r+", before);
+    } catch {
+      throw new Error(`${file} couldn't be written (${error.message}) and may be damaged. What it held before is in ${place.copy}`);
+    }
+    place.isWhole = true;
+    throw new Error(`${file} couldn't be written (${error.message}). It holds what it held before`);
+  }
+  place.isWhole = true;
+  return true;
+}
+
+/** Writes `content` from the start of `file` and waits until it is on the disk. */
+function writeThrough(file, flags, content, mode) {
+  const descriptor = fs.openSync(file, flags, 0o600);
+  try {
+    fs.writeFileSync(descriptor, content);
+    // Only now: a file that is emptied first has nothing left if this stops.
+    fs.ftruncateSync(descriptor, content.length);
+    if (mode !== undefined) fs.fchmodSync(descriptor, mode);
+    fs.fsyncSync(descriptor);
+  } finally {
+    fs.closeSync(descriptor);
   }
 }
 

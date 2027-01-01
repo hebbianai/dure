@@ -89,6 +89,12 @@ export function assertSafeTarget(targetPath, providerRoot, explicitRoot) {
 export const othersMayChange = (file) => process.platform === "win32" && fs.existsSync(file) &&
   closeToOthers(file, { file: true, readable: true }) === "changeable";
 
+/** Closes the empty `folder` Dure just made to other accounts of a Windows computer. */
+export function closeMadeFolder(folder) {
+  if (process.platform !== "win32" || closeToOthers(folder, { made: true }) === "closed") return;
+  throw new Error(`nothing was removed: Dure couldn't keep other accounts out of ${folder}`);
+}
+
 /**
  * Refuses a global install on Windows over settings that other accounts of the
  * computer may change. The install saves them as new files, which would hide

@@ -542,14 +542,15 @@ function openTo({ user, rules }, rights = WINDOWS_READ_OR_WRITE) {
  * on the account does, and answers how it stands: `closed`, `changeable` where
  * another account owns it or may change it, which stays as it is, or `unknown`
  * where that can't be read or it couldn't be closed. With `readable` others may
- * go on reading it.
+ * go on reading it. With `made`, for an empty folder the caller just made, what
+ * its parent lets others change is closed too.
  */
 export function closeToOthers(path, {
-  file = false, readable = false, run = spawnSync, systemRoot = process.env.SystemRoot,
+  file = false, readable = false, made = false, run = spawnSync, systemRoot = process.env.SystemRoot,
 } = {}) {
   const read = readWindowsSecurity(path, { run, systemRoot, file });
   if (!read) return "unknown";
-  if (!ownedHere(read) || openTo(read, WINDOWS_WRITE).length > 0) return "changeable";
+  if (!ownedHere(read) || (!made && openTo(read, WINDOWS_WRITE).length > 0)) return "changeable";
   const open = openTo(read);
   if (readable || open.length === 0) return "closed";
   const full = file ? "F" : "(OI)(CI)F";
