@@ -174,6 +174,25 @@ describe("sendToClient", () => {
         .rejects.toMatchObject({ code: "dure_send_to_client_unsupported",
           message: expect.stringMatching(/Update Dure on this host, or use the agent's Agent ID/) });
     }
+    // An older linked computer backend (e.g. v0.3.157) causes the server to refuse with client_outbox_recipient_unsupported.
+    for (const name of ["dure lead", "서버 메시지", "alpha/worker", "alpha/dure lead"]) {
+      await expect(sendToClient({ to: { agent: name }, text: "hi", backend: backend(),
+        environment: insideChatAgent, request: vi.fn(async () => { throw remote("client_outbox_recipient_unsupported"); }) }))
+        .rejects.toMatchObject({
+          code: "client_outbox_recipient_unsupported",
+          deliveryState: "not_sent",
+          message: "That computer's Dure backend doesn't support plain-word or project/name recipients yet. " +
+            "Update Dure on that computer, or use the agent's Agent ID or single-word name. Nothing was sent.",
+        });
+    }
+    await expect(sendToClient({ to: { relay: { profileId: "gpu-box", agentId: "claude-7" } }, text: "hi", backend: backend(),
+      environment: insideChatAgent, request: vi.fn(async () => { throw remote("client_outbox_recipient_unsupported"); }) }))
+      .rejects.toMatchObject({
+        code: "client_outbox_recipient_unsupported",
+        deliveryState: "not_sent",
+        message: "That computer's Dure backend doesn't support relaying messages to another backend yet. " +
+          "Update Dure on that computer. Nothing was sent.",
+      });
     // toClientRoutes falls back to <agent-id> when the target is not a valid recipient name.
     expect(toClientRoutes("dure  lead", { backend: backend(), environment: insideChatAgent }))
       .toContain("use dure send --to-client <agent-id> instead.");
@@ -633,6 +652,44 @@ describe("dure send --to-client --wait-for-room (#4849)", () => {
     expect(request.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(2);
     expect(sleeps).toEqual([30_000]);
     expect(stderrLines).toEqual(["Outbox is full; waiting up to 30m for room (trying again every 30s).\n"]);
+
+    // Unsupported recipient on an older computer fails immediately on attempt 1 without waiting.
+    const unsupportedSleep = vi.fn();
+    const unsupportedRequest = withClients(async () => { throw remote("client_outbox_recipient_unsupported"); });
+    await expect(sendToClient({
+      to: { agent: "dure lead" }, text: "hello", waitForRoom: "30m", backend: backend(),
+      environment: insideChatAgent, request: unsupportedRequest, now, sleep: unsupportedSleep,
+      stderr: () => {},
+    })).rejects.toMatchObject({ code: "client_outbox_recipient_unsupported", deliveryState: "not_sent" });
+    expect(unsupportedSleep).not.toHaveBeenCalled();
+    expect(unsupportedRequest.mock.calls.filter(([, req]) => req.operation === "client_outbox.send")).toHaveLength(1);
+
+    // Serialized --json refusal envelope preserves client_outbox_recipient_unsupported and not_sent.
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const failures = [];
+    await runSendCommand(["--to-client", "dure lead", "--json", "hello"], {
+      parseOptions: parseOpts,
+      loadRegistry: vi.fn(),
+      resolveAgent: vi.fn(),
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      sendTracked: vi.fn(),
+      sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => backend()),
+      sendToClient: (opts) => sendToClient({ ...opts, environment: insideChatAgent, request: unsupportedRequest }),
+      fail: (message, status = 1) => { failures.push({ message, status }); },
+    });
+    expect(failures).toHaveLength(1);
+    expect(failures[0].status).toBe(1);
+    expect(JSON.parse(output.mock.calls[0][0])).toMatchObject({
+      apiVersion: "dure.send/v1",
+      ok: false,
+      error: {
+        code: "client_outbox_recipient_unsupported",
+        deliveryState: "not_sent",
+        message: expect.stringContaining("Update Dure on that computer"),
+      },
+    });
   });
 
   it("never retries after a lost reply so a second entry cannot be created", async () => {

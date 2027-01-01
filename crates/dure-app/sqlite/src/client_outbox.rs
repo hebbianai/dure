@@ -100,6 +100,13 @@ CREATE TABLE IF NOT EXISTS client_outbox_child_runs (
 )
 "#;
 
+/// Records the features a linked computer advertised in its last
+/// `client_outbox.read` `accepts` list (schema 133), so `client_outbox.send`
+/// can immediately refuse recipients that computer does not support instead of
+/// queueing entries that its next read will settle `unsupported`.
+pub(crate) const ADD_CLIENTS_ACCEPTS: &str =
+    "ALTER TABLE client_outbox_clients ADD COLUMN accepts_json TEXT";
+
 /// Every statement the outbox's tables and indexes take, in order.
 pub(crate) const CREATE_ALL: [&str; 7] = [
     CREATE_ENTRIES,
@@ -222,14 +229,14 @@ async fn meta(
 }
 
 /// Up to `limit` computers that read within the link time, most recent
-/// first.
-async fn linked_clients(
+/// first, with their last recorded `accepts_json` (if any).
+async fn linked_client_rows(
     connection: &mut SqliteConnection,
     now_ms: i64,
     limit: usize,
-) -> Result<Vec<ClientOutboxLinkedClientV1>, DomainStoreErrorV1> {
-    Ok(sqlx::query_as::<_, (String, String, i64)>(
-        "SELECT client_id, label, last_seen_at_ms FROM client_outbox_clients \
+) -> Result<Vec<(ClientOutboxLinkedClientV1, Option<String>)>, DomainStoreErrorV1> {
+    Ok(sqlx::query_as::<_, (String, String, i64, Option<String>)>(
+        "SELECT client_id, label, last_seen_at_ms, accepts_json FROM client_outbox_clients \
         WHERE last_seen_at_ms > ?1 ORDER BY last_seen_at_ms DESC, client_id LIMIT ?2",
     )
     .bind(now_ms.saturating_sub(CLIENT_OUTBOX_LINK_TTL_MS_V1))
@@ -238,31 +245,51 @@ async fn linked_clients(
     .await
     .map_err(|error| map_sqlx("read_client_outbox_clients", error))?
     .into_iter()
-    .map(
-        |(client_id, label, last_seen_at_ms)| ClientOutboxLinkedClientV1 {
-            client_id,
-            label,
-            last_seen_at_ms,
-        },
-    )
+    .map(|(client_id, label, last_seen_at_ms, accepts_json)| {
+        (
+            ClientOutboxLinkedClientV1 {
+                client_id,
+                label,
+                last_seen_at_ms,
+            },
+            accepts_json,
+        )
+    })
     .collect())
 }
 
-/// Whether this computer read within the link time.
-async fn is_linked(
+/// If `client_id` read within the link time, returns `Some(accepts_json)`;
+/// otherwise `None`.
+async fn linked_client_accepts(
     connection: &mut SqliteConnection,
     client_id: &str,
     now_ms: i64,
-) -> Result<bool, DomainStoreErrorV1> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM client_outbox_clients WHERE client_id = ?1 AND last_seen_at_ms > ?2",
+) -> Result<Option<Option<String>>, DomainStoreErrorV1> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT accepts_json FROM client_outbox_clients WHERE client_id = ?1 AND last_seen_at_ms > ?2",
     )
     .bind(client_id)
     .bind(now_ms.saturating_sub(CLIENT_OUTBOX_LINK_TTL_MS_V1))
-    .fetch_one(&mut *connection)
+    .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("read_client_outbox_clients", error))?;
-    Ok(count > 0)
+    .map_err(|error| map_sqlx("read_client_outbox_clients", error))
+}
+
+/// Whether a computer whose last `client_outbox.read` recorded `accepts_json`
+/// is known not to accept `recipient`. `None` or unparseable JSON is treated
+/// as unknown so `client_outbox_read` settles it on the next read.
+fn known_unsupported_by_client(
+    accepts_json: Option<&str>,
+    recipient: &ClientOutboxRecipientV1,
+) -> bool {
+    let Some(required) = recipient.required_accepts_feature() else {
+        return false;
+    };
+    let Some(raw) = accepts_json else {
+        return false;
+    };
+    serde_json::from_str::<Vec<String>>(raw)
+        .is_ok_and(|accepts| !accepts.iter().any(|feature| feature == required))
 }
 
 /// How many rows one of the count queries above finds.
@@ -519,18 +546,23 @@ impl SqliteDomainStore {
             .begin_immediate_with_retry("client_outbox_send")
             .await?;
         tidy(&mut transaction, now_ms).await?;
-        let client_id = match &request.client_id {
-            Some(named) if is_linked(&mut transaction, named, now_ms).await? => named.clone(),
-            Some(_) => return Ok(Err(ClientOutboxSendRefusalV1::ClientUnknown)),
-            None => match linked_clients(&mut transaction, now_ms, 2)
+        let (client_id, accepts_json) = match &request.client_id {
+            Some(named) => match linked_client_accepts(&mut transaction, named, now_ms).await? {
+                Some(accepts) => (named.clone(), accepts),
+                None => return Ok(Err(ClientOutboxSendRefusalV1::ClientUnknown)),
+            },
+            None => match linked_client_rows(&mut transaction, now_ms, 2)
                 .await?
                 .as_slice()
             {
                 [] => return Ok(Err(ClientOutboxSendRefusalV1::NoLinkedClient)),
-                [only] => only.client_id.clone(),
+                [(only, accepts)] => (only.client_id.clone(), accepts.clone()),
                 _ => return Ok(Err(ClientOutboxSendRefusalV1::ClientAmbiguous)),
             },
         };
+        if known_unsupported_by_client(accepts_json.as_deref(), &request.recipient) {
+            return Ok(Err(ClientOutboxSendRefusalV1::RecipientUnsupported));
+        }
         let entry = ClientOutboxEntryV1 {
             schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
             entry_id: entry_id.to_owned(),
@@ -627,7 +659,10 @@ impl SqliteDomainStore {
         if last.as_deref() == Some(entry_id) || kept > 0 {
             return Ok(Ok(()));
         }
-        if !is_linked(&mut transaction, &parent.client_id, now_ms).await? {
+        if linked_client_accepts(&mut transaction, &parent.client_id, now_ms)
+            .await?
+            .is_none()
+        {
             return Ok(Err(ClientOutboxSendRefusalV1::ClientUnknown));
         }
         expire_child_result(&mut transaction, parent, operation_id, now_ms).await?;
@@ -697,14 +732,18 @@ impl SqliteDomainStore {
             return Ok(Err(ClientOutboxReadRefusalV1::ClientsFull));
         }
         let (epoch, _) = meta(&mut transaction, epoch_candidate).await?;
+        let accepts_json = serde_json::to_string(&request.accepts)
+            .map_err(|error| serialization("client outbox accepts", error))?;
         sqlx::query(
-            "INSERT INTO client_outbox_clients (client_id, label, last_seen_at_ms) \
-            VALUES (?1, ?2, ?3) ON CONFLICT (client_id) DO UPDATE SET \
-            label = excluded.label, last_seen_at_ms = excluded.last_seen_at_ms",
+            "INSERT INTO client_outbox_clients (client_id, label, last_seen_at_ms, accepts_json) \
+            VALUES (?1, ?2, ?3, ?4) ON CONFLICT (client_id) DO UPDATE SET \
+            label = excluded.label, last_seen_at_ms = excluded.last_seen_at_ms, \
+            accepts_json = excluded.accepts_json",
         )
         .bind(client_id)
         .bind(&request.client.label)
         .bind(now_ms)
+        .bind(&accepts_json)
         .execute(&mut *transaction)
         .await
         .map_err(|error| map_sqlx("client_outbox_read", error))?;
@@ -909,7 +948,13 @@ impl SqliteDomainStore {
             .acquire()
             .await
             .map_err(|error| map_sqlx("read_client_outbox_clients", error))?;
-        linked_clients(&mut connection, now_ms, CLIENT_OUTBOX_MAX_LISTED_CLIENTS_V1).await
+        Ok(
+            linked_client_rows(&mut connection, now_ms, CLIENT_OUTBOX_MAX_LISTED_CLIENTS_V1)
+                .await?
+                .into_iter()
+                .map(|(client, _)| client)
+                .collect(),
+        )
     }
 }
 
@@ -1761,10 +1806,11 @@ mod tests {
         );
     }
 
-    /// A relay, for an agent on another backend the computer reaches, goes
-    /// only to a computer that names the relay feature, and settles
-    /// `unsupported` for one that doesn't. Each agent there is counted on its
-    /// own, apart from an agent of the same ID on the computer.
+    /// A relay, for an agent on another backend the computer reaches, is
+    /// refused at send time when the computer's last read omitted `relay`,
+    /// goes to a computer that advertises `relay`, and settles `unsupported`
+    /// on read if the computer later stops advertising `relay` (or had no
+    /// recorded `accepts` from before schema 133).
     #[tokio::test]
     async fn a_relay_goes_only_to_a_computer_that_names_the_feature() {
         let (_root, store) = store().await;
@@ -1776,6 +1822,32 @@ mod tests {
             }),
             ..send_to("claude-1", &format!("relay {n}"), None)
         };
+        // A computer whose last read advertised only `message` is refused
+        // immediately at send time without storing an entry.
+        assert_eq!(
+            store
+                .client_outbox_send(
+                    &id(1),
+                    "epoch-a",
+                    &relay(1, "gpu-box"),
+                    &sender("work-3"),
+                    0
+                )
+                .await
+                .unwrap(),
+            Err(ClientOutboxSendRefusalV1::RecipientUnsupported)
+        );
+        assert_eq!(state(&store, 1, 0).await, None);
+        // Once the computer advertises `relay`, the send succeeds.
+        store
+            .client_outbox_read(
+                &read_request(LAPTOP, 0, &["message", "relay"]),
+                "epoch-a",
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
         for (n, profile) in [(1, "gpu-box"), (2, "gpu-box")] {
             store
                 .client_outbox_send(&id(n), "epoch-a", &relay(n, profile), &sender("work-3"), 0)
@@ -1784,8 +1856,8 @@ mod tests {
                 .unwrap();
         }
         send(&store, 3, "work-3", "claude-1", 0).await.unwrap();
-        // A computer that doesn't relay: the relays settle unsupported, and
-        // the message for its own agent comes.
+        // If a subsequent read omits `relay` (e.g. downgrade), those queued
+        // relays settle `unsupported` while plain messages are still handed out.
         let page = store
             .client_outbox_read(&read_request(LAPTOP, 0, &["message"]), "epoch-a", 0)
             .await
@@ -1804,7 +1876,16 @@ mod tests {
                 Some(ClientOutboxStateV1::Unsupported)
             );
         }
-        // One that does gets them.
+        // Advertising `relay` again lets new relays be queued and delivered.
+        store
+            .client_outbox_read(
+                &read_request(LAPTOP, page.next_sequence, &["message", "relay"]),
+                "epoch-a",
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
         store
             .client_outbox_send(
                 &id(4),
@@ -1846,11 +1927,23 @@ mod tests {
     #[tokio::test]
     async fn plain_word_names_go_only_to_a_computer_that_accepts_them() {
         let (_root, store) = store().await;
+        // Older computer (v0.3.157) reads without `recipient_words`.
         read(&store, LAPTOP, 0, 0).await;
-        send(&store, 1, "work-3", "dure lead", 0).await.unwrap();
+        for name in [
+            "dure lead",
+            "서버 메시지",
+            "alpha/worker",
+            "alpha/dure lead",
+        ] {
+            assert_eq!(
+                send(&store, 1, "work-3", name, 0).await,
+                Err(ClientOutboxSendRefusalV1::RecipientUnsupported),
+                "{name}"
+            );
+        }
+        assert_eq!(state(&store, 1, 0).await, None);
+        // Plain single-token names without '/' still queue and deliver.
         send(&store, 2, "work-3", "claude-1", 0).await.unwrap();
-        // An older computer advertising only `message` gets the plain-token
-        // entry and settles the multi-word one `unsupported`.
         let page = read(&store, LAPTOP, 0, 0).await;
         let handed = entries(&page);
         assert_eq!(handed.len(), 1);
@@ -1858,12 +1951,113 @@ mod tests {
             handed[0].recipient,
             ClientOutboxRecipientV1::Name("claude-1".into())
         );
+
+        // Pre-133 NULL or malformed accepts_json falls back to queueing and
+        // settles `unsupported` when the older computer next reads.
+        for (entry_n, bad_accepts) in [(3, None), (4, Some("{invalid")), (5, Some("{}"))] {
+            sqlx::query("UPDATE client_outbox_clients SET accepts_json = ?1 WHERE client_id = ?2")
+                .bind(bad_accepts)
+                .bind(LAPTOP)
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            send(&store, entry_n, "work-3", "dure lead", 0)
+                .await
+                .unwrap();
+        }
+        send(&store, 6, "work-3", "alpha/worker", 0).await.unwrap();
+        let page = read(&store, LAPTOP, page.next_sequence, 0).await;
+        assert!(entries(&page).is_empty());
+        for entry_n in 3..=6 {
+            assert_eq!(
+                state(&store, entry_n, 0).await,
+                Some(ClientOutboxStateV1::Unsupported),
+                "entry {entry_n}"
+            );
+        }
+
+        // With two linked computers (older LAPTOP vs upgraded DESKTOP), an
+        // explicit `--client` checks the named computer's recorded accepts.
+        store
+            .client_outbox_read(
+                &read_request(DESKTOP, 0, &["message", "recipient_words"]),
+                "epoch-a",
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            state(&store, 1, 0).await,
-            Some(ClientOutboxStateV1::Unsupported)
+            store
+                .client_outbox_send(
+                    &id(7),
+                    "epoch-a",
+                    &send_to("alpha/worker", "hello", Some(LAPTOP)),
+                    &sender("work-3"),
+                    0,
+                )
+                .await
+                .unwrap(),
+            Err(ClientOutboxSendRefusalV1::RecipientUnsupported)
         );
-        // A current computer advertising `recipient_words` receives it.
-        send(&store, 3, "work-3", "dure lead", 0).await.unwrap();
+        store
+            .client_outbox_send(
+                &id(8),
+                "epoch-a",
+                &send_to("alpha/worker", "hello", Some(DESKTOP)),
+                &sender("work-3"),
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let desktop_page = store
+            .client_outbox_read(
+                &read_request(DESKTOP, 0, &["message", "recipient_words"]),
+                "epoch-a",
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            entries(&desktop_page)[0].recipient,
+            ClientOutboxRecipientV1::Name("alpha/worker".into())
+        );
+
+        // Once LAPTOP upgrades and advertises `recipient_words`, plain words
+        // and `project/name` both queue and are handed out to LAPTOP too.
+        store
+            .client_outbox_read(
+                &read_request(LAPTOP, page.next_sequence, &["message", "recipient_words"]),
+                "epoch-a",
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .client_outbox_send(
+                &id(9),
+                "epoch-a",
+                &send_to("dure lead", "hello", Some(LAPTOP)),
+                &sender("work-3"),
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .client_outbox_send(
+                &id(10),
+                "epoch-a",
+                &send_to("alpha/worker", "hello", Some(LAPTOP)),
+                &sender("work-3"),
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
         let page = store
             .client_outbox_read(
                 &read_request(LAPTOP, page.next_sequence, &["message", "recipient_words"]),
@@ -1874,10 +2068,14 @@ mod tests {
             .unwrap()
             .unwrap();
         let handed = entries(&page);
-        assert_eq!(handed.len(), 1);
+        assert_eq!(handed.len(), 2);
         assert_eq!(
             handed[0].recipient,
             ClientOutboxRecipientV1::Name("dure lead".into())
+        );
+        assert_eq!(
+            handed[1].recipient,
+            ClientOutboxRecipientV1::Name("alpha/worker".into())
         );
     }
 
@@ -1902,5 +2100,55 @@ mod tests {
         );
         read(&migrated, LAPTOP, 0, 0).await;
         send(&migrated, 1, "work-3", "claude-1", 0).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn schema_one_thirty_two_gains_client_accepts() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        for statement in [
+            "DROP TABLE client_outbox_clients",
+            CREATE_CLIENTS,
+            CREATE_CLIENTS_SEEN_INDEX,
+            "UPDATE store_metadata SET schema_version = 132",
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO client_outbox_clients (client_id, label, last_seen_at_ms) \
+             VALUES (?1, 'laptop', 1000)",
+        )
+        .bind(LAPTOP)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        store.close().await;
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(
+            migrated.schema_info().schema_version,
+            CURRENT_STORE_SCHEMA_VERSION
+        );
+        // Existing pre-133 row has NULL accepts_json, so a send before the next
+        // read still queues and settles unsupported once the older client reads.
+        send(&migrated, 1, "work-3", "dure lead", 1_000)
+            .await
+            .unwrap();
+        let page = read(&migrated, LAPTOP, 0, 1_000).await;
+        assert!(entries(&page).is_empty());
+        assert_eq!(
+            state(&migrated, 1, 1_000).await,
+            Some(ClientOutboxStateV1::Unsupported)
+        );
+        // Now that accepts_json is recorded without `recipient_words`, the next
+        // plain-word or project/name send is refused immediately.
+        assert_eq!(
+            send(&migrated, 2, "work-3", "dure lead", 1_000).await,
+            Err(ClientOutboxSendRefusalV1::RecipientUnsupported)
+        );
+        assert_eq!(
+            send(&migrated, 3, "work-3", "alpha/worker", 1_000).await,
+            Err(ClientOutboxSendRefusalV1::RecipientUnsupported)
+        );
     }
 }

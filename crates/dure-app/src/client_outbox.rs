@@ -110,10 +110,11 @@ pub struct ClientOutboxLinkedClientV1 {
 /// What a computer names in `accepts` to be handed relays: entries for an
 /// agent on another backend it reaches ([`ClientOutboxRelayV1`]).
 pub const CLIENT_OUTBOX_RELAY_FEATURE_V1: &str = "relay";
-/// What a computer names in `accepts` to be handed plain-word recipient names
-/// containing spaces or non-ASCII characters (#5586). Older computers without
-/// this feature still take plain-token names and settle plain-word names as
-/// `unsupported`.
+/// What a computer names in `accepts` to be handed plain-word, non-token,
+/// over-64-byte, or `project/name` (`'/'`) recipient names (#5586, #5597). When
+/// a linked computer's last read omitted this feature, `client_outbox.send`
+/// refuses those names immediately; queued entries read before `accepts` is
+/// recorded settle `unsupported`.
 pub const CLIENT_OUTBOX_RECIPIENT_WORDS_FEATURE_V1: &str = "recipient_words";
 
 /// Who an entry is for, as the sender named it. The computer resolves it
@@ -145,6 +146,27 @@ impl ClientOutboxRecipientV1 {
             Self::Relay(relay) => {
                 format!("relay:{}:{}", relay.profile_id, relay.agent_id.as_str())
             }
+        }
+    }
+
+    /// The optional feature in `client_outbox.read`'s `accepts` list a
+    /// computer must advertise to handle this recipient, if any.
+    ///
+    /// Non-token names (spaces, non-ASCII, punctuation outside `._-`, or >64
+    /// bytes) and `project/name` selectors (`'/'`) require `recipient_words`
+    /// (v0.3.158+); older computers only resolve exact single-token
+    /// `display_name` values or Agent IDs.
+    #[must_use]
+    pub fn required_accepts_feature(&self) -> Option<&'static str> {
+        match self {
+            Self::AgentId(_) => None,
+            Self::Relay(_) => Some(CLIENT_OUTBOX_RELAY_FEATURE_V1),
+            Self::Name(name)
+                if agent_name("recipient.name", name).is_err() || name.contains('/') =>
+            {
+                Some(CLIENT_OUTBOX_RECIPIENT_WORDS_FEATURE_V1)
+            }
+            Self::Name(_) => None,
         }
     }
 }
@@ -476,25 +498,15 @@ impl ClientOutboxReadRequestV1 {
         self.accepts.iter().any(|kind| kind == content.kind())
     }
 
-    /// Whether this reader takes `entry`: its content kind, and for a relay
-    /// or plain-word recipient name, the matching feature.
+    /// Whether this reader takes `entry`: its content kind, and for a relay,
+    /// plain-word name, or `project/name`, the matching feature.
     #[must_use]
     pub fn accepts_entry(&self, entry: &ClientOutboxEntryV1) -> bool {
         self.accepts(&entry.content)
-            && match &entry.recipient {
-                ClientOutboxRecipientV1::Relay(_) => self
-                    .accepts
-                    .iter()
-                    .any(|feature| feature == CLIENT_OUTBOX_RELAY_FEATURE_V1),
-                ClientOutboxRecipientV1::Name(name)
-                    if agent_name("recipient.name", name).is_err() =>
-                {
-                    self.accepts
-                        .iter()
-                        .any(|feature| feature == CLIENT_OUTBOX_RECIPIENT_WORDS_FEATURE_V1)
-                }
-                _ => true,
-            }
+            && entry
+                .recipient
+                .required_accepts_feature()
+                .is_none_or(|feature| self.accepts.iter().any(|accepted| accepted == feature))
     }
 }
 
@@ -594,6 +606,9 @@ pub enum ClientOutboxSendRefusalV1 {
     ClientAmbiguous,
     /// The named computer isn't linked.
     ClientUnknown,
+    /// The target computer's last `client_outbox.read` omitted the `accepts`
+    /// feature this recipient requires (such as `recipient_words` or `relay`).
+    RecipientUnsupported,
     /// As many entries as may wait already wait.
     Full(ClientOutboxFullV1),
 }
@@ -630,6 +645,7 @@ impl ClientOutboxSendRefusalV1 {
             Self::NoLinkedClient => "client_outbox_no_linked_client",
             Self::ClientAmbiguous => "client_outbox_client_ambiguous",
             Self::ClientUnknown => "client_outbox_client_unknown",
+            Self::RecipientUnsupported => "client_outbox_recipient_unsupported",
             Self::Full(_) => "client_outbox_full",
         }
     }
@@ -992,16 +1008,47 @@ mod tests {
             created_at_ms: 1,
             expires_at_ms: 2,
         };
-        // Older readers that advertise only `message` still take token names,
-        // and leave multi-word, non-ASCII, or >64-byte names for readers that
-        // advertise `recipient_words`.
+        // Older readers that advertise only `message` still take single-token
+        // names without '/', and leave multi-word, non-ASCII, >64-byte, or
+        // `project/name` recipients for readers that advertise `recipient_words`.
         assert!(read(&["message"]).accepts_entry(&entry("claude-1")));
+        assert!(!read(&["message"]).accepts_entry(&entry("project/work-6")));
         assert!(!read(&["message"]).accepts_entry(&entry("dure lead")));
         assert!(!read(&["message"]).accepts_entry(&entry("서버 메시지")));
         assert!(!read(&["message"]).accepts_entry(&entry(&ascii_65)));
+        assert!(read(&["message", "recipient_words"]).accepts_entry(&entry("project/work-6")));
         assert!(read(&["message", "recipient_words"]).accepts_entry(&entry("dure lead")));
         assert!(read(&["message", "recipient_words"]).accepts_entry(&entry("서버 메시지")));
         assert!(read(&["message", "recipient_words"]).accepts_entry(&entry(&ascii_65)));
+        assert_eq!(
+            ClientOutboxRecipientV1::Name("claude-1".into()).required_accepts_feature(),
+            None
+        );
+        assert_eq!(
+            ClientOutboxRecipientV1::Name("project/work-6".into()).required_accepts_feature(),
+            Some(CLIENT_OUTBOX_RECIPIENT_WORDS_FEATURE_V1)
+        );
+        assert_eq!(
+            ClientOutboxRecipientV1::Name("dure lead".into()).required_accepts_feature(),
+            Some(CLIENT_OUTBOX_RECIPIENT_WORDS_FEATURE_V1)
+        );
+        assert_eq!(
+            ClientOutboxRecipientV1::Relay(ClientOutboxRelayV1 {
+                profile_id: "gpu-box".into(),
+                agent_id: AgentIdV1::new("claude-1").unwrap(),
+            })
+            .required_accepts_feature(),
+            Some(CLIENT_OUTBOX_RELAY_FEATURE_V1)
+        );
+        assert_eq!(
+            ClientOutboxRecipientV1::AgentId(AgentIdV1::new("agent-1").unwrap())
+                .required_accepts_feature(),
+            None
+        );
+        assert_eq!(
+            ClientOutboxSendRefusalV1::RecipientUnsupported.code(),
+            "client_outbox_recipient_unsupported"
+        );
     }
 
     #[test]

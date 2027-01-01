@@ -233,6 +233,7 @@ const READS: &[(&str, Read)] = &[
         "remote_servers.destination_json",
         read::<ClientLinkDestinationV1>,
     ),
+    ("client_outbox_clients.accepts_json", read::<Vec<String>>),
     (
         "client_outbox_entries.record_json",
         read::<ClientOutboxEntryV1>,

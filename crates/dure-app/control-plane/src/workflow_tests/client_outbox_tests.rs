@@ -786,3 +786,108 @@ async fn a_run_records_a_parent_client() {
             .is_err()
     );
 }
+
+/// When the linked computer's last `client_outbox.read` omitted
+/// `recipient_words` (e.g. v0.3.157) or `relay`, `client_outbox.send`
+/// immediately refuses with `client_outbox_recipient_unsupported` instead of
+/// queueing an entry that would silently settle unsupported.
+#[tokio::test]
+async fn send_refuses_recipient_forms_the_linked_computer_did_not_accept() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    known_agent(&state, "agent-work", "project-one").await;
+    let sender = json!({ "agentId": "agent-work" });
+    let send_name = |name: &str| {
+        json!({
+            "schemaVersion": 1,
+            "recipient": { "name": name },
+            "content": { "kind": "message", "text": "hello" },
+            "sender": sender.clone(),
+        })
+    };
+    let send_relay = json!({
+        "schemaVersion": 1,
+        "recipient": { "relay": { "profileId": "gpu-box", "agentId": "claude-1" } },
+        "content": { "kind": "message", "text": "hello" },
+        "sender": sender.clone(),
+    });
+
+    // Older computer (v0.3.157) advertises message + child_result + relay, no recipient_words.
+    outbox_request(
+        &state,
+        "client_outbox.read",
+        read_body_accepting(0, &["message", "child_result", "relay"]),
+    )
+    .await
+    .unwrap();
+    for unsupported in [
+        "dure lead",
+        "서버 메시지",
+        "alpha/worker",
+        "alpha/dure lead",
+    ] {
+        let error = backend_error_body(
+            outbox_request(&state, "client_outbox.send", send_name(unsupported))
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(
+            error["code"], "client_outbox_recipient_unsupported",
+            "{unsupported}"
+        );
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("Agent ID or single-word name"),
+            "{error}"
+        );
+    }
+    // Single-word name without '/' and relay still work.
+    outbox_request(&state, "client_outbox.send", send_name("solo"))
+        .await
+        .unwrap();
+    outbox_request(&state, "client_outbox.send", send_relay.clone())
+        .await
+        .unwrap();
+
+    // Even older computer without `relay`: relay is also refused immediately.
+    outbox_request(
+        &state,
+        "client_outbox.read",
+        read_body_accepting(0, &["message"]),
+    )
+    .await
+    .unwrap();
+    let relay_error = backend_error_body(
+        outbox_request(&state, "client_outbox.send", send_relay)
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(relay_error["code"], "client_outbox_recipient_unsupported");
+    assert!(
+        relay_error["message"]
+            .as_str()
+            .unwrap()
+            .contains("relaying messages to another backend"),
+        "{relay_error}"
+    );
+
+    // Upgraded computer (v0.3.158+) advertises `recipient_words`: all succeed.
+    outbox_request(
+        &state,
+        "client_outbox.read",
+        read_body_accepting(0, &["message", "child_result", "relay", "recipient_words"]),
+    )
+    .await
+    .unwrap();
+    for supported in [
+        "dure lead",
+        "서버 메시지",
+        "alpha/worker",
+        "alpha/dure lead",
+    ] {
+        outbox_request(&state, "client_outbox.send", send_name(supported))
+            .await
+            .unwrap();
+    }
+}
