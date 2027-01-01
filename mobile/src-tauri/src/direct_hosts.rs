@@ -117,7 +117,11 @@ fn changes<'a>(
         }
         let unchanged = match &computer.direct_hosts {
             Some(previous) => previous.contains(row),
-            None => held.is_some_and(|server| server.granted_by.contains(&computer.id)),
+            // Nobody changed anything here, so another computer's server
+            // under this ID stays.
+            None => held.is_some_and(|server| {
+                server.granted_by.contains(&computer.id) || !entry.is_same_account(server)
+            }),
         };
         if !unchanged {
             incoming.push(entry);

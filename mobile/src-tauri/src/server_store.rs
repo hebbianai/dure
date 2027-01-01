@@ -214,6 +214,12 @@ impl std::fmt::Display for ServerStoreError {
 impl std::error::Error for ServerStoreError {}
 
 impl ServerEntry {
+    /// An ID can come from an alias that two computers use for different
+    /// servers, so only the account says whether two rows are the same one.
+    pub(crate) fn is_same_account(&self, held: &ServerEntry) -> bool {
+        self.username == held.username && self.host_key_fingerprint == held.host_key_fingerprint
+    }
+
     /// Keeps the computers that granted `held`, the row this pairing replaces.
     ///
     /// This phone pairs with one key, so when another computer grants the same
@@ -222,9 +228,7 @@ impl ServerEntry {
     /// none either: any computer may have made it, and an offline one brings a
     /// key of its own, which the earlier grants do not cover.
     fn join_grants(&mut self, held: &ServerEntry) {
-        let same_account = self.username == held.username
-            && self.host_key_fingerprint == held.host_key_fingerprint;
-        if self.granted_by.is_empty() || !same_account {
+        if self.granted_by.is_empty() || !self.is_same_account(held) {
             return;
         }
         for computer in &held.granted_by {
@@ -237,9 +241,7 @@ impl ServerEntry {
     /// Keeps a phone-given custom name across re-pairing for the same account
     /// (`username` and pinned host key), matching [`Self::join_grants`] (#2690).
     fn keep_given_label(&mut self, held: &ServerEntry) {
-        let same_account = self.username == held.username
-            && self.host_key_fingerprint == held.host_key_fingerprint;
-        if same_account && held.label_given {
+        if self.is_same_account(held) && held.label_given {
             self.label.clone_from(&held.label);
             self.label_given = true;
         }
