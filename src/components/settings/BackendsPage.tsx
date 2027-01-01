@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { Pencil, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendCommandMessages } from "@/components/settings/BackendCommandMessages";
@@ -45,6 +45,7 @@ import {
 	useAgentNameBySession,
 	useBackendsPageState,
 } from "@/components/settings/useBackendsPageState";
+import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { t } from "@/lib/i18n";
@@ -139,6 +140,7 @@ export function BackendsPage({
 		inTheWay && consents.read.kind === "unreadable"
 			? { kind: "reading" }
 			: consents.read;
+	const [editing, setEditing] = useState<SshHostConfig | null>(null);
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;
@@ -283,6 +285,7 @@ export function BackendsPage({
 								onSetUp={(profileId) =>
 									setSettingUp({ host: row.host, profileId })
 								}
+								onEdit={() => setEditing(row.host)}
 								onForget={(backend) =>
 									startLeaving("forget", backend, row.host)
 								}
@@ -334,6 +337,9 @@ export function BackendsPage({
 					onConfirm={() => removal.forget(leaving.backend.profileId)}
 					onClose={() => setLeaving(null)}
 				/>
+			)}
+			{editing && (
+				<AddSshHostDialog existing={editing} onClose={() => setEditing(null)} />
 			)}
 			{settingUp && (
 				<BackendSetupDialog
@@ -643,7 +649,7 @@ function BackendRow({
 }
 
 /** A Host with no backend this app can use: one quiet line with Set up…, or
- * why there is none to set up; a Set up under way or refused says so below
+ * why there is none to set up and Edit host, which changes that; a Set up under way or refused says so below
  * it. */
 /** The key of a Host row's state word; none where its line says it all:
  * while it is set up and once it is (the button, the stage and the result say
@@ -669,6 +675,7 @@ function HostRow({
 	setup,
 	backend,
 	onSetUp,
+	onEdit,
 	onForget,
 	onContinue,
 	onLookAgain,
@@ -678,6 +685,7 @@ function HostRow({
 	/** The backend this Host had, which is gone from its server. */
 	backend: BackendStatus | undefined;
 	onSetUp: (profileId: string) => void;
+	onEdit: () => void;
 	onForget: (backend: BackendStatus) => void;
 	/** Goes on with the removal of its backend that stopped. */
 	onContinue: (backend: BackendStatus) => void;
@@ -758,6 +766,14 @@ function HostRow({
 						onAct={() => {
 							if (setup.kind === "offer") onSetUp(setup.profileId);
 						}}
+						instead={
+							setup.kind === "blocked" && setup.reason !== "unreadable" ? (
+								<Button size="sm" variant="outline" onClick={onEdit}>
+									<Pencil className="size-3" />
+									{t("ssh.hosts.edit")}
+								</Button>
+							) : undefined
+						}
 					/>
 				)}
 			</SettingRow>

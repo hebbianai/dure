@@ -196,6 +196,10 @@ const COPY_LINGERING = "Copy sudo loginctl enable-linger $USER";
 
 const hostRow = (hostId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-host-row="${hostId}"]`);
+const buttonsOf = (hostId: string) =>
+	within(hostRow(hostId) as HTMLElement)
+		.queryAllByRole("button")
+		.map((button) => button.textContent);
 
 describe("a backend another page sent the person to", () => {
 	const two = ["build-vm", "gpu-box"].map((profileId) => ({
@@ -798,11 +802,11 @@ describe("BackendsPage with SSH Hosts", () => {
 			),
 		).toEqual(["ssh-gpu", "ssh-laptop"]);
 		expect(hostRow("ssh-gpu")?.textContent).toBe("GPUNo backendSet up…");
-		// A password Host says why, whole, and offers nothing.
+		// A password Host says why, whole, and offers to change it.
 		expect(hostRow("ssh-laptop")?.textContent).toContain(
 			"Signs in with a password, which only this app holds.",
 		);
-		expect(hostRow("ssh-laptop")?.querySelector("button")).toBeNull();
+		expect(buttonsOf("ssh-laptop")).toEqual(["Edit host"]);
 	});
 
 	const keyless: BackendStatus = {
@@ -931,11 +935,7 @@ describe("BackendsPage with SSH Hosts", () => {
 		const text = hostRow("ssh-build")?.textContent;
 		expect(text).toContain("No backend there any more");
 		expect(text).toContain(t("settings.backends.host.password"));
-		expect(
-			within(hostRow("ssh-build") as HTMLElement)
-				.getAllByRole("button")
-				.map((button) => button.textContent),
-		).toEqual(["Forget it on this computer…"]);
+		expect(buttonsOf("ssh-build")).toEqual(["Edit host", "Forget it on this computer…"]);
 	});
 
 	it("offers Set up, as the profile it has, on a Host whose backend is gone, and no messages", async () => {
@@ -1900,13 +1900,18 @@ describe("BackendsPage with SSH Hosts", () => {
 		});
 	});
 
-	it("offers Set up in the Windows app, except on a Host that follows an SSH config alias", async () => {
+	it("offers Set up in the Windows app, and to edit a Host that follows an SSH config alias", async () => {
 		setDesktopPlatform("windows");
 		const alias: SshHostConfig = { ...build, sshConfigAlias: "build", followsSshConfig: true };
 		await showRead([], [], [gpu, alias]);
 		expect(hostRow("ssh-gpu")?.textContent).toContain("Set up");
 		expect(hostRow("ssh-build")?.textContent).toContain("Follows an SSH config alias");
-		expect(hostRow("ssh-build")?.querySelector("button")).toBeNull();
+		expect(buttonsOf("ssh-build")).toEqual(["Edit host"]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Edit host" }));
+		const dialog = within(screen.getByRole("dialog"));
+		expect(dialog.getByText("Edit SSH Host")).toBeTruthy();
+		expect(dialog.getByDisplayValue("Build box")).toBeTruthy();
 	});
 
 	describe("a server's ID that this app hasn't pinned (#3460)", () => {
