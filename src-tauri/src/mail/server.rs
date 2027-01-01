@@ -132,7 +132,7 @@ pub(super) fn edit(
     grant: Option<Grant>,
 ) -> Result<()> {
     let row = book.find(id)?;
-    if row.removing || row.unsaved {
+    if row.removing || (grant.is_some() && row.unsaved) {
         return Err("storage");
     }
     if let Some(g) = grant {
@@ -145,7 +145,7 @@ pub(super) fn edit(
             return Err("unavailable");
         }
         book.restrict(id, |a| a.servers.retain(|g| g.key() != key))?;
-        let _ = book.save_restrictions(id);
+        let _ = book.save_restrictions();
         Ok(())
     }
 }
@@ -397,11 +397,13 @@ fn remove_stale(app: &AppHandle, server: &Server, rows: &[Grant]) {
             .filter(|row| row.servers.iter().any(stale))
             .map(|r| r.id.clone())
             .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(());
+        }
         for id in ids {
             book.restrict(&id, |row| row.servers.retain(|g| !stale(g)))?;
-            let _ = book.save_restrictions(&id);
         }
-        Ok(())
+        book.save_restrictions()
     });
 }
 

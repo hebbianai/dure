@@ -1,5 +1,5 @@
 import { ArrowUpRight, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { FormField } from "@/components/common/FormField";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
@@ -49,8 +49,9 @@ function Setup({ busy, connect, cancel }: {
 type Projects = Awaited<ReturnType<typeof localMailProjects>>;
 type Confirmation = { id: string; grant?: ReturnType<typeof mailProjectOptions>[number]; signInHost?: string };
 
-function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, ask, change }: {
+function ConnectionRow({ connection, saved, issuesHost, projects, disabled, confirm, ask, change }: {
 	connection: AppConnection;
+	saved: boolean;
 	issuesHost?: string;
 	projects?: Projects;
 	disabled: boolean;
@@ -101,6 +102,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 					</Button>
 				)}
 			</SettingRow>
+			{saved && !recovering && <span role="status" className="text-muted-foreground">{t("common.saved")}</span>}
 			{recovering ? (
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<span className="text-status-warn">{t(unsaved ? "settings.apps.unsaved" : "settings.mail.removing")}</span>
@@ -148,8 +150,8 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 					{granted.map(({ key, label, project, rules }) => (
 						<div key={key} className={rules.length || project.remote?.used ? "flex w-full flex-col items-start gap-1" : "contents"}>
 							<span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
-								<span className={recovering ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
-								{!recovering && (
+								<span className={removing ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
+								{!removing && (
 									<IconButton className="shrink-0" disabled={disabled} title={t("settings.mail.remove", { project: label })}
 										onClick={() => change({ command: "mail_project", id, project, allow: false })}>
 										<X />
@@ -168,7 +170,7 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 								<div key={rule.id} role="group" aria-label={`${label} · ${rule.tool}`} data-app-rule={rule.id} tabIndex={-1}
 									className="flex w-full items-center justify-between gap-2 rounded-md pl-2 focus:bg-muted">
 									<span className="min-w-0"><span className="text-muted-foreground">{t("settings.custom.allowed")} · </span><code>{rule.tool}</code></span>
-									{!recovering && (
+									{!removing && (
 										<Button size="xs" variant="ghost" disabled={disabled}
 											onClick={() => change({ command: "mail_remove_rule", id, ruleId: rule.id })}>
 											{t("common.remove")}
@@ -199,7 +201,16 @@ function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, as
 }
 
 export function AppsPage({ targetRule }: { targetRule?: string }) {
-	const [apps, setApps] = useState<NonNullable<Awaited<ReturnType<typeof mailConnections>>>>();
+	type Apps = NonNullable<Awaited<ReturnType<typeof mailConnections>>>;
+	// Native changes clear the list while it reloads. Keep only the IDs
+	// that were waiting for a save across that gap.
+	const [{ apps, previouslyUnsaved }, setApps] = useReducer(
+		(previous: { apps?: Apps; previouslyUnsaved: string[] }, apps: Apps | undefined) => ({
+			apps,
+			previouslyUnsaved: previous.apps?.connections.filter(row => row.unsaved).map(row => row.id) ?? previous.previouslyUnsaved,
+		}),
+		{ apps: undefined, previouslyUnsaved: [] },
+	);
 	const connections = apps?.connections;
 	const [local, setProjects] = useState<Projects>();
 	const [servers, setServers] = useState<Projects>([]);
@@ -345,7 +356,7 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 	}
 
 	function row(connection: AppConnection) {
-		return <ConnectionRow key={connection.id} connection={connection} issuesHost={apps?.issuesHost} projects={projects} disabled={busy}
+		return <ConnectionRow key={connection.id} connection={connection} saved={previouslyUnsaved.includes(connection.id)} issuesHost={apps?.issuesHost} projects={projects} disabled={busy}
 			confirm={confirm?.id === connection.id ? confirm : undefined} ask={ask} change={change} />;
 	}
 

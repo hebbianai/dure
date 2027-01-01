@@ -145,7 +145,7 @@ fn a_restart_and_a_renewal_preserve_only_the_selected_mailbox_and_projects() {
 fn disconnect_ends_access_before_revocation_and_retries_only_unfinished_steps() {
     let (mut book, id) = granted();
     book.begin_removal(&id).unwrap();
-    book.save_restrictions(&id).unwrap();
+    book.save_restrictions().unwrap();
     assert!(!book.find(&id).unwrap().active());
     assert_eq!(
         &**book.revocation(&id).unwrap().unwrap(),
@@ -269,12 +269,12 @@ fn removing_a_project_ends_access_even_when_the_next_slot_is_occupied() {
         a.projects.remove(&project("project"));
     })
     .unwrap();
-    assert!(book.save_restrictions(&id).is_err());
+    assert!(book.save_restrictions().is_err());
     assert!(book.find(&id).unwrap().unsaved);
     assert!(!book.find(&id).unwrap().active());
     assert!(book.store.index(slot).unwrap().is_some());
     book.store.clear_index(slot).unwrap();
-    book.save_restrictions(&id).unwrap();
+    book.save_restrictions().unwrap();
     let reopened = Accounts::open(book.store).unwrap();
     let remaining = reopened.find(&id).unwrap();
     assert!(remaining.active());
@@ -286,12 +286,12 @@ fn disconnect_ends_access_before_the_store_is_writable_and_before_revocation() {
     let (mut book, id) = granted();
     book.store.refuse_write.set(true);
     book.begin_removal(&id).unwrap();
-    assert!(book.save_restrictions(&id).is_err());
+    assert!(book.save_restrictions().is_err());
     assert!(book.find(&id).unwrap().unsaved);
     assert!(!book.find(&id).unwrap().active());
     assert!(book.revocation(&id).is_err());
     book.store.refuse_write.set(false);
-    book.save_restrictions(&id).unwrap();
+    book.save_restrictions().unwrap();
     assert!(book.revocation(&id).unwrap().is_some());
     // The provider revoked it but the local write failed. On reopen,
     // retry the service call and accept its invalid_token answer.
@@ -310,10 +310,10 @@ fn a_failed_cleanup_can_be_retried_without_restarting_or_restoring_access() {
     book.store.refuse_clear.set(true);
     book.edit(&id, |a| a.name = "Updated".into()).unwrap();
     book.begin_removal(&id).unwrap();
-    assert!(book.save_restrictions(&id).is_err());
+    assert!(book.save_restrictions().is_err());
     assert!(!book.find(&id).unwrap().active());
     book.store.refuse_clear.set(false);
-    book.save_restrictions(&id).unwrap();
+    book.save_restrictions().unwrap();
     let reopened = Accounts::open(book.store).unwrap();
     assert!(reopened.find(&id).unwrap().removing);
     assert!(!reopened.find(&id).unwrap().active());
@@ -414,7 +414,7 @@ fn disconnect_during_renewal_revokes_the_new_token_without_restoring_access() {
     assert!(row.removing && row.projects.is_empty());
     book.renew(&id, rotated()).unwrap();
     assert!(!book.find(&id).unwrap().active());
-    book.save_restrictions(&id).unwrap();
+    book.save_restrictions().unwrap();
     book.save_renewal(&id).unwrap();
     // An inconclusive revocation followed by a restart still needs the new grant.
     let mut book = Accounts::open(book.store).unwrap();
@@ -525,7 +525,7 @@ fn removing_a_project_drops_only_its_rules_and_disconnect_drops_the_rest() {
         row.projects.remove(&studio);
     })
     .unwrap();
-    book.save_restrictions(&id).unwrap();
+    book.save_restrictions().unwrap();
     book.edit(&id, |row| {
         row.projects.insert(studio.clone());
     })
@@ -535,7 +535,7 @@ fn removing_a_project_drops_only_its_rules_and_disconnect_drops_the_rest() {
     assert!(row.rule(&studio, "send").is_none());
     assert!(row.rule(&project("other"), "send").is_some());
     book.begin_removal(&id).unwrap();
-    book.save_restrictions(&id).unwrap();
+    book.save_restrictions().unwrap();
     let book = Accounts::open(book.store).unwrap();
     assert!(book.find(&id).unwrap().rules.is_empty());
 }
@@ -683,10 +683,57 @@ fn a_failed_add_grants_nothing_and_a_failed_remove_stops_calls_until_retry() {
     assert!(row.rules.is_empty() && row.unsaved && !row.active());
     assert!(book.save_rule(&id, rule("studio")).is_err());
     book.store.refuse_write.set(false);
-    book.save_restrictions(&id).unwrap();
+    book.save_restrictions().unwrap();
     let book = Accounts::open(book.store).unwrap();
     let row = book.find(&id).unwrap();
     assert!(row.active() && row.rules.is_empty());
+}
+
+#[tokio::test]
+async fn a_delayed_retry_saves_the_latest_restrictions_without_replaying_remove() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let (mut book, id) = custom_book("https://notes.example/mcp", project("studio"));
+    book.set_project(&id, project("other"), true).unwrap();
+    book.save_rule(&id, rule("studio")).unwrap();
+    book.save_rule(&id, rule("other")).unwrap();
+    let generation = book.current.generation;
+    book.store.refuse_write.set(true);
+    book.remove_rule(&id, &rule("studio").id).unwrap();
+    assert!(book.pending_restrictions());
+    let shared = Arc::new(Mutex::new(book));
+    let owner = Arc::clone(&shared);
+    let start = Instant::now();
+    let retry = crate::mail::retry_store(Duration::from_secs(1), move || {
+        let book = &mut *owner.lock().unwrap();
+        let result = book.save_restrictions();
+        // The first automatic attempt also fails. Recover the store
+        // without another edit or a press on Retry.
+        book.store.refuse_write.set(false);
+        result
+    });
+    let later = async {
+        let book = &mut *shared.lock().unwrap();
+        book.set_project(&id, project("other"), false).unwrap();
+        assert!(book.save_restrictions().is_err());
+        assert!(book.set_project(&id, project("other"), true).is_err());
+        assert!(!book.find(&id).unwrap().active());
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(retry, later)
+    })
+    .await
+    .unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(3));
+    let mut book = Arc::into_inner(shared).unwrap().into_inner().unwrap();
+    assert!(book.find(&id).unwrap().active());
+    book.save_restrictions().unwrap();
+    assert_eq!(book.current.generation, generation + 1);
+    let reopened = Accounts::open(book.store).unwrap();
+    let row = reopened.find(&id).unwrap();
+    assert!(row.rules.is_empty());
+    assert_eq!(row.projects, [project("studio")].into());
 }
 
 #[test]
@@ -697,11 +744,11 @@ fn one_save_finishes_all_pending_restrictions_in_the_current_index() {
     book.store.refuse_write.set(true);
     book.remove_rule(&id, &rule("studio").id).unwrap();
     book.restrict(&mail, |row| row.projects.clear()).unwrap();
-    assert!(book.save_restrictions(&mail).is_err());
+    assert!(book.save_restrictions().is_err());
     assert!(book.find(&id).unwrap().unsaved && book.find(&mail).unwrap().unsaved);
     let generation = book.current.generation;
     book.store.refuse_write.set(false);
-    book.save_restrictions(&mail).unwrap();
+    book.save_restrictions().unwrap();
     assert!(book.find(&id).unwrap().active());
     assert!(!book.find(&mail).unwrap().unsaved);
     assert_eq!(book.current.generation, generation + 1);

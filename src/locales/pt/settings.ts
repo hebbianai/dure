@@ -36,7 +36,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.more": "mais {count}",
 	"settings.issues.renewal": "Não foi possível salvar a sessão renovada. Desbloqueie o armazenamento de chaves do sistema e tente de novo antes de sair do Dure.",
 	"settings.issues.missingSignIn": "Os dados de login salvos não foram encontrados. Revogue o acesso a {address} no rastreador de problemas.",
-	"settings.apps.unsaved": "Não foi possível salvar a alteração. O acesso pode ser restaurado ao reiniciar. Desbloqueie o armazenamento de chaves do sistema e tente de novo.",
+	"settings.apps.unsaved": "O acesso está suspenso enquanto o Dure tenta salvar novamente. Se você sair antes de salvar, o acesso poderá ser restabelecido.",
 	"settings.apps.duplicate": "Esta conta já está conectada.",
 	"settings.apps.unavailable": "Não foi possível atualizar as conexões dos aplicativos. Tente de novo.",
 	"settings.mail.title": "E-mail",

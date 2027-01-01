@@ -139,12 +139,13 @@ describe("Apps › Mail", () => {
 		expect(action).toHaveBeenCalledWith("mail_disconnect", { id: mail.id });
 	});
 
-	it.each([true, false])("retries unsaved access changes before any other action (disconnect %s)", async removing => {
+	it.each([true, false])("keeps Retry available and blocks new grants while saving (disconnect %s)", async removing => {
 		connections = [{ ...mail, removing, unsaved: true, needsSignIn: true }];
 		show();
 		await screen.findByText(t("settings.apps.unsaved"));
 		await screen.findByText("Studio");
-		expect(screen.queryByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) })).toBeNull();
+		const remove = screen.queryByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) });
+		expect(remove === null).toBe(removing);
 		expect(screen.queryByText(t("settings.mail.finish"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.disconnect"))).toBeNull();
 		expect(screen.queryByText(t("agents.signIn.again"))).toBeNull();
@@ -152,7 +153,7 @@ describe("Apps › Mail", () => {
 		action.mockResolvedValueOnce({ connections: removing ? [] : [mail] });
 		press("common.retry");
 		if (removing) await screen.findByText(t("settings.mail.setup"));
-		else await screen.findByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) });
+		else await screen.findByText(t("common.saved"));
 		expect(action).toHaveBeenCalledWith("mail_retry", { id: mail.id });
 	});
 
