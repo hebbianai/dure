@@ -7,7 +7,7 @@ import { watchCommands } from "./watchCommands";
 import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { ServerReport } from "./census";
-import type { ServerEntry, ServerLabelEdit } from "./servers";
+import type { ServerAccess, ServerEntry, ServerLabelEdit } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { EndedSessionOffers } from "./sessionResume";
@@ -83,7 +83,7 @@ export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" |
 }
 
 /** Both hub_probe and hub_open return the paired computer's identity and its answer. */
-export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> {
+export interface HubProbe extends ListedBoxes, ServerAccess, Pick<HubRow, "id" | "box_label"> {
   /** This computer's clock at reply time. Never kept in the layout. */
   now_unix_ms?: number;
   agent_spawn?: { version: 1; capabilities: string[] };
@@ -109,10 +109,6 @@ export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> 
   layout_note: string | null;
   direct_pairing: PairingOutcome | null;
   direct_pairing_error: CommandError | null;
-  /** True only on a pairing result whose redemption included this phone's key. */
-  sent_server_key?: boolean;
-  /** Unusable rows from a computer's latest server list, for pairing feedback. */
-  failed_servers?: { id: string; label: string }[];
   /** Why a computer just paired could not list its sessions. `sessions` is then unread, not empty. */
   list_error?: CommandError;
   /** 대답하지 못한 상자. 목록에서 빼면 없는 상자로 읽힌다. */

@@ -66,6 +66,21 @@ export function updateBanner(view: HTMLElement, notice?: string | Notice): HTMLE
   return card;
 }
 
+/** The failure and the report over the column, drawn before `before`. A card that `updateBanner` kept stays. */
+export function drawNotices(
+  view: HTMLElement,
+  notices: { readonly banner?: string | Notice; readonly report?: string | Notice },
+  kept: HTMLElement | undefined,
+  before: Node | null,
+  dismiss: (key: "banner" | "report") => void,
+): void {
+  for (const [key, tone] of [["banner", "destructive"], ["report", "neutral"]] as const) {
+    const notice = notices[key];
+    if (!notice || (key === "banner" && kept)) continue;
+    view.insertBefore(renderToast({ tone, ...asNotice(notice) }, { dismiss: () => dismiss(key) }), before);
+  }
+}
+
 export function renderToast(
   model: ToastModel,
   actions: { readonly dismiss: () => void },

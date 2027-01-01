@@ -26,6 +26,14 @@ export interface ServerEntry {
   attach_key_confinement: string;
 }
 
+/** What a computer's answer says about the servers it gives this phone. */
+export interface ServerAccess {
+  /** True only on a pairing result whose redemption included this phone's key. */
+  sent_server_key?: boolean;
+  /** Unusable rows from a computer's latest server list, for pairing feedback. */
+  failed_servers?: { id: string; label: string }[];
+}
+
 /** Rust `server_store::CONFINEMENT_*`와 같은 값. */
 export const CONFINEMENT_FORCED_COMMAND = "forced_command";
 export const CONFINEMENT_ACCOUNT_WIDE = "account_wide";

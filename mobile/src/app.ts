@@ -173,7 +173,7 @@ import {
 } from "./hostKeys";
 import { renderHostKeysScreen } from "./hostKeysView";
 import { renderConfirmDialog } from "./confirmDialog";
-import { asNotice, type Notice, renderToast, REPORT_MS, updateBanner } from "./toast";
+import { drawNotices, type Notice, REPORT_MS, updateBanner } from "./toast";
 import { createKeyboardHeightRecorder, keyboardCoverage } from "./keyboardHeight";
 import { EMPTY_LEDGER, markEntrances, type MotionLedger } from "./enterMotion";
 import {
@@ -1176,14 +1176,7 @@ export function startApp(root: HTMLElement): () => void {
 
     // Notices float over the column rather than sitting in it, so the row
     // somebody pressed stays under the finger still on it (`toast.ts`).
-    for (const [key, tone] of [["banner", "destructive"], ["report", "neutral"]] as const) {
-      const notice = state[key];
-      if (!notice || (key === "banner" && keptBanner)) continue;
-      view.insertBefore(
-        renderToast({ tone, ...asNotice(notice) }, { dismiss: () => setState({ [key]: undefined }) }),
-        workspace.node.isConnected ? workspace.node : null,
-      );
-    }
+    drawNotices(view, state, keptBanner, workspace.node.isConnected ? workspace.node : null, (key) => setState({ [key]: undefined }));
     if (state.banner) sessionCensus.noticeShown(state.banner);
 
     // The screen a swipe leaves stays under it until its navigation is done.
