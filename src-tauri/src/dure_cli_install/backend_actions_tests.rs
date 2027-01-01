@@ -218,6 +218,17 @@ fn a_refused_login_stays_one_when_its_command_is_not_a_line() {
 }
 
 #[test]
+fn another_server_key_reaches_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.error","error":{"code":"backend_install_ssh_failed","message":"no","serverKey":"refused"}}"#;
+    let (_, result) = stages_of_action(BackendAction::Setup, &fake_cli(dir.path(), "", refused, 2));
+    assert_eq!(
+        serde_json::to_value(result.unwrap_err()).unwrap(),
+        serde_json::json!({"code": "backend_install_ssh_failed", "message": "no", "serverKeyRefused": true})
+    );
+}
+
+#[test]
 fn an_install_answers_only_a_release_it_names_as_a_token() {
     let dir = tempfile::tempdir().unwrap();
     let report = |version: &str| {

@@ -18,6 +18,7 @@
 //! Each stage line an install or a removal prints on stderr reaches the window
 //! that asked; its report or refusal is the answer.
 
+use super::refused_login::RefusedLogin;
 use super::{required_channel_cli, use_app_catalog, valid_token, MAX_INSTALL_OUTPUT_BYTES};
 use crate::dure_backend_transport::DureBackendTransportState;
 use hebbian_bounded_process::CommandSpec;
@@ -244,10 +245,10 @@ pub(crate) struct BackendUpdateError {
     message: String,
     /// Which case a refused sign-in was, for the app to word.
     #[serde(skip_serializing_if = "Option::is_none")]
-    login: Option<RefusedLogin>,
-    /// "refused" when the server showed another key than the trusted one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    server_key: Option<String>,
+    login: Option<Box<RefusedLogin>>,
+    /// Whether the server showed another key than the trusted one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    server_key_refused: bool,
     /// The releases an older-release refusal compared, for the row to name.
     #[serde(skip_serializing_if = "Option::is_none")]
     releases: Option<RefusedReleases>,
@@ -277,18 +278,6 @@ pub(crate) struct LostPart {
     there: bool,
 }
 
-/// Why a server took no key, and the key file others may open with the command
-/// that closes it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RefusedLogin {
-    reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    key_file: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    command: Option<String>,
-}
-
 /// What runs on the host now, and what this computer pinned there.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct RefusedReleases {
@@ -301,7 +290,7 @@ fn refusal(code: &str, message: impl Into<String>) -> BackendUpdateError {
         code: code.to_string(),
         message: message.into(),
         login: None,
-        server_key: None,
+        server_key_refused: false,
         releases: None,
         removal: None,
     }
@@ -865,12 +854,8 @@ fn checked(report: Report) -> BackendSetupCheck {
 fn cli_refusal(action: BackendAction, error: ReportError) -> BackendUpdateError {
     let a_line = |text: &String| text.len() <= 512 && !text.chars().any(char::is_control);
     BackendUpdateError {
-        login: error.login.map(|login| RefusedLogin {
-            reason: login.reason.filter(|reason| valid_token(reason)),
-            key_file: login.key_file.filter(a_line),
-            command: login.command.filter(a_line),
-        }),
-        server_key: error.server_key.filter(|said| valid_token(said)),
+        login: error.login.map(|login| Box::new(login.keeping(a_line))),
+        server_key_refused: error.server_key.as_deref() == Some("refused"),
         removal: (action == BackendAction::RemoveBackend).then(|| {
             Box::new(StoppedRemoval {
                 step: error

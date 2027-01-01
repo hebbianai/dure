@@ -302,7 +302,7 @@ const SERVER_REFUSALS: Record<string, object> = {
 			command: `icacls '${KEY_FILE}' /inheritance:r /grant:r '*S-1-5-21-1004336348-1177238915-682003330-1001:F' '*S-1-5-18:F' /remove:g '*S-1-5-32-545'`,
 		},
 	},
-	server: { serverKey: "refused" },
+	server: { serverKeyRefused: true },
 };
 
 /** The confirmation's check, as each scene has it answer. */

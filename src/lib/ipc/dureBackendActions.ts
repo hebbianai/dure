@@ -102,7 +102,7 @@ function refused(
 		message:
 			typeof refusal?.message === "string" ? refusal.message : String(error),
 		...(login && { login }),
-		...(refusal?.serverKey === "refused" && { serverKeyRefused: true }),
+		...(refusal?.serverKeyRefused === true && { serverKeyRefused: true }),
 		...(releases &&
 			isBackendReleaseVersion(releases.running) &&
 			isBackendReleaseVersion(releases.pinned) && {

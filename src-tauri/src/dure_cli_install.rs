@@ -1,6 +1,7 @@
 pub(crate) mod backend_actions;
 mod commands;
 pub(crate) mod previous_backend;
+mod refused_login;
 
 pub(crate) use commands::resolve_channel_dure_payload;
 pub(crate) use commands::resolve_control_plane_companion;
