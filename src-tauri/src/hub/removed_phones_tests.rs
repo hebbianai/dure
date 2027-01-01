@@ -774,7 +774,8 @@ async fn a_computer_without_an_ssh_side_waits_for_no_keys() {
         (vec![build_box(true)], Some(gone()), Tried::Done),
     ] {
         let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
-        let removed = RemovedPhones::new(in_home(&home), &unwritten);
+        // Nor does an app that has just started look once more.
+        let removed = RemovedPhones::new(in_home(&home), &unwritten).in_run_of(Duration::ZERO);
         remove(&removed, lost(held), cut()).await.unwrap();
         let mut script = ScriptedBackend::default();
         if let Some(answer) = answer {
@@ -1172,4 +1173,100 @@ async fn acknowledging_a_connection_keeps_quiet_server_retries() {
     assert!(keys.asked().is_empty());
     assert!(removed.listed(known).is_empty());
     assert_eq!(removed.get("phone-1").unwrap().servers.len(), 1);
+}
+
+/// A removal looks once more after the pairing code has ended. What it finds
+/// then goes too, and nothing of this is on the list meanwhile.
+#[tokio::test]
+async fn a_removal_in_the_first_minutes_looks_once_more() {
+    let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+    let after = |age| RemovedPhones::new(in_home(&home), &unwritten).in_run_of(age);
+    let keys = Keys::default();
+    let servers = Servers::with(&keys);
+    let go_on = async |removed: &RemovedPhones<'_>| {
+        attempt(
+            &servers,
+            removed,
+            "phone-1",
+            Asks::TheApp,
+            cut(),
+            certificate(),
+        )
+        .await
+    };
+    let own = ["invite phone-1 forget=false"];
+
+    let removed = after(Duration::from_secs(60));
+    remove(&removed, lost(vec![]), cut()).await.unwrap();
+    assert_eq!(go_on(&removed).await, Tried::Later);
+    assert_eq!(keys.asked(), own);
+    assert_eq!(removed.listed(known), []);
+
+    // The app ended and began again in between: the record is still there.
+    let removed = after(Duration::from_secs(5));
+    assert_eq!(removed.ids(), ["phone-1"]);
+    assert_eq!(go_on(&removed).await, Tried::Later);
+    assert_eq!(keys.asked(), own);
+
+    let removed = after(INVITED_FOR);
+    assert_eq!(go_on(&removed).await, Tried::Done);
+    assert_eq!(keys.asked(), own, "it looked no more");
+    assert_eq!(removed.ids(), Vec::<String>::new());
+
+    // From then on one look is enough.
+    remove(&removed, lost(vec![]), cut()).await.unwrap();
+    assert_eq!(go_on(&removed).await, Tried::Done);
+    assert_eq!(removed.ids(), Vec::<String>::new());
+}
+
+/// The first wait is longer than a code can last, so the second look is the
+/// last one.
+#[test]
+fn the_second_look_comes_after_every_code_has_ended() {
+    assert!(super::super::commands::TAKE_BACK_AGAIN.0 > INVITED_FOR);
+}
+
+/// An acknowledged warning ends no look that is still to come, whenever the
+/// person gives it.
+#[tokio::test]
+async fn acknowledging_a_connection_keeps_the_last_look() {
+    for acknowledged_at in [Duration::from_secs(90), INVITED_FOR] {
+        let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+        let after = |age| RemovedPhones::new(in_home(&home), &unwritten).in_run_of(age);
+        let keys = Keys::default();
+        *keys.left.lock().unwrap() = vec![Ok(vec![PairingRevokeFailure {
+            name: "Build".into(),
+            failure: "Check SSH".into(),
+            connection_only: true,
+        }])];
+        let servers = Servers::with(&keys);
+        let go_on = async |removed: &RemovedPhones<'_>| {
+            attempt(
+                &servers,
+                removed,
+                "phone-1",
+                Asks::TheApp,
+                cut(),
+                certificate(),
+            )
+            .await
+        };
+
+        let removed = after(Duration::from_secs(60));
+        remove(&removed, lost(vec![]), cut()).await.unwrap();
+        assert_eq!(go_on(&removed).await, Tried::Later);
+        assert_eq!(removed.listed(known)[0].connections, ["Build"]);
+        let _ = keys.asked();
+
+        let removed = after(acknowledged_at);
+        stop(&&keys, &removed, "phone-1").await.unwrap();
+        assert!(keys.asked().is_empty());
+        assert_eq!(removed.listed(known), []);
+        assert_eq!(removed.ids(), ["phone-1"]);
+
+        let removed = after(INVITED_FOR);
+        assert_eq!(go_on(&removed).await, Tried::Done);
+        assert_eq!(keys.asked(), ["invite phone-1 forget=false"]);
+        assert_eq!(removed.ids(), Vec::<String>::new());
+    }
 }
