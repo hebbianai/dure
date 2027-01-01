@@ -23,7 +23,7 @@ const runtime = { state: "stable", interactionProfile: "native_cli", sessionId: 
 const reconnect = () => screen.getByRole("button", { name: t("work.new.reconnect") });
 const action = vi.fn();
 let connections: unknown[];
-let project: typeof studio;
+let project: typeof studio & { remote?: unknown };
 beforeEach(() => {
 	connections = [mail, expired];
 	project = studio;
@@ -74,7 +74,7 @@ it("matches the current catalog, ignores usage, and hides the section on revocat
 it("checks the server profile, login and grant key without falling back to a local project of the same ID", async () => {
 	const authority = testDureBackendRouteAuthority("backend", "1", "server");
 	const remote = { server: "server", name: "Studio", target: authority.target, user: "dure", key: "1".repeat(64) };
-	project = { ...studio, ...{ remote } };
+	project = { ...studio, remote };
 	connections = [mail, { ...custom, projects: [], serverProjects: [project] },
 		{ ...expired, projects: [], serverProjects: [{ ...studio, remote: { ...remote, key: "2".repeat(64) } }] }];
 	inspect.mockResolvedValue({ ...runtime, routeAuthority: authority });
@@ -108,13 +108,13 @@ it("warns about choosing projects again and requires consent for a different sig
 });
 
 it("drops an old read when a different terminal or Chat replaces the agent", async () => {
-	const pending = Promise.withResolvers<typeof runtime>();
-	inspect.mockReturnValueOnce(pending.promise);
+	let finish!: (value: typeof runtime) => void;
+	inspect.mockReturnValueOnce(new Promise<typeof runtime>(resolve => { finish = resolve; }));
 	const view = render(<WorkSideApps agent={agent} />);
 	await waitFor(() => expect(inspect).toHaveBeenCalledTimes(1));
 	view.rerender(<WorkSideApps agent={managedAgentFixture({ runtimeBinding: managedBindingFixture({ sessionId: "next" }) })} />);
 	await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
-	await act(async () => pending.resolve(runtime));
+	await act(async () => finish(runtime));
 	expect(screen.queryByRole("region")).toBeNull();
 	view.rerender(<WorkSideApps agent={{ ...agent, interactionProfile: { schemaVersion: 1, kind: "structured_protocol",
 		backendProfileId: "local", interactionSessionId: "chat" } }} />);
