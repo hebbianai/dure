@@ -154,6 +154,10 @@ fn serve(
 
     let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).ok()?, stream);
     let hello = hello::read_hello(&mut tls).ok()?;
+    assert!(
+        !hello.list_changes && hello.mark.is_none(),
+        "pairing always reads a whole list"
+    );
     let (answer, dies) = {
         let mut desk = desk.lock().unwrap();
         desk.greetings
@@ -185,6 +189,7 @@ fn empty_catalog() -> HubCatalog {
     HubCatalog {
         boxes: Vec::new(),
         held_hosts: false,
+        changes: None,
         hub_catalog_version: HUB_CATALOG_VERSION,
         now_unix_ms: None,
         layout: None,

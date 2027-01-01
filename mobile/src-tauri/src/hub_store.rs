@@ -496,6 +496,11 @@ pub fn change<G, E>(
     let Ok(_guard) = guard() else {
         return false;
     };
+    change_locked(path, change)
+}
+
+/// As [`change`] when the caller already holds the device mutation guard.
+pub(crate) fn change_locked(path: &Path, change: impl FnOnce(&mut HubDocument) -> bool) -> bool {
     let Ok(mut document) = load(path) else {
         return false;
     };

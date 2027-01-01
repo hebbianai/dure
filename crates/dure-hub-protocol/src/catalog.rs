@@ -1081,8 +1081,11 @@ pub struct UnreachableBox {
 }
 
 /// 목록 한 번의 답.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubCatalog {
+    /// Only for a phone that asked for changes to its saved list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<crate::catalog_changes::Changes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_spawn: Option<crate::agent_spawn::AgentSpawnCapability>,
     pub hub_catalog_version: u16,
@@ -2565,6 +2568,7 @@ mod tests {
     fn catalog() -> HubCatalog {
         HubCatalog {
             chat_sessions: Vec::new(),
+            changes: None,
             hub_catalog_version: HUB_CATALOG_VERSION,
             now_unix_ms: None,
             layout: None,
