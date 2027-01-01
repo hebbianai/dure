@@ -358,7 +358,7 @@ export async function collectRunsCommand({
       return { ...base, ok: true, ...owner(), presentation };
     }
     if (action === "switch-account") {
-      const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result,
+      const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result, heldWake: runtime.heldWake,
         stay: opts.stay, anyway: opts.anyway, environment,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? { withoutWork: opts.withoutWork,

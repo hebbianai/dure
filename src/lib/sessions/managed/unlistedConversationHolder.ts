@@ -1,4 +1,4 @@
-import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
+import { agentTargetBackendProfileId, resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { t } from "@/lib/i18n";
 import type { ManagedConversationUnlistedHolderError } from "@/lib/sessions/managed/managedConversationOwnership";
@@ -32,25 +32,18 @@ export function tellUnlistedConversationHolder(
 export async function openConversationAgent(
 	agentId: string,
 	backendProfileId: string,
-	show: (agentId: string) => void,
+	show: (agentId: string) => void | boolean,
 ): Promise<void> {
-	const listed = () => {
-		const { agents, projects } = useStore.getState();
-		return (
-			resolveBackendAgentTarget(agents, projects, agentId, backendProfileId)
-				.kind === "match"
-		);
-	};
-	if (!listed()) {
+	const missing = () => !useStore.getState().agents.some(({ id }) => id === agentId);
+	if (missing()) {
 		await listUnlistedAgent(agentId, {
-			work: {
-				profile: backendProfileId,
-				// The app can't list two Agents of one ID.
-				current: () =>
-					!useStore.getState().agents.some(({ id }) => id === agentId),
-			},
+			work: { profile: backendProfileId, current: missing },
 		}).catch(() => false);
 	}
-	if (listed()) show(agentId);
-	else await openWorkRow({ key: agentKey(backendProfileId, agentId) });
+	// Pane navigation selects by ID alone. Only Work can disambiguate hosts.
+	const { agents, projects } = useStore.getState();
+	const target = resolveBackendAgentTarget(agents, projects, agentId);
+	if (target.kind === "match" && agentTargetBackendProfileId(target.agent, projects) === backendProfileId
+		&& show(agentId) !== false) return;
+	await openWorkRow({ key: agentKey(backendProfileId, agentId) });
 }

@@ -241,7 +241,12 @@ export function AgentChatTranscript({
 			</div>
 		</ChatComposerPlace>
 	);
-	if (!page && notice) return <div className="flex h-full flex-col justify-end">{notice}</div>;
+	const withNotice = (status: ReactNode) => notice ? (
+		<div className="flex h-full flex-col">
+			<div className="min-h-0 flex-1 overflow-y-auto">{status}</div>
+			{notice}
+		</div>
+	) : status;
 	if (
 		!page &&
 		updatingData &&
@@ -249,18 +254,18 @@ export function AgentChatTranscript({
 			session.phase === "connecting" ||
 			session.phase === "error")
 	) {
-		return <LoadingStatus size="sm" label={t("common.backend.updatingData")} />;
+		return withNotice(<LoadingStatus size="sm" label={t("common.backend.updatingData")} />);
 	}
 	const wait = session.backendWait;
 	const words = wait && wait !== "waiting" ? backendWaitWords(wait, session.backendServer) : undefined;
-	if (!page && !starting && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
+	if (!page && !starting && wait === "busy") return withNotice(<PanelStatus role="status">{words}</PanelStatus>);
 	if (!page && (starting || wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
-		return (
+		return withNotice(
 			<PanelStatus role="status">{t("agents.chat.connecting")}</PanelStatus>
 		);
 	}
 	if (!page && (session.phase === "error" || wait === "unreachable")) {
-		return (
+		return withNotice(
 			<PanelStatus role="alert">
 				<div className="flex flex-col items-center gap-3">
 					<span>
@@ -283,7 +288,7 @@ export function AgentChatTranscript({
 		);
 	}
 	if (!page) {
-		return (
+		return withNotice(
 			<PanelStatus role="alert">{t("agents.chat.loadFailed")}</PanelStatus>
 		);
 	}

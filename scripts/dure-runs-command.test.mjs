@@ -142,15 +142,16 @@ function dormantFixture() {
 }
 
 describe("durable Run commands", () => {
-  it.each(["resume", "show"])("names the Agent blocking a requested Chat wake in runs %s", async (action) => {
+  it.each(["resume", "show", "switch-account"])("names the Agent blocking a requested Chat wake in runs %s", async (action) => {
     const f = dormantFixture();
     Object.assign(f.asleep, { targetInteractionProfile: "structured_protocol",
       deferredTarget: { state: "requested" }, conversationHolderSessionId: "session-held",
       conversationHolder: { agentId: "agent-2", name: "Reviewer" } });
     const loadRegistry = () => ({ state: "available", agents: [{ id: "agent-2", name: "Reviewer" }] });
-    const report = await collectRunsCommand({ ...f, loadRegistry, opts: parseRunsOptions([action, f.entry.name]) });
+    const args = [action, f.entry.name, ...(action === "switch-account" ? ["--account", "work"] : [])];
+    const report = await collectRunsCommand({ ...f, loadRegistry, opts: parseRunsOptions(args) });
     const conflict = { code: "hmux_managed_conversation_writer_conflict" };
-    expect(report).toMatchObject(action === "resume" ? { ok: false, error: conflict } : { ok: true, resumeRefusal: conflict });
+    expect(report).toMatchObject(action === "show" ? { ok: true, resumeRefusal: conflict } : { ok: false, error: conflict });
     expect(formatRunsCommand(report)).toContain("Reviewer is using this conversation. This agent continues once Reviewer stops.");
     expect(formatRunsCommand(report)).toContain("dure stop Reviewer --backend local");
     expect(formatRunsCommand(report)).not.toMatch(/session-held|goes on by itself|Recover:|Switch account:/);

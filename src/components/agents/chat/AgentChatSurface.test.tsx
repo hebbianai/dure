@@ -470,7 +470,12 @@ describe("AgentChatSurface", () => {
 		const { rerender } = render(draw());
 		expect(screen.getByText(t("agents.chat.runtimeRepair.heldWakeUnnamed"))).toBeTruthy();
 		expect(screen.queryByText(/session-held/)).toBeNull();
+		value.phase = "error";
+		value.error = "History unavailable";
 		rerender(draw({ agentId: "agent-2", name: "Writer" }));
+		expect(screen.getByRole("alert").textContent).toContain(value.error);
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		expect(value.retryConnection).toHaveBeenCalledOnce();
 		fireEvent.click(screen.getByRole("button", { name: t("work.recoveryRisk.openAgent", { name: "Writer" }) }));
 		expect(openHolder).toHaveBeenCalledExactlyOnceWith("agent-2");
 	});

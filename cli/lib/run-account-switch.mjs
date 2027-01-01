@@ -108,13 +108,13 @@ async function keepCurrentLogin({ base, pending, stay, cancels, account, account
  * agreement to what the preview's `sharesConversations` says. */
 export async function collectRunAccountSwitch({
   run, observation, account: requested, confirmRestart, backend, requestBackend, native = {}, whenIdle,
+  heldWake = agentRuntimeHeldWake(observation, backend.profile.id),
   environment = whenIdle?.environment,
   onlyIfEnded = false, shareConversations = false, anyway = false, stay, signal = whenIdle?.signal, startedOver,
 }) {
   const superseded = supersededRefusal(observation);
   if (superseded) return { ...superseded, agentId: run.agentId, providerId: run.providerId,
     account: requested, execution: "refused" };
-  const heldWake = agentRuntimeHeldWake(observation, backend.profile.id);
   if (heldWake) return { ok: false, error: heldWake, agentId: run.agentId, providerId: run.providerId,
     account: requested, execution: "not_requested" };
   // A stopped close is restarted from its retained source with the selected
