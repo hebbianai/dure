@@ -435,16 +435,22 @@ async fn driver_fixture(
         )
         .unwrap();
         use hmux_client::recovery_journal::managed_create_ledger::{
-            ManagedCreateLedgerState, reserve,
+            ManagedCreateLedgerState, reserve_with_rehost_recipe_and_conversation,
         };
-        let ManagedCreateLedgerState::Prepared(mut launch) = reserve(
-            &discovery_root,
-            workspace_id,
-            &files.session_id,
-            &files.idempotency_key,
-            &"a".repeat(64),
-        )
-        .unwrap() else {
+        let conversation =
+            hmux_client::ProviderConversationIdentitySeed::new(kind.id(), "thread-left").unwrap();
+        let ManagedCreateLedgerState::Prepared(mut launch) =
+            reserve_with_rehost_recipe_and_conversation(
+                &discovery_root,
+                workspace_id,
+                &files.session_id,
+                &files.idempotency_key,
+                &"a".repeat(64),
+                None,
+                Some(&conversation),
+            )
+            .unwrap()
+        else {
             panic!("first launch")
         };
         launch.checkpoint_pre_spawn_absence().unwrap();

@@ -1160,6 +1160,8 @@ enum ManagedCreateLedgerRecordState {
         host_process: ProcessDescriptor,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         starting_generation: Option<Box<ManagedStartingGeneration>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt_policy: Option<Box<ManagedCreateReceiptPolicy>>,
     },
     Completed {
         receipt: String,
@@ -1179,6 +1181,16 @@ enum ManagedCreateLedgerRecordState {
     /// admission. This one terminal fact fences both target creation and any
     /// later successor allocation; older readers reject the unknown state.
     CleanupClosedBeforeCreateAdmission,
+}
+
+/// What a broker needs from the original request to finish a Ready launch.
+/// Older launches without this proof still require the original request.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedCreateReceiptPolicy {
+    pub provider_id: String,
+    pub permission_mode: hmux_runtime_contract::PermissionMode,
+    pub required_host_capabilities: Vec<String>,
 }
 
 /// Exact generation evidence checkpointed by a managed Host after its provider
@@ -1220,6 +1232,7 @@ pub struct ManagedCreateLaunchedGenerationEvidence {
     host_process: ProcessDescriptor,
     conversation_identity: Option<ProviderConversationIdentitySeed>,
     starting_generation: Option<ManagedStartingGeneration>,
+    pub receipt_policy: Option<Box<ManagedCreateReceiptPolicy>>,
 }
 
 impl ManagedCreateLaunchedGenerationEvidence {
@@ -1421,6 +1434,7 @@ fn reconcile_record_state(
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
+            ..
         } => Ok(ManagedCreateReconcileLedgerState::LaunchReleased {
             reservation: reservation(),
             host_process: host_process.clone(),
@@ -1952,6 +1966,7 @@ fn inspect_successor_node(
 #[derive(Clone, Copy)]
 enum ManagedCreateSuccessorChainMode {
     ReadOnly,
+    PrepareReconciliation,
     ClaimCleanup,
 }
 
@@ -1966,6 +1981,23 @@ pub fn resolve_successor_chain(
         discovery_root,
         source,
         ManagedCreateSuccessorChainMode::ReadOnly,
+    )
+}
+
+/// A changed launcher cannot replay an immutable successor command. Admit
+/// the reserved target under its original policy so ordinary identity-only
+/// reconciliation can prove absence and abandon it. Metadata admission checks
+/// the predecessor under lock without taking a conversation writer claim.
+/// This never allocates an edge, spawns a Host or closes the successor slot.
+#[cfg(any(feature = "local-runtime", test))]
+pub fn prepare_chain_reconciliation(
+    discovery_root: &Path,
+    source: &ManagedCreateReconcileRequest,
+) -> Result<ManagedCreateSuccessorChainResolution, String> {
+    resolve_successor_chain_with_mode(
+        discovery_root,
+        source,
+        ManagedCreateSuccessorChainMode::PrepareReconciliation,
     )
 }
 
@@ -2022,9 +2054,43 @@ fn resolve_successor_chain_with_mode(
             );
         }
         identities.push(current.clone());
-        match inspect_successor_node(discovery_root, &current, expected_successor.as_ref())
-            .map_err(|error| error.to_string())?
+        let node = inspect_successor_node(discovery_root, &current, expected_successor.as_ref())
+            .map_err(|error| error.to_string())?;
+        if matches!(mode, ManagedCreateSuccessorChainMode::PrepareReconciliation)
+            && let Some(edge) = &expected_successor
+            && match &node {
+                ManagedCreateSuccessorInspection::NotFound => true,
+                ManagedCreateSuccessorInspection::Found { source_record, .. } => matches!(
+                    source_record.state,
+                    ManagedCreateLedgerRecordState::SuccessorLineagePending
+                ),
+            }
         {
+            // Admission retakes the shard lock and verifies the durable edge.
+            // A retained edge can predate its target record.
+            drop(node);
+            let policy = edge.policy_digests.as_ref();
+            reservation::prepare_request_metadata(
+                discovery_root,
+                (
+                    current.workspace_id(),
+                    current.session_id(),
+                    current.idempotency_key(),
+                ),
+                successor_canonical_request_digest(edge),
+                ManagedCreateLineageContext {
+                    canonical_rehost_recipe: policy
+                        .and_then(|p| p.canonical_rehost_recipe.as_deref()),
+                    conversation_identity: policy.and_then(|p| p.conversation_identity.as_ref()),
+                    admission: ManagedCreateLineageAdmission::Successor,
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            return Ok(ManagedCreateSuccessorChainResolution::Pending {
+                chain: ManagedCreateSuccessorChain::new(identities, prior_stop_receipts),
+            });
+        }
+        match node {
             ManagedCreateSuccessorInspection::NotFound if followed_successor => {
                 let expected = expected_successor.take().ok_or_else(|| {
                     "hmux_managed_create_successor_invalid: unborn target has no predecessor edge"
@@ -4361,6 +4427,7 @@ pub fn checkpoint_starting_generation_exact(
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
+            receipt_policy,
         } if *host_process == generation.host_process => {
             if starting_generation
                 .as_ref()
@@ -4373,6 +4440,7 @@ pub fn checkpoint_starting_generation_exact(
             ManagedCreateLedgerRecordState::LaunchReleased {
                 host_process: host_process.clone(),
                 starting_generation: Some(Box::new(generation)),
+                receipt_policy: receipt_policy.clone(),
             }
         }
         ManagedCreateLedgerRecordState::LaunchReleased { .. } => {
@@ -4470,6 +4538,7 @@ pub fn launched_generation_evidence(
     let ManagedCreateLedgerRecordState::LaunchReleased {
         host_process,
         starting_generation,
+        receipt_policy,
     } = &record.state
     else {
         return Ok(None);
@@ -4478,6 +4547,7 @@ pub fn launched_generation_evidence(
         host_process: host_process.clone(),
         conversation_identity: record.conversation_identity.clone(),
         starting_generation: starting_generation.as_deref().cloned(),
+        receipt_policy: receipt_policy.clone(),
     }))
 }
 
@@ -4551,11 +4621,37 @@ impl ManagedCreateLedgerReservation {
         self.publish_forward(next)
     }
 
+    /// Bind just the receipt inputs to the release, without retaining a provider
+    /// command, environment or private input for replay.
+    pub fn release_request(
+        &mut self,
+        request: &hmux_runtime_contract::ManagedCreateRequest,
+    ) -> Result<(), String> {
+        if self.record.request_digest != request_admission::create_request_digest(request)? {
+            return Err("managed create release changed the reserved request".into());
+        }
+        self.release(Some(Box::new(ManagedCreateReceiptPolicy {
+            provider_id: request.provider_id().to_owned(),
+            permission_mode: request.permission_mode(),
+            required_host_capabilities: request
+                .required_host_capabilities()
+                .map(str::to_owned)
+                .collect(),
+        })))
+    }
+
+    pub fn release_with_barrier_proof(&mut self) -> Result<(), String> {
+        self.release(None)
+    }
+
     /// Publishes exact barrier capability before crossing the durable boundary
     /// after which the launch packet may be sent. Both projections share the
     /// create-shard lock, so a crash leaves either `SpawnReserved`, which is
     /// inert, or `LaunchReleased` with its matching recovery proof.
-    pub fn release_with_barrier_proof(&mut self) -> Result<(), String> {
+    fn release(
+        &mut self,
+        receipt_policy: Option<Box<ManagedCreateReceiptPolicy>>,
+    ) -> Result<(), String> {
         let ManagedCreateLedgerRecordState::SpawnReserved { host_process } = &self.record.state
         else {
             return Err(
@@ -4567,6 +4663,7 @@ impl ManagedCreateLedgerReservation {
         next.state = ManagedCreateLedgerRecordState::LaunchReleased {
             host_process: host_process.clone(),
             starting_generation: None,
+            receipt_policy,
         };
         let launch_fingerprint = provider_release_launch_fingerprint(&next)?;
         let _lock = acquire_shard_lock(&self.lock_path)?;
@@ -4967,12 +5064,15 @@ fn is_exact_host_starting_checkpoint(
             ManagedCreateLedgerRecordState::LaunchReleased {
                 host_process: broker_host,
                 starting_generation: None,
+                receipt_policy: broker_policy,
             },
             ManagedCreateLedgerRecordState::LaunchReleased {
                 host_process: current_host,
                 starting_generation: Some(generation),
+                receipt_policy: current_policy,
             },
         ) if broker_host == current_host && generation.host_process() == current_host
+            && broker_policy == current_policy
     )
 }
 
@@ -5110,6 +5210,7 @@ fn update_retirement_record(
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
+            ..
         } => {
             validate_uncompleted_generation(
                 discovery_root,
@@ -6828,6 +6929,7 @@ fn validate_record(
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
+            ..
         } => {
             validate_process(host_process)?;
             if let Some(starting) = starting_generation {

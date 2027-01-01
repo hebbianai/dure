@@ -379,6 +379,7 @@ where
         ManagedCreateLedgerRecordState::LaunchReleased {
             host_process,
             starting_generation,
+            ..
         } => Ok(ManagedCreateLedgerState::LaunchReleased {
             reservation: ManagedCreateLedgerReservation {
                 directory,

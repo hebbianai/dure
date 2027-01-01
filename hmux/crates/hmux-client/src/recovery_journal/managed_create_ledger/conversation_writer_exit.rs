@@ -46,31 +46,43 @@ pub(super) fn completed_conversation_writer_has_exited(
                 .to_string(),
         );
     }
+    match completed_manifest(discovery_root, &receipt, fence)? {
+        Some(DiscoveryManifest::Exited(_)) => Ok(true),
+        // A reboot or crash ends the Host before it can publish its tombstone.
+        Some(DiscoveryManifest::Ready(ready)) => {
+            Ok(ready_writer_is_gone(record, &receipt, fence, &ready))
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Resolve the same exact tombstone before and after discovery archives it.
+fn completed_manifest(
+    discovery_root: &Path,
+    receipt: &ManagedCreateReceipt,
+    fence: &ManagedCreateGenerationFence,
+) -> Result<Option<DiscoveryManifest>, String> {
     let root = DiscoveryRoot::open(discovery_root).map_err(discovery_error)?;
     let key = DiscoveryKey::new(
-        &record.workspace_id,
-        &record.session_id,
+        receipt.workspace_id(),
+        receipt.session_id(),
         fence.runner_instance(),
         fence.channel_epoch(),
     )
     .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
     let Some(session) = root.open_session_if_present(key).map_err(discovery_error)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let exited = match session
         .read_manifest_if_present()
         .map_err(discovery_error)?
     {
         Some(DiscoveryManifest::Exited(exited)) => exited,
-        // A reboot or crash ends the Host before it can publish its tombstone.
-        Some(DiscoveryManifest::Ready(ready)) => {
-            return Ok(ready_writer_is_gone(record, &receipt, fence, &ready));
-        }
-        Some(_) => return Ok(false),
+        Some(other) => return Ok(Some(other)),
         None => {
             let expected = SessionFence {
-                workspace_id: record.workspace_id.clone(),
-                session_id: record.session_id.clone(),
+                workspace_id: receipt.workspace_id().to_owned(),
+                session_id: receipt.session_id().to_owned(),
                 runner_principal: fence.runner_principal().to_string(),
                 runner_instance: fence.runner_instance().to_string(),
                 channel_epoch: fence.channel_epoch(),
@@ -82,7 +94,7 @@ pub(super) fn completed_conversation_writer_has_exited(
                 .map_err(discovery_error)?
             else {
                 // Missing discovery alone is never proof that a writer exited.
-                return Ok(false);
+                return Ok(None);
             };
             exited
         }
@@ -90,8 +102,7 @@ pub(super) fn completed_conversation_writer_has_exited(
     let common = &exited.common;
     if common.session_class != SessionClass::Managed
         || common.provider_id != receipt.provider_id()
-        || common.claim_linkage.kickoff_action_id.as_deref()
-            != Some(record.idempotency_key.as_str())
+        || common.claim_linkage.kickoff_action_id.as_deref() != Some(receipt.idempotency_key())
         || !fence.matches_generation(
             &common.lifetime.runner_principal,
             &common.lifetime.runner_instance,
@@ -105,7 +116,44 @@ pub(super) fn completed_conversation_writer_has_exited(
                 .to_string(),
         );
     }
-    Ok(true)
+    Ok(Some(DiscoveryManifest::Exited(exited)))
+}
+
+#[cfg(feature = "local-runtime")]
+impl super::ManagedCreateCompletedGenerationEvidence {
+    /// After a missing discovery lookup, let ordinary exact retirement record
+    /// the archived exit permanently. Only a re-read of the ledger authorizes
+    /// advance; a missing or unreadable tombstone changes nothing.
+    pub fn reconcile_archived_exit(&self) -> Result<(), String> {
+        use crate::{
+            ExitedSessionRetirementGeneration, ExitedSessionRetirementMode,
+            ExitedSessionRetirementTarget, LocalSession, LocalSessionCatalog,
+        };
+
+        let receipt = self.receipt();
+        let fence = receipt
+            .generation_fence()
+            .ok_or("missing managed create generation")?;
+        let root = receipt.discovery_root();
+        let Some(manifest @ DiscoveryManifest::Exited(_)) =
+            completed_manifest(root, receipt, fence)?
+        else {
+            return Ok(());
+        };
+        let session = LocalSession::from_manifest(manifest).map_err(|error| error.to_string())?;
+        if session.descriptor().process_session_cleanup_incomplete() {
+            return Ok(());
+        }
+        let generation = ExitedSessionRetirementGeneration::from_descriptor(session.descriptor())
+            .map_err(|error| error.to_string())?;
+        let target =
+            ExitedSessionRetirementTarget::new(receipt.workspace_id(), receipt.session_id(), None)
+                .with_generation(generation);
+        LocalSessionCatalog::new(root)
+            .retire_exited_sessions(vec![target], ExitedSessionRetirementMode::Apply)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
 }
 
 /// A Ready manifest is the writer's own generation until its Host publishes an

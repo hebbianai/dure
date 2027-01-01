@@ -132,6 +132,7 @@ fn guardless_legacy_launch_release_never_inherits_a_stale_guard() {
     legacy_release.state = ManagedCreateLedgerRecordState::LaunchReleased {
         host_process: process(102),
         starting_generation: None,
+        receipt_policy: None,
     };
     reservation.publish_forward(legacy_release).unwrap();
     assert!(matches!(
