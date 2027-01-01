@@ -12,7 +12,7 @@ export type WorkNewBackendSetup = {
 			message:
 				| "work.new.needsBackend"
 				| "work.new.backendPassword"
-				| "work.new.backendWindows";
+				| "work.new.backendSshConfig";
 			run?: never;
 	  }
 	| { message?: never; run: BackendActionRun }
@@ -20,7 +20,7 @@ export type WorkNewBackendSetup = {
 
 /** Whether New offers to start in the server's terminal instead. */
 export function startsInTerminal(setup: WorkNewBackendSetup | undefined): boolean {
-	return setup?.message === "work.new.backendPassword" || setup?.message === "work.new.backendWindows";
+	return setup?.message === "work.new.backendPassword" || setup?.message === "work.new.backendSshConfig";
 }
 
 /** New uses the same offer for every setup note. The catalog and watch
@@ -29,7 +29,6 @@ export function workNewBackendSetup(
 	place: Pick<NewAgentChoices, "hostId" | "cloud" | "cloudIfPossible">,
 	row: BackendHostRow | undefined,
 	run: BackendActionRun | undefined,
-	supported: boolean,
 ): WorkNewBackendSetup | undefined {
 	if (
 		place.cloud ||
@@ -44,9 +43,14 @@ export function workNewBackendSetup(
 		(setup.kind === "blocked" && setup.reason === "unreadable")
 	)
 		return;
-	if (!supported) return { host, message: "work.new.backendWindows" };
 	if (setup.kind === "blocked")
-		return { host, message: "work.new.backendPassword" };
+		return {
+			host,
+			message:
+				setup.reason === "ssh_config"
+					? "work.new.backendSshConfig"
+					: "work.new.backendPassword",
+		};
 	if (run && run.phase !== "failed") return { host, run };
 	const { profileId } = setup;
 	return run

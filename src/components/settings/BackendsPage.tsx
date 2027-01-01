@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { Pencil, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendCommandMessages } from "@/components/settings/BackendCommandMessages";
@@ -24,7 +24,6 @@ import {
 	BackendRemoveDialog,
 } from "@/components/settings/BackendRemoveDialog";
 import {
-	RunDetails,
 	StepLine,
 	WaitingLine,
 } from "@/components/settings/BackendRowLine";
@@ -33,6 +32,7 @@ import {
 	actionLine,
 	nextStep,
 } from "@/components/settings/backendRowSteps";
+import { FailedRunDetails } from "@/components/settings/BackendRefusal";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { ServerIdLine, useServerIds } from "@/components/common/ServerIds";
@@ -45,6 +45,7 @@ import {
 	useAgentNameBySession,
 	useBackendsPageState,
 } from "@/components/settings/useBackendsPageState";
+import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { t } from "@/lib/i18n";
@@ -52,6 +53,7 @@ import {
 	type BackendAction,
 	type BackendActionRun,
 	hostRunKey,
+	needsHostKeys,
 	offeredBackendAction,
 	shownBackendAction,
 	shownBackendStatusKind,
@@ -61,10 +63,11 @@ import {
 	useBackendHostRequestStore,
 } from "@/lib/platform/backendActions";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
-import type {
-	BackendHostRow,
-	HostSetup,
-	HostSetupNote,
+import {
+	type BackendHostRow,
+	type HostSetup,
+	type HostSetupNote,
+	rowProfileId,
 } from "@/lib/platform/backendHostRows";
 import {
 	type BackendRemoval,
@@ -138,6 +141,7 @@ export function BackendsPage({
 		inTheWay && consents.read.kind === "unreadable"
 			? { kind: "reading" }
 			: consents.read;
+	const [editing, setEditing] = useState<SshHostConfig | null>(null);
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;
@@ -175,14 +179,7 @@ export function BackendsPage({
 			if (row?.kind === "host" && row.setup.kind === "offer")
 				setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		} else {
-			const its =
-				row?.kind === "backend"
-					? row.backend
-					: backends.find(
-							({ profileId }) =>
-								row?.setup.kind === "offer" &&
-								profileId === row.setup.profileId,
-						);
+			const its = row && backends.find(({ profileId }) => profileId === rowProfileId(row));
 			// One that nobody can look at any more can only be forgotten here.
 			if (its)
 				startLeaving(canBeLookedAt(its.kind) ? "remove" : "forget", its, row?.host);
@@ -200,13 +197,9 @@ export function BackendsPage({
 					(row.host !== undefined && row.host.id === run.hostId),
 			),
 	);
-	/** The title of a backend's row, or of its Host's that offers to set it up again. */
+	/** The title of a backend's row, or of its Host's where the backend is gone. */
 	const nameOf = (profileId: string) =>
-		rows.find((row) =>
-			row.kind === "backend"
-				? row.backend.profileId === profileId
-				: row.setup.kind === "offer" && row.setup.profileId === profileId,
-		)?.host?.name ?? profileId;
+		rows.find((row) => rowProfileId(row) === profileId)?.host?.name ?? profileId;
 	return (
 		<>
 			<div data-backend-section>
@@ -231,6 +224,7 @@ export function BackendsPage({
 								host={row.host}
 								appVersion={appVersion}
 								onKeyCard={onClose}
+								onEdit={() => row.host && setEditing(row.host)}
 								onLeave={(ask) => startLeaving(ask, row.backend, row.host)}
 								onLookAgain={() => removal.lookAgain(row.backend.profileId)}
 							>
@@ -293,6 +287,8 @@ export function BackendsPage({
 								onSetUp={(profileId) =>
 									setSettingUp({ host: row.host, profileId })
 								}
+								onEdit={() => setEditing(row.host)}
+								onLeave={onClose}
 								onForget={(backend) =>
 									startLeaving("forget", backend, row.host)
 								}
@@ -301,9 +297,7 @@ export function BackendsPage({
 								}
 								onLookAgain={removal.lookAgain}
 								backend={backends.find(
-									({ profileId }) =>
-										row.setup.kind === "offer" &&
-										profileId === row.setup.profileId,
+									({ profileId }) => profileId === rowProfileId(row),
 								)}
 							/>
 						),
@@ -347,6 +341,9 @@ export function BackendsPage({
 					onClose={() => setLeaving(null)}
 				/>
 			)}
+			{editing && (
+				<AddSshHostDialog existing={editing} onClose={() => setEditing(null)} />
+			)}
 			{settingUp && (
 				<BackendSetupDialog
 					host={settingUp.host}
@@ -364,19 +361,13 @@ export function BackendsPage({
 }
 
 /** The selector of the row for the backend profile `profileId`: its own, or the
- * row of its Host where that offers to set it up again as this profile. */
+ * row of its Host where the backend is gone. */
 function rowOf(profileId: string, rows: readonly BackendHostRow[]): string | undefined {
-	for (const row of rows) {
-		if (row.kind === "backend" && row.backend.profileId === profileId)
-			return `[data-backend-row="${CSS.escape(profileId)}"]`;
-		if (
-			row.kind === "host" &&
-			row.setup.kind === "offer" &&
-			row.setup.profileId === profileId
-		)
-			return `[data-backend-host-row="${CSS.escape(row.host.id)}"]`;
-	}
-	return undefined;
+	const row = rows.find((candidate) => rowProfileId(candidate) === profileId);
+	if (!row) return undefined;
+	return row.kind === "backend"
+		? `[data-backend-row="${CSS.escape(profileId)}"]`
+		: `[data-backend-host-row="${CSS.escape(row.host.id)}"]`;
 }
 
 /** Whether a backend can be used here only once its profile is pinned again:
@@ -487,6 +478,7 @@ function BackendRow({
 	host,
 	appVersion,
 	onKeyCard,
+	onEdit,
 	onLeave,
 	onLookAgain,
 	children,
@@ -500,6 +492,7 @@ function BackendRow({
 	/** The Host's key waits on its card, with its fingerprint: Settings
 	 * gives way to it. */
 	onKeyCard: () => void;
+	onEdit: () => void;
 	/** Asks before removing the backend, or forgetting it here. */
 	onLeave: (ask: "remove" | "forget") => void;
 	/** Reads the server of its removal once more. */
@@ -544,13 +537,14 @@ function BackendRow({
 	// app needs, or can't be used here until it is pinned again.
 	const warns =
 		kind === "outdated" || kind === "replaced" || kind === "notPinned";
+	const fromHost = host !== undefined && needsHostKeys(run);
 	// Pin again… asks about the key of the Host the profile is linked to, so
 	// only that Host's row offers it.
 	const linkedHost =
-		backend.kind === "notPinned" && host?.id === backend.hostId
+		fromHost || (backend.kind === "notPinned" && host?.id === backend.hostId)
 			? host
 			: undefined;
-	const offered = offeredBackendAction(backend, run);
+	const offered = fromHost ? "pinAgain" : offeredBackendAction(backend, run);
 	const action = offered === "pinAgain" && !linkedHost ? null : offered;
 	return (
 		<div
@@ -613,7 +607,7 @@ function BackendRow({
 								onContinue={() => onLeave("remove")}
 								onLookAgain={onLookAgain}
 							/>
-						) : unreachable ? (
+						) : unreachable && !fromHost ? (
 							<Button
 								size="sm"
 								variant="outline"
@@ -645,7 +639,10 @@ function BackendRow({
 				<WaitingLine backend={backend} server={title} />
 			)}
 			{!removal && (
-				<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
+				<FailedRunDetails
+					run={run}
+					host={host && { id: host.id, onEdit, onLeave: onKeyCard }}
+				/>
 			)}
 			{!removal && children}
 			<NotForgotten profileId={backend.profileId} />
@@ -661,7 +658,7 @@ function BackendRow({
 }
 
 /** A Host with no backend this app can use: one quiet line with Set up…, or
- * why there is none to set up; a Set up under way or refused says so below
+ * why there is none to set up and Edit host, which changes that; a Set up under way or refused says so below
  * it. */
 /** The key of a Host row's state word; none where its line says it all:
  * while it is set up and once it is (the button, the stage and the result say
@@ -677,9 +674,8 @@ function hostStatus(
 		case "offer":
 			return `settings.backends.status.${setup.note?.reason ?? "none"}`;
 		case "blocked":
-			return setup.reason === "unreadable"
-				? null
-				: "settings.backends.status.none";
+			if (setup.reason === "unreadable") return null;
+			return `settings.backends.status.${setup.profileId ? "gone" : "none"}`;
 	}
 }
 
@@ -688,6 +684,8 @@ function HostRow({
 	setup,
 	backend,
 	onSetUp,
+	onEdit,
+	onLeave,
 	onForget,
 	onContinue,
 	onLookAgain,
@@ -697,6 +695,9 @@ function HostRow({
 	/** The backend this Host had, which is gone from its server. */
 	backend: BackendStatus | undefined;
 	onSetUp: (profileId: string) => void;
+	onEdit: () => void;
+	/** Settings gives way to the Host's terminal. */
+	onLeave: () => void;
 	onForget: (backend: BackendStatus) => void;
 	/** Goes on with the removal of its backend that stopped. */
 	onContinue: (backend: BackendStatus) => void;
@@ -777,6 +778,14 @@ function HostRow({
 						onAct={() => {
 							if (setup.kind === "offer") onSetUp(setup.profileId);
 						}}
+						instead={
+							setup.kind === "blocked" && setup.reason !== "unreadable" ? (
+								<Button size="sm" variant="outline" onClick={onEdit}>
+									<Pencil className="size-3" />
+									{t("ssh.hosts.edit")}
+								</Button>
+							) : undefined
+						}
 					/>
 				)}
 			</SettingRow>
@@ -787,7 +796,7 @@ function HostRow({
 			) : (
 				step && <StepLine step={step} />
 			)}
-			<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
+			{acting && <FailedRunDetails run={run} host={{ id: host.id, onEdit, onLeave }} />}
 			{backend && <NotForgotten profileId={backend.profileId} />}
 			{backend?.kind === "gone" && run?.phase !== "running" && !stopped && halfway?.phase !== "running" && (
 				<LeaveButton ask="forget" onClick={() => onForget(backend)} />

@@ -2,6 +2,7 @@ import { AgentLoadFacts, Fact } from "./WorkSideFacts";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { Clock3 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { WorkSideApps } from "@/components/work/WorkSideApps";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { WorkKeptProviderMove } from "@/components/work/WorkKeptProviderMove";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
@@ -334,6 +335,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						<Fact label={t("work.side.about.worksFor")}>{worksFor}</Fact>
 					)}
 				</dl>
+				<WorkSideApps agent={agent} />
 				<div className="flex flex-col gap-2">
 					{pendingChoice ? (
 						<div

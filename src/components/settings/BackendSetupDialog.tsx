@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
+import { RefusalDetails } from "@/components/settings/BackendRefusal";
+import { useCurrentSshHost } from "@/components/settings/useSshHostsSectionState";
+import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import {
 	Dialog,
 	DialogContent,
@@ -32,7 +35,7 @@ import type { SshHostConfig } from "@/types";
  * and what it adds. A Host that can't take this release is refused here, and
  * its row keeps the reason. */
 export function BackendSetupDialog({
-	host,
+	host: asked,
 	profileId,
 	appVersion,
 	onClose,
@@ -42,10 +45,12 @@ export function BackendSetupDialog({
 	profileId: string;
 	appVersion: string | undefined;
 	onClose: () => void;
-	/** The Host's key waits on its card, with its fingerprint: the dialog and
-	 * Settings give way to it. */
+	/** The Host's key waits on its card, with its fingerprint, or its terminal
+	 * says how to replace it: the dialog and Settings give way to that. */
 	onKeyCard: () => void;
 }) {
+	// The Host as it is now: Edit host changes it while this is open.
+	const host = useCurrentSshHost(asked);
 	const [check, setCheck] = useState<BackendSetupCheck | null>(null);
 	// Only the latest check speaks, and none once the dialog has closed.
 	const latest = useRef(0);
@@ -76,16 +81,29 @@ export function BackendSetupDialog({
 		else runCheck();
 	};
 
+	// The Host is checked again once its dialog closes.
+	const [editing, setEditing] = useState<SshHostConfig | null>(null);
+
 	// Why the host can't take this release, or why it couldn't be checked.
 	const failure =
 		check?.kind === "refused"
-			? backendActionFailure("setup", check.code)
+			? backendActionFailure("setup", check)
 			: check?.refusal
-				? backendActionFailure("setup", check.refusal.code)
+				? backendActionFailure("setup", check.refusal)
 				: null;
 	const unchecked = check?.kind === "refused";
 	const ready = check?.kind === "checked" && check.refusal === null;
 	const values = { host: host.name, user: host.user, version: appVersion ?? "" };
+	if (editing)
+		return (
+			<AddSshHostDialog
+				existing={editing}
+				onClose={() => {
+					setEditing(null);
+					runCheck();
+				}}
+			/>
+		);
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
 			<DialogContent
@@ -152,13 +170,12 @@ export function BackendSetupDialog({
 							<ErrorText>{t(`settings.backends.setup.failed.${failure}`)}</ErrorText>
 						)
 					)}
-					{unchecked && failure !== "hostKey" && check.message && (
-						<details>
-							<summary className="cursor-pointer">{t("common.details")}</summary>
-							<pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">
-								{check.message}
-							</pre>
-						</details>
+					{unchecked && failure !== "hostKey" && (
+						<RefusalDetails
+							refusal={{ action: "setup", failure, login: check.login }}
+							detail={check.message}
+							host={{ id: host.id, onEdit: () => setEditing(host), onLeave: onKeyCard }}
+						/>
 					)}
 					<p>{t("settings.backends.setup.dialog.account", values)}</p>
 				</div>

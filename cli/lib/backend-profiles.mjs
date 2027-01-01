@@ -171,7 +171,7 @@ const NEXT_STEPS = Object.freeze({
 
 export class BackendProfileError extends Error {
   /** `releases`: the two releases an older-release refusal compared, for a
-   * client to name. */
+   * client to name. `refused`: what a server that is on refused. */
   constructor(code, options = {}) {
     const message = MESSAGES[code] ?? "backend profiles operation failed";
     const stated = options.detail === undefined ? message : `${message}: ${options.detail}`;
@@ -181,6 +181,7 @@ export class BackendProfileError extends Error {
     this.detail = options.detail;
     this.name = "BackendProfileError";
     if (options.releases !== undefined) this.releases = options.releases;
+    if (options.refused !== undefined) this.refused = options.refused;
   }
 }
 
@@ -828,6 +829,7 @@ export function backendProfilesErrorReport(error) {
       code: typed.code,
       message: typed.message,
       ...(typed.releases === undefined ? {} : { releases: typed.releases }),
+      ...typed.refused,
     },
   };
 }

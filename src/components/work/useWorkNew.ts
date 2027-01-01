@@ -23,7 +23,6 @@ import { firstLocalChatDownloadNoticeKey } from "@/lib/agents/agentSpawnRuntime"
 import { resolveDefaultProvider } from "@/lib/agents/defaultProvider";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";
 import { useHostBackend } from "@/components/agents/addAgent/useHostBackend";
-import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
 import { startsInTerminal, workNewBackendSetup } from "@/lib/work/workNewBackendSetup";
 import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
@@ -106,9 +105,7 @@ export function useWorkNew(observe = true) {
 	}, [done, backend.retry]);
 	// A fresh route can answer before the watch replaces its old "gone" row.
 	const setupFinished = backend.profileId && done;
-	const backendSetup = setupFinished ? undefined : workNewBackendSetup(
-		saved, backend.row, backend.run, hostsCanHaveBackends(),
-	);
+	const backendSetup = setupFinished ? undefined : workNewBackendSetup(saved, backend.row, backend.run);
 	const profile = saved.hostId ? (backendSetup ? undefined : backend.profileId) : "local";
 	const wantsAuto = saved.autoProvider ?? (!state.providerChosen && preferred === undefined && !pendingUpgrade &&
 		saved.accountChoice === "app_selected" && saved.model === null && saved.effort === null);

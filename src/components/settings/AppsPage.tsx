@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { currentLang, listOf, t } from "@/lib/i18n";
-import { customConnect, parseCustomAppAddress, localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
+import { customConnect, parseCustomAppAddress, localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, watchMailConnections } from "@/lib/ipc/mailConnections";
 import { appName, appServerLabel } from "@/lib/agents/appServerLabel";
 import { useSshHostsSectionState } from "@/components/settings/useSshHostsSectionState";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
@@ -139,7 +139,7 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 							<span className="text-status-warn">{custom ? t("settings.custom.ended") : issues && shown.length
 								? t("settings.issues.endedProjects", { projects: listOf(shown) })
 								: t(issues ? "settings.issues.ended" : "settings.mail.ended")}</span>
-							<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: "mail_reconnect", id })}>
+							<Button data-app-connection={id} size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: "mail_reconnect", id })}>
 								{t("agents.signIn.again")}
 							</Button>
 						</div>
@@ -202,7 +202,7 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 	);
 }
 
-export function AppsPage({ targetRule }: { targetRule?: string }) {
+export function AppsPage({ targetRule, targetConnection }: { targetRule?: string; targetConnection?: string }) {
 	const [apps, setApps] = useState<NonNullable<Awaited<ReturnType<typeof mailConnections>>>>();
 	const connections = apps?.connections;
 	// Keep the confirmation through passive refreshes, until the next
@@ -234,16 +234,18 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 	const followed = useRef<string | undefined>(undefined);
 	const ruleGone = targetRule && connections && !connections.some(row => row.rules.some(rule => rule.id === targetRule));
 	useEffect(() => {
-		// Follow a Work entry once, after loading the rules. A later refresh
-		// must not move focus back or target a replacement with the same name.
-		if (!targetRule || followed.current === targetRule || !connections) return;
-		const target = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-app-rule]") ?? [])
-			.find(row => row.dataset.appRule === targetRule);
+		// Follow the exact link once. A refresh must not steal focus or
+		// target a replacement with the same name.
+		const id = targetConnection ?? targetRule;
+		if (!id || followed.current === id || !connections) return;
+		const attribute = targetConnection ? "data-app-connection" : "data-app-rule";
+		const target = Array.from(root.current?.querySelectorAll<HTMLElement>(`[${attribute}]`) ?? [])
+			.find(row => row.getAttribute(attribute) === id);
 		if (!target) return;
-		followed.current = targetRule;
+		followed.current = id;
 		target.scrollIntoView?.({ block: "center" });
 		target.focus({ preventScroll: true });
-	}, [targetRule, connections]);
+	}, [targetRule, targetConnection, connections]);
 	useEffect(() => {
 		let current = true;
 		function refresh() {
@@ -260,17 +262,16 @@ export function AppsPage({ targetRule }: { targetRule?: string }) {
 		}
 		// Last use changes no grants. Keep the confirmation in place.
 		let usage = 0;
-		const unlisten = onMailConnectionsChanged(refresh, () => {
+		const stop = watchMailConnections(refresh, { used: () => {
 			const seen = latest.current;
 			const read = ++usage;
 			void mailConnections({ command: "mail_connections" }).then(list => {
 				if (current && read === usage && list && seen === latest.current) setApps(list);
 			}, () => {});
-		});
-		void unlisten.then(refresh, refresh);
+		} });
 		return () => {
 			current = false;
-			void unlisten.then(stop => stop(), () => {});
+			stop();
 		};
 	}, []);
 

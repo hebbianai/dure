@@ -208,6 +208,17 @@ describe.runIf(process.platform === "win32")("on Windows", () => {
     expect(readFileSync(`${key}.pub`, "utf8")).toContain(`${type} ${material}`);
   });
 
+  it("a refused login names the key file and that command, also by themselves", async () => {
+    const { paths, profile, resolve } = saved();
+    const granted = spawnSync(join(process.env.SystemRoot, "System32", "icacls.exe"), [paths.identity_file, "/grant", "*S-1-1-0:R"]);
+    expect(granted.status).toBe(0);
+    const exchange = await exchangeOverSshProfile(profile, resolve(), () => [], Buffer.alloc(0), {
+      sshExchange: async () => ({ kind: "nonzero", code: 255, loginDenied: true }),
+    });
+    expect(exchange.login).toEqual({ reason: "keyFileOpen", keyFile: paths.identity_file, command: expect.stringMatching(/^icacls /) });
+    expect(exchange.explanation).toContain(`then try again: ${exchange.login.command}`);
+  });
+
   it("host keys count only in the Dure home, and a key only as a plain file of its own", () => {
     const outside = saved({ knownHosts: (root) => join(root, "known_hosts") });
     const refused = { code: "backend_transport_trust_outside_home", message: expect.stringContaining(outside.paths.known_hosts_file) };

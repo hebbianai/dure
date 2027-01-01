@@ -21,12 +21,18 @@ import {
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import type { SshHostConfig } from "@/types";
 
-/** Whether this app sets up and reaches a Host's backend. On Windows that
- * hasn't been proven yet, so it lists no Host to set one up on. */
-export function hostsCanHaveBackends(
+/** Why no backend can be set up on a Host. One that signs in with a password
+ * can't have one: only this app holds the password, and the CLI and this
+ * computer's backend reach a Host's backend without the app. On Windows
+ * neither follows an SSH config alias. */
+export function whyNoBackend(
+	host: Pick<SshHostConfig, "auth" | "followsSshConfig">,
 	platform = detectDesktopPlatform(),
-): boolean {
-	return platform !== "windows";
+): "password" | "ssh_config" | undefined {
+	if (host.auth === "password") return "password";
+	return platform === "windows" && host.followsSshConfig
+		? "ssh_config"
+		: undefined;
 }
 
 /** This computer's backend profiles, as the page read them. Until they are
@@ -47,17 +53,19 @@ export type HostSetupNote =
 	| { readonly reason: "shared"; readonly twin: string };
 
 /** A Host row's offer: Set up as backend profile `profileId`, with what it is
- * told first; no Set up, and why; or its backend is there and its state not
- * read yet. A Host that signs in with a password can't have one: only this
- * app holds the password, and the CLI and this computer's backend reach a
- * Host's backend without the app. */
+ * told first; no Set up, and why, with the profile of the backend it had, if
+ * that is gone; or its backend is there and its state not read yet. */
 export type HostSetup =
 	| {
 			readonly kind: "offer";
 			readonly profileId: string;
 			readonly note?: HostSetupNote;
 	  }
-	| { readonly kind: "blocked"; readonly reason: "password" | "unreadable" }
+	| {
+			readonly kind: "blocked";
+			readonly reason: "password" | "ssh_config" | "unreadable";
+			readonly profileId?: string;
+	  }
 	| { readonly kind: "checking" };
 
 export type BackendHostRow =
@@ -72,6 +80,15 @@ export type BackendHostRow =
 			readonly host: SshHostConfig;
 			readonly setup: HostSetup;
 	  };
+
+/** The profile of a row's backend, which for a Host's row is gone from its
+ * server or not set up yet. */
+export const rowProfileId = (row: BackendHostRow): string | undefined =>
+	row.kind === "backend"
+		? row.backend.profileId
+		: row.setup.kind === "checking"
+			? undefined
+			: row.setup.profileId;
 
 /** What a backend reads as from its install until it is pinned. */
 const UNANSWERED: ReadonlySet<BackendStatus["kind"]> = new Set([
@@ -122,13 +139,15 @@ export function backendHostRows(
 			const offersSetup =
 				backend.kind === "gone" ||
 				(UNANSWERED.has(backend.kind) && host && settingUp(host.id));
-			return offersSetup && host && host.auth !== "password"
-				? row(host, {
-						kind: "offer",
-						profileId: backend.profileId,
-						note: { reason: "gone" },
-					})
-				: { kind: "backend", backend, host };
+			if (!offersSetup || !host) return { kind: "backend", backend, host };
+			const { profileId } = backend;
+			const reason = whyNoBackend(host);
+			return row(
+				host,
+				reason
+					? { kind: "blocked", reason, profileId }
+					: { kind: "offer", profileId, note: { reason: "gone" } },
+			);
 		},
 	);
 	if (catalog.kind === "reading") return backendRows;
@@ -148,8 +167,8 @@ export function backendHostRows(
 				return listed.has(backend.profileId)
 					? []
 					: [row(host, { kind: "checking" })];
-			if (host.auth === "password")
-				return [row(host, { kind: "blocked", reason: "password" })];
+			const reason = whyNoBackend(host);
+			if (reason) return [row(host, { kind: "blocked", reason })];
 			const profileId = uniqueAgentName(
 				canonicalAgentNameCandidate(host.name) ??
 					canonicalAgentNameCandidate(host.host) ??

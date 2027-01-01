@@ -5028,6 +5028,7 @@ pub(crate) async fn dispatch_authorized(
                 .map_err(client_view_error)?;
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
         }
+        apps::PROJECT => boxed_operation(|| apps::terminal_project(state, &request.body)).await,
         "projects.list" => {
             let body: ProjectsListBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "backend_projects_request_invalid".to_string())?;

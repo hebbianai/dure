@@ -317,9 +317,24 @@ describe("what a refusal means", () => {
 	] satisfies [BackendAction, string, BackendActionFailure][])(
 		"%s: %s is %s, and its row says so",
 		(action, code, failure) => {
-			expect(backendActionFailure(action, code)).toBe(failure);
+			expect(backendActionFailure(action, { code })).toBe(failure);
 			const key = `settings.backends.${action}.failed.${failure}`;
 			expect(t(key)).not.toBe(key);
+		},
+	);
+
+	it.each(["setup", "update", "repin", "pinAgain"] as const)(
+		"%s: a server that refused is on, so the connection isn't blamed",
+		(action) => {
+			const code = "backend_profiles_add_ssh_failed";
+			const login = { reason: "noAgent" } as const;
+			expect(backendActionFailure(action, { code, login })).toBe("login");
+			expect(backendActionFailure(action, { code, serverKeyRefused: true })).toBe("serverKey");
+			expect(backendActionFailure(action, { code: "backend_update_running", login })).toBe("running");
+			for (const failure of ["login", "serverKey"]) {
+				const key = `settings.backends.${action}.failed.${failure}`;
+				expect(t(key)).not.toBe(key);
+			}
 		},
 	);
 });

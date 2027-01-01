@@ -53,7 +53,8 @@ with the same ID. An SSH config alias that now leads to another address or
 user is refused until the person opens the Host in Dure and saves it; the
 old profile's ID stays taken, so add the profile under a new ID. An alias
 Dure can't follow, as through a proxy on Windows, is added by its address
-instead (`--hostname`, `--user`, `--port`). `dure profiles test ID` says
+instead (`--hostname`, `--user`, `--port`). A backend set up from Windows
+always needs the server's address: it follows no alias there yet. `dure profiles test ID` says
 whether the backend answers. `dure profiles remove ID` removes a profile
 with the keys it pinned and the consents given for it, and never touches the
 host.

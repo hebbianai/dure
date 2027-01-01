@@ -9,15 +9,20 @@
 //! keep theirs intact.
 #![cfg(target_os = "macos")]
 
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Read};
+use std::net::UdpSocket;
 use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use dure_code_signature::SecRequirement;
 use fs2::FileExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use tauri::{Runtime, WindowEvent};
 
 const RESOURCE_SUBPATH: &str = "resources/session-starter";
 const ARCHIVE_NAME: &str = "session-starter.tar";
@@ -30,6 +35,46 @@ const UNFINISHED_PREFIX: &str = ".next-";
 const CURRENT_STAGING_PREFIX: &str = ".current-";
 const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
+/// Opt-in environment variable matching `hmux-session-starter`'s TN3179
+/// `AssociatedBundleIdentifiers` trial (`"1"` enables both the plist key and
+/// app local-network outcome logging; `"observe"` logs the app outcome without
+/// setting the plist key). Off by default.
+const ASSOCIATED_BUNDLE_ENV: &str = "DURE_MACOS_STARTER_ASSOCIATED_BUNDLE";
+const LOCAL_NETWORK_PROBE_DEBOUNCE: Duration = Duration::from_millis(250);
+const LOCAL_NETWORK_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+
+struct ProbeGate {
+    in_flight: bool,
+    last: Option<Instant>,
+}
+
+impl ProbeGate {
+    const fn new() -> Self {
+        Self {
+            in_flight: false,
+            last: None,
+        }
+    }
+
+    fn try_begin(&mut self, now: Instant) -> bool {
+        if self.in_flight
+            || self.last.is_some_and(|previous| {
+                now.saturating_duration_since(previous) < LOCAL_NETWORK_PROBE_DEBOUNCE
+            })
+        {
+            return false;
+        }
+        self.in_flight = true;
+        self.last = Some(now);
+        true
+    }
+
+    fn finish(&mut self) {
+        self.in_flight = false;
+    }
+}
+
+static LOCAL_NETWORK_PROBE_GATE: Mutex<ProbeGate> = Mutex::new(ProbeGate::new());
 
 #[derive(Deserialize)]
 struct Receipt {
@@ -50,6 +95,98 @@ pub(crate) fn ensure_installed_for_channel(channel: &str, resource_dir: &Path) {
     };
     if let Err(error) = ensure_installed(resource_dir, &home, &verify_released_starter) {
         eprintln!("[session-starter] installation skipped: {error}");
+    }
+}
+
+/// Attaches the opt-in app local-network probe on window focus (`WindowEvent::Focused(true)`).
+/// Does nothing unless `DURE_MACOS_STARTER_ASSOCIATED_BUNDLE` is opted in.
+pub(crate) fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    if !local_network_probe_enabled() {
+        return builder;
+    }
+    builder.on_window_event(|_window, event| {
+        if matches!(event, WindowEvent::Focused(true)) {
+            schedule_local_network_probe("window_focus");
+        }
+    })
+}
+
+/// Runs the opt-in app local-network probe once at startup.
+pub(crate) fn probe_local_network_on_startup() {
+    if local_network_probe_enabled() {
+        schedule_local_network_probe("startup");
+    }
+}
+
+/// Runs the opt-in app local-network probe when the macOS app reopens.
+pub(crate) fn probe_local_network_on_reopen() {
+    if local_network_probe_enabled() {
+        schedule_local_network_probe("reopen");
+    }
+}
+
+fn local_network_probe_enabled() -> bool {
+    local_network_probe_enabled_from(std::env::var_os(ASSOCIATED_BUNDLE_ENV).as_deref())
+}
+
+fn local_network_probe_enabled_from(value: Option<&OsStr>) -> bool {
+    matches!(value.and_then(OsStr::to_str), Some("1" | "observe"))
+}
+
+fn schedule_local_network_probe(trigger: &'static str) {
+    struct ResetInFlight;
+    impl Drop for ResetInFlight {
+        fn drop(&mut self) {
+            LOCAL_NETWORK_PROBE_GATE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .finish();
+        }
+    }
+    {
+        let mut gate = LOCAL_NETWORK_PROBE_GATE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !gate.try_begin(Instant::now()) {
+            return;
+        }
+    }
+    let reset = ResetInFlight;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _reset = reset;
+        let outcome = send_local_network_probe_packet();
+        eprintln!("{}", format_local_network_probe_outcome(trigger, &outcome));
+    });
+}
+
+fn send_local_network_probe_packet() -> io::Result<()> {
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    let _ = socket.set_write_timeout(Some(LOCAL_NETWORK_PROBE_TIMEOUT));
+    socket.send_to(&[0u8], "224.0.0.251:5353")?;
+    Ok(())
+}
+
+fn format_local_network_probe_outcome(trigger: &str, result: &io::Result<()>) -> String {
+    match result {
+        Ok(()) => format!("[session-starter] app_local_network trigger={trigger} outcome=ok"),
+        Err(error) => {
+            let outcome = match error.raw_os_error() {
+                Some(libc::EHOSTUNREACH) => "host_unreachable",
+                Some(libc::ENETUNREACH) => "net_unreachable",
+                Some(libc::ENETDOWN) => "net_down",
+                Some(libc::EPERM | libc::EACCES) => "permission_denied",
+                Some(libc::EHOSTDOWN) => "host_down",
+                _ => "error",
+            };
+            match error.raw_os_error() {
+                Some(code) => format!(
+                    "[session-starter] app_local_network trigger={trigger} outcome={outcome} errno={code}"
+                ),
+                None => format!(
+                    "[session-starter] app_local_network trigger={trigger} outcome={outcome}"
+                ),
+            }
+        }
     }
 }
 
@@ -499,5 +636,54 @@ mod tests {
             .join(STARTER_APP);
         assert!(installed.join("Contents/MacOS/Dure").is_file());
         assert!(verify_released_starter(&installed));
+    }
+
+    #[test]
+    fn app_local_network_probe_is_opt_in_and_formats_only_outcome() {
+        assert!(!local_network_probe_enabled_from(None));
+        assert!(!local_network_probe_enabled_from(Some(OsStr::new(""))));
+        assert!(!local_network_probe_enabled_from(Some(OsStr::new("0"))));
+        assert!(!local_network_probe_enabled_from(Some(OsStr::new("true"))));
+        assert!(local_network_probe_enabled_from(Some(OsStr::new("1"))));
+        assert!(local_network_probe_enabled_from(Some(OsStr::new(
+            "observe"
+        ))));
+
+        assert_eq!(
+            format_local_network_probe_outcome("startup", &Ok(())),
+            "[session-starter] app_local_network trigger=startup outcome=ok"
+        );
+        assert_eq!(
+            format_local_network_probe_outcome(
+                "window_focus",
+                &Err(io::Error::from_raw_os_error(libc::EHOSTUNREACH))
+            ),
+            format!(
+                "[session-starter] app_local_network trigger=window_focus outcome=host_unreachable errno={}",
+                libc::EHOSTUNREACH
+            )
+        );
+        assert_eq!(
+            format_local_network_probe_outcome(
+                "reopen",
+                &Err(io::Error::from_raw_os_error(libc::ENETUNREACH))
+            ),
+            format!(
+                "[session-starter] app_local_network trigger=reopen outcome=net_unreachable errno={}",
+                libc::ENETUNREACH
+            )
+        );
+        assert_eq!(
+            format_local_network_probe_outcome("startup", &Err(io::Error::other("secret detail"))),
+            "[session-starter] app_local_network trigger=startup outcome=error"
+        );
+
+        let mut gate = ProbeGate::new();
+        let start = Instant::now();
+        assert!(gate.try_begin(start));
+        assert!(!gate.try_begin(start + LOCAL_NETWORK_PROBE_DEBOUNCE));
+        gate.finish();
+        assert!(!gate.try_begin(start + Duration::from_millis(100)));
+        assert!(gate.try_begin(start + LOCAL_NETWORK_PROBE_DEBOUNCE));
     }
 }

@@ -151,7 +151,7 @@ impl Account {
     }
 
     pub fn permits(&self, service: Service, project: &Project) -> bool {
-        self.service == service && self.active() && self.projects.contains(project)
+        self.allows(service, project, None)
     }
 
     pub fn allows(
@@ -160,16 +160,18 @@ impl Account {
         project: &Project,
         server: Option<&super::server::Server>,
     ) -> bool {
+        self.service == service && self.active() && self.granted(project, server)
+    }
+
+    // An expired sign-in still has a grant to show in About. It cannot
+    // be used for a call until active() also succeeds.
+    pub fn granted(&self, project: &Project, server: Option<&super::server::Server>) -> bool {
         match server {
-            None => self.permits(service, project),
-            Some(key) => {
-                self.service == service
-                    && self.active()
-                    && self
-                        .servers
-                        .iter()
-                        .any(|g| &g.server == key && &g.project == project)
-            }
+            None => self.projects.contains(project),
+            Some(key) => self
+                .servers
+                .iter()
+                .any(|g| &g.server == key && &g.project == project),
         }
     }
 
