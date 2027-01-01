@@ -452,22 +452,34 @@ fn of_git_bash(path: &Path) -> Option<PathBuf> {
 /// (`PERSON~1`). Only short names may differ. Where a link leads to it, it stays
 /// as it is, and the walk refuses the link.
 fn in_full(folder: &Path) -> PathBuf {
-    let is_no_link = |folder: &Path| Entry::at(folder).is_ok_and(|entry| !entry.is_link());
-    let only_longer = |kept: &PathBuf| {
-        let is_short = |part: &OsStr| part.as_encoded_bytes().contains(&b'~');
-        kept.components().count() == folder.components().count()
-            && folder
-                .components()
-                .zip(kept.components())
-                .all(|(given, kept)| {
-                    let given = given.as_os_str();
-                    is_short(given) || same_name(given, kept.as_os_str())
-                })
-    };
-    let found = folder.ancestors().all(is_no_link);
-    let kept = found.then(|| dunce::canonicalize(folder).ok()).flatten();
-    kept.filter(only_longer)
-        .unwrap_or_else(|| folder.to_path_buf())
+    // Without a separator at its end, which could ask for what is behind a link.
+    let folder: PathBuf = folder.components().collect();
+    let kept = through_no_link(&folder).and_then(|seen| long_name(&folder, seen));
+    kept.unwrap_or(folder)
+}
+
+/// Which folder is at `folder`, if no link leads to it.
+fn through_no_link(folder: &Path) -> Option<FileId> {
+    let plain = |folder: &Path| Entry::at(folder).ok().filter(|entry| !entry.is_link());
+    let seen = plain(folder)?.id();
+    folder
+        .ancestors()
+        .all(|folder| plain(folder).is_some())
+        .then_some(seen)
+}
+
+/// The long name of `folder`, as long as it is still the one that was `seen`:
+/// a link can have been put in its place since.
+fn long_name(folder: &Path, seen: FileId) -> Option<PathBuf> {
+    let kept = dunce::canonicalize(folder).ok()?;
+    let is_short = |part: &OsStr| part.as_encoded_bytes().contains(&b'~');
+    let mut parts = folder.components().zip(kept.components());
+    let only_longer = folder.components().count() == kept.components().count()
+        && parts.all(|(given, kept)| {
+            is_short(given.as_os_str()) || same_name(given.as_os_str(), kept.as_os_str())
+        });
+    let found = Entry::at(&kept).ok()?;
+    (only_longer && !found.is_link() && found.id() == seen).then_some(kept)
 }
 
 /// How many folders below `/`, its drive or its share it is.
@@ -1130,6 +1142,23 @@ mod tests {
             let behind = open(&places, behind.to_str().unwrap());
             assert_eq!(behind, Err(NotSent::Outside));
         }
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_link_between_two_looks_is_not_followed() {
+        let computer = Computer::new();
+        // With a `~` its name may be a short one, of any folder beside it.
+        let (folder, beside) = (computer.path("work~1"), computer.path("beside"));
+        for folder in [&folder, &beside] {
+            fs::create_dir(folder).unwrap();
+        }
+        let seen = through_no_link(&folder).unwrap();
+        assert_eq!(long_name(&folder, seen), Some(folder.clone()));
+        fs::remove_dir(&folder).unwrap();
+        link_folder(&beside, &folder).unwrap();
+        assert_eq!(long_name(&folder, seen), None);
+        assert_eq!(through_no_link(&folder), None);
+        assert_eq!(in_full(&folder.join("")), folder);
     }
 
     #[cfg(windows)]
