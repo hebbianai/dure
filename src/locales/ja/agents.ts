@@ -666,6 +666,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.settings": "モデルまたは推論の強さの変更でこのセッションを開始できなかったため、現在は何も実行されていません。",
 	"agents.chat.runtimeRepair.folder": "プロジェクトの移動でこのセッションを開始できなかったため、現在は何も実行されていません。",
 	"agents.chat.runtimeRepair.restart": "再開してもこのセッションを開始できなかったため、現在は何も実行されていません。",
+	"agents.chat.runtimeRepair.heldWake": "セッション {session} がこの会話を使用しています。エージェントが再開できるよう、作業が終わったら会話を残してそのセッションを停止してください。",
 	"agents.chat.runtimeRepair.unknown": "変更によってこのセッションを開始できなかったため、現在は何も実行されていません。",
 	"agents.chat.runtimeRepair.signInCause": "そのアカウントのサインインを使用できません。",
 	"agents.chat.runtimeRepair.checkCause": "そのアカウントを、エージェントが動いている場所で使えません。{check}",

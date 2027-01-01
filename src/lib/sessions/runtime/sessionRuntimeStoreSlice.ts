@@ -9,7 +9,7 @@ import type { ProviderMoveNotice, ScheduleNotice } from "@/lib/ipc/dureAgentRunt
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
-	type AgentRuntimeRepair,
+	type AgentRuntimeNotice,
 	sameAgentRuntimeRepair,
 } from "@/lib/agents/agentRuntimeRepair";
 import {
@@ -66,10 +66,10 @@ export interface SessionRuntimeStoreSlice {
 		string,
 		AgentRuntimeLaunchPresentation
 	>;
-	/** The runtime change parked for repair, by registered Agent: present
+	/** The held wake or change parked for repair, by registered Agent: present
 	 * from the inspection that showed it until one shows the Agent's runtime
 	 * otherwise or a committed runtime replaces it. */
-	agentRuntimeRepair: Record<string, AgentRuntimeRepair>;
+	agentRuntimeRepair: Record<string, AgentRuntimeNotice>;
 	/** Exact attach receipts keyed by [workspaceId, sessionId]; runtime-only. */
 	hmuxSessionMetadata: Record<string, HmuxSessionSummary>;
 	/** Monotonic manual refresh requests keyed by DockView pane id; runtime-only. */
@@ -92,7 +92,7 @@ export interface SessionRuntimeStoreSlice {
 	 * when it showed nothing parked. */
 	setAgentRuntimeRepair: (
 		agentId: string,
-		repair: AgentRuntimeRepair | undefined,
+		repair: AgentRuntimeNotice | undefined,
 	) => void;
 	beginSessionAgentRuntimeObservation: (
 		sessionId: string,

@@ -610,6 +610,7 @@ export function StructuredAgentPanel({
 	const signIn = signInTarget?.action;
 	const signInLabel = signInTarget?.label ?? null;
 	const runtimeRepair = useAgentRuntimeRepair(agent.id, {
+		backendProfileId: profile.backendProfileId,
 		canSignIn: signIn !== undefined,
 		canChooseAccount: supportsAccounts(agent.provider),
 	});

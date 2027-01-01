@@ -15,6 +15,7 @@ import {
 	projectAgentRuntimeAtRest,
 	projectAgentRuntimeTransition,
 } from "@/lib/agents/agentRuntimeStoreProjector";
+import { observeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
 import { convergeUnmanagedAgentSuccessor } from "@/lib/agents/agentRuntimeUnmanagedSuccessor";
 import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import {
@@ -340,8 +341,35 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 	const readOnce = async (
 		source: ProjectionSource,
 	): Promise<ReconciliationRead> => {
+		const { agentId, backendProfileId } = source;
+		// A writer can take or release the conversation without settling the
+		// wake. An open Chat needs the first notice as well as later changes.
+		const inspect = async () => {
+			const before = dependencies.snapshot();
+			const notice = before.agentRuntimeRepair[agentId];
+			const current = await dependencies.inspect(source);
+			if (
+				current.state !== "stable" &&
+				((current.state === "transitioning" && current.conversationHolderSessionId) ||
+					(notice && "conversationHolderSessionId" in notice)) &&
+				current.agentId === agentId &&
+				current.backendProfileId === backendProfileId &&
+				(!notice || notice.routeAuthority.profileId === backendProfileId) &&
+				isCurrent(source)
+			) {
+				const snapshot = dependencies.snapshot();
+				const agent = targetAgent(snapshot, source);
+				if (
+					agent?.interactionProfile?.kind === "structured_protocol" &&
+					agent === snapshot.agents.find((candidate) => candidate.id === agentId) &&
+					snapshot.agentRuntimeRepair[agentId] === notice
+				)
+					observeAgentRuntimeRepair(agentId, current);
+			}
+			return current;
+		};
 		const observation = await observeRuntimeConvergence(
-			{ inspect: () => dependencies.inspect(source) },
+			{ inspect },
 			source.agentId,
 			{
 				maxInspections: PASSIVE_RUNTIME_INSPECTION_LIMIT,

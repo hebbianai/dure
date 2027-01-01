@@ -7,6 +7,7 @@ import { normalizeBackgroundWork, scheduledUntold } from "./background-work-summ
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   agentExecutionProfile,
+  agentRuntimeHeldWake,
   agentRuntimeHibernateBody,
   agentRuntimeChangeOutcome,
   agentRuntimeIdleConfigureBody,
@@ -446,7 +447,8 @@ export async function collectAgentRuntimeCommand({
       return { ...base, ok: true, backend: response.backend, result,
         continuation: { finish, ...(!local && { onExecutionHost: true }) } };
     }
-    return { ...base, ok: true, backend: response.backend, result };
+    const heldWake = agentRuntimeHeldWake(result);
+    return { ...base, ok: true, backend: response.backend, result, ...(heldWake && { heldWake }) };
   } catch (error) {
     const failed = backendRequestFailure(error, backend.profile);
     // A switch kept for the account it goes to names that account (#2662).
@@ -665,6 +667,7 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
     ...(report.result.receipt?.selectionRevision ? [`Selection revision: ${report.result.receipt.selectionRevision}`] : []),
     ...(report.result.journalRevision ? [`Journal revision: ${report.result.journalRevision}`] : []),
     ...(wakeTarget ? [`Wake: ${dureCommandLine(runtimeWakeArgs(report.agentId, wakeTarget))}${backendOption}`] : []),
+    ...(report.heldWake ? [report.heldWake.message] : []),
     ...(failure ? [`Target failed: ${failure}`] : []),
     ...(repair ? [`Recover: dure runs resume ${report.agentId}${backendOption}`] : []),
     ...(report.action === "switch" && profile === "structured_protocol" ? scheduledUntold(report.result.receipt) : []),

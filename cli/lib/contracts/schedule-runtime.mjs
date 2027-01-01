@@ -1,4 +1,5 @@
 import { resumeLoginFailure } from "./agent-login-failures.mjs";
+import { isHmuxOpaqueId } from "./protocol-identity.mjs";
 
 export const SCHEDULE_CLEANUP_CAPABILITY = "schedule.cleanup_v1";
 export const SCHEDULE_RUNTIME_CAPABILITY = "schedule.runtime_observation_v1";
@@ -20,7 +21,7 @@ export function isScheduleRuntime(value) {
       (value.state !== "unavailable" || !isConversation(value.conversation))) return false;
   if (value.session !== undefined && (!value.session ||
       ["sessionId", "workspaceId", "providerId", "runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"]
-        .some((key) => typeof value.session[key] !== "string" || !/^[A-Za-z0-9._:+-]{1,256}$/.test(value.session[key])) ||
+        .some((key) => !isHmuxOpaqueId(value.session[key])) ||
       !/^[1-9][0-9]*$/.test(value.session.channelEpoch))) return false;
   if (value.folder !== undefined && typeof value.folder !== "string") return false;
   return value.state === "unavailable"
