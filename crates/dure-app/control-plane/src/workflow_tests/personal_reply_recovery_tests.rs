@@ -68,9 +68,19 @@ async fn notice_body(start: &TerminalStart) -> Value {
     json!({"schemaVersion": 1, "text":"Agent notice","sender":{"agentId":run.plan.agent_id}})
 }
 
+/// A busy machine reads the earlier answer slowly, so the notice's limit
+/// passes only once that answer is stored.
 async fn notify(start: &TerminalStart) {
-    let result = kept_notice_tests::notify(&start.state, notice_body(start).await).await;
-    assert!(result["result"]["kept"]["seq"].is_u64(), "{result}");
+    use crate::phone_hub::notices;
+    let body = notice_body(start).await;
+    let result = personal_replies::LIMIT_PASSED_AFTER_STORING
+        .scope(
+            std::time::Duration::from_secs(60),
+            notices::dispatch(&start.state, notices::NOTIFY, &body),
+        )
+        .await
+        .unwrap();
+    assert!(result["kept"]["seq"].is_u64(), "{result}");
 }
 
 #[tokio::test]

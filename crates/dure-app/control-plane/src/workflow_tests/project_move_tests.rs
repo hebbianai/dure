@@ -1421,10 +1421,9 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
         apply(&state, plan).await.unwrap();
         let requests = launcher.requests();
         assert_eq!(requests.len(), 1);
-        let (program, arguments) = (
-            requests[0].provider_executable.as_str(),
-            requests[0].provider_arguments.as_slice(),
-        );
+        let arguments = requests[0].provider_arguments.as_slice();
+        #[cfg(not(windows))]
+        let program = requests[0].provider_executable.as_str();
         // There this program stands first, as the launcher.
         #[cfg(windows)]
         let launch =
