@@ -178,6 +178,7 @@ function setAgents(
 		agentActivity: {},
 		sessionAgentRuntimeState: {},
 		agentRuntimeLaunchPresentation: {},
+		agentRuntimeRepair: {},
 		sessionScheduleNotices: {},
 	});
 }
@@ -836,6 +837,52 @@ it("projects a Chat account change only on the computer that announced it", asyn
 	expect(updated?.executionProfile).toEqual({ kind: "provider_default" });
 	expect(updated?.credentialId).toBeUndefined();
 	expect(updated?.interactionProfile).toEqual(chat.interactionProfile);
+	runtime.stop();
+});
+
+it("shows, replaces and clears a holder on backend announcements while Chat is still waiting", async () => {
+	vi.useFakeTimers();
+	const chat = agentFixture({
+		interactionProfile: {
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId: "local",
+			interactionSessionId: "interaction-1",
+		},
+	});
+	setAgents([chat]);
+	const { routeAuthority, backend, backendProfileId } = stableStructured(chat);
+	const wake = {
+		agentId: chat.id, backendProfileId, backend, routeAuthority,
+		state: "transitioning", operationId: "wake-1", stage: "source_stopped",
+		journalRevision: 3, targetInteractionProfile: "structured_protocol",
+		targetExecutionProfile: { kind: "provider_default" },
+	};
+	const notice = (conversationHolderSessionId: string) => ({
+		operationId: wake.operationId, routeAuthority, conversationHolderSessionId,
+	});
+	const { inspect, projectRuntime, runtime } = harness();
+	const announce = async (evidence: string) => {
+		runtime.request({ agentId: chat.id, backendProfileId, evidence, origin: "backend" });
+		await vi.runAllTimersAsync();
+	};
+	inspect.mockResolvedValue({ ...wake, conversationHolderSessionId: "holder-1" });
+	await announce("first-holder");
+	expect(useStore.getState().agentRuntimeRepair[chat.id]).toEqual(notice("holder-1"));
+	inspect.mockResolvedValue({ ...wake, conversationHolderSessionId: "holder-2" });
+	await announce("changed-holder");
+	expect(useStore.getState().agentRuntimeRepair[chat.id]).toEqual(notice("holder-2"));
+	// An earlier read ending after the pane saw a new holder cannot clear it.
+	inspect.mockImplementationOnce(async () => {
+		useStore.getState().setAgentRuntimeRepair(chat.id, notice("holder-3"));
+		return { ...wake, state: "dormant" };
+	});
+	await announce("stale-read");
+	expect(useStore.getState().agentRuntimeRepair[chat.id]).toEqual(notice("holder-3"));
+	inspect.mockResolvedValue(wake);
+	await announce("released");
+	expect(useStore.getState().agentRuntimeRepair[chat.id]).toBeUndefined();
+	expect(projectRuntime).not.toHaveBeenCalled();
 	runtime.stop();
 });
 

@@ -770,6 +770,16 @@ impl RecoveryBackoff {
         let delay = self.delay.map_or(RECOVERY_RETRY_MIN, |delay| {
             (delay * 2).min(RECOVERY_RETRY_MAX)
         });
+        // An active worker excludes the Agent from periodic rescans.
+        // A released conversation doesn't send a wake of its own.
+        let delay = match self.subject {
+            Some(RecoverySubject::Transition {
+                state: AgentRuntimeTransitionStateV1::SourceStopped,
+                deferred_target: Some(AgentRuntimeDeferredTargetV1::Requested { .. }),
+                ..
+            }) => delay.min(RECOVERY_RESCAN_INTERVAL),
+            _ => delay,
+        };
         self.delay = Some(delay);
         delay
     }
@@ -1079,6 +1089,22 @@ mod tests {
 
     fn close_step(state: AgentRuntimeCloseStateV1) -> RecoverySubject {
         RecoverySubject::Close(OperationIdV1::new("close-backoff").unwrap(), state)
+    }
+
+    #[test]
+    fn a_requested_wake_checks_again_within_one_scan_even_after_many_failures() {
+        let mut backoff = RecoveryBackoff::default();
+        for _ in 0..30 {
+            let delay = backoff.failed(Some(RecoverySubject::Transition {
+                operation_id: OperationIdV1::new("rest").unwrap(),
+                state: AgentRuntimeTransitionStateV1::SourceStopped,
+                deferred_target: Some(AgentRuntimeDeferredTargetV1::Requested {
+                    operation_id: OperationIdV1::new("wake").unwrap(),
+                    requested_at_ms: 10,
+                }),
+            }));
+            assert!(delay <= RECOVERY_RESCAN_INTERVAL);
+        }
     }
 
     #[test]

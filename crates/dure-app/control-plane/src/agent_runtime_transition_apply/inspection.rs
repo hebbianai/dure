@@ -36,6 +36,8 @@ pub(crate) enum AgentRuntimeInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        conversation_holder_session_id: Option<String>,
         /// Since when it rests, for one that hibernated and that nothing has
         /// woken (#3928).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,6 +91,8 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        conversation_holder_session_id: Option<String>,
         /// Since when it rests, for one that hibernated and that nothing has
         /// woken (#3928).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,6 +170,7 @@ async fn inspect_observed(
             schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
             agent_id,
             resting_since_ms,
+            conversation_holder_session_id: held_wake::session(state, &transition).await,
             operation_id: transition.intent.operation_id,
             stage: transition.state,
             journal_revision: transition.journal_revision,
@@ -276,6 +281,7 @@ async fn project_inspection(
             target_execution_profile,
             target_failure,
             deferred_target,
+            conversation_holder_session_id,
             resting_since_ms,
             provider_conversation_ref,
         } => {
@@ -294,6 +300,7 @@ async fn project_inspection(
                 target_execution_profile,
                 target_failure,
                 deferred_target,
+                conversation_holder_session_id,
                 resting_since_ms,
                 provider_conversation_ref,
             })

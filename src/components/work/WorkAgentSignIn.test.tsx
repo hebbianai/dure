@@ -9,7 +9,6 @@ import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { clearLoginIdentityCache, rereadLoginIdentity } from "@/lib/agents/loginIdentity";
-import type { AgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
@@ -17,6 +16,7 @@ import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent } from "@/types";
 
 const calls = vi.hoisted(() => ({
@@ -111,8 +111,8 @@ function showChatToRepair() {
 		agentRuntimeRepair: {
 			chatty: {
 				operationId: crypto.randomUUID(), failureKind: "credential_stale", providerCode: "auth",
-				change: "settings", routeAuthority: {},
-			} as unknown as AgentRuntimeRepair,
+				change: "settings", routeAuthority: testDureBackendRouteAuthority("backend-1", "generation-1"),
+			},
 		},
 	});
 	show(chatty);

@@ -1472,7 +1472,7 @@ describe("StructuredAgentPanel mount", () => {
 			operationId: "repair-1",
 			failureKind: "credential_unavailable" as const,
 			providerCode: "codex_app_server_credential_unavailable",
-			routeAuthority: testDureBackendRouteAuthority("sign-in-box", "backend-1"),
+			routeAuthority: testDureBackendRouteAuthority("backend-1", "generation-1", "sign-in-box"),
 			change: "restart" as const,
 		};
 		let say: (state: BackendSignInState) => void;

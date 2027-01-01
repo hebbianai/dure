@@ -20,6 +20,7 @@ import { collectManagedRehostStatus, observeManagedRehostSource } from "./manage
 import {
   agentConversationResumeArgs,
   agentRuntimeChatBinding,
+  agentRuntimeHeldWake,
   agentRuntimeLaunchSource,
   agentRuntimeRepairTarget,
   agentRuntimeRestartableClosedSource,
@@ -146,8 +147,10 @@ function notEnded(state, agentId) {
 
 /** Why a recovery is refused for an Agent whose runtime, as `observation`
  * shows it, offers no source to restart, such as a runtime change under way. */
-export const nativeSourceUnavailable = (observation) => ({ code: "rehost_native_source_unavailable",
-  message: `This observation does not provide a native source. ${agentRuntimeSourceUnavailableReason(observation)}` });
+export const nativeSourceUnavailable = (observation) => agentRuntimeHeldWake(observation) ?? {
+  code: "rehost_native_source_unavailable",
+  message: `This observation does not provide a native source. ${agentRuntimeSourceUnavailableReason(observation)}`,
+};
 
 /** What restarts an Agent in the permission mode `permissionOverride` names,
  * from the `launchSelection` it had; undefined where that is its mode. The
@@ -240,6 +243,7 @@ export async function collectManagedRehostPreview({
   if (superseded) return { ...base, agentId, ...superseded };
   const ended = shutdownRefusal(observation.receipt?.providerId ?? observation.projectionContext?.agent?.providerId);
   if (ended) return failure(ended, { agentId, observation });
+  if (report.heldWake) return failure(report.heldWake, { agentId, observation });
   const changed = permissionOverride === undefined ? undefined
     : permissionRestart({ agentId, observation, permissionOverride, backendId: backend.profile.id });
   if (changed) return { ...base, agentId, backend: report.backend, observation, ...changed };

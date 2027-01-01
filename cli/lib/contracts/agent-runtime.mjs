@@ -1,5 +1,6 @@
 import { dureCommandLine } from "../dure-command-line.mjs";
 import { preparationCheck } from "./agent-login-failures.mjs";
+import { heldWake } from "./conversation-writer-reasons.mjs";
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 import { record } from "./wire-validation.mjs";
 
@@ -222,6 +223,14 @@ export function agentRuntimeWakeTarget(value) {
     : undefined;
 }
 
+/** An already requested Chat wake can wait for another session. This is
+ * read-only evidence, never permission to start or stop a session. */
+export function agentRuntimeHeldWake(value) {
+  return value?.schemaVersion === 1 && value.state === "transitioning" && value.stage === "source_stopped" &&
+    value.targetInteractionProfile === "structured_protocol" && value.deferredTarget?.state === "requested"
+    ? heldWake(value.conversationHolderSessionId) : undefined;
+}
+
 /** Since when a runtime that agentRuntimeWakeTarget can wake has rested;
  * undefined for any other, or where its backend doesn't say (#3928). */
 export function agentRuntimeRestingSinceMs(value) {
@@ -376,6 +385,8 @@ const TRANSITION_WAITS_FOR = {
 
 /** Explain why an observation offers no actionable source, without guessing liveness. */
 export function agentRuntimeSourceUnavailableReason(value) {
+  const held = agentRuntimeHeldWake(value);
+  if (held) return held.message;
   switch (value?.state) {
     case "unmanaged":
       return "The backend has no managed runtime selection for this Agent.";

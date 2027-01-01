@@ -665,6 +665,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.settings": "El cambio de modelo o de esfuerzo no inició esta sesión, así que no hay nada en marcha.",
 	"agents.chat.runtimeRepair.folder": "El traslado de proyecto no inició esta sesión, así que no hay nada en marcha.",
 	"agents.chat.runtimeRepair.restart": "Reanudar no inició esta sesión, así que no hay nada en marcha.",
+	"agents.chat.runtimeRepair.heldWake": "La sesión {session} está usando esta conversación. Cuando termine su trabajo, detén esa sesión y conserva la conversación para que este agente pueda reactivarse.",
 	"agents.chat.runtimeRepair.unknown": "Un cambio no inició esta sesión, así que no hay nada en marcha.",
 	"agents.chat.runtimeRepair.signInCause": "El inicio de sesión de esa cuenta no se puede usar.",
 	"agents.chat.runtimeRepair.checkCause": "Esa cuenta no se puede usar donde se ejecuta el agente. {check}",

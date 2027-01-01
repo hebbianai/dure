@@ -66,6 +66,7 @@ mod managed_connection_driver;
 #[cfg(test)]
 mod managed_connection_driver_tests;
 mod managed_create_checkpoint;
+pub(crate) use managed_create_checkpoint::{DISCOVERY_UNAVAILABLE, WAITING_FOR_RECEIPT};
 
 use binding::*;
 use managed_connection_driver::*;
@@ -108,7 +109,7 @@ enum ManagedLaunchOutcome {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ManagedLaunchMode {
     Ensure,
-    TransitionEnsure,
+    TransitionEnsure { waking: bool },
     RecoverExisting,
     RecoverExistingForStop,
 }
@@ -431,7 +432,9 @@ where
             .open_binding(
                 binding,
                 settings,
-                ManagedLaunchMode::TransitionEnsure,
+                ManagedLaunchMode::TransitionEnsure {
+                    waking: transition.deferred_target.is_some(),
+                },
                 None,
                 LaunchCredential::Prepared(prepared_credential),
                 workspace,
@@ -566,7 +569,7 @@ where
             {
                 ManagedLaunchOutcome::Ready(binding) => return Ok(*binding),
                 ManagedLaunchOutcome::RetiredExact(cause) => {
-                    if mode == ManagedLaunchMode::TransitionEnsure {
+                    if matches!(mode, ManagedLaunchMode::TransitionEnsure { .. }) {
                         return Err(recovery_required());
                     }
                     if self.is_active_transition_source(&binding).await? {
@@ -707,18 +710,17 @@ where
             return Err(conflict());
         }
         let files = runtime_files(&self.configuration, &binding)?;
-        let mut started = true;
         let create = async || {
             let prepared = self.launch_credential(&binding, credential).await?;
             make_launch_folder(&files)?;
             let created = create_managed_connection_driver(
                 &self.configuration,
                 &binding,
-                &workspace_id,
-                &cwd,
+                (&workspace_id, &cwd),
                 &files,
                 prepared.environment.clone(),
                 settings,
+                mode,
             )
             .await
             .map_err(|error| {
@@ -731,7 +733,9 @@ where
             Ok::<_, Error>((created, prepared))
         };
         let (created, prepared_credential) = match mode {
-            ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => create().await?,
+            ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure { .. } => {
+                create().await?
+            }
             ManagedLaunchMode::RecoverExisting | ManagedLaunchMode::RecoverExistingForStop => {
                 match reconcile_existing_managed_connection_driver(
                     &self.configuration,
@@ -746,10 +750,9 @@ where
                         {
                             return Err(source_busy());
                         }
-                        started = false;
                         let prepared = self.launch_credential(&binding, credential).await?;
                         (
-                            ManagedConnectionDriverCreateOutcome::Live(descriptor, None),
+                            ManagedConnectionDriverCreateOutcome::Existing(descriptor),
                             prepared,
                         )
                     }
@@ -777,7 +780,12 @@ where
             }
         };
         let expected_home = prepared_credential.expected_home;
-        let ManagedConnectionDriverCreateOutcome::Live(descriptor, spawned_host) = created;
+        let (descriptor, spawned_host, started) = match created {
+            ManagedConnectionDriverCreateOutcome::Live(descriptor, host) => {
+                (descriptor, host, true)
+            }
+            ManagedConnectionDriverCreateOutcome::Existing(descriptor) => (descriptor, None, false),
+        };
         let descriptor = *descriptor;
         // A tokio instant, as the running provider's patience is
         // (`running_provider_answered`).
@@ -851,7 +859,9 @@ where
                     error.kind.into(),
                     attach_began.elapsed(),
                 ));
-                if mode == ManagedLaunchMode::RecoverExisting
+                let adopted = !started
+                    && matches!(mode, ManagedLaunchMode::TransitionEnsure { waking: true });
+                if (mode == ManagedLaunchMode::RecoverExisting || adopted)
                     && error.kind == ErrorKind::LaunchFailed
                 {
                     // A provider that was running when this backend came, and
@@ -890,7 +900,7 @@ where
                 }
                 if matches!(
                     mode,
-                    ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure
+                    ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure { .. }
                 ) {
                     stop_exact(&self.configuration, &descriptor).await?;
                     cleanup_runtime_files(&files);
@@ -906,7 +916,7 @@ where
                     }
                 }
                 return Err(
-                    if mode == ManagedLaunchMode::TransitionEnsure
+                    if matches!(mode, ManagedLaunchMode::TransitionEnsure { .. })
                         && matches!(
                             error.kind,
                             ErrorKind::LaunchFailed | ErrorKind::RuntimeUnavailable

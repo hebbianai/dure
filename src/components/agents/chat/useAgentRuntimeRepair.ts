@@ -72,9 +72,14 @@ const loadRuntimeActions = () => {
  * made for: a change parked after them starts without either. */
 export function useAgentRuntimeRepair(
 	agentId: string,
-	surface: { canSignIn: boolean; canChooseAccount: boolean },
+	surface: { backendProfileId: string; canSignIn: boolean; canChooseAccount: boolean },
 ): AgentRuntimeRepairOwner | undefined {
-	const repair = useStore((state) => state.agentRuntimeRepair[agentId]);
+	const repair = useStore((state) => {
+		const notice = state.agentRuntimeRepair[agentId];
+		return notice?.routeAuthority.profileId === surface.backendProfileId
+			? notice
+			: undefined;
+	});
 	const accounts = useStore((state) => state.accounts);
 	const [resuming, setResuming] = useState<string>();
 	const [attempt, setAttempt] = useState<ResumeAttempt>();
@@ -83,7 +88,7 @@ export function useAgentRuntimeRepair(
 	// no pane of the Agent beside it shows it too.
 	useEffect(() => refreshAgentRuntimeRepairOf(agentId), [agentId]);
 	const resume = useCallback(async () => {
-		if (!repair) return;
+		if (!repair || "conversationHolderSessionId" in repair) return;
 		const { operationId } = repair;
 		setResuming(operationId);
 		setAttempt(undefined);

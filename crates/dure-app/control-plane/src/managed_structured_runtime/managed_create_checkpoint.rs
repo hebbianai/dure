@@ -171,6 +171,117 @@ pub(super) fn resolve_managed_create_checkpoint(
     })
 }
 
+pub(crate) const WAITING_FOR_RECEIPT: &str = "managed_provider_wake_receipt_pending";
+pub(crate) const DISCOVERY_UNAVAILABLE: &str = "hmux_descriptor_unavailable";
+
+fn wake_pending(reason: &'static str) -> Error {
+    super::error(super::ErrorKind::RuntimeUnavailable, reason)
+}
+
+/// An update can change the launch command after Hmux started the target,
+/// before either its receipt or TargetStarted reached the backend. Follow
+/// only the exact binding's durable create chain. A conversation match
+/// alone conveys no ownership of a session.
+pub(super) async fn recover_wake(
+    configuration: &super::ManagedStructuredRuntimeConfiguration,
+    workspace_id: &str,
+    files: &RuntimeFiles,
+    request: &hmux_client::ManagedCreateRequest,
+    digest: &str,
+) -> Result<Option<hmux_client::SessionDescriptor>, Error> {
+    use super::recovery_pending;
+    use hmux_client::recovery_journal::managed_create_ledger::{
+        ManagedCreateSuccessorChainResolution as Chain, resolve_successor_chain,
+    };
+    use hmux_client::{CreatedManagedSession, ManagedCreateReconcileRequest};
+
+    let checkpoint = read_checkpoint(files, workspace_id)?.ok_or_else(recovery_pending)?;
+    let launch =
+        ManagedCreateReconcileRequest::new(&files.idempotency_key, &files.session_id, workspace_id)
+            .map_err(|_| recovery_pending())?;
+    let root = configuration.discovery_root.clone();
+    let creator = hmux_client::ManagedSessionCreator::new(&configuration.hmux_runtime)
+        .with_discovery_root(&root);
+    let changed = checkpoint.request_digest != digest;
+    let chain = tokio::task::spawn_blocking(move || {
+        let resolved = resolve_successor_chain(&root, &launch)?;
+        if changed && let Chain::Pending { chain } | Chain::Retiring { chain, .. } = &resolved {
+            // Only Hmux may settle a launch interrupted before it spawned
+            // or finish a retirement. Re-read its proof before any rewrite.
+            let _ = creator.reconcile_identity(chain.effective().clone());
+            return resolve_successor_chain(&root, &launch);
+        }
+        Ok(resolved)
+    })
+    .await
+    .map_err(|_| recovery_pending())?
+    .map_err(|_| recovery_pending())?;
+    let (next, driver) = match chain {
+        Chain::Completed { receipt, .. } => {
+            if receipt.provider_id() != configuration.provider.kind.id()
+                || receipt.discovery_root() != configuration.discovery_root
+            {
+                return Err(recovery_pending());
+            }
+            let next = checkpoint.with_effective_identity(
+                files,
+                workspace_id,
+                receipt.session_id(),
+                receipt.idempotency_key(),
+            )?;
+            // Advancing with a different command can retire a live session.
+            // An unreadable manifest is never evidence that a session exited.
+            let driver = match CreatedManagedSession::from_completed_receipt(*receipt) {
+                Ok(live)
+                    if live.session().descriptor().lifecycle
+                        == hmux_client::SessionLifecycle::Ready =>
+                {
+                    let descriptor = live.session().descriptor();
+                    if live.receipt().permission_mode() != request.permission_mode()
+                        || !request
+                            .required_host_capabilities()
+                            .all(|cap| descriptor.lists_capability(cap))
+                    {
+                        return Err(recovery_pending());
+                    }
+                    Some(descriptor.clone())
+                }
+                Ok(_) => None, // Exited. Hmux owns the advance.
+                Err(_) => return Err(wake_pending(DISCOVERY_UNAVAILABLE)),
+            };
+            (next, driver)
+        }
+        Chain::NotFound | Chain::TerminalWithoutSuccessor { .. } => {
+            // Hmux proves that no generation can still use the old command.
+            // Keep the same launch identity even across a launcher update.
+            let mut next = checkpoint.clone();
+            if matches!(
+                next.status,
+                ManagedCreateIdentityCheckpointStatusV1::Prepared { .. }
+            ) {
+                digest.clone_into(&mut next.request_digest);
+            }
+            (next, None)
+        }
+        // The Host can be Ready before its broker writes the receipt.
+        // A changed launcher cannot replay the old command. The ledger
+        // has no proof the broker died, so wait for its receipt (#5623).
+        Chain::Pending { .. } | Chain::UnbornSuccessor { .. } if changed => {
+            return Err(wake_pending(WAITING_FOR_RECEIPT));
+        }
+        // Let the original, fenced create settle unfinished launches. A
+        // changed command cannot replace them on a guess.
+        _ => return Ok(None),
+    };
+    if next != checkpoint {
+        if read_checkpoint(files, workspace_id)?.as_ref() != Some(&checkpoint) {
+            return Err(recovery_pending());
+        }
+        write_checkpoint(files, &next).map_err(|_| recovery_pending())?;
+    }
+    Ok(driver)
+}
+
 pub(super) fn prepare_managed_create_checkpoint(
     files: &RuntimeFiles,
     workspace_id: &str,
