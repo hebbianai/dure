@@ -170,7 +170,7 @@ describe("the rows of Settings → Backends", () => {
 			[password],
 			[],
 		);
-		expect(summary(rows)).toEqual([["ssh-build", { kind: "blocked", reason: "password" }]]);
+		expect(summary(rows)).toEqual([["ssh-build", { kind: "blocked", reason: "password", profileId: "build" }]]);
 	});
 
 	it("offers Set up again, as the profile it has, on a Host whose backend is gone, before the quiet Hosts", () => {

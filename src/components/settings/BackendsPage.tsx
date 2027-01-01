@@ -61,10 +61,11 @@ import {
 	useBackendHostRequestStore,
 } from "@/lib/platform/backendActions";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
-import type {
-	BackendHostRow,
-	HostSetup,
-	HostSetupNote,
+import {
+	type BackendHostRow,
+	type HostSetup,
+	type HostSetupNote,
+	rowProfileId,
 } from "@/lib/platform/backendHostRows";
 import {
 	type BackendRemoval,
@@ -175,14 +176,7 @@ export function BackendsPage({
 			if (row?.kind === "host" && row.setup.kind === "offer")
 				setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		} else {
-			const its =
-				row?.kind === "backend"
-					? row.backend
-					: backends.find(
-							({ profileId }) =>
-								row?.setup.kind === "offer" &&
-								profileId === row.setup.profileId,
-						);
+			const its = row && backends.find(({ profileId }) => profileId === rowProfileId(row));
 			// One that nobody can look at any more can only be forgotten here.
 			if (its)
 				startLeaving(canBeLookedAt(its.kind) ? "remove" : "forget", its, row?.host);
@@ -200,13 +194,9 @@ export function BackendsPage({
 					(row.host !== undefined && row.host.id === run.hostId),
 			),
 	);
-	/** The title of a backend's row, or of its Host's that offers to set it up again. */
+	/** The title of a backend's row, or of its Host's where the backend is gone. */
 	const nameOf = (profileId: string) =>
-		rows.find((row) =>
-			row.kind === "backend"
-				? row.backend.profileId === profileId
-				: row.setup.kind === "offer" && row.setup.profileId === profileId,
-		)?.host?.name ?? profileId;
+		rows.find((row) => rowProfileId(row) === profileId)?.host?.name ?? profileId;
 	return (
 		<>
 			<div data-backend-section>
@@ -301,9 +291,7 @@ export function BackendsPage({
 								}
 								onLookAgain={removal.lookAgain}
 								backend={backends.find(
-									({ profileId }) =>
-										row.setup.kind === "offer" &&
-										profileId === row.setup.profileId,
+									({ profileId }) => profileId === rowProfileId(row),
 								)}
 							/>
 						),
@@ -364,19 +352,13 @@ export function BackendsPage({
 }
 
 /** The selector of the row for the backend profile `profileId`: its own, or the
- * row of its Host where that offers to set it up again as this profile. */
+ * row of its Host where the backend is gone. */
 function rowOf(profileId: string, rows: readonly BackendHostRow[]): string | undefined {
-	for (const row of rows) {
-		if (row.kind === "backend" && row.backend.profileId === profileId)
-			return `[data-backend-row="${CSS.escape(profileId)}"]`;
-		if (
-			row.kind === "host" &&
-			row.setup.kind === "offer" &&
-			row.setup.profileId === profileId
-		)
-			return `[data-backend-host-row="${CSS.escape(row.host.id)}"]`;
-	}
-	return undefined;
+	const row = rows.find((candidate) => rowProfileId(candidate) === profileId);
+	if (!row) return undefined;
+	return row.kind === "backend"
+		? `[data-backend-row="${CSS.escape(profileId)}"]`
+		: `[data-backend-host-row="${CSS.escape(row.host.id)}"]`;
 }
 
 /** Whether a backend can be used here only once its profile is pinned again:
@@ -677,9 +659,8 @@ function hostStatus(
 		case "offer":
 			return `settings.backends.status.${setup.note?.reason ?? "none"}`;
 		case "blocked":
-			return setup.reason === "unreadable"
-				? null
-				: "settings.backends.status.none";
+			if (setup.reason === "unreadable") return null;
+			return `settings.backends.status.${setup.profileId ? "gone" : "none"}`;
 	}
 }
 

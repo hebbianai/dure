@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as system from "@/lib/ipc/system";
 import * as hostPhones from "@/lib/ipc/hostPhones";
 import { useServerPhones } from "./useServerPhones";
-import { setLang } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import {
 	checkDureBackendSetup,
 	pinDureBackendAgain,
@@ -919,6 +919,23 @@ describe("BackendsPage with SSH Hosts", () => {
 			"Its backend was set up for the address it had before.",
 		);
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("says why a Host whose backend is gone can't have another, and offers to forget it", async () => {
+		await showRead(
+			[pinned()],
+			[{ profileId: "build", remote, kind: "gone" }],
+			[{ ...build, auth: "password" }],
+		);
+
+		const text = hostRow("ssh-build")?.textContent;
+		expect(text).toContain("No backend there any more");
+		expect(text).toContain(t("settings.backends.host.password"));
+		expect(
+			within(hostRow("ssh-build") as HTMLElement)
+				.getAllByRole("button")
+				.map((button) => button.textContent),
+		).toEqual(["Forget it on this computer…"]);
 	});
 
 	it("offers Set up, as the profile it has, on a Host whose backend is gone, and no messages", async () => {
@@ -1861,9 +1878,12 @@ describe("BackendsPage with SSH Hosts", () => {
 			);
 		});
 
-		it("asks to forget, from removing its Host, a backend that nobody can look at any more", async () => {
+		it.each([
+			["one that can have another", build],
+			["one that signs in with a password", { ...build, auth: "password" }],
+		] as const)("asks to forget, from removing its Host, %s, a backend that nobody can look at any more", async (_host, host) => {
 			askBackendRemoval("ssh-build");
-			await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [build]);
+			await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [host]);
 			expect(screen.getByRole("dialog").textContent).toContain(
 				"Forget the backend on Build box here?",
 			);

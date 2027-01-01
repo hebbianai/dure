@@ -53,15 +53,19 @@ export type HostSetupNote =
 	| { readonly reason: "shared"; readonly twin: string };
 
 /** A Host row's offer: Set up as backend profile `profileId`, with what it is
- * told first; no Set up, and why; or its backend is there and its state not
- * read yet. */
+ * told first; no Set up, and why, with the profile of the backend it had, if
+ * that is gone; or its backend is there and its state not read yet. */
 export type HostSetup =
 	| {
 			readonly kind: "offer";
 			readonly profileId: string;
 			readonly note?: HostSetupNote;
 	  }
-	| { readonly kind: "blocked"; readonly reason: "password" | "ssh_config" | "unreadable" }
+	| {
+			readonly kind: "blocked";
+			readonly reason: "password" | "ssh_config" | "unreadable";
+			readonly profileId?: string;
+	  }
 	| { readonly kind: "checking" };
 
 export type BackendHostRow =
@@ -76,6 +80,15 @@ export type BackendHostRow =
 			readonly host: SshHostConfig;
 			readonly setup: HostSetup;
 	  };
+
+/** The profile of a row's backend, which for a Host's row is gone from its
+ * server or not set up yet. */
+export const rowProfileId = (row: BackendHostRow): string | undefined =>
+	row.kind === "backend"
+		? row.backend.profileId
+		: row.setup.kind === "checking"
+			? undefined
+			: row.setup.profileId;
 
 /** What a backend reads as from its install until it is pinned. */
 const UNANSWERED: ReadonlySet<BackendStatus["kind"]> = new Set([
@@ -127,16 +140,13 @@ export function backendHostRows(
 				backend.kind === "gone" ||
 				(UNANSWERED.has(backend.kind) && host && settingUp(host.id));
 			if (!offersSetup || !host) return { kind: "backend", backend, host };
+			const { profileId } = backend;
 			const reason = whyNoBackend(host);
 			return row(
 				host,
 				reason
-					? { kind: "blocked", reason }
-					: {
-							kind: "offer",
-							profileId: backend.profileId,
-							note: { reason: "gone" },
-						},
+					? { kind: "blocked", reason, profileId }
+					: { kind: "offer", profileId, note: { reason: "gone" } },
 			);
 		},
 	);
