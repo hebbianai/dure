@@ -46,8 +46,11 @@ export function folderName(path: string): string {
 	return pathBasename(path, "/");
 }
 
+/** The home folder itself, or a path that goes on with a separator after it. */
 const isInside = (rootPath: string, path: string) =>
-	path.startsWith(rootPath) && pathInFolder(path, rootPath);
+	path.startsWith(rootPath) &&
+	pathInFolder(path, rootPath) &&
+	/^(?:[\\/]|$)/.test(path.slice(rootPath.length));
 
 export function displayPath(rootPath: string, path: string): string {
 	return isInside(rootPath, path) ? `~${path.slice(rootPath.length)}` : path;

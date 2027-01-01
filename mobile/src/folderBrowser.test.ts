@@ -35,6 +35,7 @@ describe("folder browser paths", () => {
 		expect(folderName("/Users/me/dev\\app")).toBe("dev\\app");
 		expect(pathRows("/Users/me", "/Users/me/dev\\app").map((row) => row.label)).toEqual(["~", "dev\\app"]);
 		expect(displayPath("/Users/me", "/Users/menu/app")).toBe("/Users/menu/app");
+		expect(displayPath("/", "/app")).toBe("/app");
 		expect(displayPath("C:\\Users\\me", "C:\\Users\\menu")).toBe("C:\\Users\\menu");
 	});
 });

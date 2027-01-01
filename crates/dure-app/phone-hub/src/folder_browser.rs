@@ -9,7 +9,7 @@ use dure_hub_protocol::folder_browser::{FolderEntry, HubFolderBrowserResult};
 use dure_private_files::check_file_name;
 use hebbian_bounded_process::launch_umask;
 use std::fs::DirEntry;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 const NO_HOME: &str = "Could not find the home directory";
 const OUTSIDE: &str = "Only folders inside the home directory can be opened";
@@ -39,7 +39,7 @@ pub fn create(
 /// Resolve one phone-supplied launch folder inside this account's home.
 pub fn resolve(home: Option<&Path>, path: &str) -> Result<String, String> {
     let home = home.ok_or_else(|| NO_HOME.to_string())?;
-    resolve_inside(home, path).map(|path| path.to_string_lossy().into_owned())
+    resolve_inside(home, path).map(|path| shown(&path))
 }
 
 fn create_inside(
@@ -54,7 +54,8 @@ fn create_inside(
             "invalid_folder_name",
         );
     };
-    let home = match dunce::canonicalize(home) {
+    let given = home;
+    let home = match std::fs::canonicalize(home) {
         Ok(home) => home,
         Err(error) => {
             return HubFolderBrowserResult::refused(error.to_string(), "folder_unavailable");
@@ -66,10 +67,10 @@ fn create_inside(
             "folder_unavailable",
         )
     };
-    if !may_be_inside(&home, Path::new(parent)) {
+    if !may_be_inside([given, &home], Path::new(parent)) {
         return outside();
     }
-    let parent = match dunce::canonicalize(parent) {
+    let parent = match std::fs::canonicalize(parent) {
         Ok(parent) if !is_inside(&home, &parent) => return outside(),
         Ok(parent) if parent.is_dir() => parent,
         Ok(_) => {
@@ -114,17 +115,32 @@ fn folder_name(name: &str) -> Option<&str> {
     }
 }
 
-/// Whether `path` can be inside `home`, before the disk is asked: on Windows a
-/// path can name another computer, which would be contacted to look for it.
-fn may_be_inside(home: &Path, path: &Path) -> bool {
-    let drive = |path: &Path| match dunce::simplified(path).components().next() {
-        Some(Component::Prefix(drive)) => Some(drive.as_os_str().to_ascii_lowercase()),
+/// Whether `path` can be inside the home, which is at `homes` by its given and
+/// by its real path, before the disk is asked: on Windows a path can name another
+/// computer, which would be contacted to look for it.
+fn may_be_inside(homes: [&Path; 2], path: &Path) -> bool {
+    let drive = |path: &Path| match path.components().next() {
+        Some(Component::Prefix(drive)) => match drive.kind() {
+            Prefix::Disk(name) | Prefix::VerbatimDisk(name) => Some([name].to_ascii_lowercase()),
+            Prefix::UNC(computer, share) | Prefix::VerbatimUNC(computer, share) => {
+                let names = [computer.as_encoded_bytes(), share.as_encoded_bytes()];
+                Some(names.join(&b'\\').to_ascii_lowercase())
+            }
+            _ => None,
+        },
         _ => None,
     };
-    !cfg!(windows) || path.is_absolute() && drive(path) == drive(home)
+    let asked = drive(path);
+    let of_a_home = asked.is_some() && homes.iter().any(|home| drive(home) == asked);
+    !cfg!(windows) || path.is_absolute() && of_a_home
 }
 
-/// Whether the computer's own file windows leave it out too.
+/// `path` as a person writes it: on Windows without `\\?\`, unless it needs that.
+fn shown(path: &Path) -> String {
+    dunce::simplified(path).to_string_lossy().into_owned()
+}
+
+/// Hidden by its name, or on Windows by its mark.
 fn is_hidden(entry: &DirEntry) -> bool {
     #[cfg(windows)]
     {
@@ -148,7 +164,7 @@ fn open_directory(
     path: impl AsRef<Path>,
 ) -> Result<(String, Vec<FolderEntry>), String> {
     let path = resolve_inside(home, path)?;
-    let home = dunce::canonicalize(home).map_err(|error| error.to_string())?;
+    let home = std::fs::canonicalize(home).map_err(|error| error.to_string())?;
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(&path).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
@@ -156,7 +172,7 @@ fn open_directory(
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(entry_path) = dunce::canonicalize(entry.path()) else {
+        let Ok(entry_path) = std::fs::canonicalize(entry.path()) else {
             continue;
         };
         if !entry_path.is_dir() || !is_inside(&home, &entry_path) {
@@ -164,19 +180,20 @@ fn open_directory(
         }
         entries.push(FolderEntry {
             name,
-            path: entry_path.to_string_lossy().into_owned(),
+            path: shown(&entry_path),
         });
     }
     entries.sort_by_key(|entry| entry.name.to_lowercase());
-    Ok((path.to_string_lossy().into_owned(), entries))
+    Ok((shown(&path), entries))
 }
 
 fn resolve_inside(home: &Path, path: impl AsRef<Path>) -> Result<PathBuf, String> {
-    let home = dunce::canonicalize(home).map_err(|error| error.to_string())?;
-    if !may_be_inside(&home, path.as_ref()) {
+    let given = home;
+    let home = std::fs::canonicalize(home).map_err(|error| error.to_string())?;
+    if !may_be_inside([given, &home], path.as_ref()) {
         return Err(OUTSIDE.to_string());
     }
-    let path = dunce::canonicalize(path).map_err(|error| error.to_string())?;
+    let path = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
     if !is_inside(&home, &path) {
         return Err(OUTSIDE.to_string());
     }
@@ -307,12 +324,12 @@ mod tests {
         assert_eq!(*work, format!(r"{home}\work"));
         for path in [
             work.clone(),
-            work.to_uppercase(),
+            work.to_ascii_uppercase(),
             work.replace('\\', "/"),
             format!(r"\\?\{work}"),
         ] {
-            let found = resolve_inside(root.path(), &path);
-            assert_eq!(found.as_deref(), Ok(Path::new(work)), "{path}");
+            let found = resolve(Some(root.path()), &path);
+            assert_eq!(found.as_ref(), Ok(work), "{path}");
         }
     }
 
@@ -320,7 +337,7 @@ mod tests {
     #[test]
     fn another_computer_is_not_asked_for_a_folder() {
         let root = tempfile::tempdir().expect("tempdir");
-        let home = dunce::canonicalize(root.path()).expect("home");
+        let home = std::fs::canonicalize(root.path()).expect("home");
         for path in [
             r"\\other.invalid\share\work",
             "//other.invalid/share/work",
@@ -331,11 +348,46 @@ mod tests {
             "C:work",
         ] {
             // By its words alone.
-            assert!(!may_be_inside(&home, Path::new(path)), "{path}");
+            let homes = [root.path(), home.as_path()];
+            assert!(!may_be_inside(homes, Path::new(path)), "{path}");
             let found = resolve_inside(&home, path);
             assert_eq!(found, Err(OUTSIDE.to_string()), "{path}");
         }
-        assert!(may_be_inside(&home, &home.join("work")));
+    }
+
+    /// A home folder can be a link to another drive, or lie on a share.
+    #[cfg(windows)]
+    #[test]
+    fn a_home_is_known_by_its_given_and_its_real_path() {
+        for (given, real, path, known) in [
+            (r"C:\Users\me", r"\\?\D:\me", r"D:\me\work", true),
+            (r"C:\Users\me", r"\\?\D:\me", r"c:\Users\me\work", true),
+            (r"C:\Users\me", r"\\?\D:\me", r"E:\me", false),
+            (r"\\Box\me", r"\\?\UNC\box\me", r"\\box\me\work", true),
+            (r"\\Box\me", r"\\?\UNC\box\me", r"\\other\me\work", false),
+            (r"\\Box\me", r"\\?\UNC\box\me", r"\\box\them", false),
+        ] {
+            let homes = [Path::new(given), Path::new(real)];
+            assert_eq!(may_be_inside(homes, Path::new(path)), known, "{path}");
+        }
+    }
+
+    /// Windows takes one only with `\\?\` before it.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_very_long_path_is_listed_and_opened() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let permission = crate::permission::PhonePermission::always();
+        let name = "a long name for a folder ".repeat(5);
+        let mut path = root.path().to_str().expect("path").to_owned();
+        for _ in 0..3 {
+            let made = create_inside(root.path(), &path, &name, &permission);
+            assert!(made.ok, "{:?}", made.detail);
+            let (_, entries) = open_directory(root.path(), &path).expect("browse");
+            path.clone_from(&entries[0].path);
+        }
+        assert!(path.len() > 300, "{path}");
+        assert_eq!(resolve(Some(root.path()), &path), Ok(path));
     }
 
     #[cfg(windows)]
