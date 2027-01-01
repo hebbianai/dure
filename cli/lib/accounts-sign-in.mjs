@@ -21,7 +21,7 @@ import { validAnswer, validProfileDirectory, validSignIn } from "./contracts/pro
 import { accountRows, onThisComputer, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS, wordList }
   from "./recovery-accounts.mjs";
 import {
-  CHANGEABLE_BY_OTHERS, CLOSE_TO_OTHERS, MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS,
+  CHANGEABLE_BY_OTHERS, MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS, takeAccessAway,
 } from "./spawn-credential-refusal.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 
@@ -105,7 +105,8 @@ export function signInGuidance(failure, { providerId, directory, signInId }, pro
       return `The sign-in in ${directory} on backend ${backendId} was canceled.`;
     case "provider_credential_profile_unavailable":
       if (failure.message?.includes(CHANGEABLE_BY_OTHERS)) {
-        return `Other accounts on backend ${backendId}'s computer may change what ${directory} uses. ${CLOSE_TO_OTHERS}`;
+        return takeAccessAway(failure.message,
+          { computer: `backend ${backendId}'s computer`, uses: `what ${directory} uses` });
       }
       if (failure.message?.includes(MULTIPLE_ACCOUNTS_UNSUPPORTED)) return oneSignInGuidance(providerId, profile);
       return `Folder ${directory} can't be signed in on backend ${backendId}.${said}`;

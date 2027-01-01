@@ -457,16 +457,39 @@ describe("agent spawn query contract", () => {
   it("explains the Windows sign-in limit in both text and JSON when a backend refuses a start", () => {
     const remoteCode = "credential_multiple_accounts_unsupported";
     const error = { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" };
-    const message = "On Windows, only Codex can have more than one account for now. Other agents use this computer's sign-in. " +
+    const message = "On Windows, only Codex and Claude can have more than one account for now. Other agents use this computer's sign-in. " +
       "Run the command again without --account.";
     expect(accountRefusal(remoteCode, error.message)?.message).toBe(message);
-    expect(accountRefusal(remoteCode, error.message, { providerId: "claude" })?.message).toBe(message);
-    // This release knows that Codex can, so the backend that refused is older.
-    expect(accountRefusal(remoteCode, error.message, { providerId: "codex" })?.message)
-      .toContain("The backend predates several codex accounts on Windows. Update Dure there");
+    expect(accountRefusal(remoteCode, error.message, { providerId: "antigravity" })?.message).toBe(message);
+    // This release knows that these two can, so the backend that refused is older.
+    for (const providerId of ["codex", "claude"]) {
+      expect(accountRefusal(remoteCode, error.message, { providerId })?.message)
+        .toContain(`The backend predates several ${providerId} accounts on Windows. Update Dure there`);
+    }
     expect(spawnUnavailableText(error)).toBe(`Dure agent spawn unavailable: ${remoteCode}\n${message}`);
     const json = JSON.parse(JSON.stringify(spawnFailureDetail({ ...error })));
     expect(json).toEqual({ code: "backend_transport_remote_error", remoteCode, message });
+  });
+
+  it("names the one folder or file that others may change, and nothing else of the backend's text", () => {
+    const code = "credential_changeable_by_others";
+    const backend = readFileSync(new URL("../crates/dure-app/provider-profile/src/lib.rs", import.meta.url), "utf8");
+    const said = "Other accounts on this computer may change {what}. Take their access away";
+    expect(backend).toContain(said);
+    const start = (what) => accountRefusal(code, `${said.replace("{what}", what)} under its Properties, Security.`).message;
+    for (const named of ["config.toml in codex-work", "codex-워크 in accounts", "codex-काम in accounts", ".claude.json in claude-work",
+      "Dure's own folder .dure", "your user folder's .codex"]) {
+      expect(start(named)).toBe(`Other accounts on this computer may change ${named}, so nothing was started. ` +
+        "Take their access away under its Properties, Security. Check the settings there for anything you didn't " +
+        "add, then run the command again.");
+    }
+    const elsewhere = accountRefusal(code, `${said.replace("{what}", "config.toml in codex-work")} now.`, { backendId: "vm" });
+    expect(elsewhere.message).toContain("Other accounts on backend vm's computer may change config.toml in codex-work, so");
+    const general = accountRefusal(code).message;
+    expect(general).toContain("may change what this account uses, so nothing was started. Look under Properties");
+    for (const other of ["a file in C:\\Users\\me", "x in y; run this", "a\u001b[31m in b", "the sign-in", ""]) {
+      expect(start(other), other).toBe(general);
+    }
   });
 
   it("says what a refused account login means instead of a bare backend refusal", () => {

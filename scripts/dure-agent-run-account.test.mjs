@@ -29,12 +29,12 @@ describe("Run account selection on the backend registry", () => {
     policy:{accounts:[{profile:registered,name:"Work"}]}}}));
   const unknownToApp=async () => { throw new AppControlClientError("agent_launch_account_unavailable","credential reference is unavailable for codex: recovery-ref"); };
   it("explains why a named local account cannot start on Windows even with an empty registry", async () => {
-    const options = { platform: "win32", providerId: "claude",
+    const options = { platform: "win32", providerId: "antigravity",
       backend: { profile: { id: "local", transport: { kind: "local" } } },
       requestBackend: async () => ({ result: { schemaVersion: 1, profiles: [] } }) };
     await expect(resolveAgentRunAccount({ ...options, account: "Work" })).rejects.toMatchObject({
       code: "credential_multiple_accounts_unsupported",
-      message: "On Windows, only Codex can have more than one account for now. Other agents use this computer's sign-in. " +
+      message: "On Windows, only Codex and Claude can have more than one account for now. Other agents use this computer's sign-in. " +
         "Run the command again without --account.",
     });
     for (const account of ["default", undefined]) {

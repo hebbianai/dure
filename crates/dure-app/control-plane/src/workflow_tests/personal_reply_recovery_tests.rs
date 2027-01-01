@@ -30,19 +30,16 @@ async fn two_waiting_turns(restart: bool) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn both_waiting_turns_answer_once_in_order_after_a_read_failure() {
     two_waiting_turns(false).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn both_waiting_turns_answer_once_in_order_after_restart() {
     two_waiting_turns(true).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_later_private_turn_cannot_replace_a_pending_answer() {
     for provider in ["claude", "codex"] {
         let start = start_with(
@@ -71,13 +68,22 @@ async fn notice_body(start: &TerminalStart) -> Value {
     json!({"schemaVersion": 1, "text":"Agent notice","sender":{"agentId":run.plan.agent_id}})
 }
 
+/// A busy machine reads the earlier answer slowly, so the notice's limit
+/// passes only once that answer is stored.
 async fn notify(start: &TerminalStart) {
-    let result = kept_notice_tests::notify(&start.state, notice_body(start).await).await;
-    assert!(result["result"]["kept"]["seq"].is_u64(), "{result}");
+    use crate::phone_hub::notices;
+    let body = notice_body(start).await;
+    let result = personal_replies::LIMIT_PASSED_AFTER_STORING
+        .scope(
+            std::time::Duration::from_secs(60),
+            notices::dispatch(&start.state, notices::NOTIFY, &body),
+        )
+        .await
+        .unwrap();
+    assert!(result["kept"]["seq"].is_u64(), "{result}");
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_later_notify_keeps_the_previous_answer_ahead_of_it() {
     let start = terminal_start(DeliveryOutcome::Succeed).await;
     start.turns(&[
@@ -99,7 +105,6 @@ async fn a_later_notify_keeps_the_previous_answer_ahead_of_it() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_notice_kept_during_a_history_outage_survives_restart_with_the_earlier_answer() {
     let mut start = terminal_start(DeliveryOutcome::Succeed).await;
     start.report("working", "none", 1);
@@ -119,7 +124,6 @@ async fn a_notice_kept_during_a_history_outage_survives_restart_with_the_earlier
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_work_wake_during_a_running_turn_is_recovered_before_a_private_turn() {
     let mut start = terminal_start(DeliveryOutcome::Succeed).await;
     let wake = follow_up(&mut start).await;
@@ -143,7 +147,6 @@ async fn a_work_wake_during_a_running_turn_is_recovered_before_a_private_turn() 
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_later_notice_does_not_close_the_wake_taken_mid_turn() {
     let mut start = terminal_start(DeliveryOutcome::Succeed).await;
     let wake = follow_up(&mut start).await;
@@ -172,7 +175,6 @@ async fn a_later_notice_does_not_close_the_wake_taken_mid_turn() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_same_turn_notice_still_suppresses_the_final_text_after_restart() {
     let mut start = terminal_start(DeliveryOutcome::Succeed).await;
     start.report("working", "none", 0);
@@ -188,7 +190,6 @@ async fn a_same_turn_notice_still_suppresses_the_final_text_after_restart() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_earlier_answer_is_kept_before_considering_a_reminder() {
     let mut start = terminal_start(DeliveryOutcome::Succeed).await;
     let wake = follow_up(&mut start).await;
@@ -207,7 +208,6 @@ async fn an_earlier_answer_is_kept_before_considering_a_reminder() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_old_unanswered_message_does_not_resurface_on_restart() {
     let start = terminal_start(DeliveryOutcome::Succeed).await;
     start.turns(&[("Write release notes", Some("Stale answer"))]);
@@ -263,7 +263,6 @@ async fn logged_once(code: &str, history: impl FnOnce(&TerminalStart)) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_skipped_turn_logs_once_without_content() {
     logged_once("reply_skipped", |start| {
         start.turns(&[("Private question", Some("Private answer"))])
@@ -272,13 +271,11 @@ async fn a_skipped_turn_logs_once_without_content() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_unreadable_turn_logs_once_without_content() {
     logged_once("reply_unreadable", |_| {}).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_reported_completion_missing_from_the_file_logs_once() {
     logged_once("reply_unreadable", |start| {
         start.history(&["Write release notes"])
@@ -287,7 +284,6 @@ async fn a_reported_completion_missing_from_the_file_logs_once() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn exceeding_the_reply_history_limit_logs_once_and_posts_nothing() {
     logged_once("reply_history_limit", |start| {
         // No provable earlier completion time. Returning a partial set

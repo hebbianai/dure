@@ -15,8 +15,8 @@ use serde_json::Value;
 use crate::platform::{new_private_file, private_folders};
 
 use super::{
-    FaultInjection, OverlayTransaction, atomic_replace_regular_file, read_settings_file,
-    require_owned_real_directory,
+    FaultInjection, OverlayTransaction, atomic_replace_regular_file, changeable_by_others,
+    name_in_folder, read_settings_file, require_owned_real_directory,
 };
 
 /// Use the same spelling as the provider and Git, including when the
@@ -99,8 +99,8 @@ impl TrustFile<'_> {
 
     /// Writes what `change` made of the document when it says it changed it,
     /// and says whether it wrote. A missing file stays missing. One that is not
-    /// the user's own regular file under one name, or that changes meanwhile,
-    /// is left as it is.
+    /// the user's own regular file under one name, that other accounts of the
+    /// computer may change, or that changes meanwhile, is left as it is.
     pub(crate) fn edit(
         self,
         change: impl FnOnce(&mut Value) -> Result<bool, String>,
@@ -194,6 +194,11 @@ impl TrustFile<'_> {
             return Ok(false);
         };
         let (source, generation) = &before;
+        // The new file is private on Windows. What somebody else may have
+        // written would pass for the person's own from then on.
+        if generation.others_may_change() {
+            return Err(changeable_by_others(&name_in_folder(path)));
+        }
         if source.len() as u64 > max_bytes {
             return Err(format!("{name} are not a readable settings file"));
         }

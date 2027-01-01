@@ -97,7 +97,8 @@ describe("a switch to an account whose folder has entries of its own (#2733, #35
 	afterEach(cleanup);
 
 	it.each([
-		["windows", "claude", false],
+		["windows", "kimi", false],
+		["windows", "claude", true],
 		["windows", "codex", true],
 		["macos", "claude", true],
 	] as const)("on %s, a local %s agent is offered Add account: %s", async (platform, provider, offered) => {

@@ -5,12 +5,12 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
 /// Whether `provider` can have further accounts beside the person's own login.
 pub(crate) fn multiple_accounts_of(provider: &str) -> Result<(), String> {
-    if provider == "codex" {
+    if matches!(provider, "codex" | "claude") {
         return Ok(());
     }
     Err(typed_error(
         "credential_multiple_accounts_unsupported",
-        "Only Codex can have several accounts on Windows yet.",
+        "Only Codex and Claude can have several accounts on Windows yet.",
     ))
 }
 
@@ -88,6 +88,13 @@ pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String
     })
 }
 
+/// Closes a folder of accounts, as each start on one of them does: what is read
+/// in it can start programs in the person's other accounts.
+pub(super) fn close_directory(path: &Path, label: &str) -> Result<(), String> {
+    restrict_mode(path, 0o700)
+        .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))
+}
+
 /// The settings in `folder`, which say what a provider starts and where it signs
 /// in. Closing the folder leaves an entry that only such a file has, so one that
 /// others may change is refused, and so is another account's: an owner can always
@@ -135,8 +142,7 @@ pub(super) fn close_account(
         ("account root", account_root),
         ("profile directory", account),
     ] {
-        restrict_mode(path, 0o700)
-            .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))?;
+        close_directory(path, label)?;
     }
     own_settings(account)?;
     close_sign_in(
@@ -311,6 +317,10 @@ impl FileGeneration {
     }
 
     pub(super) fn access(self) -> Access {
+        self.others_may_write
+    }
+
+    pub(super) fn others_may_change(self) -> bool {
         self.others_may_write
     }
 

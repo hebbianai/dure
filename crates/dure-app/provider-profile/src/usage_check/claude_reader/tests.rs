@@ -392,30 +392,13 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
     assert!(!Reader::login_in_use(home, &account, &directory).await);
 
     // A renewal runs the `claude` the host found, on the account's login.
-    let renewal = Reader::prepare_renewal(home, &account, &directory).await;
-    #[cfg(unix)]
-    let renewal = renewal.unwrap();
-    #[cfg(windows)]
-    let renewal = {
-        assert_eq!(renewal.err(), Some("claude_usage_renewal_profile_invalid"));
-        let own = UsageAccount {
-            credential_id: None,
-            directory: Some(home.join(".claude")),
-        };
-        Reader::prepare_renewal(home, &own, &home.join(".claude"))
-            .await
-            .unwrap()
-    };
+    let renewal = Reader::prepare_renewal(home, &account, &directory)
+        .await
+        .unwrap();
     assert_eq!(renewal.executable, Path::new("/opt/claude/bin/claude"));
-    #[cfg(windows)]
-    assert!(!renewal.environment.contains_key("CLAUDE_CONFIG_DIR"));
-    #[cfg(unix)]
     assert_eq!(
-        renewal
-            .environment
-            .get("CLAUDE_CONFIG_DIR")
-            .map(String::as_str),
-        directory.to_str()
+        dunce::canonicalize(&renewal.environment["CLAUDE_CONFIG_DIR"]).unwrap(),
+        dunce::canonicalize(&directory).unwrap()
     );
     for (error, code) in [
         (

@@ -35,8 +35,8 @@ impl Homes {
         let app = self.home.join(".dure");
         #[cfg(windows)]
         if app.join("accounts").is_dir() {
-            // Only Codex's accounts count there yet, and they need no record of
-            // their own. The rules are tried on these accounts all the same.
+            // Antigravity's accounts don't count there yet. The rules are tried
+            // on them all the same.
             let accounts = account_folders(&app.join("accounts"))?;
             return trust_project_in_homes(&app, &self.home, folder.to_str().unwrap(), &accounts);
         }

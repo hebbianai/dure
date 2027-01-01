@@ -243,7 +243,7 @@ impl ClaudeProject {
     pub(super) async fn new(home: &Path, state: &mut ServiceState) -> Self {
         let repository = register_resume_project(state).await;
         let root = dunce::canonicalize(repository.path()).unwrap();
-        fs::create_dir_all(root.join("packages/app")).unwrap();
+        fs::create_dir_all(root.join("packages").join("app")).unwrap();
         // Its launch adds to a settings file.
         let settings = home.join("managed-claude-settings.json");
         crate::fixture_files::write_private(&settings, "{}");
@@ -313,11 +313,10 @@ fn succeeding(starts: usize) -> Vec<LaunchOutcome> {
 /// The start finds the folder once at preview and names it when asked, while
 /// the Agent's workspace stays the checkout.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
     let (root, mut state, launcher, _) = fixture(succeeding(2)).await;
     let project = ClaudeProject::new(root.path(), &mut state).await;
-    let started = project.root.join("packages/app");
+    let started = project.root.join("packages").join("app");
     project.started_in(&started);
     let mut request = project.request("resume-subfolder");
     request["includeStartFolder"] = json!(true);
@@ -343,7 +342,9 @@ async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
     let checkout =
         crate::workspace_git::tests::existing_checkout_tests::selected_checkout(&project.root)
             .await;
-    let nested = Path::new(&checkout.canonical_path).join("packages/app");
+    let nested = Path::new(&checkout.canonical_path)
+        .join("packages")
+        .join("app");
     fs::create_dir_all(&nested).unwrap();
     project.started_in(&nested);
     let mut in_worktree = project.request("resume-worktree-subfolder");
@@ -358,7 +359,6 @@ async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
 /// directory even when the subfolder disappears or appears between tries, so
 /// Hmux reconciles to the running session instead of stopping it (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_folder_is_gone() {
     let (root, mut state, launcher, _) = fixture(vec![
         LaunchOutcome::Fail("hmux_managed_create_pending"),
@@ -368,7 +368,7 @@ async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_fol
     ])
     .await;
     let project = ClaudeProject::new(root.path(), &mut state).await;
-    let started = project.root.join("packages/app");
+    let started = project.root.join("packages").join("app");
     project.started_in(&started);
 
     let mut request = project.request("retry-with-folder-gone");
@@ -416,11 +416,10 @@ async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_fol
 /// Claude finds a conversation by its ID from the root too, so a start that
 /// can't use the recorded folder is neither refused nor put anywhere else.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
     let (root, mut state, launcher, _) = fixture(succeeding(7)).await;
     let project = ClaudeProject::new(root.path(), &mut state).await;
-    let app = project.root.join("packages/app");
+    let app = project.root.join("packages").join("app");
     let elsewhere = tempfile::tempdir().unwrap();
     let elsewhere = dunce::canonicalize(elsewhere.path()).unwrap();
     let starts_at = async |expected: &Path, request: Value| {
@@ -451,7 +450,9 @@ async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
     let checkout =
         crate::workspace_git::tests::existing_checkout_tests::selected_checkout(&project.root)
             .await;
-    let nested = Path::new(&checkout.canonical_path).join("packages/app");
+    let nested = Path::new(&checkout.canonical_path)
+        .join("packages")
+        .join("app");
     assert!(nested.starts_with(&project.root));
     fs::create_dir_all(&nested).unwrap();
     project.started_in(&nested);

@@ -505,7 +505,6 @@ async fn project_move_does_not_substitute_a_later_idle_observation_before_or_aft
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn claude_project_move_keeps_exact_history_and_account_at_destination_after_reconnect() {
     let (root, destination, mut state, launcher) =
         setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
@@ -567,7 +566,6 @@ async fn claude_project_move_keeps_exact_history_and_account_at_destination_afte
 /// Only the folder Hmux recorded for the ended session says where the next one
 /// starts, and without that it starts at the root (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
     for (recorded, expected) in [
         (Some(""), ""),
@@ -639,7 +637,6 @@ async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
 /// frozen at transition admission even if that subfolder is removed before the
 /// retry (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_restart_retry_keeps_its_admitted_subfolder_when_the_folder_disappears() {
     let (root, destination, mut state, launcher) = setup_provider(
         vec![
@@ -651,7 +648,7 @@ async fn a_restart_retry_keeps_its_admitted_subfolder_when_the_folder_disappears
     )
     .await;
     let parent = dunce::canonicalize(destination.path()).unwrap();
-    let subfolder = parent.join("packages/app");
+    let subfolder = parent.join("packages").join("app");
     fs::create_dir_all(&subfolder).unwrap();
     let projects = root.path().join(".claude/projects");
     fs::remove_dir_all(projects.join("original-project")).unwrap();
@@ -733,7 +730,7 @@ async fn setup_sleeping_claude_subfolder_agent(
     all_outcomes.extend(outcomes);
     let (root, destination, mut state, launcher) = setup_provider(all_outcomes, "claude").await;
     let parent = dunce::canonicalize(destination.path()).unwrap();
-    let subfolder = parent.join("packages/app");
+    let subfolder = parent.join("packages").join("app");
     fs::create_dir_all(&subfolder).unwrap();
     let projects = root.path().join(".claude/projects");
     fs::remove_dir_all(projects.join("original-project")).unwrap();
@@ -811,7 +808,6 @@ async fn setup_sleeping_claude_subfolder_agent(
 /// that folder when its wake is authorized and wakes at the checkout root
 /// (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
     let (_root, _destination, state, launcher, parent, subfolder, sleeping) =
         setup_sleeping_claude_subfolder_agent(vec![LaunchOutcome::Succeed]).await;
@@ -847,7 +843,6 @@ async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
 /// uncertain first launch still sends the checkout root even if the subfolder
 /// is recreated before the retry (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_sleeping_agent_wake_retry_stays_at_the_root_when_the_subfolder_returns() {
     let (_root, _destination, state, launcher, parent, subfolder, sleeping) =
         setup_sleeping_claude_subfolder_agent(vec![
@@ -1381,9 +1376,14 @@ async fn concurrent_asks_whether_an_agent_can_move_share_one_version_probe() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() {
-    for provider in ["claude", "codex"] {
+    // Codex has a shell script for a wrapper, which Windows never starts.
+    let providers: &[&str] = if cfg!(windows) {
+        &["claude"]
+    } else {
+        &["claude", "codex"]
+    };
+    for &provider in providers {
         let (root, destination, mut state, launcher) =
             setup_provider(vec![LaunchOutcome::Succeed], provider).await;
         let fixture = root.path().join("codex-fixture");
@@ -1421,8 +1421,18 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
         apply(&state, plan).await.unwrap();
         let requests = launcher.requests();
         assert_eq!(requests.len(), 1);
-        let output = std::process::Command::new(&requests[0].provider_executable)
-            .args(&requests[0].provider_arguments)
+        let arguments = requests[0].provider_arguments.as_slice();
+        #[cfg(not(windows))]
+        let program = requests[0].provider_executable.as_str();
+        // There this program stands first, as the launcher.
+        #[cfg(windows)]
+        let launch =
+            dure_provider_adapter::managed_environment::WindowsLaunch::parse(&arguments[1..])
+                .unwrap();
+        #[cfg(windows)]
+        let (program, arguments) = (launch.program, launch.arguments);
+        let output = std::process::Command::new(program)
+            .args(arguments)
             .output()
             .unwrap();
         assert!(

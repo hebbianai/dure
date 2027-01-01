@@ -1111,7 +1111,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.capability.group.run": "실행",
 	"settings.providers.capability.group.setup": "설정",
 	"settings.accounts.separationUnsupported": "이 제공업체는 계정 분리를 지원하지 않아 이 기기의 시스템 로그인을 그대로 사용합니다.",
-	"settings.accounts.oneSignInOnWindows": "Windows에서는 아직 Codex만 여러 계정을 쓸 수 있습니다. 다른 에이전트는 이 컴퓨터의 로그인을 씁니다.",
+	"settings.accounts.oneSignInOnWindows": "Windows에서는 아직 Codex와 Claude만 여러 계정을 쓸 수 있습니다. 다른 에이전트는 이 컴퓨터의 로그인을 씁니다.",
 	"settings.accounts.rename": "이름 변경",
 	"settings.accounts.nameTaken": "이미 같은 이름의 {provider} 계정이 있습니다: {name}",
 	"settings.accounts.renameFailed": "계정은 이전 이름을 유지합니다. Dure 백엔드가 새 이름을 저장하지 못했습니다. 다시 시도하세요.",

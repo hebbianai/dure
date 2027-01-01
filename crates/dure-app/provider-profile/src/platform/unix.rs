@@ -19,6 +19,12 @@ pub(crate) fn multiple_accounts_of(_provider: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A start on an account sets the modes of its folders. Reading them for the
+/// other accounts leaves them as they are.
+pub(super) fn close_directory(_path: &Path, _label: &str) -> Result<(), String> {
+    Ok(())
+}
+
 /// Closing what another account may change is refused on Windows only.
 pub(super) fn changed_by_others(_error: &std::io::Error) -> bool {
     false
@@ -75,6 +81,11 @@ impl FileGeneration {
 
     pub(super) fn access(self) -> Access {
         self.mode & 0o7777
+    }
+
+    /// Told apart on Windows only.
+    pub(super) fn others_may_change(self) -> bool {
+        false
     }
 
     pub(super) fn identity(self) -> (u64, u64) {

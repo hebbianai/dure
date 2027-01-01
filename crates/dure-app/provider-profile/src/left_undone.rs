@@ -78,7 +78,7 @@ mod tests {
     fn claude_settings_that_stay_as_they_are_are_reported() {
         let root = tempfile::tempdir().unwrap();
         let accounts = root.path().join("accounts");
-        crate::converge_default_claude_state(root.path(), &accounts);
+        crate::converge_default_claude_state(root.path(), root.path());
         assert_eq!(
             take_reported(),
             [],
@@ -86,7 +86,7 @@ mod tests {
         );
 
         std::fs::write(&accounts, "no folder").unwrap();
-        crate::converge_default_claude_state(root.path(), &accounts);
+        crate::converge_default_claude_state(root.path(), root.path());
         assert_eq!(take_reported(), [LeftUndone::ClaudeSettings]);
     }
 }

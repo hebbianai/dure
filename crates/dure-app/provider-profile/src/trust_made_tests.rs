@@ -263,11 +263,7 @@ fn an_answer_for_the_folder_in_its_place_stays() {
     make(&homes, "agent");
     std::fs::write(homes.file("claude-work", ".claude.json"), "{").unwrap();
     let settle = || settle_made_trust(&homes.dure(), &homes.home, &folder);
-    #[cfg(unix)]
     assert!(settle().is_err());
-    // A broken record in a different account cannot block the default login.
-    #[cfg(windows)]
-    assert_eq!(settle(), Ok(()));
     assert!(!trusted(&homes, "claude", "", &folder));
     let answer = FolderTrustGrant {
         provider: "claude".into(),

@@ -16,7 +16,7 @@ import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs
 import { SIGN_IN_ID, validAnswer, validProfileDirectory, validSignInName } from "./contracts/provider-sign-in.mjs";
 import { formatRegisteredAccounts, onThisComputer, readRegisteredAccounts, SIGN_IN_PROVIDERS, wordList } from "./recovery-accounts.mjs";
 import {
-  CHANGEABLE_BY_OTHERS, CLOSE_TO_OTHERS, MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS,
+  CHANGEABLE_BY_OTHERS, MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS, takeAccessAway,
 } from "./spawn-credential-refusal.mjs";
 
 const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
@@ -112,7 +112,7 @@ ${hostSignInLines("codex", "codex-work").join("\n")}
 ${hostSignInLines("claude", "claude-work").at(-1)}
 
 Both folders must belong to the backend's user and be closed to other users.
-On Windows, use dure accounts add codex --name NAME instead.
+On Windows, use dure accounts add PROVIDER --name NAME instead.
 Only sign in there: a Run links history, plugins and sessions into the folder
 from the provider's own home (~/.codex, ~/.claude). A session started directly
 in the folder leaves its own copies, and a Run then refuses the folder, naming
@@ -142,11 +142,11 @@ Dure never copies credentials between machines.
 The desktop app on the backend's own computer lists a registered login once
 you open Settings → Agents, the new-agent dialog or an agent's account menu.`;
 
-function registerGuidance({ code, remoteCode }, { providerId, directory }, profile, platform) {
+function registerGuidance({ code, remoteCode, message }, { providerId, directory }, profile, platform) {
   const backendId = profile?.id;
   if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) return oneSignInGuidance(providerId, profile);
   if (remoteCode === CHANGEABLE_BY_OTHERS) {
-    return `Other accounts on backend ${backendId}'s computer may change what ${directory} uses. ${CLOSE_TO_OTHERS}`;
+    return takeAccessAway(message, { computer: `backend ${backendId}'s computer`, uses: `what ${directory} uses` });
   }
   // Its own sign-in would sign the person's own login in, not the folder's. On
   // Windows the steps by hand don't close the folder; Dure's sign-in does.

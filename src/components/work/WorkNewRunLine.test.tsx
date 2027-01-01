@@ -392,8 +392,9 @@ describe("signing in on a server (#3940)", () => {
 	};
 
 	it.each([
-		["claude", false],
+		["claude", true],
 		["codex", true],
+		["kimi", false],
 	] as const)("on Windows, a local %s agent is offered Add account: %s", async (provider, offered) => {
 		setDesktopPlatform("windows");
 		const shown = state([], false);

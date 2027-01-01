@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::trust_ledger::TrustLedger;
 use crate::trust_made::MadeFolder;
 use crate::{
-    WORKSPACE_TRUST_RECORDS, WorkspaceTrustRecord, account_folders, claude_shared_state,
+    WORKSPACE_TRUST_RECORDS, WorkspaceTrustRecord, claude_shared_state,
     prepare_provider_default_profile_state, prune_worktree_trust, shared_accounts,
     takes_folder_trust,
 };
@@ -108,8 +108,8 @@ pub fn grant_folder_trust(
 }
 
 /// The homes that hold a provider's answer about a project: the person's own
-/// login, from which their accounts take theirs, or each account where that
-/// login has no record.
+/// login, from which their accounts take theirs, or each account that can start
+/// here where that login has no record.
 fn project_homes(
     dure_home: &Path,
     platform_home: &Path,
@@ -119,7 +119,7 @@ fn project_homes(
         return Ok(vec![None]);
     }
     let prefix = format!("{}-", record.provider);
-    let accounts = account_folders(&dure_home.join("accounts"))?;
+    let accounts = shared_accounts(dure_home)?;
     Ok(accounts
         .iter()
         .filter(|account| takes_folder_trust(record.provider, account))

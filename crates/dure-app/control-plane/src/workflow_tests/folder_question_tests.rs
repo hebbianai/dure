@@ -218,14 +218,13 @@ async fn a_start_whose_provider_may_run_already_is_not_held() {
 /// A Claude conversation that goes on in a subfolder (#2062) is asked about
 /// that folder, and one whose provider may run there already is not held.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_conversation_from_a_subfolder_is_asked_about_that_folder() {
     let mut on = untrusting().await;
     let project =
         super::conversation_resume_tests::ClaudeProject::new(on._root.path(), &mut on.state).await;
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
-    let started = project.root.join("packages/app");
+    let started = project.root.join("packages").join("app");
     project.started_in(&started);
     let planned = call(state, "agent_spawn.preview", project.request("subfolder")).await;
     let plan = planned.unwrap()["receipt"]["plan"].clone();

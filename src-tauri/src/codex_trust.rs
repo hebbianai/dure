@@ -128,7 +128,9 @@ fn read_config(path: &Path) -> Result<Option<(String, std::fs::Permissions)>, St
 }
 
 /// Only the user's own regular file under one name is replaced: a new file in
-/// place of a link would leave the file it names behind.
+/// place of a link would leave the file it names behind. On Windows one that
+/// other accounts own or may change stays too: a new file belongs to the user
+/// and can hide what the old one allowed, so their settings pass for the user's.
 fn require_replaceable(path: &Path) -> Result<(), String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -141,11 +143,15 @@ fn require_replaceable(path: &Path) -> Result<(), String> {
         metadata.nlink() == 1 && metadata.uid() == unsafe { libc::geteuid() }
     };
     #[cfg(not(unix))]
-    let own = true;
+    let own = {
+        let entry = dure_private_files::Entry::at(path)
+            .map_err(|error| format!("read Codex config.toml failed: {error}"))?;
+        entry.is_this_accounts() && entry.links() == 1 && !entry.others_may_write()
+    };
     if metadata.is_file() && own {
         Ok(())
     } else {
-        Err("Codex config.toml is not the user's own regular file under one name".to_string())
+        Err("Codex config.toml is not the user's own regular file under one name that only they may change".to_string())
     }
 }
 
@@ -591,6 +597,87 @@ mod tests {
             homes.pick(folder);
         }
         assert_eq!(homes.trusted(), empty);
+    }
+
+    /// Every start on an account refuses such settings. A new file would make
+    /// them look like the person's own.
+    #[cfg(windows)]
+    #[test]
+    fn settings_others_may_change_take_no_answer() {
+        let home = tempfile::tempdir().unwrap();
+        let codex = home.path().join(".codex");
+        let shared = home.path().join("shared");
+        let config = codex.join("config.toml");
+        for folder in [&codex, &shared] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let open = |path: &Path, rights: &str| {
+            let granted = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/grant", &format!("*S-1-1-0:{rights}")])
+                .output()
+                .unwrap();
+            assert!(granted.status.success());
+        };
+        let project = home.path().join("project");
+        let trust = || ensure_workspace_trusted(home.path(), &project);
+        let stays_as_it_is = || {
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), EXISTING);
+            assert!(dure_private_files::Entry::at(&config)
+                .unwrap()
+                .others_may_write());
+            let mut left: Vec<_> = std::fs::read_dir(&codex)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            left.sort();
+            assert_eq!(left, ["config.toml", "config.toml.hebbian.lock"]);
+        };
+        open(&shared, "(OI)(CI)M");
+        for moved in [false, true] {
+            if moved {
+                std::fs::write(shared.join("config.toml"), EXISTING).unwrap();
+                std::fs::rename(shared.join("config.toml"), &config).unwrap();
+            } else {
+                std::fs::write(&config, EXISTING).unwrap();
+                open(&config, "M");
+            }
+            for _ in 0..2 {
+                assert!(trust().is_err(), "moved: {moved}");
+                stays_as_it_is();
+            }
+            std::fs::remove_file(&config).unwrap();
+        }
+        // Opened to them while the new file was written.
+        std::fs::write(&config, EXISTING).unwrap();
+        assert!(ensure_trusted_with_hook(home.path(), &project, || open(&config, "M")).is_err());
+        stays_as_it_is();
+        std::fs::remove_file(&config).unwrap();
+        // The system owns it. What the Administrators group owns is the user's.
+        std::fs::write(&config, EXISTING).unwrap();
+        let entry = || dure_private_files::Entry::at(&config).unwrap();
+        for (owner, theirs) in [("*S-1-5-18", false), ("*S-1-5-32-544", true)] {
+            let given = std::process::Command::new("icacls")
+                .arg(&config)
+                .args(["/setowner", owner])
+                .output()
+                .unwrap();
+            assert!(given.status.success());
+            assert!(!entry().others_may_write());
+            assert_eq!(entry().is_this_accounts(), theirs);
+            if !theirs {
+                assert!(trust().is_err());
+                assert_eq!(std::fs::read_to_string(&config).unwrap(), EXISTING);
+                assert!(!entry().is_this_accounts());
+            }
+        }
+        let second_name = home.path().join("second-name.toml");
+        std::fs::hard_link(&config, &second_name).unwrap();
+        assert!(trust().is_err());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), EXISTING);
+        assert_eq!(entry().links(), 2);
+        std::fs::remove_file(&second_name).unwrap();
+        assert_eq!(trust(), Ok(CodexWorkspaceTrust::Added));
     }
 
     #[test]

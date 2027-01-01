@@ -116,8 +116,6 @@ async fn queue_fixture() -> (TempDir, Arc<ServiceState>, TempDir, Value) {
     (root, owner, project, catalog)
 }
 
-// Linked-account preparation requires profile links (#1954).
-#[cfg(not(windows))]
 #[tokio::test]
 async fn work_level_queue_continues_a_direct_plan_after_the_list_changes() {
     let (_root, owner, _project, catalog) = queue_fixture().await;
@@ -228,25 +226,6 @@ async fn work_level_queue_checks_the_current_list_before_planning_and_recovers_t
         let saved = &waiting.request.start_body;
         assert!(saved["workLevel"].get("levelRevision").is_none());
         direct.body = dure_app::queued_start_prepare_body(saved, "queue-planned");
-        if cfg!(windows) {
-            // Queue admission and idempotency are independent of registered
-            // profile links. Preparing must still fail closed without them (#1954).
-            let refusal = dispatch(state, &direct).await.unwrap_err();
-            assert_eq!(refusal.code, "agent_spawn_no_provider_room");
-            let details = refusal.details.unwrap();
-            let logins = details["logins"].as_array().unwrap();
-            assert_eq!(logins.len(), 2);
-            assert!(logins.iter().all(|row| row["reason"] == "unconfirmed"));
-            assert!(
-                state
-                    .store
-                    .agent_spawn_receipt_by_idempotency_key("queue-planned")
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            return;
-        }
         let prepared = dispatch(state, &direct).await.unwrap();
         let receipt = serde_json::from_value(prepared["receipt"].clone()).unwrap();
         let apply = dure_app::queued_start_apply_body(saved, "queue-planned", &receipt);

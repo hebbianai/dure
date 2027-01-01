@@ -330,7 +330,6 @@ async fn a_move_waits_on_while_its_login_cannot_be_read() {
 /// Its person chose something else, or took that back, while the question
 /// stood: an answer given then moves nothing.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_answer_after_another_choice_moves_nothing() {
     let fixture = working().await;
     let state = &fixture.state;
@@ -430,7 +429,6 @@ async fn a_move_to_where_the_agent_is_already_is_over() {
 /// The other provider doesn't start: the Agent goes back by itself, and what
 /// waited is still there in its order.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_target_that_does_not_start_sends_the_chat_back() {
     let fixture = working().await;
     let state = &fixture.state;

@@ -362,7 +362,10 @@ async fn a_quota_no_reading_can_show_used_up_is_not_waited_for() {
 /// A person who moves the Chat to another account has its turn go on there:
 /// recovery holds nothing for the account it left.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
+#[cfg_attr(
+    windows,
+    ignore = "only Codex and Claude can have several accounts yet (#1954)"
+)]
 async fn a_chat_moved_off_its_used_up_account_is_not_held_for_a_reading() {
     let chat = agy_chat("gemini-4-neon", false, now_ms().unwrap()).await;
     switch_to_first_account(&chat.state, &chat.agent_id, "a-person-switches").await;

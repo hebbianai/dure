@@ -1362,10 +1362,10 @@ describe("StructuredAgentPanel mount", () => {
 	});
 
 	it.each([
-		["codex", "windows", true],
-		["claude", "windows", false],
-		["claude", "macos", true],
-	] as const)("offers a local %s agent Add account on %s: %s", (provider, platform, offered) => {
+		["codex", "windows"],
+		["claude", "windows"],
+		["claude", "macos"],
+	] as const)("offers a local %s agent Add account on %s", (provider, platform) => {
 		setDesktopPlatform(platform);
 		render(
 			<StructuredAgentPanel
@@ -1380,9 +1380,7 @@ describe("StructuredAgentPanel mount", () => {
 		);
 		expect(mocks.accountProps).toBeDefined();
 		expect(mocks.accountProps?.signIn).toBeUndefined();
-		expect(typeof mocks.accountProps?.onManageAccounts).toBe(
-			offered ? "function" : "undefined",
-		);
+		expect(mocks.accountProps?.onManageAccounts).toBeTypeOf("function");
 	});
 
 	it.each(["linux", "windows"] as const)("offers a remote backend's own logins and switches only to one of them from %s (#1432)", async (platform) => {

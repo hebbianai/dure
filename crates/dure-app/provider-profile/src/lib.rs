@@ -741,13 +741,9 @@ pub fn account_folder_others_may_change(dure_home: &Path, name: &str) -> Option<
     #[cfg(windows)]
     {
         let accounts = dure_home.join("accounts");
-        let closed = |path: &Path, label: &str| {
-            platform::restrict_mode(path, 0o700)
-                .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))
-        };
         platform::own_dure_root(dure_home)
-            .and_then(|_| closed(&accounts, "account root"))
-            .and_then(|()| closed(&accounts.join(name), "profile directory"))
+            .and_then(|_| platform::close_directory(&accounts, "account root"))
+            .and_then(|()| platform::close_directory(&accounts.join(name), "profile directory"))
             .err()
             .filter(|refusal| refusal.starts_with(CHANGEABLE_BY_OTHERS))
     }
@@ -787,11 +783,16 @@ fn not_secured(code: &str, label: &str, path: &Path, error: &std::io::Error) -> 
     if !platform::changed_by_others(error) {
         return typed_error(code, format!("secure {label}: {error}"));
     }
+    changeable_by_others(&name_in_folder(path))
+}
+
+/// What a person is told about `path` instead of the whole path.
+fn name_in_folder(path: &Path) -> String {
     let name = |path: Option<&Path>| {
         let name = path.and_then(Path::file_name).unwrap_or_default();
         name.to_string_lossy().into_owned()
     };
-    changeable_by_others(&format!("{} in {}", name(Some(path)), name(path.parent())))
+    format!("{} in {}", name(Some(path)), name(path.parent()))
 }
 
 /// What a person reads about `what`, which isn't a path.
@@ -2516,12 +2517,20 @@ fn prepare_claude_overlay(
     Ok(prepared)
 }
 
-fn converge_default_claude_state(home: &Path, account_root: &Path) {
-    match std::fs::symlink_metadata(account_root) {
+fn converge_default_claude_state(home: &Path, dure_home: &Path) {
+    let account_root = dure_home.join("accounts");
+    match std::fs::symlink_metadata(&account_root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         _ => {}
     }
-    converge_optional_claude_state(home, Some(account_root), None);
+    // Whoever may change this folder can put another in the accounts' place. A
+    // start on an account asks the same.
+    #[cfg(windows)]
+    if let Err(error) = platform::own_dure_root(dure_home) {
+        report(LeftUndone::ClaudeSettings, &error);
+        return;
+    }
+    converge_optional_claude_state(home, Some(&account_root), None);
 }
 
 fn converge_optional_claude_state(
@@ -2545,8 +2554,8 @@ pub fn prepare_provider_default_profile_state(
     dure_home: &Path,
     platform_home: &Path,
 ) {
-    if cfg!(unix) && provider == "claude" {
-        converge_default_claude_state(platform_home, &dure_home.join("accounts"));
+    if provider == "claude" {
+        converge_default_claude_state(platform_home, dure_home);
     }
 }
 

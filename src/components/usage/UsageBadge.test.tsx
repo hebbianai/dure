@@ -212,19 +212,18 @@ afterEach(() => {
 
 describe("UsageBadge", () => {
 	it.each([
-		["codex", "windows", CODEX_METER, true],
-		["claude", "windows", CLAUDE_METER, false],
-		["claude", "macos", CLAUDE_METER, true],
+		["codex", "windows", CODEX_METER],
+		["claude", "windows", CLAUDE_METER],
+		["claude", "macos", CLAUDE_METER],
 	] as const)(
-		"keeps Manage accounts and offers to add a %s account on %s where it can have one",
-		async (_provider, platform, meter, offered) => {
+		"offers to manage and to add %s accounts on %s",
+		async (_provider, platform, meter) => {
 			setDesktopPlatform(platform);
 			mockUsage({});
 			render(<UsageBadge />);
 			fireEvent.click(await screen.findByRole("button", { name: meter }));
 			expect(screen.getByRole("button", { name: t("usage.action.manageAccounts") })).toBeTruthy();
-			const add = screen.queryByRole("button", { name: t("settings.accounts.add") });
-			expect(!!add).toBe(offered);
+			expect(screen.getByRole("button", { name: t("settings.accounts.add") })).toBeTruthy();
 		},
 	);
 

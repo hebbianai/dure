@@ -40,7 +40,7 @@ impl Homes {
 
     pub(crate) fn for_project() -> Self {
         let homes = Self::new();
-        // On Windows a project can only be trusted in the person's own home.
+        // Antigravity's accounts don't count on Windows yet.
         #[cfg(windows)]
         std::fs::remove_dir_all(homes.dure().join("accounts")).unwrap();
         homes
@@ -510,7 +510,6 @@ fn a_projects_answers_are_recorded_for_each_provider_and_taken_back() {
 
 /// With no record in the person's own login, their accounts have the answer.
 #[test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 fn a_project_is_trusted_in_the_accounts_where_the_own_login_has_no_record() {
     let homes = Homes::new();
     std::fs::remove_file(homes.file("", AGY)).unwrap();
@@ -522,8 +521,9 @@ fn a_project_is_trusted_in_the_accounts_where_the_own_login_has_no_record() {
         ("antigravity", "antigravity-work"),
         ("antigravity", "antigravity-spare"),
     ] {
+        let counts = crate::require_multiple_accounts(provider).is_ok();
         let trusted = crate::workspace_trusted(provider, &homes.file(account, ""), &homes.folder);
-        assert_eq!(trusted, Some(Ok(true)), "{account}");
+        assert_eq!(trusted, Some(Ok(counts)), "{account}");
     }
     assert!(!homes.file("", AGY).exists());
 }

@@ -6,7 +6,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } fr
 import { appRootDirectory, closeToOthers, createPrivateFolder, ownsEntry } from "./app-control-location.mjs";
 import { ownerAbsent } from "./dure-cli-mutation-lock.mjs";
 import { programCandidates, spawn } from "./program-launch.mjs";
-import { CLOSE_TO_OTHERS } from "./spawn-credential-refusal.mjs";
 import { tomlStatements } from "./toml-statements.mjs";
 
 const STAGE = /^\.dure-codex-login-([1-9]\d{0,9})-[a-f0-9]{24}$/u;
@@ -220,8 +219,9 @@ function closeAccount(places) {
     if (!fs.existsSync(path)) continue;
     const stands = closeToOthers(path, how);
     if (stands === "changeable") {
-      throw new NotClosed("Other accounts on this computer may change what this account uses, so Dure didn't " +
-        `start the sign-in. ${CLOSE_TO_OTHERS}`);
+      throw new NotClosed(`Other accounts on this computer may change ${path}, so Dure didn't start the sign-in. ` +
+        "Take their access away under its Properties, Security. Check the settings there for anything you didn't " +
+        "add, then run the command again.");
     }
     if (stands !== "closed") {
       throw new NotClosed(`Dure couldn't make sure that only you can open ${path}, so it didn't start the ` +

@@ -65,7 +65,6 @@ async fn conversation_fork_refuses_incompatible_requests_before_admission() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn conversation_fork_refuses_a_missing_claude_record_before_creating_the_checkout() {
     let (root, mut state, launcher, _) = fixture(vec![]).await;
     let project = ClaudeProject::new(root.path(), &mut state).await;
@@ -84,20 +83,21 @@ async fn conversation_fork_refuses_a_missing_claude_record_before_creating_the_c
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn conversation_fork_launches_once_and_recovers_only_the_child() {
     // Grok uses its own executable on PATH. Isolate this provider and Claude's
     // personal projects directory from other tests and the real login.
     const CHILD: &str = "DURE_FORK_FIXTURE";
     if std::env::var_os(CHILD).is_none() {
         let home = tempfile::tempdir().unwrap();
-        write_fixture_executable(home.path().join("grok"), "#!/bin/sh\nexit 0\n");
+        let grok = format!("grok{}", std::env::consts::EXE_SUFFIX);
+        write_fixture_executable(home.path().join(grok), "#!/bin/sh\nexit 0\n");
         let path = std::env::var_os("PATH").unwrap();
         let folders = std::iter::once(home.path().to_owned()).chain(std::env::split_paths(&path));
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", std::thread::current().name().unwrap()])
             .env(CHILD, "1")
             .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
             .env("PATH", std::env::join_paths(folders).unwrap())
             .status()
             .unwrap();
