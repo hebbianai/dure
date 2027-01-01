@@ -449,11 +449,9 @@ fn of_git_bash(path: &Path) -> Option<PathBuf> {
 
 /// `folder` by the names the disk keeps: Windows gives `%TEMP%`, and with it a
 /// project in there, with a short one (`PERSON~1`) where the account's is long. Nothing else may differ. Where
-/// a link leads to it, it stays as it is, and the walk refuses the link.
+/// a link leads to it, it stays as it is, and the walk refuses the link. That it
+/// may only get longer also keeps out a link that is put there meanwhile.
 fn in_full(folder: &Path) -> PathBuf {
-    // With a separator at its end, as `%TEMP%` has one, a link would be looked
-    // through.
-    let folder: PathBuf = folder.components().collect();
     let is_no_link = |folder: &Path| Entry::at(folder).is_ok_and(|entry| !entry.is_link());
     let only_longer = |kept: &PathBuf| {
         let is_short = |part: &OsStr| part.as_encoded_bytes().contains(&b'~');
@@ -467,8 +465,9 @@ fn in_full(folder: &Path) -> PathBuf {
                 })
     };
     let found = folder.ancestors().all(is_no_link);
-    let kept = found.then(|| dunce::canonicalize(&folder).ok()).flatten();
-    kept.filter(only_longer).unwrap_or(folder)
+    let kept = found.then(|| dunce::canonicalize(folder).ok()).flatten();
+    kept.filter(only_longer)
+        .unwrap_or_else(|| folder.to_path_buf())
 }
 
 /// How many folders below `/`, its drive or its share it is.
