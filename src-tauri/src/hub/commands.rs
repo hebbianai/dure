@@ -86,6 +86,7 @@ pub struct HubState {
     pub(super) host_turns: super::host_hub::HostTurns,
     /// The removed phones this run could not write down.
     unwritten: removed_phones::Unwritten,
+    started: removed_phones::Started,
 }
 
 pub(super) fn hub_root<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
@@ -256,7 +257,7 @@ fn tell_removals(app: &tauri::AppHandle) {
 }
 
 fn removed_phones<'a>(app: &tauri::AppHandle, state: &'a HubState) -> RemovedPhones<'a> {
-    RemovedPhones::new(hub_root(app), &state.unwritten)
+    RemovedPhones::new(hub_root(app), &state.unwritten).in_run_of(state.started.age())
 }
 
 /// End the access of a phone to this computer.
@@ -363,7 +364,7 @@ pub async fn hub_pairing_offer(
 
 /// How long a server that keeps something of a code or a phone is left alone,
 /// first and at most. It may be gone for good.
-const TAKE_BACK_AGAIN: (std::time::Duration, std::time::Duration) = (
+pub(super) const TAKE_BACK_AGAIN: (std::time::Duration, std::time::Duration) = (
     std::time::Duration::from_secs(600),
     std::time::Duration::from_secs(24 * 60 * 60),
 );

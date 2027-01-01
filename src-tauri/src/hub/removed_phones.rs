@@ -21,9 +21,16 @@
 //! same phone again. So everything of a try names what was removed: the device
 //! ids of the pairings there were then, which no later pairing has.
 //!
+//! # Once more after the code
+//!
+//! A removal looks once more after the pairing code has ended. So none is done
+//! while the app runs for less than [`INVITED_FOR`]
+//! ([`RemovedPhones::in_run_of`]).
+//!
 //! The record names servers and devices. Nothing in it opens anything.
 
 use super::kept::Kept;
+use super::open_codes::INVITED_FOR;
 use super::phones::{leave_servers, AskedServer, Cut, Hubs, SshInvites, SERVERS_LEFT_WITHIN};
 use crate::mobile_pairing::PairingRevokeFailure;
 use dure_phone_hub::pairing_codes::Withdrawal;
@@ -31,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FILE: &str = "hub-removed-phones.json";
 
@@ -95,11 +102,28 @@ struct Listed {
 #[derive(Default)]
 pub(super) struct Unwritten(Mutex<Vec<RemovedPhone>>);
 
+/// When this run of the app began.
+pub(super) struct Started(Instant);
+
+impl Default for Started {
+    fn default() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Started {
+    pub(super) fn age(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
 /// The phones and codes that are still being removed.
 pub(super) struct RemovedPhones<'a> {
     /// The record, or why there is no folder for it.
     kept: Result<Kept<Listed>, String>,
     unwritten: &'a Unwritten,
+    /// Whether a removal that has nothing left looks once more later.
+    looks_again: bool,
 }
 
 /// One of them, as Settings lists it.
@@ -194,7 +218,14 @@ impl<'a> RemovedPhones<'a> {
         Self {
             kept: directory.map(kept),
             unwritten,
+            looks_again: false,
         }
+    }
+
+    /// In an app that runs for `age`.
+    pub(super) fn in_run_of(mut self, age: Duration) -> Self {
+        self.looks_again = age < INVITED_FOR;
+        self
     }
 
     fn kept(&self) -> Result<&Kept<Listed>, String> {
@@ -409,7 +440,7 @@ pub(super) enum Asks {
 pub(super) enum Tried {
     /// There is nothing left to do.
     Done,
-    /// A server did not give it up.
+    /// A server did not give it up, or it looks once more.
     Later,
     /// It may still get in here, at once or after the hub starts again, or none
     /// of this could be written down.
@@ -464,6 +495,7 @@ pub(super) async fn attempt(
     match (done, is_saved()) {
         (_, false) => Tried::Soon,
         (false, true) => Tried::Later,
+        (true, true) if removed.looks_again => Tried::Later,
         (true, true) if needs_acknowledgement => Tried::Done,
         (true, true) => {
             if let Err(error) = removed.drop(device_id) {
@@ -576,11 +608,11 @@ pub(super) async fn stop(
     if phone.cut != Some(Cut::Saved) {
         return Err("The phone connection has not saved the removal yet".into());
     }
-    // Acknowledging a warning leaves quiet server retries running.
+    // Acknowledging a warning leaves quiet server retries and the last look.
     if !phone.connections.is_empty()
         && phone.left.is_empty()
         && phone.unsure.is_none()
-        && !phone.servers.is_empty()
+        && (!phone.servers.is_empty() || removed.looks_again)
     {
         removed.update(device_id, |phone| phone.connections.clear());
         return Ok(());
