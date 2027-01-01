@@ -391,7 +391,6 @@ async fn with_a_chart() -> (Mentioned, tempfile::TempDir, ResourceId) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "the files an answer names aren't sent yet (#1954)")]
 async fn a_file_a_final_response_names_goes_with_it_once() {
     let (mentioned, _dure_home, conversation) = with_a_chart().await;
     let response = "It is ready.\n\n```dure\nfile: chart.txt\nfile: /etc/hosts\n```";
@@ -429,7 +428,6 @@ async fn a_file_a_final_response_names_goes_with_it_once() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "the files an answer names aren't sent yet (#1954)")]
 async fn an_answer_that_is_only_files_is_alerted_by_their_names() {
     let (mut mentioned, dure_home, conversation) = with_a_chart().await;
     mentioned.state.phone_hub.notices =
@@ -447,7 +445,6 @@ async fn an_answer_that_is_only_files_is_alerted_by_their_names() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "the files an answer names aren't sent yet (#1954)")]
 async fn an_answer_waits_for_its_files_and_a_notice_only_so_long() {
     use crate::phone_hub::personal_replies::{TurnAnswer, conclude};
     async fn outcome(
