@@ -1302,12 +1302,12 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
     };
 
     let _guard = device_reset::mutation_guard(generation)?;
-    if read.keep(held, || {
+    read.keep(held, || {
         remember_layout(&mut probe, || layout_store_path(&app));
         probe.layout_note.is_none()
-    }) {
-        remember_catalog_locked(&app, &mut probe);
-    }
+    });
+    // Also an overtaken answer: the screen counts its asks itself and may show it.
+    remember_catalog_locked(&app, &mut probe);
     Ok(probe)
 }
 
