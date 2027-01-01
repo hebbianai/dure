@@ -78,6 +78,7 @@ import {
 } from "@/lib/payloadGuards";
 import type { Provider } from "@/types";
 import {
+	agentRuntimeHeldWake,
 	agentRuntimeRestingSinceMs,
 	agentRuntimeTransitionBody,
 	agentRuntimeWakeTarget,
@@ -947,8 +948,10 @@ function parseInspectResult(
 			projectionContext: parseProjectionContext(result.projectionContext),
 		};
 	}
+	const held = agentRuntimeHeldWake(result);
 	return {
 		...transitioning,
+		...(held && { conversationHolderSessionId: held.sessionId }),
 		projectionContext: parseProjectionContext(result.projectionContext),
 	};
 }

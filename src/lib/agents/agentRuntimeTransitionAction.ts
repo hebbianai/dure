@@ -32,6 +32,7 @@ import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePrese
 import { withAgentRuntimeProjectionContext } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { inspectStructuredAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import {
+	type AgentRuntimeNotice,
 	type AgentRuntimeRepair,
 	agentRuntimeRepair,
 	agentRuntimeRepairIntent,
@@ -740,6 +741,17 @@ function beginRepairObservation(agentId: string) {
 	const newest = () => repairObservations.get(agentId) === sequence;
 	return (observation: DureAgentRuntimeInspectResultV1 | undefined) => {
 		if (!newest()) return;
+		if (
+			observation?.state === "transitioning" &&
+			observation.conversationHolderSessionId
+		) {
+			const { operationId, routeAuthority, conversationHolderSessionId } =
+				observation;
+			recordAgentRuntimeRepair(agentId, {
+				operationId, routeAuthority, conversationHolderSessionId,
+			});
+			return;
+		}
 		const repair = observation && agentRuntimeRepair(observation);
 		if (!repair || observation?.state !== "repair_required") {
 			recordAgentRuntimeRepair(agentId, undefined);
@@ -769,7 +781,7 @@ function beginRepairObservation(agentId: string) {
 
 function recordAgentRuntimeRepair(
 	agentId: string,
-	repair: AgentRuntimeRepair | undefined,
+	repair: AgentRuntimeNotice | undefined,
 ) {
 	if (getAgentById(agentId))
 		useStore.getState().setAgentRuntimeRepair(agentId, repair);

@@ -168,6 +168,33 @@ describe("structured runtime projection recovery", () => {
 		);
 	});
 
+	it("reports a held wake while waiting for its Chat session, then clears it", async () => {
+		const source = {
+			agentId: "agent-1",
+			backendProfileId: routeAuthority.profileId,
+			interactionSessionId: "interaction-1",
+		};
+		const held = {
+			...source,
+			state: "transitioning",
+			stage: "source_stopped",
+			conversationHolderSessionId: "session-held",
+		};
+		const observeRepair = vi.fn();
+		const recover = createStructuredAgentRuntimeProjectionRecovery({
+			inspect: vi.fn().mockResolvedValueOnce(held).mockResolvedValueOnce(stable(3)),
+			isCurrentSource: () => true,
+			project: vi.fn(),
+			observeRepair,
+			currentOwnerKey: () => "owner-1",
+		});
+		await recover(source, {
+			kind: "initial_attach",
+			signal: new AbortController().signal,
+		});
+		expect(observeRepair.mock.calls).toEqual([[source, held], [source, undefined]]);
+	});
+
 	it("waits for a transitioning replacement and projects its native successor", async () => {
 		const transitioning = {
 			state: "transitioning" as const,

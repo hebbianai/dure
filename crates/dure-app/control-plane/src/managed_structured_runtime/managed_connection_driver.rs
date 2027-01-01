@@ -274,6 +274,15 @@ pub(super) async fn create_managed_connection_driver(
                 | ManagedCreateAdvanceResolution::AuthorityUnavailable(_),
             ))
             | Err(_) => return Err(super::recovery_pending()),
+            Ok(Err(create_error))
+                if create_error.code()
+                    == hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE =>
+            {
+                return Err(error(
+                    ErrorKind::RuntimeUnavailable,
+                    hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
+                ));
+            }
             Ok(Err(create_error)) => {
                 return Err(match create_error.disposition() {
                     ManagedCreateFailureDisposition::Rejected => {

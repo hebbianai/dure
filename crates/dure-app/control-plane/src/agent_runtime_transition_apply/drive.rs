@@ -181,6 +181,7 @@ pub(super) async fn drive_prepared_with_repeat(
                 }
                 launched_at_ms = Some(transition.updated_at_ms);
                 let target = start_target(state, &transition, prepared_profile.take()).await;
+                held_wake::note(state, &transition, &target).await;
                 match target {
                     Ok(started) => started,
                     Err(TargetStartFailure::RepairRequired {

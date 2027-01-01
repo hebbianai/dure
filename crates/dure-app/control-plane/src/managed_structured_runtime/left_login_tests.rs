@@ -237,6 +237,16 @@ pub(super) async fn chat_fixture(
     failed: Option<FailedLogin>,
     status: Option<&'static str>,
 ) -> Fixture {
+    driver_fixture(kind, failed, status, None).await
+}
+
+#[cfg(unix)]
+async fn driver_fixture(
+    kind: ManagedProviderKind,
+    failed: Option<FailedLogin>,
+    status: Option<&'static str>,
+    wake: Option<&mut crate::ServiceState>,
+) -> Fixture {
     let root = tempfile::Builder::new()
         .prefix("dll")
         .tempdir_in("/tmp")
@@ -360,6 +370,35 @@ pub(super) async fn chat_fixture(
         Arc::clone(&store),
     );
 
+    // The backend published the target binding and started its driver,
+    // but did not get to record TargetStarted.
+    let waking = wake.is_some();
+    let binding = if let Some(state) = wake {
+        state.store = Arc::clone(&store);
+        let asleep = crate::service_fixture::put_to_rest(state, &agent.agent_id, "rest").await;
+        let dure_app::AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken) = store
+            .authorize_agent_runtime_transition_wake(
+                &dure_app::AgentRuntimeTransitionWakeRequestV1 {
+                    schema_version: 1,
+                    operation_id: asleep.intent.operation_id,
+                    expected_journal_revision: asleep.journal_revision,
+                    wake_operation_id: OperationIdV1::new("wake").unwrap(),
+                    woken_at_ms: asleep.updated_at_ms + 1,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("first wake")
+        };
+        manager
+            .replace_binding(&binding, &request, transition_runtime(&woken))
+            .await
+            .unwrap()
+    } else {
+        binding
+    };
+
     // The driver an earlier backend started, which only its exact stop ends.
     let files = runtime_files(&manager.configuration, &binding).unwrap();
     ensure_runtime_directory(&files.directory).unwrap();
@@ -371,6 +410,42 @@ pub(super) async fn chat_fixture(
         &files.idempotency_key,
         kind.id(),
     );
+    if waking {
+        // A new installation has a different launcher command. Replaying
+        // create cannot reproduce the earlier request digest.
+        managed_create_checkpoint::prepare_managed_create_checkpoint(
+            &files,
+            workspace_id,
+            &files.session_id,
+            &files.idempotency_key,
+            &digest("earlier launcher"),
+        )
+        .unwrap();
+        use hmux_client::recovery_journal::managed_create_ledger::{
+            ManagedCreateLedgerState, reserve,
+        };
+        let ManagedCreateLedgerState::Prepared(mut launch) = reserve(
+            &discovery_root,
+            workspace_id,
+            &files.session_id,
+            &files.idempotency_key,
+            &"a".repeat(64),
+        )
+        .unwrap() else {
+            panic!("first launch")
+        };
+        launch.checkpoint_pre_spawn_absence().unwrap();
+        launch
+            .mark_spawn_reserved(ProcessDescriptor {
+                process_id: 999_991,
+                start_marker: "999991-1".into(),
+            })
+            .unwrap();
+        launch.release_with_barrier_proof().unwrap();
+        launch
+            .complete(serde_json::to_string(&receipt).unwrap())
+            .unwrap();
+    }
     frame(
         &hmux_runtime.with_extension("create-reconcile"),
         &ManagedCreateReconcileBrokerResponse::Completed(Box::new(receipt)),
@@ -443,6 +518,99 @@ pub(super) async fn chat_fixture(
         held,
         refused,
     }
+}
+
+#[cfg(unix)]
+async fn updated_backend(old: &crate::ServiceState, chat: &Fixture) -> crate::ServiceState {
+    use crate::service_fixture::reopen_goal_runtime_fixture;
+
+    let mut state = reopen_goal_runtime_fixture(old, &chat.base().join("domain.sqlite")).await;
+    state.hmux_identity.discovery_root = chat.manager.configuration.discovery_root.clone();
+    let mut config = chat.manager.configuration.clone();
+    config
+        .backend_generation
+        .clone_from(&state.descriptor.generation);
+    config.provider_launcher_executable = chat.base().join("new-launcher");
+    write_fixture_executable(&config.provider_launcher_executable, "#!/bin/sh\nexit 97\n");
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::new(
+        chat.base().join("home"),
+        Arc::clone(&state.store),
+    ));
+    let manager = ManagedStructuredRuntimeManager::new(
+        config,
+        Arc::clone(&state.credential_profiles),
+        Arc::clone(state.agent_conversations.service()),
+        Arc::clone(&state.agent_conversation_runtimes),
+        Arc::clone(&state.store),
+    );
+    let mut runtimes =
+        crate::structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(chat.selection.provider_id.clone(), Arc::new(manager))
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+
+    state
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_during_wake_adopts_the_running_chat_in_one_pass() {
+    use crate::agent_runtime_transition_apply::{TransitionDriveOutcome, drive_locked};
+    use crate::service_fixture::goal_runtime_fixture;
+
+    let (_root, mut old) = goal_runtime_fixture().await;
+    let chat = driver_fixture(
+        ManagedProviderKind::Codex,
+        None,
+        Some("completed"),
+        Some(&mut old),
+    )
+    .await;
+    let state = updated_backend(&old, &chat).await;
+    let agent = &chat.selection.agent_id;
+    let _guard = state.agent_operations.acquire(agent).await;
+    let wake = state
+        .store
+        .active_agent_runtime_transition(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wake.journal_revision, 3);
+    let outcome = drive_locked(&state, wake, None).await;
+    assert!(
+        matches!(outcome, Ok(TransitionDriveOutcome::Committed(_))),
+        "{outcome:?}"
+    );
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { authority, .. } =
+        crate::agent_runtime_projection::read_locked(&state, agent)
+            .await
+            .unwrap()
+    else {
+        panic!("wake did not commit")
+    };
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = *authority else {
+        panic!("expected Chat")
+    };
+    assert!(binding.same_runtime_authority(&chat.binding));
+    assert_eq!(
+        binding.provider_conversation_ref.as_deref(),
+        Some("thread-left")
+    );
+    assert_eq!(chat.asked("thread/resume"), 1);
+    assert!(!chat.stopped());
+    assert!(
+        !chat
+            .hmux_calls()
+            .contains(MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND)
+    );
+    assert_eq!(
+        LocalSessionCatalog::new(&chat.manager.configuration.discovery_root)
+            .list()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 /// A Codex app-server on `socket` running thread `thread-left` in `cwd` on
@@ -1074,4 +1242,116 @@ fn client_map<'a>(module: &'a str, name: &str) -> Vec<&'a str> {
         .split(['"', ':', ',', ' ', '\n'])
         .filter(|part| !part.is_empty())
         .collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_wake_held_by_another_session_names_it_once_and_leaves_it_alone() {
+    use crate::agent_runtime_transition_apply::{
+        AgentRuntimeInspectBodyV1,
+        deferred::{WakeBodyV1, wake},
+        drive_locked, inspect_projection,
+    };
+    use hmux_client::recovery_journal::managed_create_ledger::{
+        ManagedCreateLedgerState, reserve_with_rehost_recipe_and_conversation,
+    };
+    use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE as HELD;
+
+    let (_root, old) = crate::service_fixture::goal_runtime_fixture().await;
+    let chat = fixture(None, "completed").await;
+    let state = updated_backend(&old, &chat).await;
+    let agent = &chat.selection.agent_id;
+    let asleep = crate::service_fixture::put_to_rest(&state, agent, "rest").await;
+    let session = "session-0123456789abcdef0123456789abcdef";
+    let conversation =
+        hmux_client::ProviderConversationIdentitySeed::new("codex", "thread-left").unwrap();
+    let ManagedCreateLedgerState::Prepared(mut other) =
+        reserve_with_rehost_recipe_and_conversation(
+            &state.hmux_identity.discovery_root,
+            "another-workspace",
+            session,
+            "other-start",
+            &"a".repeat(64),
+            None,
+            Some(&conversation),
+        )
+        .unwrap()
+    else {
+        panic!("expected a writer")
+    };
+    other.checkpoint_pre_spawn_absence().unwrap();
+    drop(other);
+    frame(
+        &chat.hmux_runtime.with_extension("advance"),
+        &hmux_client::ManagedCreateAdvanceBrokerResponse::refused(HELD, "held"),
+    );
+    let mut body = WakeBodyV1 {
+        schema_version: 1,
+        agent_id: agent.clone(),
+        operation_id: asleep.intent.operation_id,
+        expected_journal_revision: asleep.journal_revision,
+        expected_provider_conversation_ref: Some("thread-left".into()),
+        message: None,
+    };
+    let _ = backend_log::take_recorded();
+    let first = wake(&state, "first", body.clone()).await.unwrap_err();
+    assert_eq!(first.code, HELD, "{first:?}");
+    let step = state
+        .store
+        .active_agent_runtime_transition(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    body.expected_journal_revision = step.journal_revision;
+    for _ in 0..2 {
+        let _guard = state.agent_operations.acquire(agent).await;
+        assert_eq!(
+            drive_locked(&state, step.clone(), None).await.unwrap_err(),
+            HELD
+        );
+    }
+    let inspect = || {
+        inspect_projection(
+            &state,
+            AgentRuntimeInspectBodyV1 {
+                schema_version: 1,
+                agent_id: agent.clone(),
+            },
+        )
+    };
+    let observed = serde_json::to_value(inspect().await.unwrap()).unwrap();
+    assert_eq!(observed["conversationHolderSessionId"], session);
+    let refusal = wake(&state, "new-wake", body).await.unwrap_err();
+    assert_eq!(refusal.code, HELD);
+    assert_eq!(
+        refusal.details.unwrap()["conversationHolderSessionId"],
+        session
+    );
+    assert!(!chat.stopped());
+    let logged: Vec<_> = backend_log::take_recorded()
+        .into_iter()
+        .filter(|event| event.name() == "chat_wake_held")
+        .collect();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].field("session"), Some(&json!(session)));
+    assert_eq!(logged[0].field("cause"), Some(&json!(HELD)));
+
+    use hmux_client::recovery_journal::managed_create_ledger::{
+        ManagedCreateReconcileLedgerState, reconcile_identity,
+    };
+    let launch = hmux_client::ManagedCreateReconcileRequest::new(
+        "other-start",
+        session,
+        "another-workspace",
+    )
+    .unwrap();
+    let ManagedCreateReconcileLedgerState::PreSpawnAbsenceCheckpointed(mut other) =
+        reconcile_identity(&state.hmux_identity.discovery_root, &launch).unwrap()
+    else {
+        panic!("the other session was changed")
+    };
+    other.abandon_before_completion().unwrap();
+    drop(other);
+    let freed = serde_json::to_value(inspect().await.unwrap()).unwrap();
+    assert!(freed.get("conversationHolderSessionId").is_none());
 }

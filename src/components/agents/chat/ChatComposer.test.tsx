@@ -1882,6 +1882,25 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		},
 	);
 
+	it("names the session holding the conversation instead of offering another Resume", () => {
+		render(
+			<ChatComposer
+				session={exitedSession('{"code":143,"signal":null}')}
+				disabled={false}
+				runtimeRepair={repairView({
+					change: null,
+					cause: null,
+					steps: [],
+					conversationHolderSessionId: "session-held",
+				})}
+			/>,
+		);
+		expect(screen.getByText(
+			t("agents.chat.runtimeRepair.heldWake", { session: "session-held" }),
+		)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("agents.chat.resumeSession") })).toBeNull();
+	});
+
 	it("names the change in words, offers its Resume in place of the exit's, keeps codes behind details, and says queued messages wait for the session", () => {
 		const value = exitedSession('{"code":143,"signal":null}');
 		value.queuedMessages = [

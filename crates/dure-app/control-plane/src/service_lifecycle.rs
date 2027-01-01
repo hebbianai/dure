@@ -987,6 +987,7 @@ async fn prepare_control_plane(
         turn_models: Default::default(),
         compactions: Default::default(),
         limit_moves: Default::default(),
+        held_wakes: Default::default(),
         stable_runtime_requests: Default::default(),
         rehost_watches: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),

@@ -1,6 +1,6 @@
+import { isHmuxOpaqueId as id } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
-const id = (v) => typeof v === "string" && /^[A-Za-z0-9._:+-]{1,256}$/u.test(v);
 const decimal = (v) => typeof v === "string" && /^(0|[1-9][0-9]{0,19})$/u.test(v) && BigInt(v) <= 18446744073709551615n;
 export function agentProgress(value) {
   if (!record(value) || !record(value.report)) return undefined;

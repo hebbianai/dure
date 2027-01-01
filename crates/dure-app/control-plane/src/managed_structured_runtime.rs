@@ -731,7 +731,26 @@ where
             Ok::<_, Error>((created, prepared))
         };
         let (created, prepared_credential) = match mode {
-            ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => create().await?,
+            ManagedLaunchMode::Ensure => create().await?,
+            ManagedLaunchMode::TransitionEnsure => {
+                match managed_create_checkpoint::completed_transition_driver(
+                    &self.configuration,
+                    &workspace_id,
+                    &files,
+                )
+                .await?
+                {
+                    Some(descriptor) => {
+                        started = false;
+                        let prepared = self.launch_credential(&binding, credential).await?;
+                        (
+                            ManagedConnectionDriverCreateOutcome::Live(Box::new(descriptor), None),
+                            prepared,
+                        )
+                    }
+                    None => create().await?,
+                }
+            }
             ManagedLaunchMode::RecoverExisting | ManagedLaunchMode::RecoverExistingForStop => {
                 match reconcile_existing_managed_connection_driver(
                     &self.configuration,

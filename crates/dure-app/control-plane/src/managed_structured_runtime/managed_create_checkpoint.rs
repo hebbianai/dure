@@ -171,6 +171,54 @@ pub(super) fn resolve_managed_create_checkpoint(
     })
 }
 
+/// An update can change the launch command after Hmux started the target,
+/// before either its receipt or TargetStarted reached the backend. Follow
+/// only the exact binding's durable create chain. A conversation match
+/// alone conveys no ownership of a session.
+pub(super) async fn completed_transition_driver(
+    configuration: &super::ManagedStructuredRuntimeConfiguration,
+    workspace_id: &str,
+    files: &RuntimeFiles,
+) -> Result<Option<hmux_client::SessionDescriptor>, Error> {
+    use hmux_client::{
+        ManagedCreateChainResolution, ManagedCreateReconcileRequest, ManagedSessionCreator,
+    };
+
+    let Some(checkpoint) = read_checkpoint(files, workspace_id)? else {
+        return Ok(None);
+    };
+    let root =
+        ManagedCreateReconcileRequest::new(&files.idempotency_key, &files.session_id, workspace_id)
+            .map_err(|_| conflict())?;
+    let creator = ManagedSessionCreator::new(&configuration.hmux_runtime)
+        .with_discovery_root(&configuration.discovery_root);
+    let result = tokio::task::spawn_blocking(move || creator.resolve_successor_chain(root))
+        .await
+        .map_err(|_| super::recovery_pending())?;
+    let Ok(ManagedCreateChainResolution::Existing(existing)) = result else {
+        // No completed generation to attach. Only the original, fenced
+        // create-or-reconcile can settle an unfinished launch or advance it.
+        return Ok(None);
+    };
+    let receipt = existing.receipt();
+    if receipt.provider_id() != configuration.provider.kind.id() {
+        return Err(super::recovery_pending());
+    }
+    let effective = checkpoint.with_effective_identity(
+        files,
+        workspace_id,
+        receipt.session_id(),
+        receipt.idempotency_key(),
+    )?;
+    if effective != checkpoint {
+        if read_checkpoint(files, workspace_id)?.as_ref() != Some(&checkpoint) {
+            return Err(super::recovery_pending());
+        }
+        write_checkpoint(files, &effective).map_err(|_| super::recovery_pending())?;
+    }
+    Ok(Some(existing.session().descriptor().clone()))
+}
+
 pub(super) fn prepare_managed_create_checkpoint(
     files: &RuntimeFiles,
     workspace_id: &str,

@@ -52,10 +52,23 @@ export interface AgentRuntimeRepair {
 	readonly from?: string | null;
 }
 
+/** A wake waiting for the writer keeps retrying. It shares the notice with
+ * parked changes, but only a parked change can authorize Resume. */
+export type AgentRuntimeNotice =
+	| AgentRuntimeRepair
+	| {
+			readonly operationId: string;
+			readonly routeAuthority: DureBackendRouteAuthorityV1;
+			readonly conversationHolderSessionId: string;
+			readonly change?: never;
+			readonly from?: never;
+	  };
+
 /** What a Chat surface shows of a parked change, as plain JSON a large
  * window can mirror: the change and why it did not start, the ways on, the
  * last Resume, and the technical details a person may copy. */
 export interface AgentRuntimeRepairPresentationV1 {
+	readonly conversationHolderSessionId?: string;
 	readonly change: AgentRuntimeRepairChange | null;
 	readonly cause: AgentRuntimeRepairCause | null;
 	/** The check of the account's folder behind a `sign_in` cause, when the
@@ -251,7 +264,8 @@ export function agentRuntimeFailureCause(
  * lasts the same way. Any other failure may clear, and Resume restarts it
  * as it was. */
 export function agentRuntimeRepairSteps(
-	repair: Pick<AgentRuntimeRepair, "failureKind" | "change" | "check">,
+	repair: Pick<AgentRuntimeRepair, "failureKind" | "change" | "check">
+		| { conversationHolderSessionId: string },
 	{
 		signedIn,
 		canSignIn,
@@ -264,6 +278,7 @@ export function agentRuntimeRepairSteps(
 		resumeFailure?: AgentRuntimeRepairResumeFailure;
 	},
 ): AgentRuntimeRepairStep[] {
+	if ("conversationHolderSessionId" in repair) return [];
 	const signInLasts = resumeFailure
 		? repairCause(repair, resumeFailure) === "sign_in"
 		: agentRuntimeFailureCause(repair.failureKind) === "sign_in" &&
@@ -288,7 +303,7 @@ const REASON_LIMIT = 1_024;
 /** The parked change as a Chat surface shows it. `resumeFailure` is the
  * code and message of this change's last Resume, if it failed. */
 export function presentAgentRuntimeRepair(
-	repair: AgentRuntimeRepair,
+	repair: AgentRuntimeNotice,
 	{
 		steps,
 		resuming,
@@ -303,6 +318,21 @@ export function presentAgentRuntimeRepair(
 		accountName?: (account: string | null) => string;
 	},
 ): AgentRuntimeRepairPresentationV1 {
+	if ("conversationHolderSessionId" in repair) {
+		return {
+			conversationHolderSessionId: repair.conversationHolderSessionId,
+			change: null,
+			cause: null,
+			check: null,
+			account: null,
+			previousAccount: null,
+			steps: [],
+			resuming: false,
+			resumeFailed: false,
+			resumeReason: null,
+			details: `session: ${repair.conversationHolderSessionId}\noperation: ${repair.operationId}`,
+		};
+	}
 	const named = (account: string | null | undefined) =>
 		accountName && account !== undefined ? accountName(account) : null;
 	// Resume restarts it on the account it ran on before, which the intent
@@ -351,18 +381,27 @@ export function presentAgentRuntimeRepair(
 }
 
 export function sameAgentRuntimeRepair(
-	left: AgentRuntimeRepair | undefined,
-	right: AgentRuntimeRepair | undefined,
+	left: AgentRuntimeNotice | undefined,
+	right: AgentRuntimeNotice | undefined,
 ): boolean {
 	if (!left || !right) return left === right;
+	if (
+		left.operationId !== right.operationId ||
+		!sameDureBackendRouteAuthority(left.routeAuthority, right.routeAuthority)
+	)
+		return false;
+	if ("conversationHolderSessionId" in left)
+		return (
+			"conversationHolderSessionId" in right &&
+			left.conversationHolderSessionId === right.conversationHolderSessionId
+		);
+	if ("conversationHolderSessionId" in right) return false;
 	return (
-		left.operationId === right.operationId &&
 		left.failureKind === right.failureKind &&
 		left.providerCode === right.providerCode &&
 		left.check === right.check &&
 		left.change === right.change &&
 		left.account === right.account &&
-		left.from === right.from &&
-		sameDureBackendRouteAuthority(left.routeAuthority, right.routeAuthority)
+		left.from === right.from
 	);
 }

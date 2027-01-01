@@ -875,6 +875,22 @@ describe("reading a parked change afresh", () => {
 		mocks.inspectTransitionIntent.mockResolvedValue({ ...intent, ...parked });
 	});
 
+	it("shows a held wake without asking for repair and clears it on a later read", async () => {
+		const wake = { ...admitted, stage: "source_stopped", journalRevision: 3 };
+		mocks.inspect
+			.mockResolvedValueOnce({ ...wake, conversationHolderSessionId: "session-held" })
+			.mockResolvedValueOnce(wake);
+		await refreshAgentRuntimeRepair("agent-1");
+		expect(useStore.getState().agentRuntimeRepair["agent-1"]).toEqual({
+			operationId: wake.operationId,
+			routeAuthority,
+			conversationHolderSessionId: "session-held",
+		});
+		expect(mocks.inspectTransitionIntent).not.toHaveBeenCalled();
+		await refreshAgentRuntimeRepair("agent-1");
+		expect(useStore.getState().agentRuntimeRepair["agent-1"]).toBeUndefined();
+	});
+
 	it("records a parked change only once its intent names it", async () => {
 		let name!: (value: unknown) => void;
 		mocks.inspect.mockResolvedValue(parked);

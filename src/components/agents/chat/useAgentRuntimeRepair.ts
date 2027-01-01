@@ -83,7 +83,7 @@ export function useAgentRuntimeRepair(
 	// no pane of the Agent beside it shows it too.
 	useEffect(() => refreshAgentRuntimeRepairOf(agentId), [agentId]);
 	const resume = useCallback(async () => {
-		if (!repair) return;
+		if (!repair || "conversationHolderSessionId" in repair) return;
 		const { operationId } = repair;
 		setResuming(operationId);
 		setAttempt(undefined);

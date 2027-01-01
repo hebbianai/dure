@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { presentAgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	parseStructuredAgentPaneCommand,
 	parseStructuredAgentPaneCommandOutcome,
@@ -59,6 +61,23 @@ const presentation: StructuredAgentPanePresentationV1 = {
 };
 
 describe("structured Agent pane presentation", () => {
+	it("mirrors a held wake without authorizing a second Resume", () => {
+		const runtimeRepair = presentAgentRuntimeRepair({
+			operationId: "wake-1",
+			routeAuthority: testDureBackendRouteAuthority("local", "generation-1"),
+			conversationHolderSessionId: "session-held",
+		}, { steps: ["resume"], resuming: true });
+		const mirror = parseStructuredAgentPanePresentation({ ...presentation, runtimeRepair });
+		expect(mirror?.runtimeRepair).toMatchObject({
+			conversationHolderSessionId: "session-held",
+			steps: [],
+			resuming: false,
+		});
+		expect(parseStructuredAgentPanePresentation({
+			...presentation, runtimeRepair: { ...runtimeRepair, steps: ["resume"] },
+		})).toBeUndefined();
+	});
+
 	it("survives the trip to a large window unchanged", () => {
 		const transferred = JSON.parse(JSON.stringify(presentation));
 		expect(parseStructuredAgentPanePresentation(transferred)).toEqual(

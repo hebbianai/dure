@@ -26,6 +26,7 @@ import {
 	hasOnlyKeys,
 	nonNegativeInteger,
 	asRecord as record,
+	safeOpaqueId,
 } from "@/lib/payloadGuards";
 import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
 import type { Provider } from "@/types";
@@ -532,6 +533,7 @@ function parseRuntimeRepair(
 		!candidate ||
 		!hasOnlyKeys(candidate, [
 			"change",
+			"conversationHolderSessionId",
 			"cause",
 			"check",
 			"account",
@@ -555,6 +557,8 @@ function parseRuntimeRepair(
 		!nullableText(candidate.account) ||
 		!nullableText(candidate.previousAccount) ||
 		!Array.isArray(candidate.steps) ||
+		(candidate.conversationHolderSessionId !== undefined &&
+			(!safeOpaqueId(candidate.conversationHolderSessionId) || candidate.steps.length > 0)) ||
 		candidate.steps.length > AGENT_RUNTIME_REPAIR_STEPS.length ||
 		!candidate.steps.every((step) => oneOf(AGENT_RUNTIME_REPAIR_STEPS, step)) ||
 		typeof candidate.resuming !== "boolean" ||
@@ -565,6 +569,9 @@ function parseRuntimeRepair(
 		return undefined;
 	return {
 		change: candidate.change,
+		...(candidate.conversationHolderSessionId && {
+			conversationHolderSessionId: candidate.conversationHolderSessionId,
+		}),
 		cause: candidate.cause,
 		check: candidate.check as string | null,
 		account: candidate.account as string | null,

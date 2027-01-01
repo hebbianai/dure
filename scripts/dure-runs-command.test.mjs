@@ -142,6 +142,18 @@ function dormantFixture() {
 }
 
 describe("durable Run commands", () => {
+  it("names the session blocking a requested Chat wake in a resume preview", async () => {
+    const f = dormantFixture();
+    Object.assign(f.asleep, { targetInteractionProfile: "structured_protocol",
+      deferredTarget: { state: "requested" }, conversationHolderSessionId: "session-held" });
+    const report = await collectRunsCommand(f);
+    expect(report).toMatchObject({ ok: false, error: { code: "hmux_managed_conversation_writer_conflict" } });
+    expect(formatRunsCommand(report)).toContain("Session session-held");
+    expect(formatRunsCommand(report)).not.toContain("goes on by itself");
+    expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect"]);
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
   it("previews a stopped deferred source using the existing wake fence without mutation", async () => {
     const f = dormantFixture();
     const report = await collectRunsCommand(f);

@@ -330,8 +330,12 @@ own_ids! {
         "device_" => Ending::Hex(16),
     }
 
-    /// A terminal session.
+    /// A managed session.
     SessionId(id: str => id) {
+        "claude-chat-" => Ending::Hex(24),
+        "codex-chat-" => Ending::Hex(24),
+        "opencode-chat-" => Ending::Hex(24),
+        "pi-chat-" => Ending::Hex(24),
         "session-" => Ending::Hex(32),
         "session_" => Ending::Hex(32),
         "runtime-native-" => Ending::Hex(32),
@@ -1175,6 +1179,9 @@ log_events! {
         step: SettingsStep,
         code: Option<SystemCode>,
     );
+
+    /// Another session holds the conversation a Chat is waking on.
+    chat_wake_held(agent: Option<AgentId>, change: Option<ChangeId>, session: Option<SessionId>, cause: Option<Reason>);
 
     /// A Chat's runtime could not be attached, to the provider that was
     /// running it or to one started for it, after `waited`. `step` is how far

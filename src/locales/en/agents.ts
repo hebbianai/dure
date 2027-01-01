@@ -667,6 +667,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.runtimeRepair.settings": "The model or effort change didn't start this session, so nothing is running.",
 	"agents.chat.runtimeRepair.folder": "The project move didn't start this session, so nothing is running.",
 	"agents.chat.runtimeRepair.restart": "Resuming didn't start this session, so nothing is running.",
+	"agents.chat.runtimeRepair.heldWake": "Session {session} holds this conversation. When its work is done, stop that session and keep the conversation so this agent can wake.",
 	"agents.chat.runtimeRepair.unknown": "A change didn't start this session, so nothing is running.",
 	"agents.chat.runtimeRepair.signInCause": "That account's sign-in can't be used.",
 	"agents.chat.runtimeRepair.checkCause": "That account can't be used where the agent runs. {check}",
