@@ -181,7 +181,11 @@ export function createFolderBrowserFlow(ports: FolderBrowserFlowPorts) {
 		try {
 			const result = await ports.create(screen.hubId, screen.stage.path, name);
 			if (!result.ok || !result.path) {
-				throw new Error(result.detail ?? t("폴더를 만들지 못했습니다"));
+				throw new Error(
+					result.code === "invalid_folder_name"
+						? t("new.folder.nameRefused", { computer: screen.boxLabel })
+						: (result.detail ?? t("폴더를 만들지 못했습니다")),
+				);
 			}
 			const current = ports.current();
 			if (

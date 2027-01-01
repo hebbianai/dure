@@ -4,6 +4,7 @@
  * folder first, under words of their own, since they are why it asks.
  */
 
+import { pathParts } from "@/lib/files/paths";
 import { isUnsafeDisplayCharacter } from "@/lib/ui/visibleText";
 import type { AgentChatFile, AgentChatPending } from "./agentChatPendingWire";
 import { element } from "./dom";
@@ -77,12 +78,11 @@ function pathOf(path: string): HTMLElement {
   node.dir = "ltr";
   const drawn = element("span");
   drawn.setAttribute("aria-hidden", "true");
-  const names = path.split("/");
-  names.forEach((name, index) => {
+  for (const { name, separator } of pathParts(path)) {
     const part = element("span", "agent-chat__file-part");
-    part.append(element("bdi", undefined, name), ...(index < names.length - 1 ? ["/"] : []));
+    part.append(element("bdi", undefined, name), separator);
     drawn.append(part);
-  });
+  }
   node.append(element("span", "agent-chat__file-spoken", path), drawn);
   return node;
 }
