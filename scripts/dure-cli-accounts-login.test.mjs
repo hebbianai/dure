@@ -224,6 +224,8 @@ posix("a newly created home has nothing to lose", () => {
 
 test.skipIf(process.platform !== "win32")("no sign-in starts on what others may change, and what they can read is closed", () => {
   const f = fixture();
+  // Where Windows says the home folder is, and so the .codex in it.
+  f.env.USERPROFILE = f.root;
   const dure = join(f.root, ".dure");
   const own = join(f.root, ".codex");
   fs.mkdirSync(own, { recursive: true });
