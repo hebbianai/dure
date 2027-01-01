@@ -431,6 +431,7 @@ fn a_server_gets_nothing_more_from_a_removed_phone() {
 }
 
 /// The same for a terminal on this computer, whose gateway is a program here.
+#[cfg(unix)]
 #[test]
 fn a_session_here_gets_nothing_more_from_a_removed_phone() {
     let folder = tempfile::tempdir().unwrap();
