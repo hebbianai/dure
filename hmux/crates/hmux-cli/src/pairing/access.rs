@@ -39,7 +39,7 @@ pub(crate) struct ChangeArgs {
     /// Trim the alias. Use null for blank or missing values in the last two
     /// fields and for knownHostsName without an alias.
     #[arg(long, value_parser = parse_sha256)]
-    inventory_sha256: Option<String>,
+    destination_sha256: Option<String>,
     #[arg(long, value_enum)]
     set: Switch,
     #[arg(long, default_value = installer::DEFAULT_REMOTE_HMUX)]
@@ -113,7 +113,7 @@ enum Outcome {
     UpdateRequired,
     Unreachable,
     IdentityChanged,
-    InventoryChanged,
+    DestinationChanged,
     NotSent,
 }
 
@@ -130,12 +130,12 @@ fn change_access(args: ChangeArgs) -> Result<Outcome, CliError> {
     let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
     let hosts = inventory::load_configured_hosts(&args.list.path()?)?;
     let host = inventory::selected_host(&hosts, &args.host_id);
-    if let Some(expected) = args.inventory_sha256
+    if let Some(expected) = args.destination_sha256
         && !host
             .as_ref()
             .is_ok_and(|host| host.destination_sha256() == expected)
     {
-        return Ok(Outcome::InventoryChanged);
+        return Ok(Outcome::DestinationChanged);
     }
     let host = host?;
     let entry = registry

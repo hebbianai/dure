@@ -359,10 +359,10 @@ fn record(args: PairRecordArgs) -> CommandResult {
         &[],
     )
     .map_err(|error| CliError(error.detail().into()))?;
-    let outcome = registry.record(device, args.set_aside)?;
+    let (outcome, moved) = registry.record(device, args.set_aside)?;
     cli_println!(
         "{}",
-        serde_json::json!({"schemaVersion": 1, "outcome": outcome})
+        serde_json::json!({"schemaVersion": 1, "outcome": outcome, "setAside": moved})
     )?;
     Ok(())
 }

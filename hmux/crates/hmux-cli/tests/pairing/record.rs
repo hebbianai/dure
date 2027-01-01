@@ -62,7 +62,7 @@ fn record_needs_no_inventory_and_reserves_the_id_for_the_phone() {
             &format!("{phone}\n"),
             &["--device-name=My phone", "--writable", "--set-aside=unused"]
         ),
-        json!({"schemaVersion":1,"outcome":"recorded"})
+        json!({"schemaVersion":1,"outcome":"recorded","setAside":false})
     );
     let devices = f.devices_on_disk();
     assert_eq!(devices.as_array().unwrap().len(), 1);
@@ -177,12 +177,12 @@ fn record_preserves_existing_pairings_until_a_distinct_id_is_available() {
     let before = read(&f.devices());
     assert_eq!(
         f.record(&key(9), &["--device-name=Changed", "--set-aside=unused"]),
-        json!({"schemaVersion":1,"outcome":"known"})
+        json!({"schemaVersion":1,"outcome":"known","setAside":false})
     );
     assert_eq!(read(&f.devices()), before);
     assert_eq!(
         f.record(&key(8), &[]),
-        json!({"schemaVersion":1,"outcome":"conflict"})
+        json!({"schemaVersion":1,"outcome":"conflict","setAside":false})
     );
     assert_eq!(read(&f.devices()), before);
     for id in ["phone", "taken"] {
@@ -196,7 +196,10 @@ fn record_preserves_existing_pairings_until_a_distinct_id_is_available() {
 fn an_open_invitation_rechecks_the_id_after_record() {
     let f = Fixture::remote_only();
     let pairing = f.start_pairing_with(&["--device-id=phone", "--remote-only"]);
-    assert_eq!(f.record(&key(8), &[])["outcome"], "recorded");
+    assert_eq!(
+        f.record(&key(8), &[]),
+        json!({"schemaVersion":1,"outcome":"recorded","setAside":false})
+    );
     let before = read(&f.devices());
     let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(9)));
     assert_eq!(answer["reason"], "pairing_identity_taken");
@@ -217,8 +220,8 @@ fn setting_aside_keeps_the_invitation_removable_independently() {
         let mut old = f.devices_on_disk()[0].take();
         old["device_id"] = json!("old");
         assert_eq!(
-            f.record(&key(8), &["--set-aside=old"])["outcome"],
-            "recorded"
+            f.record(&key(8), &["--set-aside=old"]),
+            json!({"schemaVersion":1,"outcome":"recorded","setAside":true})
         );
         let devices = f.devices_on_disk();
         assert_eq!(devices[0], old);
@@ -395,7 +398,7 @@ fn set_access_checks_only_the_selected_destination_before_contacting_ssh() {
                 "--device-id=phone",
                 "--host-id=build",
                 "--set=on",
-                "--inventory-sha256",
+                "--destination-sha256",
                 digest,
             ])
             .output()
@@ -417,7 +420,7 @@ fn set_access_checks_only_the_selected_destination_before_contacting_ssh() {
         std::fs::write(f.inventory(), edited.to_string()).unwrap();
         assert_eq!(
             report(grant(&digest)),
-            json!({"schemaVersion":1,"outcome":"inventoryChanged"})
+            json!({"schemaVersion":1,"outcome":"destinationChanged"})
         );
         assert_eq!(read(&f.devices()), before);
         assert!(!f.path("ssh.log").exists());
@@ -430,7 +433,10 @@ fn set_access_checks_only_the_selected_destination_before_contacting_ssh() {
         "{:x}",
         Sha256::digest(br#"["build.example",22,"kattpish","jump-a","old-trust"]"#)
     );
-    assert_eq!(report(grant(&alias_digest))["outcome"], "inventoryChanged");
+    assert_eq!(
+        report(grant(&alias_digest))["outcome"],
+        "destinationChanged"
+    );
     assert_eq!(read(&f.devices()), before);
     assert!(!f.path("ssh.log").exists());
     changed["sshHosts"][0]["sshConfigAlias"] = json!("  ");

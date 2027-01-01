@@ -492,7 +492,7 @@ impl DeviceRegistryLease {
         &mut self,
         device: PairedDevice,
         set_aside: Option<String>,
-    ) -> Result<RecordOutcome, CliError> {
+    ) -> Result<(RecordOutcome, bool), CliError> {
         if let Some(id) = &set_aside
             && (id == &device.device_id || self.devices().iter().any(|d| &d.device_id == id))
         {
@@ -501,21 +501,23 @@ impl DeviceRegistryLease {
             ));
         }
         let mut devices = self.registry.devices.clone();
+        let mut moved = false;
         if let Some(existing) = devices.iter_mut().find(|d| d.device_id == device.device_id) {
             let key = device
                 .key()
                 .ok_or_else(|| CliError("Invalid paired key entry".into()))?;
             if existing.key() == Some(key) {
-                return Ok(RecordOutcome::Known);
+                return Ok((RecordOutcome::Known, false));
             }
             let Some(id) = set_aside else {
-                return Ok(RecordOutcome::Conflict);
+                return Ok((RecordOutcome::Conflict, false));
             };
             existing.device_id = id;
+            moved = true;
         }
         devices.push(device);
         self.registry.replace(devices)?;
-        Ok(RecordOutcome::Recorded)
+        Ok((RecordOutcome::Recorded, moved))
     }
 
     /// Update all pairings in one write. Retain each distinct route when
