@@ -244,6 +244,22 @@ function backendStatusBasis(status: BackendStatus | undefined): string {
 	return `${status.kind}:${"version" in status ? status.version : ""}`;
 }
 
+/** Whether only pinning a saved backend again from its Host gets past what
+ * the run met: its profile keeps the keys it was pinned with, so changing the
+ * Host's key, or the one trusted for its server, doesn't reach Update. */
+export const needsHostKeys = (run: BackendActionRun | undefined): boolean =>
+	run?.phase === "failed" &&
+	run.action !== "setup" &&
+	(run.failure === "serverKey" ||
+		(run.failure === "login" && run.login?.reason !== "keyFileOpen"));
+
+/** Whether the run still says what the status doesn't. A server that refused
+ * can't be read either, so turning unreachable doesn't overtake the run that
+ * says why and how to go on. */
+const standsBeside = (status: BackendStatus | undefined, run: BackendActionRun) =>
+	run.basis === backendStatusBasis(status) ||
+	(status?.kind === "unreachable" && needsHostKeys(run));
+
 /** The run a row shows: one under way, or one that ended while the backend
  * still stands as it did when it started. Once the backends watch reads it
  * anew (set up, updated, re-pinned, changed elsewhere, gone), its status
@@ -254,7 +270,7 @@ export function shownBackendAction(
 	run: BackendActionRun | undefined,
 ): BackendActionRun | undefined {
 	if (run?.phase === "running") return run;
-	return run?.basis === backendStatusBasis(status) ? run : undefined;
+	return run && standsBeside(status, run) ? run : undefined;
 }
 
 /** The status a row shows: a backend an action just updated or pinned again
@@ -337,7 +353,7 @@ function forgetRunsOvertaken(backends: readonly BackendStatus[]) {
 			const status = backends.find(
 				(backend) => backend.profileId === profileId,
 			);
-			return backendStatusBasis(status) === run.basis;
+			return standsBeside(status, run);
 		});
 		return kept.length === Object.keys(runs).length
 			? {}

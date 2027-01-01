@@ -82,7 +82,7 @@ export function BackendSetupDialog({
 	};
 
 	// The Host is checked again once its dialog closes.
-	const [editing, setEditing] = useState(false);
+	const [editing, setEditing] = useState<SshHostConfig | null>(null);
 
 	// Why the host can't take this release, or why it couldn't be checked.
 	const failure =
@@ -97,9 +97,9 @@ export function BackendSetupDialog({
 	if (editing)
 		return (
 			<AddSshHostDialog
-				existing={host}
+				existing={editing}
 				onClose={() => {
-					setEditing(false);
+					setEditing(null);
 					runCheck();
 				}}
 			/>
@@ -174,7 +174,7 @@ export function BackendSetupDialog({
 						<RefusalDetails
 							refusal={{ action: "setup", failure, login: check.login }}
 							detail={check.message}
-							onEdit={() => setEditing(true)}
+							onEdit={() => setEditing(host)}
 						/>
 					)}
 					<p>{t("settings.backends.setup.dialog.account", values)}</p>

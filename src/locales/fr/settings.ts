@@ -452,7 +452,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.refused.login.agentUnreachable": "SSH_AUTH_SOCK désigne un agent de clés que le ssh de Windows ne peut pas joindre. Choisissez un fichier de clé avec Modifier l'hôte, ou supprimez cette variable et redémarrez Dure.",
 	"settings.backends.refused.login.noAgent": "Aucun agent SSH n'est en cours d'exécution, donc Dure n'a essayé que les clés par défaut de ~/.ssh. Choisissez un fichier de clé avec Modifier l'hôte, ou démarrez l'agent et chargez votre clé avec ssh-add.",
 	"settings.backends.refused.login.keyFileOpen": "D'autres comptes de cet ordinateur peuvent ouvrir le fichier de clé {keyFile}, donc ssh ne l'utilise pas. Exécutez ceci dans PowerShell pour être seul à pouvoir l'ouvrir, puis réessayez :",
-	"settings.backends.refused.serverKey": "Le serveur a peut-être été réinstallé, ou autre chose répond à son adresse. Cliquez sur Connecter sur cet hôte, sous Hôtes enregistrés : Dure montre comment vérifier la nouvelle clé et remplacer l'ancienne.",
+	"settings.backends.refused.serverKey": "Le serveur a peut-être été réinstallé, ou autre chose répond à son adresse. Cliquez sur Connecter sur cet hôte, sous Hôtes enregistrés dans Paramètres → {page} : Dure montre comment vérifier la nouvelle clé et remplacer l'ancienne.",
 	"settings.backends.refused.thenTryAgain": "Puis réessayez.",
 	"settings.backends.refused.thenPinAgain": "Utilisez ensuite Épingler de nouveau…, qui reprend la clé et la connexion de l'hôte.",
 	"settings.backends.setup.dialog.title": "Configurer un backend Dure sur {host} ?",

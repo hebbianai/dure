@@ -458,7 +458,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.refused.login.agentUnreachable": "SSH_AUTH_SOCK names a key agent that Windows' ssh can't reach. Choose a key file with Edit host, or remove that variable and restart Dure.",
 	"settings.backends.refused.login.noAgent": "No SSH agent is running, so Dure tried only the default keys in ~/.ssh. Choose a key file with Edit host, or start the agent and load your key with ssh-add.",
 	"settings.backends.refused.login.keyFileOpen": "Other accounts on this computer can open the key file {keyFile}, so ssh doesn't use it. Run this in PowerShell so that only you can open it, then try again:",
-	"settings.backends.refused.serverKey": "The server may have been set up again, or something else may be answering at its address. Press Connect on it under Registered hosts: Dure shows how to check the new key and replace the old one.",
+	"settings.backends.refused.serverKey": "The server may have been set up again, or something else may be answering at its address. Press Connect on it under Registered hosts in Settings → {page}: Dure shows how to check the new key and replace the old one.",
 	"settings.backends.refused.thenTryAgain": "Then try again.",
 	"settings.backends.refused.thenPinAgain": "Then use Pin again…, which takes the key and sign-in from the Host.",
 	"settings.backends.setup.dialog.title": "Set up a Dure backend on {host}?",

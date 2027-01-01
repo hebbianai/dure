@@ -16,17 +16,9 @@ interface Refusal {
 	readonly login?: RefusedLogin;
 }
 
-/** Whether the Host needs another key for the server to take one. */
-const asksForAnotherKey = ({ login }: Refusal) =>
-	login !== undefined && login.reason !== "keyFileOpen" && login.reason !== "other";
-
-/** Whether only pinning a saved backend again from its Host gets past what
- * the run met: its profile keeps the keys it was pinned with, so changing the
- * Host's key, or the one trusted for its server, doesn't reach Update. */
-export const needsHostKeys = (run: BackendActionRun | undefined) =>
-	run?.phase === "failed" &&
-	run.action !== "setup" &&
-	(run.failure === "serverKey" || asksForAnotherKey(run));
+/** Whether another key on the Host may be what the server takes. */
+const mayNeedAnotherKey = ({ login }: Refusal) =>
+	login !== undefined && login.reason !== "keyFileOpen";
 
 /** What to do after a server that is on refused, or undefined when only the
  * CLI's own sentence says it. */
@@ -41,8 +33,8 @@ function refusalStep(refusal: Refusal, hasHost: boolean): RowLine | undefined {
 	if (!hasHost) return;
 	const what =
 		failure === "serverKey"
-			? t("settings.backends.refused.serverKey")
-			: login && asksForAnotherKey(refusal)
+			? t("settings.backends.refused.serverKey", { page: t("settings.nav.servers") })
+			: login && login.reason !== "other"
 				? t(`settings.backends.refused.login.${login.reason}`)
 				: undefined;
 	if (!what) return;
@@ -64,11 +56,10 @@ export function RefusalDetails({
 	onEdit?: () => void;
 }) {
 	const step = refusalStep(refusal, onEdit !== undefined);
-	if (!step) return <RunDetails detail={detail} />;
 	return (
 		<>
-			<StepLine step={step} />
-			{onEdit && asksForAnotherKey(refusal) && (
+			{step ? <StepLine step={step} /> : <RunDetails detail={detail} />}
+			{onEdit && mayNeedAnotherKey(refusal) && (
 				<Button size="sm" variant="outline" className="self-start" onClick={onEdit}>
 					<Pencil className="size-3" />
 					{t("ssh.hosts.edit")}

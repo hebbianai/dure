@@ -11,6 +11,7 @@ import { WholeWords } from "@/components/ui/whole-words";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { startsInTerminal, type WorkNewBackendSetup } from "@/lib/work/workNewBackendSetup";
+import type { SshHostConfig } from "@/types";
 
 export function WorkNewBackendLine({
 	disabled,
@@ -19,7 +20,7 @@ export function WorkNewBackendLine({
 }: WorkNewBackendSetup & { disabled: boolean; onStart(): void }) {
 	const { host, message, run, profileId } = setup;
 	const [open, setOpen] = useState(false);
-	const [editing, setEditing] = useState(false);
+	const [editing, setEditing] = useState<SshHostConfig | null>(null);
 	const close = () => setOpen(false);
 	const appVersion = useBackendCompatibilityStore(
 		(state) => state.compatibility?.backend?.packageVersion,
@@ -60,8 +61,8 @@ export function WorkNewBackendLine({
 				)}
 			</div>
 			{step?.command && <CopyableCommand command={step.command} wrap />}
-			{!message && <FailedRunDetails run={run} onEdit={() => setEditing(true)} />}
-			{editing && <AddSshHostDialog existing={host} onClose={() => setEditing(false)} />}
+			{!message && <FailedRunDetails run={run} onEdit={() => setEditing(host)} />}
+			{editing && <AddSshHostDialog existing={editing} onClose={() => setEditing(null)} />}
 			{open && profileId && (
 				<BackendSetupDialog
 					host={host}

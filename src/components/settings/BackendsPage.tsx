@@ -32,7 +32,7 @@ import {
 	actionLine,
 	nextStep,
 } from "@/components/settings/backendRowSteps";
-import { FailedRunDetails, needsHostKeys } from "@/components/settings/BackendRefusal";
+import { FailedRunDetails } from "@/components/settings/BackendRefusal";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { ServerIdLine, useServerIds } from "@/components/common/ServerIds";
@@ -53,6 +53,7 @@ import {
 	type BackendAction,
 	type BackendActionRun,
 	hostRunKey,
+	needsHostKeys,
 	offeredBackendAction,
 	shownBackendAction,
 	shownBackendStatusKind,
@@ -605,7 +606,7 @@ function BackendRow({
 								onContinue={() => onLeave("remove")}
 								onLookAgain={onLookAgain}
 							/>
-						) : unreachable ? (
+						) : unreachable && !fromHost ? (
 							<Button
 								size="sm"
 								variant="outline"

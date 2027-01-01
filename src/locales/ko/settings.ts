@@ -455,7 +455,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.refused.login.agentUnreachable": "SSH_AUTH_SOCK이 가리키는 키 에이전트에 Windows의 ssh가 연결할 수 없습니다. 호스트 편집에서 키 파일을 고르거나, 이 변수를 지우고 Dure를 다시 시작하세요.",
 	"settings.backends.refused.login.noAgent": "실행 중인 SSH 에이전트가 없어 ~/.ssh의 기본 키만 시도했습니다. 호스트 편집에서 키 파일을 고르거나, 에이전트를 시작하고 ssh-add로 키를 불러오세요.",
 	"settings.backends.refused.login.keyFileOpen": "{keyFile} 키 파일을 이 컴퓨터의 다른 계정이 열 수 있어 ssh가 이 파일을 쓰지 않습니다. PowerShell에서 다음 명령을 실행해 나만 열 수 있게 한 뒤 다시 시도하세요.",
-	"settings.backends.refused.serverKey": "서버를 새로 설치했거나 그 주소에서 다른 기기가 응답할 수 있습니다. 등록된 호스트에서 이 호스트의 연결 버튼을 누르면 새 키를 확인하고 이전 키를 바꾸는 방법이 나옵니다.",
+	"settings.backends.refused.serverKey": "서버를 새로 설치했거나 그 주소에서 다른 기기가 응답할 수 있습니다. 설정 → {page}의 등록된 호스트에서 이 호스트의 연결 버튼을 누르면 새 키를 확인하고 이전 키를 바꾸는 방법이 나옵니다.",
 	"settings.backends.refused.thenTryAgain": "그런 다음 다시 시도하세요.",
 	"settings.backends.refused.thenPinAgain": "그런 다음 다시 고정… 버튼을 누르세요. 호스트의 키와 로그인 방식을 가져옵니다.",
 	"settings.backends.setup.dialog.title": "{host}에 Dure 백엔드를 설정할까요?",

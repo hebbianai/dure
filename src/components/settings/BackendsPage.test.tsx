@@ -1393,7 +1393,7 @@ describe("BackendsPage with SSH Hosts", () => {
 
 	it.each([
 		["a key that was rejected", { login: { reason: "keyRejected" } }, "Check the key file with Edit host", true],
-		["another server key", { serverKeyRefused: true }, "Press Connect on it under Registered hosts", false],
+		["another server key", { serverKeyRefused: true }, "Press Connect on it under Registered hosts in Settings → Servers", false],
 	] as const)("pins a saved backend again from its Host after %s", async (_what, refusal, step, edits) => {
 		vi.mocked(updateDureBackend).mockResolvedValueOnce({
 			kind: "refused",
@@ -1411,6 +1411,33 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(row("build")?.textContent).not.toContain("dure profiles add");
 		expect(screen.queryByRole("button", { name: "Edit host" }) !== null).toBe(edits);
 		expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
+		});
+		expect(pinDureBackendAgain).toHaveBeenCalledWith("ssh-build", "build");
+	});
+
+	it("keeps Pin again… once the server that refused can't be read either", async () => {
+		vi.mocked(updateDureBackend).mockResolvedValueOnce({
+			kind: "refused",
+			code: "backend_install_ssh_failed",
+			message: "another account owns the key file",
+			login: { reason: "other" },
+		});
+		const behind = { profileId: "build", remote, kind: "behind", version: "0.2.1" } as const;
+		await showRead([pinned()], [behind], [build]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Update" }));
+		});
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				backends: [{ profileId: "build", remote, kind: "unreachable" }],
+			}),
+		);
+
+		expect(row("build")?.textContent).toContain("accepted none of this computer's SSH keys");
+		expect(screen.getByText("another account owns the key file").closest("details")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Edit host" })).toBeTruthy();
 		await act(async () => {
 			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
 		});
