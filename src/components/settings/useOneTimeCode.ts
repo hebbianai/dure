@@ -137,6 +137,17 @@ export function useOneTimeCode(
 		[codes, run],
 	);
 
+	/** Draw once `ready` is done. If the step closed and opened again
+	 *  meanwhile, that visit draws its own code. */
+	const drawAfter = useCallback(
+		async (ready: () => Promise<void>) => {
+			const here = visit.current;
+			await ready();
+			if (here === visit.current) await drawNew();
+		},
+		[drawNew],
+	);
+
 	const removePhone = useCallback(async () => {
 		if (!codes || (state.kind !== "used" && state.kind !== "paired")) return;
 		let removed = false;
@@ -165,7 +176,7 @@ export function useOneTimeCode(
 		};
 	}, [codes, drawNew]);
 
-	return { code, state, taken, drawing, failure, drawNew, removePhone };
+	return { code, state, taken, drawing, failure, drawNew, drawAfter, removePhone };
 }
 
 async function leave(codes: OneTimeCodes, here: Visit) {

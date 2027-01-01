@@ -25,6 +25,11 @@ const ipc = vi.hoisted(() => ({
 	hubConnectionOn: vi.fn(),
 }));
 vi.mock("@/lib/ipc", () => ipc);
+const { startCurrentBackend } = vi.hoisted(() => ({ startCurrentBackend: vi.fn() }));
+vi.mock("@/lib/ipc/durePreviousBackend", async (load) => ({
+	...(await load<typeof import("@/lib/ipc/durePreviousBackend")>()),
+	startCurrentBackend,
+}));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
 vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 	setMaintenanceLaneInterval: (callback: () => void, delay: number) =>
@@ -439,8 +444,61 @@ describe("a one-time pairing code", () => {
 		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 		expect(listed).toEqual([]);
-		await press("common.retry");
+		expect(button("common.retry")).toBeNull();
+	});
+
+	const USE_THIS = "settings.mobile.connection.useThisAppsBackend";
+
+	it("starts this app's backend once, and then draws a code", async () => {
+		ipc.hubPairingOffer.mockRejectedValueOnce("phone_hub_one_time_codes_unsupported");
+		startCurrentBackend.mockResolvedValue(undefined);
+		await openPairing();
+		await press(USE_THIS);
+		expect(startCurrentBackend).toHaveBeenCalledTimes(1);
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
 		expect(qr()).not.toBeNull();
+	});
+
+	/** The phone connection goes away while the backend is replaced, and the
+	 *  step closes with it. */
+	it("draws one code if the step closed while the backend started", async () => {
+		let tell: (state: unknown) => void = () => {};
+		ipc.onHubHostState.mockImplementation(async (callback) => {
+			tell = callback;
+			return () => {};
+		});
+		let started = () => {};
+		startCurrentBackend.mockReturnValue(new Promise<void>((resolve) => { started = resolve; }));
+		ipc.hubPairingOffer.mockRejectedValueOnce("phone_hub_one_time_codes_unsupported");
+		await openPairing();
+		await press(USE_THIS);
+		const say = async (route: "waiting" | "backend") => {
+			act(() => tell({ route, notice: null }));
+			await pass(0);
+		};
+		await say("waiting");
+		expect(screen.getByText(t("settings.mobile.connection.waiting"))).toBeTruthy();
+		await say("backend");
+		expect(qr()).not.toBeNull();
+		started();
+		await pass(0);
+		expect(startCurrentBackend).toHaveBeenCalledTimes(1);
+		expect(drawn).toBe(1);
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
+		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
+		expect(qr()).not.toBeNull();
+	});
+
+	it("keeps the sentence and the button if the backend could not start", async () => {
+		ipc.hubPairingOffer.mockRejectedValueOnce("phone_hub_one_time_codes_unsupported");
+		startCurrentBackend.mockRejectedValueOnce("It is in use");
+		await openPairing();
+		await press(USE_THIS);
+		expect(screen.getByText(t("settings.mobile.pair.updateBackend"))).toBeTruthy();
+		expect(screen.getByText(t("settings.mobile.connection.actionFailed"))).toBeTruthy();
+		expect(button(USE_THIS)?.disabled).toBe(false);
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
+		expect(qr()).toBeNull();
 	});
 
 	it("finds a phone that used it after the page stopped showing it", async () => {

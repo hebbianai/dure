@@ -62,6 +62,7 @@ import {
 	mobilePairingQr,
 	mobilePairingSupportsHostIds,
 } from "@/lib/ipc";
+import { startCurrentBackend } from "@/lib/ipc/durePreviousBackend";
 import {
 	type MobilePlatform,
 	type MobileStage,
@@ -590,7 +591,7 @@ function RuntimeNotice({
 
 function PairStep({
 	total,
-	pairing: { code, state, taken, failure, drawNew, removePhone },
+	pairing: { code, state, taken, failure, drawNew, drawAfter, removePhone },
 	missing,
 	onComputerOnly,
 	onShowUpdates,
@@ -620,7 +621,10 @@ function PairStep({
 				{!changed && error === "phone_hub_one_time_codes_unsupported" ? (
 					<MobileNotice
 						sentence={t("settings.mobile.pair.updateBackend")}
-						action={{ label: t("common.retry"), run: drawNew }}
+						action={{
+							label: t("settings.mobile.connection.useThisAppsBackend"),
+							run: () => drawAfter(startCurrentBackend),
+						}}
 					/>
 				) : !changed && error && pairingNeedsUpdate(error) ? (
 					<RuntimeNotice details={error} onShowUpdates={onShowUpdates} onComputerOnly={onComputerOnly} />
