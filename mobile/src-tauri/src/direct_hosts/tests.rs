@@ -167,25 +167,88 @@ fn an_invitation_or_a_manual_entry_survives_the_first_list() {
     }
 }
 
-#[test]
-fn a_first_list_leaves_another_computers_server_alone() {
-    let phone = Phone::new();
-    let theirs = DirectHost {
+/// Another server than [`build`]'s under the same ID.
+fn theirs() -> DirectHost {
+    DirectHost {
         user: "other".into(),
         host_key_fingerprint: Some(dure_hub_protocol::fingerprint::of_der(b"other")),
         ..build()
-    };
-    let stored = pairing::to_entry(&PairedHost::from(theirs.clone()), Some("two"));
-    server_store::upsert(&phone.servers(), stored.clone()).unwrap();
+    }
+}
+
+#[test]
+fn a_computers_own_server_keeps_its_id_until_it_is_gone() {
+    for removed_on_the_phone in [false, true] {
+        let phone = Phone::new();
+        phone.list("one", &[build()]);
+        let mut named = phone.saved().remove(0);
+        named.label = "My name".into();
+        named.label_given = true;
+        server_store::upsert(&phone.servers(), named.clone()).unwrap();
+        let mut other = theirs();
+        for port in [22, 23] {
+            other.port = port;
+            phone.list("two", &[other.clone()]);
+            assert_eq!(phone.saved(), std::slice::from_ref(&named));
+            assert!(identity_store::has_key(
+                &phone.keys(),
+                "build",
+                KeyRole::Attach
+            ));
+        }
+        if removed_on_the_phone {
+            server_store::remove(&phone.servers(), "build").unwrap();
+        } else {
+            phone.list("one", &[]);
+            assert!(phone.saved().is_empty());
+        }
+        phone.list("two", &[other.clone()]);
+        assert_eq!(
+            phone.saved(),
+            [pairing::to_entry(&other.into(), Some("two"))]
+        );
+    }
+}
+
+#[test]
+fn a_computer_that_names_another_account_leaves_a_shared_server_to_the_others() {
+    let phone = Phone::new();
     phone.list("one", &[build()]);
-    assert_eq!(phone.saved(), std::slice::from_ref(&stored));
-    phone.list("two", &[theirs]);
+    phone.list("two", &[build()]);
+    assert_eq!(phone.saved()[0].granted_by.len(), 2);
+    phone.list("two", &[theirs()]);
+    assert_eq!(
+        phone.saved(),
+        [pairing::to_entry(&build().into(), Some("one"))]
+    );
+}
+
+#[test]
+fn a_server_set_up_again_takes_its_new_host_key_once_both_computers_list_it() {
+    let phone = Phone::new();
+    phone.list("one", &[build()]);
+    phone.list("two", &[build()]);
+    let mut renewed = build();
+    renewed.host_key_fingerprint = Some(dure_hub_protocol::fingerprint::of_der(b"renewed"));
+    for computer in ["one", "two", "one"] {
+        phone.list(computer, &[renewed.clone()]);
+    }
+    let mut saved = phone.saved().remove(0);
+    assert_eq!(
+        Some(saved.host_key_fingerprint),
+        renewed.host_key_fingerprint
+    );
+    saved.granted_by.sort();
+    assert_eq!(saved.granted_by, ["one", "two"]);
+}
+
+#[test]
+fn a_paired_server_with_no_computer_on_record_keeps_its_account() {
+    let phone = Phone::new();
+    let stored = pairing::to_entry(&build().into(), None);
+    server_store::upsert(&phone.servers(), stored.clone()).unwrap();
+    phone.list("one", &[theirs()]);
     assert_eq!(phone.saved(), [stored]);
-    let mut moved = build();
-    moved.port += 1;
-    phone.list("one", &[moved.clone()]);
-    let saved = phone.saved().remove(0);
-    assert_eq!(saved, pairing::to_entry(&moved.into(), Some("one")));
 }
 
 #[test]
@@ -244,8 +307,10 @@ fn pairing_again_keeps_a_server_until_a_list_has_shown_it() {
         Some(other.label.clone())
     };
     // The computer sets its servers up one by one.
-    phone.list("one", &[build()]);
-    assert_eq!(kept().as_deref(), Some("My name"));
+    for rows in [vec![], vec![build()]] {
+        phone.list("one", &rows);
+        assert_eq!(kept().as_deref(), Some("My name"));
+    }
     phone.list("one", &[build(), other]);
     assert_eq!(kept().as_deref(), Some("My name"));
     phone.list("one", &[build()]);
@@ -357,6 +422,8 @@ fn a_store_failure_retries_and_an_equal_list_writes_nothing() {
     phone.list("one", &[build()]);
     assert_eq!(phone.saved().len(), 1);
     assert_eq!(phone.applied(), Some(vec![build()]));
+    // Its server under this ID isn't taken.
+    phone.list("two", &[theirs()]);
     let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     let files = [phone.hubs(), phone.servers()];
     for file in &files {
@@ -369,6 +436,7 @@ fn a_store_failure_retries_and_an_equal_list_writes_nothing() {
     }
     let writes = *store.writes.lock().unwrap();
     phone.list("one", &[build()]);
+    phone.list("two", &[theirs()]);
     assert_eq!(*store.writes.lock().unwrap(), writes);
     for file in files {
         assert_eq!(file.metadata().unwrap().modified().unwrap(), past);

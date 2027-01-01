@@ -7339,6 +7339,48 @@ describe("페어링한 컴퓨터", () => {
     expect(restarted.querySelector(".toast--destructive")).toBeNull();
   });
 
+  it("waits for Home with a server that failed while an agent was open", async () => {
+    const { ipc } = await import("./ipc");
+    const root = await openPairing();
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{
+      ...remoteSession(), session_id: "hub-live", session_name: "배선", workspace_id: "agent-ide", provider_id: "claude-code",
+      launch_program: null, box_id: "this-laptop", box_label: "맥북", conversation: true,
+    }];
+    const catalog = { ...hubProbe(), agent_spawn: undefined };
+    let failed: { id: string; label: string }[] = [];
+    const pairing = vi.spyOn(ipc, "hubProbe").mockResolvedValue({ ...catalog, sent_server_key: true });
+    const list = vi.spyOn(ipc, "hubOpen").mockImplementation(async () => ({ ...catalog, failed_servers: [...failed] }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      pairing.mockRestore();
+      list.mockRestore();
+    });
+    await connectWithOneTimeCode(root);
+    const openAgent = async () => {
+      pick(root, ".work-row__open").click();
+      await settle();
+      await vi.waitFor(() => expect(root.querySelector(".chat__row")).not.toBeNull());
+    };
+    await openAgent();
+    failed = [{ id: "build", label: "Builder" }, { id: "next", label: "Runner" }];
+    const before = list.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(list.mock.calls.length).toBeGreaterThan(before);
+    expect(root.querySelector(".toast--destructive")).toBeNull();
+    failed = [{ id: "next", label: "Runner" }];
+    pick(root, ".list-back").click();
+    await settle();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(root.querySelector(".toast--destructive")?.textContent).toContain("Runner");
+    await openAgent();
+    pick(root, ".list-back").click();
+    await settle();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(root.querySelector(".toast--destructive")).toBeNull();
+  });
+
   /** A failed invitation keeps its own error on screen. */
   it("keeps saying that the code's servers were not added", async () => {
     hubProbeServersError = { code: "pairing_unreachable", message: "No servers were added" };
