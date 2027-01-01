@@ -1067,6 +1067,31 @@ log_codes! {
         CommitWrite => "commit_write",
     }
 
+    /// Persistent tasks owned by the backend.
+    BackgroundLoop {
+        DispatchDeadlines => "dispatch_deadlines",
+        InteractionWake => "interaction_wake",
+        AgentRuntimeAtRest => "agent_runtime_at_rest",
+        AgentCompaction => "agent_compaction",
+        ChildResultDelivery => "child_result_delivery",
+        StorageWarning => "storage_warning",
+        FirstPrompt => "first_prompt",
+        PullRequests => "pull_requests",
+        PullRequestFollow => "pull_request_follow",
+        PullRequestReview => "pull_request_review",
+        AgentLifecycle => "agent_lifecycle",
+        Schedules => "schedules",
+        AgentStartQueue => "agent_start_queue",
+        ScheduleLifecycle => "schedule_lifecycle",
+        WorkflowGraph => "workflow_graph",
+        AgentRuntimeRecovery => "agent_runtime_recovery",
+        ManagedRehostRecovery => "managed_rehost_recovery",
+        Idle => "idle",
+        ClientLinks => "client_links",
+        WorktreeTrust => "worktree_trust",
+        ChatContinuation => "chat_continuation",
+    }
+
     /// A step of a backend's start, in the order they come.
     StartStep {
         /// Opening this log and that of slow statements.
@@ -1104,6 +1129,9 @@ log_events! {
     /// This backend panicked at a place in its code. `message` is there only
     /// when it is a text of the program's own.
     backend_panicked(place: Option<CodePlace>, message: Option<FixedMessage>);
+
+    /// A background loop panicked and will start again after this delay.
+    background_loop_panicked(task: BackgroundLoop, retry_after: Duration);
 
     /// An earlier backend ended without a word, as after a kill, a crash
     /// below its own code or a power loss. `ran_for` is up to its last sign.
