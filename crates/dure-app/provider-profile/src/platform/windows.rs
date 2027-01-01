@@ -90,18 +90,26 @@ pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String
 
 /// The settings in `folder`, which say what a provider starts and where it signs
 /// in. Closing the folder leaves an entry that only such a file has, so one that
-/// others may change is refused. Who may read them stays as it is.
+/// others may change is refused, and so is another account's: an owner can always
+/// take the access back. Who may read them stays as it is.
 pub(super) fn own_settings(folder: &Path) -> Result<(), String> {
     let files = kept_settings::CODEX_FILES
         .iter()
         .chain(kept_settings::CLAUDE_FILES)
         .map(|file| file.name);
     for name in files.chain([claude_shared_state::STATE_FILE]) {
+        let what = || {
+            let folder = folder.file_name().unwrap_or_default().to_string_lossy();
+            format!("{name} in {folder}")
+        };
         match Entry::at(&folder.join(name)) {
-            Ok(entry) if entry.others_may_write() => {
-                let folder = folder.file_name().unwrap_or_default().to_string_lossy();
-                return Err(changeable_by_others(&format!("{name} in {folder}")));
+            Ok(entry) if !entry.is_this_accounts() => {
+                return Err(typed_error(
+                    "credential_overlay_source_untrusted",
+                    format!("{}: {SOMEONE_ELSES}", what()),
+                ));
             }
+            Ok(entry) if entry.others_may_write() => return Err(changeable_by_others(&what())),
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {

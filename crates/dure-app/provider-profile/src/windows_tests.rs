@@ -708,6 +708,39 @@ fn nothing_starts_on_settings_that_others_may_change() {
     }
 }
 
+/// Its owner can always change it again, so taking the access away doesn't help.
+/// A Codex that ran as administrator leaves files that are this account's.
+#[test]
+fn nothing_starts_on_settings_of_another_account() {
+    let (_root, home, account) = codex_account();
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    let anything_else = || {
+        let dure_home = home.join(".dure");
+        crate::close_account_to_others("codex", Some(&home), &dure_home, &account)
+    };
+    let user = std::env::var("USERNAME").unwrap();
+    for (settings, named) in [
+        (account.join("config.toml"), "config.toml in codex-work"),
+        (home.join(".codex/config.toml"), "config.toml in .codex"),
+    ] {
+        give(&settings, "*S-1-5-32-544");
+        anything_else().unwrap();
+        give(&settings, "*S-1-5-18");
+        assert!(!Entry::at(&settings).unwrap().others_may_write());
+        let start = prepare_codex_overlay_for_test(&home, &account, None).map(drop);
+        for refused in [anything_else(), start] {
+            assert_eq!(
+                refused.unwrap_err(),
+                format!(
+                    "credential_overlay_source_untrusted: {named}: it belongs to another account of this computer"
+                )
+            );
+        }
+        give(&settings, &user);
+        anything_else().unwrap();
+    }
+}
+
 /// Taking others' access away doesn't help where one of them is the owner.
 #[test]
 fn a_folder_of_another_account_is_refused_for_its_owner() {
