@@ -871,14 +871,14 @@ async fn no_turn_starts_on_a_sign_in_that_others_may_change() {
         .await;
     binding.execution_profile = login;
     let sign_in = folder.join("auth.json");
-    fs::write(&sign_in, "sign-in").unwrap();
+    std::fs::write(&sign_in, "sign-in").unwrap();
     dure_backend_client::test_support::grant_everyone(&sign_in, "M");
     let refused = provider
         .command(&binding, true, &mut Clients::default())
         .await
         .unwrap_err();
     assert!(
-        refused.message.contains("auth.json in codex-work"),
+        format!("{refused:?}").contains("auth.json in codex-work"),
         "{refused:?}"
     );
 }
