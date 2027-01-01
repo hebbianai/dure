@@ -597,12 +597,15 @@ posix("Windows makes no folder for a new account where others may change the one
   vi.spyOn(location, "closeToOthers").mockImplementation((path) => basename(path) === "accounts" ? "changeable" : "closed");
   const started = vi.spyOn(programs, "spawn");
   vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const errors = [];
   const ok = await runAccountsCommand(["login", "codex"], {
     environment: { ...f.env, NODE_ENV: undefined }, homeDirectory: f.root,
-    onInterrupt: () => () => {}, errorOutput: () => {},
+    onInterrupt: () => () => {}, errorOutput: (line) => errors.push(line),
   });
   vi.unstubAllGlobals();
   assert.equal(ok, false);
+  // Making the folder first would end in another sentence here.
+  assert.match(errors.join("\n"), /^Other accounts on this computer may change what this account uses/u);
   assert.equal(fs.existsSync(f.home), false);
   assert.equal(started.mock.calls.length, 0);
 });
