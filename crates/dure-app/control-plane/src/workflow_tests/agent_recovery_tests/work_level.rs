@@ -450,8 +450,7 @@ async fn work_levels_only_use_the_requested_list_and_effort() {
         let details = unknown.details.unwrap();
         let logins = details["logins"].as_array().unwrap();
         assert_eq!(logins.len(), 2);
-        let reason = if cfg!(windows) { "unconfirmed" } else { "unknown" };
-        assert!(logins.iter().any(|row| row["providerId"] == "claude" && row["reason"] == reason));
+        assert!(logins.iter().any(|row| row["providerId"] == "claude" && row["reason"] == "unknown"));
         assert!(logins.iter().any(|row| row["providerId"] == "codex" && row["reason"] == "unconfirmed"));
         let home = state.descriptor.database_path.parent().unwrap();
         let now = now_ms().unwrap() / 1000 - 1;
@@ -466,16 +465,7 @@ async fn work_levels_only_use_the_requested_list_and_effort() {
             ("hard","claude-fable-5-2","xhigh"),
             ("easy","claude-sonnet-5-6","medium"),
         ] {
-            let answer = dispatch(state,&question(state,json!({"kind":level}))).await;
-            if cfg!(windows) {
-                // A fresh reading cannot replace registered profile links (#1954).
-                let error = answer.unwrap_err();
-                assert_eq!(error.code, "agent_spawn_no_provider_room");
-                assert!(error.details.unwrap()["logins"].as_array().unwrap().iter().any(|row|
-                    row["providerId"] == "claude" && row["reason"] == "unconfirmed"));
-                continue;
-            }
-            let result = answer.unwrap();
+            let result = dispatch(state,&question(state,json!({"kind":level}))).await.unwrap();
             assert_eq!(result["levelRevision"],0);
             assert_eq!(result["model"],model);
             assert_eq!(result["effort"],effort);
@@ -622,14 +612,8 @@ async fn work_levels_separate_unconfirmed_services_from_full_and_excluded_logins
                 json!([{"providerId":"kimi","reason":"unconfirmed"}])
             );
             assert_eq!(mixed["logins"].as_array().unwrap().len(), 1);
-            if cfg!(windows) {
-                // A kind needs the registered login's model list first (#1954).
-                assert_eq!(mixed["logins"][0]["reason"], "unconfirmed");
-                assert!(mixed.get("nextRoomAtMs").is_none());
-            } else {
-                assert_eq!(mixed["logins"][0]["reason"], "limit");
-                assert_eq!(mixed["nextRoomAtMs"], (now + 86400) * 1000);
-            }
+            assert_eq!(mixed["logins"][0]["reason"], "limit");
+            assert_eq!(mixed["nextRoomAtMs"], (now + 86400) * 1000);
             let pin = AgentExecutionProfileV1::CredentialReference {
                 reference_id: west.reference_id,
                 credential_generation: Some(west.credential_generation),
@@ -657,20 +641,12 @@ async fn work_levels_separate_unconfirmed_services_from_full_and_excluded_logins
             assert!(auto.get("services").is_none());
             let logins = auto["logins"].as_array().unwrap();
             assert_eq!(logins.len(), 2);
-            // Ordinary Auto can report the full window without a model list.
             let full = logins
                 .iter()
                 .find(|entry| entry["providerId"] == "claude")
                 .unwrap();
-            assert_eq!(full["reason"], "limit");
-            assert_eq!(
-                full["executionProfile"],
-                mixed["logins"][0]["executionProfile"]
-            );
+            assert_eq!(full, &mixed["logins"][0]);
             assert_eq!(auto["nextRoomAtMs"], (now + 86400) * 1000);
-            if !cfg!(windows) {
-                assert_eq!(full, &mixed["logins"][0]);
-            }
             assert!(logins.iter().any(|entry| entry["providerId"] == "codex"
                 && entry["reason"] == "unsupported"
                 && entry["executionProfile"]["kind"] == "provider_default"));
@@ -712,24 +688,6 @@ async fn work_levels_follow_the_fresh_service_readings_only_until_prepared() {
             .scope(catalog, dispatch(state, &request))
             .await
     };
-    if cfg!(windows) {
-        // Registered profiles need links that Windows cannot prepare yet (#1954).
-        // Even a fresh balance for each provider must not stand in for that check.
-        let refusal = plan("one").await.unwrap_err();
-        assert_eq!(refusal.code, "agent_spawn_no_provider_room");
-        let details = refusal.details.unwrap();
-        let logins = details["logins"].as_array().unwrap();
-        assert_eq!(logins.len(), 2);
-        for id in ["claude", "codex"] {
-            assert!(
-                logins
-                    .iter()
-                    .any(|row| row["providerId"] == id && row["reason"] == "unconfirmed")
-            );
-        }
-        assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
-        return;
-    }
     let first = plan("one").await.unwrap();
     let chosen = &first["receipt"]["plan"]["request"];
     assert_eq!(chosen["providerId"], "codex");
