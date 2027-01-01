@@ -1,12 +1,10 @@
-import { Pencil } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
-import { asksForAnotherKey, refusalStep } from "@/components/settings/BackendRefusal";
-import { RunDetails, StepLine } from "@/components/settings/BackendRowLine";
+import { RefusalDetails } from "@/components/settings/BackendRefusal";
+import { useCurrentSshHost } from "@/components/settings/useSshHostsSectionState";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
-import { Button } from "@/components/ui/button";
 import {
 	Dialog,
 	DialogContent,
@@ -37,7 +35,7 @@ import type { SshHostConfig } from "@/types";
  * and what it adds. A Host that can't take this release is refused here, and
  * its row keeps the reason. */
 export function BackendSetupDialog({
-	host,
+	host: asked,
 	profileId,
 	appVersion,
 	onClose,
@@ -51,6 +49,8 @@ export function BackendSetupDialog({
 	 * Settings give way to it. */
 	onKeyCard: () => void;
 }) {
+	// The Host as it is now: Edit host changes it while this is open.
+	const host = useCurrentSshHost(asked);
 	const [check, setCheck] = useState<BackendSetupCheck | null>(null);
 	// Only the latest check speaks, and none once the dialog has closed.
 	const latest = useRef(0);
@@ -81,7 +81,7 @@ export function BackendSetupDialog({
 		else runCheck();
 	};
 
-	// Another key for the Host is checked as soon as it is saved.
+	// The Host is checked again once its dialog closes.
 	const [editing, setEditing] = useState(false);
 
 	// Why the host can't take this release, or why it couldn't be checked.
@@ -92,7 +92,6 @@ export function BackendSetupDialog({
 				? backendActionFailure("setup", check.refusal)
 				: null;
 	const unchecked = check?.kind === "refused";
-	const step = unchecked ? refusalStep("setup", failure, check.login) : undefined;
 	const ready = check?.kind === "checked" && check.refusal === null;
 	const values = { host: host.name, user: host.user, version: appVersion ?? "" };
 	if (editing)
@@ -171,16 +170,12 @@ export function BackendSetupDialog({
 							<ErrorText>{t(`settings.backends.setup.failed.${failure}`)}</ErrorText>
 						)
 					)}
-					{step ? (
-						<StepLine step={step} />
-					) : (
-						unchecked && failure !== "hostKey" && <RunDetails detail={check.message} />
-					)}
-					{unchecked && asksForAnotherKey(check.login) && (
-						<Button size="sm" variant="outline" className="self-start" onClick={() => setEditing(true)}>
-							<Pencil className="size-3" />
-							{t("ssh.hosts.edit")}
-						</Button>
+					{unchecked && failure !== "hostKey" && (
+						<RefusalDetails
+							refusal={{ action: "setup", failure, login: check.login }}
+							detail={check.message}
+							onEdit={() => setEditing(true)}
+						/>
 					)}
 					<p>{t("settings.backends.setup.dialog.account", values)}</p>
 				</div>

@@ -202,20 +202,18 @@ fn a_setup_refused_by_the_profile_step_keeps_that_code() {
 }
 
 #[test]
-fn a_refused_login_passes_its_case_on_only_with_a_command_of_one_line() {
+fn a_refused_login_stays_one_when_its_command_is_not_a_line() {
     let dir = tempfile::tempdir().unwrap();
-    for (command, passes) in [("icacls key", true), ("one\\ntwo", false)] {
-        let login =
-            format!(r#"{{"reason":"keyFileOpen","keyFile":"C:/key","command":"{command}"}}"#);
+    for (command, passed) in [("icacls key", Some("icacls key")), ("one\\ntwo", None)] {
         let refused = format!(
-            r#"{{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.error","error":{{"code":"backend_install_ssh_failed","message":"no","login":{login}}}}}"#
+            r#"{{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.error","error":{{"code":"backend_install_ssh_failed","message":"no","login":{{"reason":"keyFileOpen","keyFile":"C:/key","command":"{command}"}}}}}}"#
         );
         let (_, result) =
             stages_of_action(BackendAction::Setup, &fake_cli(dir.path(), "", &refused, 2));
-        let passed = serde_json::to_value(result.unwrap_err()).unwrap();
-        let expected: Option<serde_json::Value> =
-            passes.then(|| serde_json::from_str(&login).unwrap());
-        assert_eq!(passed.get("login"), expected.as_ref());
+        let login = result.unwrap_err().login.unwrap();
+        assert_eq!(login.reason.as_deref(), Some("keyFileOpen"));
+        assert_eq!(login.key_file.as_deref(), Some("C:/key"));
+        assert_eq!(login.command.as_deref(), passed);
     }
 }
 

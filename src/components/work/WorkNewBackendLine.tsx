@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
-import { refusalStep } from "@/components/settings/BackendRefusal";
-import { StepLine } from "@/components/settings/BackendRowLine";
+import { FailedRunDetails } from "@/components/settings/BackendRefusal";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { actionLine } from "@/components/settings/backendRowSteps";
+import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
@@ -19,13 +19,12 @@ export function WorkNewBackendLine({
 }: WorkNewBackendSetup & { disabled: boolean; onStart(): void }) {
 	const { host, message, run, profileId } = setup;
 	const [open, setOpen] = useState(false);
+	const [editing, setEditing] = useState(false);
 	const close = () => setOpen(false);
 	const appVersion = useBackendCompatibilityStore(
 		(state) => state.compatibility?.backend?.packageVersion,
 	);
 	const step = actionLine(run, host.user);
-	const refusal =
-		!message && run?.phase === "failed" ? refusalStep(run.action, run.failure, run.login) : undefined;
 	const text = message ? t(message, { host: host.name }) : step?.text;
 	return (
 		<Alert
@@ -61,7 +60,8 @@ export function WorkNewBackendLine({
 				)}
 			</div>
 			{step?.command && <CopyableCommand command={step.command} wrap />}
-			{refusal && <StepLine step={refusal} />}
+			{!message && <FailedRunDetails run={run} onEdit={() => setEditing(true)} />}
+			{editing && <AddSshHostDialog existing={host} onClose={() => setEditing(false)} />}
 			{open && profileId && (
 				<BackendSetupDialog
 					host={host}

@@ -282,7 +282,7 @@ pub(crate) struct LostPart {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RefusedLogin {
-    reason: String,
+    reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     key_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -865,8 +865,10 @@ fn checked(report: Report) -> BackendSetupCheck {
 fn cli_refusal(action: BackendAction, error: ReportError) -> BackendUpdateError {
     let a_line = |text: &String| text.len() <= 512 && !text.chars().any(char::is_control);
     BackendUpdateError {
-        login: error.login.filter(|login| {
-            valid_token(&login.reason) && login.key_file.iter().chain(&login.command).all(a_line)
+        login: error.login.map(|login| RefusedLogin {
+            reason: login.reason.filter(|reason| valid_token(reason)),
+            key_file: login.key_file.filter(a_line),
+            command: login.command.filter(a_line),
         }),
         server_key: error.server_key.filter(|said| valid_token(said)),
         removal: (action == BackendAction::RemoveBackend).then(|| {

@@ -623,29 +623,6 @@ describe("BackendsPage", () => {
 		).toBe("Pin again");
 	});
 
-	it.each([
-		["login", "accepted none of this computer's SSH keys", "authorized keys still include this computer's key"],
-		["server_key", "isn't the one Dure trusts", "then use Pin again"],
-	])("says what to do about a saved backend's server that refused (%s)", async (what, says, step) => {
-		vi.mocked(repinDureBackend).mockResolvedValueOnce({
-			kind: "refused",
-			code: "backend_profiles_add_ssh_failed",
-			message: "run dure profiles add vm",
-			...(what === "login" ? { login: { reason: "keyRejected" } } : { serverKeyRefused: true }),
-		});
-		show([{ profileId: "vm", remote, kind: "replaced" }]);
-		await act(async () => {
-			fireEvent.click(screen.getByRole("button", { name: "Pin again" }));
-		});
-
-		const said = row("vm")?.textContent;
-		expect(said).toContain(says);
-		expect(said).toContain(step);
-		// Editing the Host changes nothing for a profile that keeps its key.
-		expect(said).not.toContain("Edit host");
-		expect(said).not.toContain("dure profiles add");
-	});
-
 	it("offers Pin again anew when the backend is replaced once more", async () => {
 		vi.mocked(repinDureBackend).mockResolvedValue({
 			kind: "done",
@@ -1392,13 +1369,68 @@ describe("BackendsPage with SSH Hosts", () => {
 	it("says what to check when the server shows another key", async () => {
 		const dialog = await refusedSetup({ serverKeyRefused: true });
 		expect(dialog.textContent).toContain("isn't the one Dure trusts");
-		expect(dialog.textContent).toContain("accept it on the Host, then try again");
+		expect(dialog.textContent).toMatch(/Press Connect on it under Registered hosts.*Then try again\./);
 		expect(dialog.textContent).not.toContain("the CLI's own words");
 	});
 
 	it("keeps the CLI's words under Details for a refused sign-in it gives no case for", async () => {
 		const dialog = await refusedSetup({ login: { reason: "other" } });
 		expect(within(dialog).getByText("the CLI's own words").closest("details")).not.toBeNull();
+	});
+
+	it("checks the Host as it was saved, and edits that one again", async () => {
+		const dialog = await refusedSetup({ login: { reason: "keyRejected" } });
+		fireEvent.click(within(dialog).getByRole("button", { name: "Edit host" }));
+		act(() => useStore.setState({ sshHosts: [{ ...gpu, user: "mina" }] }));
+		fireEvent.click(within(screen.getByRole("dialog", { name: "Edit SSH Host" })).getByRole("button", { name: "Cancel" }));
+
+		const again = await screen.findByRole("dialog");
+		await within(again).findByRole("button", { name: "Edit host" });
+		expect(again.textContent).toContain("Anyone who can log in as mina");
+		fireEvent.click(within(again).getByRole("button", { name: "Edit host" }));
+		expect(screen.getByDisplayValue("mina")).toBeTruthy();
+	});
+
+	it.each([
+		["a key that was rejected", { login: { reason: "keyRejected" } }, "Check the key file with Edit host", true],
+		["another server key", { serverKeyRefused: true }, "Press Connect on it under Registered hosts", false],
+	] as const)("pins a saved backend again from its Host after %s", async (_what, refusal, step, edits) => {
+		vi.mocked(updateDureBackend).mockResolvedValueOnce({
+			kind: "refused",
+			code: "backend_install_ssh_failed",
+			message: "run dure profiles add build --host ssh-build",
+			...refusal,
+		});
+		await showRead([pinned()], [{ profileId: "build", remote, kind: "behind", version: "0.2.1" }], [build]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Update" }));
+		});
+
+		expect(row("build")?.textContent).toContain(step);
+		expect(row("build")?.textContent).toContain("Then use Pin again…");
+		expect(row("build")?.textContent).not.toContain("dure profiles add");
+		expect(screen.queryByRole("button", { name: "Edit host" }) !== null).toBe(edits);
+		expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
+		});
+		expect(pinDureBackendAgain).toHaveBeenCalledWith("ssh-build", "build");
+	});
+
+	it("says how to pin a refused backend of no Host in the CLI's words", async () => {
+		vi.mocked(repinDureBackend).mockResolvedValueOnce({
+			kind: "refused",
+			code: "backend_profiles_add_ssh_failed",
+			message: "run dure profiles add vm",
+			serverKeyRefused: true,
+		});
+		show([{ profileId: "vm", remote, kind: "replaced" }]);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again" }));
+		});
+		expect(row("vm")?.textContent).toContain("isn't the one Dure trusts");
+		expect(screen.getByText("run dure profiles add vm").closest("details")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Pin again" })).toBeTruthy();
 	});
 
 	it("keeps ssh's own ending under Details when the server didn't answer", async () => {

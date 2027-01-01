@@ -22,7 +22,7 @@
 // accepted none of this computer's keys (#4951).
 // `refused-{key,file,server}-{en,ko}` have Set up's check meet a server that
 // is on: it took no key, a key file others can open, and another server key.
-// `refused-saved-{en,ko}` shows two backends' rows after that (#1954).
+// `refused-saved-{en,ko}` shows two rows after that (#1954).
 // `gone` has build-box's server answer without Dure on it, a
 // profile of no Host whose backend is gone too, and gpu-rig's server give no
 // answer. `pins-one` has build-box's profile pin

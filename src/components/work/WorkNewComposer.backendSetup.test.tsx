@@ -403,6 +403,24 @@ it("shows why the server refused the install, not only that it did", async () =>
 	kept();
 });
 
+it("keeps the setup open while its Host is edited", async () => {
+	check.mockResolvedValue({
+		kind: "refused",
+		code: "backend_install_ssh_failed",
+		message: "",
+		login: { reason: "keyRejected" },
+	});
+	await show();
+	fireEvent.click(button("Set up…"));
+	fireEvent.click(await screen.findByRole("button", { name: "Edit host" }));
+	await act(async () => useStore.setState({ sshHosts: [{ ...build, auth: "key", keyPath: "~/.ssh/lab" }] }));
+	expect(screen.getByRole("dialog", { name: "Edit SSH Host" })).toBeTruthy();
+	check.mockClear();
+	await act(async () => fireEvent.click(button("Cancel")));
+	expect(check).toHaveBeenCalledTimes(1);
+	expect(await screen.findByText("Set up a Dure backend on Build box?")).toBeTruthy();
+});
+
 it("returns from Cancel without installing", async () => {
 	await openSetup();
 	fireEvent.click(button("Cancel"));
