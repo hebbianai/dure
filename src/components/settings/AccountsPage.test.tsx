@@ -633,7 +633,6 @@ describe("AccountsPage", () => {
 		);
 		render(<AccountsPage />);
 		submitFirstProvider();
-		fireEvent.click(screen.getByRole("button", { name: "추가" }));
 		expect(await screen.findByText(t("agents.accountCheck.changeable"))).toBeTruthy();
 		expect(document.body.textContent).not.toContain("credential_changeable_by_others");
 	});

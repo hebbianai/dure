@@ -527,6 +527,7 @@ posix("Windows uses ProgramData, ignores legacy managed settings and names Crede
     queueMicrotask(() => child.emit("close", 0));
     return child;
   });
+  vi.spyOn(location, "othersMayChange").mockReturnValue(false);
   vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
   const ok = await runAccountsCommand(["login", "codex"], {
     environment: { ...f.env, NODE_ENV: undefined, ProgramData: f.root }, homeDirectory: f.root,
@@ -553,6 +554,7 @@ posix("Windows runs an absolute non-npm codex.cmd shim with fixed device argumen
     queueMicrotask(() => child.emit("close", 0));
     return child;
   });
+  vi.spyOn(location, "othersMayChange").mockReturnValue(false);
   vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
   const ok = await runAccountsCommand(["login", "codex", "--device-auth"], {
     environment: f.env, homeDirectory: f.root, onInterrupt: () => () => {}, errorOutput: () => {},

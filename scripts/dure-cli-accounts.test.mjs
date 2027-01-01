@@ -114,7 +114,7 @@ test("Windows registration reads the default destination without bootstrapping a
   assert.equal(f.requests[0].profile.id, "vm");
 });
 
-test("Windows can register on a remote host, and a remote Windows refusal explains the same limit", async () => {
+test("Windows can register on a remote host, and a backend of an older release there is named", async () => {
   const args = [...register, "--backend", "vm"];
   const remote = fixture(succeeds);
   assert.equal(await runAccountsCommand(args, { ...remote.options, platform: "win32" }), true);
@@ -124,10 +124,11 @@ test("Windows can register on a remote host, and a remote Windows refusal explai
   const options = { ...f.options, platform: "darwin" };
   assert.equal(await runAccountsCommand(args, options), false);
   assert.equal(await runAccountsCommand([...args, "--json"], options), false);
-  assert.deepEqual(f.errors, [windowsSignIn]);
+  assert.equal(f.errors.length, 1);
+  assert.match(f.errors[0], /^Backend vm predates several codex accounts on Windows\. Update Dure on that host/);
   const { error } = JSON.parse(f.output[0]);
   assert.equal(error.remoteCode, unsupported);
-  assert.equal(error.guidance, windowsSignIn);
+  assert.equal(error.guidance, f.errors[0]);
 });
 
 test("register sends only names to the chosen backend, with the directory as the account ID", async () => {
