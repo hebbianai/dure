@@ -244,14 +244,14 @@ test.skipIf(process.platform !== "win32")("no sign-in starts on what others may 
     assert.ok(refused.stderr.startsWith(`Other accounts on this computer may change ${path}, so Dure`), refused.stderr);
     icacls(path, "/remove:g", "*S-1-1-0");
   }
-  // A file moved in keeps what its old folder gave others until this folder is closed.
+  // A file moved in keeps what its old folder gave others until this folder's list changes.
+  icacls(f.home, "/grant", "*S-1-1-0:(OI)(CI)R");
   const shared = join(f.root, "shared");
   fs.mkdirSync(shared);
   icacls(shared, "/grant", "*S-1-1-0:(OI)(CI)M");
   fs.writeFileSync(join(shared, "config.toml"), "");
   fs.rmSync(join(f.home, "config.toml"));
   fs.renameSync(join(shared, "config.toml"), join(f.home, "config.toml"));
-  icacls(f.home, "/grant", "*S-1-1-0:(OI)(CI)R", "/inheritance:e");
   for (let again = 0; again < 2; again++) {
     assert.match(f.run("success").stderr, /^Other accounts on this computer may change/u);
   }
