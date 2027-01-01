@@ -622,12 +622,14 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
     let hub = run_hub();
     let device = hub.registry.register("내 폰".into()).expect("등록");
     let payload = pairing::encode(&pairing::offer_for(
-        "127.0.0.1",
+        Some((
+            "127.0.0.1",
+            "hmux-pair:1?a=127.0.0.1&p=47821&t=token&k=ssh-ed25519&f=fingerprint&e=1",
+        )),
         &hub.fingerprint,
         pairing::OfferGrant::Token(device.token.clone()),
         "내 노트북",
         (hub.relay.endpoint(), &hub.server_id),
-        "hmux-pair:1?a=127.0.0.1&p=47821&t=token&k=ssh-ed25519&f=fingerprint&e=1",
     ));
 
     // --- 폰 쪽: 이 아래는 payload 말고 아무것도 쓰지 않는다 ---
@@ -666,12 +668,14 @@ fn a_payload_carrying_another_machines_fingerprint_does_not_connect() {
         .fingerprint();
 
     let payload = pairing::encode(&pairing::offer_for(
-        "127.0.0.1",
+        Some((
+            "127.0.0.1",
+            "hmux-pair:1?a=127.0.0.1&p=47821&t=token&k=ssh-ed25519&f=fingerprint&e=1",
+        )),
         &other_fingerprint,
         pairing::OfferGrant::Token(device.token.clone()),
         "사칭",
         (hub.relay.endpoint(), &hub.server_id),
-        "hmux-pair:1?a=127.0.0.1&p=47821&t=token&k=ssh-ed25519&f=fingerprint&e=1",
     ));
     let offer = pairing::decode(&payload).expect("형식은 맞다");
 

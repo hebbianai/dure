@@ -666,7 +666,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.access.earlierRights": "The phone's open connection may still have its earlier rights.",
 	"settings.mobile.access.failed": "Couldn't confirm the key change.",
 	"settings.mobile.access.readFailed": "Couldn't read the phone keys on this computer.",
-	"settings.mobile.access.noKey": "This computer has no SSH key for this phone.",
+	"settings.mobile.access.noKey": "This computer has no SSH key for this phone. Remove the phone, then pair it again.",
 	"settings.mobile.pair.serversChanged": "The server list changed. Go back and choose again.",
 	"settings.mobile.pair.failed": "Couldn’t get a pairing code. Try again.",
 	"settings.mobile.devices.removeFailed": "Couldn’t confirm that the phone was removed.",

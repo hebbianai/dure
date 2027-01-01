@@ -41,6 +41,7 @@ fn request() -> PairingRequest {
         advertised_address: " 192.168.0.11 ".into(),
         relay_endpoint: String::new(),
         one_time: false,
+        invite_ssh: true,
         ssh_host_ids: vec!["build".into()],
     }
 }
@@ -78,6 +79,8 @@ struct Invites<'a> {
     open_code: Result<(), String>,
     start: Result<String, String>,
     asked: Mutex<Vec<String>>,
+    expected_hosts: Vec<String>,
+    invited: Mutex<Option<bool>>,
 }
 
 impl<'a> Invites<'a> {
@@ -91,6 +94,8 @@ impl<'a> Invites<'a> {
             open_code: Ok(()),
             start: Ok(DIRECT.to_string()),
             asked: Mutex::new(Vec::new()),
+            expected_hosts: vec!["build".into()],
+            invited: Mutex::new(None),
         }
     }
 }
@@ -102,7 +107,7 @@ impl SshInvites for Invites<'_> {
         device_id: &str,
         ssh_host_ids: Vec<String>,
     ) -> Result<String, String> {
-        assert_eq!(ssh_host_ids, ["build"]);
+        assert_eq!(ssh_host_ids, self.expected_hosts);
         self.asked
             .lock()
             .unwrap()
@@ -126,12 +131,20 @@ impl SshInvites for Invites<'_> {
         unimplemented!("only a removal asks")
     }
 
-    fn open_code(&self, device_id: &str) -> Result<(), String> {
-        self.note(format!("open {device_id}"));
+    fn open_code(&self, device_id: &str, invite_ssh: bool) -> Result<(), String> {
+        *self.invited.lock().unwrap() = Some(invite_ssh);
+        let kind = if invite_ssh { "open" } else { "hub only" };
+        self.note(format!("{kind} {device_id}"));
         self.open_code.clone()
     }
 
+    fn invite_started(&self, _: &str) -> Result<(), String> {
+        assert_eq!(*self.invited.lock().unwrap(), Some(true));
+        Ok(())
+    }
+
     fn close_code(&self, device_id: &str) -> Result<(), String> {
+        *self.invited.lock().unwrap() = None;
         self.note(format!("close {device_id}"));
         Ok(())
     }
@@ -214,23 +227,119 @@ async fn a_one_time_code_puts_a_secret_and_the_same_invite_in_the_qr() {
     assert_eq!(script.asked.lock().unwrap()[4].1["label"], "Phone");
 }
 
+#[tokio::test]
+async fn a_relay_only_code_needs_no_address_and_leaves_no_removal() {
+    use super::super::removed_phones::{RemovedPhones, Unwritten, settle_code};
+    for (address, outcome) in [
+        ("", Withdrawal::Withdrawn),
+        ("192.168.0.11", Withdrawal::Gone),
+    ] {
+        let script = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.devices", Ok(listed(json!([]))))
+            .then("phone_hub.status", Ok(drawing_codes()))
+            .then("phone_hub.draw_code", Ok(drawn()))
+            .then(
+                "phone_hub.withdraw_code",
+                Ok(json!({ "schemaVersion": 1, "withdrawal": outcome })),
+            );
+        let invites = Invites::new(&script);
+        let request = PairingRequest {
+            advertised_address: address.into(),
+            ssh_host_ids: vec![],
+            invite_ssh: false,
+            ..one_time()
+        };
+        let made = offer(&hub(&script), &invites, request)
+            .await
+            .expect("relay only");
+        let read = dure_hub_protocol::offer::decode(&made.payload).expect("the phone reads it");
+        assert!(matches!(read.grant, OfferGrant::Secret(_)));
+        assert!(read.direct_pairing_payload.is_none());
+        assert_eq!(read.endpoint, "computer.invalid:0");
+        assert_eq!(*invites.asked.lock().unwrap(), ["hub only phone-1"]);
+
+        let home = tempfile::tempdir().unwrap();
+        let unwritten = Unwritten::default();
+        let removed = RemovedPhones::new(Ok(home.path().to_owned()), &unwritten);
+        let invited = *invites.invited.lock().unwrap();
+        assert_eq!(invited, Some(false));
+        let answer = hub(&script).withdraw_code(&made.device_id).await.unwrap();
+        assert_eq!(answer, outcome);
+        assert!(!settle_code(
+            &invites,
+            &removed,
+            &made.device_id,
+            answer,
+            invited
+        ));
+        assert!(removed.ids().is_empty());
+        assert_eq!(
+            *invites.asked.lock().unwrap(),
+            ["hub only phone-1", "close phone-1"]
+        );
+        let later = *invites.invited.lock().unwrap();
+        assert_eq!(later, None);
+        assert!(!settle_code(
+            &invites,
+            &removed,
+            &made.device_id,
+            Withdrawal::Gone,
+            later
+        ));
+        assert!(removed.ids().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_one_time_code_with_servers_still_needs_an_address_even_when_none_are_selected() {
+    let script = ScriptedBackend::default();
+    let request = PairingRequest {
+        advertised_address: String::new(),
+        ssh_host_ids: vec![],
+        ..one_time()
+    };
+    let error = offer(&hub(&script), &Invites::new(&script), request)
+        .await
+        .err();
+    assert_eq!(error.as_deref(), Some(NO_ADDRESS));
+    assert!(script.operations().is_empty());
+}
+
 /// The app and its backend update apart. The QR says which kind it became.
 #[tokio::test]
 async fn a_backend_from_before_one_time_codes_draws_the_other_kind() {
-    let script = ScriptedBackend::default()
-        .then("phone_hub.status", Ok(registered_here()))
-        .then("phone_hub.status", Ok(registered_here()))
-        .then("phone_hub.devices", Ok(listed(json!([]))))
-        .then("phone_hub.status", Ok(registered_here()))
-        .then("phone_hub.pair", Ok(paired()));
+    for request in [
+        one_time(),
+        PairingRequest {
+            invite_ssh: false,
+            ssh_host_ids: vec![],
+            ..one_time()
+        },
+    ] {
+        let script = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.devices", Ok(listed(json!([]))))
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.pair", Ok(paired()));
 
-    let made = offer(&hub(&script), &Invites::new(&script), one_time())
-        .await
-        .expect("an offer");
+        let mut invites = Invites::new(&script);
+        invites.expected_hosts = request.ssh_host_ids.clone();
+        let made = offer(&hub(&script), &invites, request)
+            .await
+            .expect("an offer");
 
-    assert_eq!(made.redeemable_for_ms, None);
-    let qr = pairing::decode(&made.payload).expect("the QR decodes");
-    assert_eq!(qr.grant, pairing::OfferGrant::Token("B".repeat(43)));
+        assert_eq!(made.redeemable_for_ms, None);
+        let qr = pairing::decode(&made.payload).expect("the QR decodes");
+        assert_eq!(qr.grant, pairing::OfferGrant::Token("B".repeat(43)));
+        assert!(qr.direct_pairing_payload.is_some());
+        assert_eq!(
+            *invites.asked.lock().unwrap(),
+            ["start 192.168.0.11 phone-1"]
+        );
+    }
 }
 
 #[tokio::test]
@@ -1016,8 +1125,12 @@ impl SshInvites for &Recorded {
         unimplemented!("only a removal asks")
     }
 
-    fn open_code(&self, device_id: &str) -> Result<(), String> {
+    fn open_code(&self, device_id: &str, _: bool) -> Result<(), String> {
         self.note(format!("ssh open {device_id}"))
+    }
+
+    fn invite_started(&self, _: &str) -> Result<(), String> {
+        Ok(())
     }
 
     fn close_code(&self, device_id: &str) -> Result<(), String> {

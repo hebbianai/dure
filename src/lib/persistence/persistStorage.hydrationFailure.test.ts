@@ -92,6 +92,13 @@ function createHydratingStore(
 }
 
 describe("durable hydration failure", () => {
+	it("does not mistake a corrupt document for a successful read of an empty store", () => {
+		const storage = new MemoryStorage();
+		storage.values.set("agent-ide", "{");
+		const { durable } = createHydratingStore(storage, (value) => value);
+		expect(durable.hydrationReadable()).toBe(false);
+	});
+
 	it("keeps saved spaces when migration throws and the app keeps writing", async () => {
 		const storage = new MemoryStorage();
 		storage.values.set("agent-ide", SAVED);
@@ -100,6 +107,7 @@ describe("durable hydration failure", () => {
 		});
 
 		// The store could not adopt the saved state, so it still holds defaults.
+		expect(durable.hydrationReadable()).toBe(false);
 		expect(store.getState().spaces).toEqual([
 			{ id: "default", name: "Space 1" },
 		]);
@@ -213,6 +221,7 @@ describe("durable hydration failure", () => {
 			return read(key);
 		};
 		const { store, durable } = createHydratingStore(storage, (value) => value);
+		expect(durable.hydrationReadable()).toBe(false);
 
 		expect(store.getState().spaces).toEqual([
 			{ id: "default", name: "Space 1" },
@@ -227,6 +236,7 @@ describe("durable hydration failure", () => {
 
 		readable = true;
 		await store.persist.rehydrate();
+		expect(durable.hydrationReadable()).toBe(true);
 		expect(store.getState().spaces.map((space) => space.id)).toEqual([
 			"space-a",
 			"space-b",

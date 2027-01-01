@@ -660,7 +660,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.earlierRights": "La conexión abierta del teléfono puede conservar aún sus permisos anteriores.",
 	"settings.mobile.access.failed": "No se pudo confirmar el cambio de clave.",
 	"settings.mobile.access.readFailed": "No se pudieron leer las claves de los teléfonos en este equipo.",
-	"settings.mobile.access.noKey": "Este equipo no tiene la clave SSH de este teléfono.",
+	"settings.mobile.access.noKey": "Este equipo no tiene la clave SSH de este teléfono. Quita el teléfono y vuelve a emparejarlo.",
 	"settings.mobile.pair.serversChanged": "La lista de servidores ha cambiado. Vuelve atrás y elige de nuevo.",
 	"settings.mobile.pair.failed": "No se ha podido obtener un código de emparejamiento. Inténtalo de nuevo.",
 	"settings.mobile.devices.removeFailed": "No se ha podido confirmar que se haya eliminado el teléfono.",

@@ -63,6 +63,8 @@ export interface ReferenceAwarePersistStorage<S extends Record<string, unknown>>
 	extends PersistStorage<S, void> {
 	flush(): Promise<void>;
 	pendingProjectionId(): number | null;
+	/** Whether the last hydration could read the saved data, including a fresh store. */
+	hydrationReadable(): boolean;
 	reconcile(name: string): Promise<void>;
 	freezeProjectionAncestor(): () => void;
 	/**
@@ -302,6 +304,7 @@ export function createReferenceAwareLocalStorage<
 	let frozenAncestorSerialized: string | null = null;
 	let frozenAncestorKnown = false;
 	let hydrationQuarantined = false;
+	let hydrationReadable = false;
 	let hydrationQuarantineMessage = "";
 	const answers = new WeakMap<
 		(current: StorageValue<S> | null) => unknown,
@@ -519,6 +522,7 @@ export function createReferenceAwareLocalStorage<
 	};
 
 	return {
+		hydrationReadable: () => hydrationReadable && !hydrationQuarantined,
 		getItem: (name) => {
 			barrierEpoch += 1;
 			let raw: string | null;
@@ -538,6 +542,7 @@ export function createReferenceAwareLocalStorage<
 			hydrationQuarantined = false;
 			confirmedKnown = true;
 			if (!raw) {
+				hydrationReadable = true;
 				lastObservedValue = null;
 				lastObservedSerialized = null;
 				confirmedValue = null;
@@ -550,6 +555,7 @@ export function createReferenceAwareLocalStorage<
 				return null;
 			}
 			const parsed = parseStoredValue<S>(raw);
+			hydrationReadable = !parsed.corrupt;
 			if (parsed.corrupt && !readOnly) {
 				const corruptRaw = raw;
 				void coordinator

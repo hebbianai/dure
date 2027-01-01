@@ -376,8 +376,12 @@ pub(super) fn settle_code(
     removed: &RemovedPhones<'_>,
     device_id: &str,
     outcome: Withdrawal,
+    invited: Option<bool>,
 ) -> bool {
-    let left = outcome != Withdrawal::Redeemed;
+    // A missing record and Gone together mean a previous call settled it.
+    // A live code with a lost record may still have given a key.
+    let left =
+        outcome != Withdrawal::Redeemed && invited.unwrap_or(outcome == Withdrawal::Withdrawn);
     if left {
         removed.begin(RemovedPhone::code(device_id));
         // A code is in no list, so there is nothing to save.

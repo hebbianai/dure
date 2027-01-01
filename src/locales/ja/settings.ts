@@ -660,7 +660,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.earlierRights": "スマホの既存の接続には、以前の権限がまだ残っている可能性があります。",
 	"settings.mobile.access.failed": "キーの変更を確認できませんでした。",
 	"settings.mobile.access.readFailed": "このコンピュータでスマホのキーを読み取れませんでした。",
-	"settings.mobile.access.noKey": "このコンピュータには、このスマホの SSH キーがありません。",
+	"settings.mobile.access.noKey": "このコンピュータには、このスマホの SSH キーがありません。登録解除してから、もう一度ペアリングしてください。",
 	"settings.mobile.pair.serversChanged": "サーバー一覧が変わりました。戻って選び直してください。",
 	"settings.mobile.pair.failed": "ペアリングコードを取得できませんでした。もう一度お試しください。",
 	"settings.mobile.devices.removeFailed": "スマホの登録が解除されたか確認できませんでした。",

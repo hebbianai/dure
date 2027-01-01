@@ -41,14 +41,10 @@ export const MOBILE_INSTALL_URL: Record<MobilePlatform, string> = {
 };
 
 /**
- * The first phone release that redeems one-time codes (#1407), or undefined
- * while none is in the stores.
- *
- * Until then the page draws the code every released phone reads. Once this
- * names a release the page draws one-time codes, says which version they need,
- * and keeps the other kind behind "My app is older".
+ * The first phone release that redeems one-time codes. Settings draws these
+ * by default and offers the earlier kind under "My app is older".
  */
-export const ONE_TIME_CODES_SINCE: string | undefined = undefined;
+export const ONE_TIME_CODES_SINCE: string | undefined = "0.1.10";
 
 /** A moment on both of the page's clocks: the wall clock can be set back,
  *  and the monotonic one may stand still while the computer sleeps. */

@@ -195,7 +195,10 @@ impl SshInvites for &Keys {
     ) -> Result<Vec<PairingRevokeFailure>, String> {
         self.answer(format!("invite {device_id} forget={forget}"))
     }
-    fn open_code(&self, _: &str) -> Result<(), String> {
+    fn open_code(&self, _: &str, _: bool) -> Result<(), String> {
+        unimplemented!("a removal draws no code")
+    }
+    fn invite_started(&self, _: &str) -> Result<(), String> {
         unimplemented!("a removal draws no code")
     }
     fn close_code(&self, device_id: &str) -> Result<(), String> {
@@ -986,7 +989,10 @@ async fn a_code_no_phone_redeemed_goes_on_as_a_removal() {
         let unwritten = Unwritten::default();
         let removed = RemovedPhones::new(folder, &unwritten);
         let keys = Keys::held_by(&["Key box"]);
-        assert_eq!(settle_code(&&keys, &removed, "phone-1", outcome), left);
+        assert_eq!(
+            settle_code(&&keys, &removed, "phone-1", outcome, Some(true)),
+            left
+        );
         assert_eq!(
             keys.asked(),
             closed
