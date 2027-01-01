@@ -92,6 +92,19 @@ pub fn starting(program: &Path, path: Option<&OsStr>) -> io::Result<(PathBuf, Op
     }
 }
 
+/// A command that starts `program`, a file that [`programs_in`] names. On
+/// Windows `Command::new` on such a file fails where npm installed a script.
+///
+/// # Errors
+///
+/// As [`starting`].
+pub fn command(program: &Path, path: Option<&OsStr>) -> io::Result<std::process::Command> {
+    let (program, script) = starting(program, path)?;
+    let mut command = std::process::Command::new(program);
+    command.args(script);
+    Ok(command)
+}
+
 /// `program`, or the Node that starts it: the one beside npm's commands, as
 /// those take it, or else the one on `path`.
 #[cfg(windows)]
@@ -314,7 +327,14 @@ mod tests {
             (npm.join("node.exe"), Some(script.clone()))
         );
 
+        let started = command(&script, Some(&path)).unwrap();
+        assert_eq!(started.get_program(), npm.join("node.exe"));
+        assert_eq!(started.get_args().collect::<Vec<_>>(), [script.as_os_str()]);
+
         let program = npm.join("claude.exe");
+        let started = command(&program, None).unwrap();
+        assert_eq!(started.get_program(), program);
+        assert_eq!(started.get_args().count(), 0);
         assert_eq!(starting(&program, None).unwrap(), (program, None));
     }
 }

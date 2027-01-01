@@ -69,7 +69,10 @@ pub(crate) async fn agent_name_suggestion(
             Path::new(&cwd),
             TerminalEnvironment::default(),
         )?;
-        let mut command = std::process::Command::new(&resolved.executable);
+        let path = resolved.environment.get("PATH").map(std::ffi::OsStr::new);
+        let mut command =
+            dure_provider_adapter::program_files::command(&resolved.executable, path)
+                .map_err(|error| format!("agent_naming_failed: {error}"))?;
         command
             .args(&arguments)
             .current_dir(&cwd)

@@ -79,6 +79,43 @@ async fn profile_probe_uses_only_the_app_server_interface() {
     assert_eq!(requests[0]["params"]["clientInfo"]["version"], "1.2.3");
 }
 
+/// npm installs Codex as a script, which Windows starts only through Node.
+#[cfg(windows)]
+#[tokio::test]
+async fn npms_codex_is_asked_for_an_accounts_limits() {
+    let directory = tempfile::tempdir().unwrap();
+    let codex_home = directory.path().join("codex-home");
+    std::fs::create_dir(&codex_home).unwrap();
+    std::fs::write(codex_home.join("auth.json"), b"{}\n").unwrap();
+    let executable = directory
+        .path()
+        .join("npm/node_modules/@openai/codex/bin/codex.js");
+    std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    let answers = r#"
+if (process.argv.slice(2).join(" ") !== "app-server -c features.plugins=false") process.exit(64);
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === "initialize") console.log(JSON.stringify({ id, result: {} }));
+  if (method === "account/rateLimits/read") console.log(JSON.stringify({ id, result: { rateLimits: { primary: { usedPercent: 21, resetsAt: 10 } } } }));
+});
+"#;
+    std::fs::write(&executable, answers).unwrap();
+    let command = LaunchCommand {
+        executable,
+        environment: std::env::vars().collect(),
+    };
+    let limits = probe_profile(
+        &command,
+        "1.2.3",
+        directory.path(),
+        directory.path(),
+        &codex_home,
+    )
+    .await
+    .unwrap();
+    assert_eq!(limits.rate_limits[0].used_percent, Some(21.0));
+}
+
 /// App Server answers the limits read with an error, then reads one more
 /// request and answers it with `account`.
 #[cfg(unix)]

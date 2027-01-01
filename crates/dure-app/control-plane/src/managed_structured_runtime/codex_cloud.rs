@@ -32,6 +32,9 @@ use events::{Event, Failure};
 
 // Allow a cold resume to start without letting a silent client hold the queue indefinitely.
 const QUEUED_START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+// How long Codex may take to say its version. The first start through Node on
+// Windows took 8 seconds on a busy computer, and a later one a tenth of one.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 // How long the client of the turn before may still deliver its last answer. A
 // slow network or a busy computer needs more than a moment, and what it did not
 // deliver is missing from the conversation.
@@ -50,25 +53,32 @@ pub(super) fn diagnostic(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Starts `program` with the PATH a new program gets now.
+fn cli(program: &Path) -> Result<Command, CommandError> {
+    let path = hebbian_bounded_process::person_launch::search_path();
+    let mut command = dure_provider_adapter::program_files::command(program, path.as_deref())
+        .map_err(|_| missing())?;
+    command.envs(hebbian_bounded_process::person_launch::path_override());
+    Ok(command.into())
+}
+
+fn missing() -> CommandError {
+    CommandError::new(
+        "cloud_cli_missing",
+        diagnostic("cloud_cli_missing").unwrap(),
+    )
+}
+
 pub(super) async fn check(program: &Path) -> Result<(), CommandError> {
     let version = timeout(
-        Duration::from_secs(5),
-        Command::new(program)
-            .envs(hebbian_bounded_process::person_launch::path_override())
-            .arg("--version")
-            .kill_on_drop(true)
-            .output(),
+        VERSION_TIMEOUT,
+        cli(program)?.arg("--version").kill_on_drop(true).output(),
     )
     .await
     .ok()
     .and_then(Result::ok)
     .filter(|out| out.status.success())
-    .ok_or_else(|| {
-        CommandError::new(
-            "cloud_cli_missing",
-            diagnostic("cloud_cli_missing").unwrap(),
-        )
-    })?;
+    .ok_or_else(missing)?;
     let output = String::from_utf8_lossy(&version.stdout);
     let raw = output.trim().strip_prefix("codex-cli ").unwrap_or_default();
     let parts: Option<Vec<u32>> = raw
@@ -187,8 +197,7 @@ impl CodexCloud {
                     ),
                 )
             })?;
-        let mut command = Command::new(&self.program);
-        command.envs(hebbian_bounded_process::person_launch::path_override());
+        let mut command = cli(&self.program)?;
         command.current_dir(&self.cwd).envs(login.values());
         for key in login.removals() {
             command.env_remove(key);
