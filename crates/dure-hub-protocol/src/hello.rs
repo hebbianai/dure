@@ -101,6 +101,13 @@ pub struct HubHello {
     /// Absent on older phones, ignored by older hubs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_turn_failures: bool,
+    /// This phone reads no capability names on a list's rows, so they come
+    /// with an empty [`HubCatalogEntry::capabilities`](crate::catalog::HubCatalogEntry):
+    /// about half of each row's bytes, every 2 seconds while Work is open
+    /// (#5590). What a row offers is in its own flags. Older phones pass the
+    /// names on and get them; older hubs ignore this and send them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_no_capabilities: bool,
     /// This app shows and acknowledges per-file changes on Chat cards.
     /// Absent on older phones, ignored by older hubs. Sent on the read and
     /// the answer so both choose the same presentation independently.
@@ -1126,6 +1133,7 @@ impl std::fmt::Debug for HubHello {
             .field("removal_notice", &self.removal_notice)
             .field("tells_held_hosts", &self.tells_held_hosts)
             .field("shows_turn_failures", &self.shows_turn_failures)
+            .field("reads_no_capabilities", &self.reads_no_capabilities)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
             .field("shows_chat_context", &self.shows_chat_context)
             .field("shows_cloud_changes", &self.shows_cloud_changes)
@@ -1226,6 +1234,7 @@ fn encode_greeting(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
             shows_turn_failures: from_the_phone_app && request.is_catalog(),
+            reads_no_capabilities: from_the_phone_app && request.is_catalog(),
             shows_chat_context: from_the_phone_app
                 && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             agent_load_v1: (keep_during_handover
@@ -1372,18 +1381,20 @@ mod tests {
     }
 
     #[test]
-    fn only_the_phones_catalog_greeting_asks_for_turn_failures() {
+    fn only_the_phones_catalog_greeting_asks_for_turn_failures_and_no_capabilities() {
         let phone = encode_phone_hello_for("token", HubRequest::Catalog).unwrap();
         let old = encode_hello_for("token", HubRequest::Catalog).unwrap();
         let other = encode_phone_hello_for("token", HubRequest::LaunchOffer).unwrap();
         for (frame, expected) in [(phone, Some(true)), (old, None), (other, None)] {
             let hello = read_hello(&mut frame.as_slice()).unwrap();
             let wire = serde_json::to_value(hello).unwrap();
-            assert_eq!(
-                wire.get("shows_turn_failures")
-                    .and_then(serde_json::Value::as_bool),
-                expected
-            );
+            for field in ["shows_turn_failures", "reads_no_capabilities"] {
+                assert_eq!(
+                    wire.get(field).and_then(serde_json::Value::as_bool),
+                    expected,
+                    "{field}"
+                );
+            }
         }
     }
 
@@ -2533,6 +2544,7 @@ mod tests {
                 removal_notice: false,
                 tells_held_hosts: false,
                 shows_turn_failures: false,
+                reads_no_capabilities: false,
                 shows_chat_diffs: false,
                 shows_chat_context: false,
                 shows_cloud_changes: false,
@@ -2585,6 +2597,7 @@ mod tests {
             removal_notice: true,
             tells_held_hosts: true,
             shows_turn_failures: false,
+            reads_no_capabilities: false,
             shows_chat_diffs: false,
             shows_chat_context: false,
             shows_cloud_changes: false,
