@@ -2302,7 +2302,7 @@ async function cmdHmux(sub, opts) {
         "A preview or confirmed restart of an Agent whose source Hmux already holds a restart for continues that operation instead of starting another.\n" +
         "finish never starts an operation: it exits 0 once published, 75 while Hmux is still applying it, and 1 otherwise; repeat it until it exits 0.\n" +
         "dure hmux convert --name <session> --target-panel-id ID --to <managed|standalone> [--agent-name NAME] [--confirm-restart]\n" +
-        "dure hmux stop --name <agent-name-or-id> [--keep] [--target-panel-id ID] [--yes] [--json]  # alias for dure stop\n",
+        "dure hmux stop --name <agent-name-or-id> [--target-panel-id ID] [--backend ID] [--keep] [--json]  # alias for dure stop\n",
     );
     return;
   }
@@ -3225,11 +3225,11 @@ ${BACKEND_MODULE_HELP}
                                        Wait on that local operation, then publish it once; never start another
   dure hmux convert --name <session> --target-panel-id <pane> --to <managed|standalone> [--agent-name <name>]
                                       Convert the Hmux session class using its exact conversation ID (preview by default)
-  dure hmux stop --name <project/agent> [--keep] [--target-panel-id <pane>] [--yes] [--json]
-                                      Alias for stop; supports both legacy and backend-owned Agents
-  dure stop <agent-name-or-id> --keep [--json]
-                                      End an Agent's session and keep the Agent; without --keep, see dure stop --help
-  dure remove <agent-name-or-id> [--target-panel-id <pane>] --yes [--json]
+  dure hmux stop --name <project/agent> [--target-panel-id <pane>] [--backend ID] [--json]
+                                      Alias for dure stop
+  dure stop <agent-name-or-id> [--target-panel-id <pane>] [--backend ID] [--json]
+                                      End an Agent's session and keep the Agent
+  dure remove <agent-name-or-id> [--target-panel-id <pane>] [--backend ID] --yes [--json]
                                       Stop and remove an Agent and its panes; preserve workspace and history
 ${formatGroupRows(ORCH_COMMANDS)}
 ${formatGroupRows(WORKFLOW_COMMANDS)}

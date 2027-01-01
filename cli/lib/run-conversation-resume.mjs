@@ -166,7 +166,7 @@ export async function collectRunConversationResume({
       : await earlierAgents?.(planned.plan.agentId).catch(() => undefined) ?? [];
     return { ...prepared, state: "completed", execution: "completed", sessionId: summary.sessionId, receipt,
       ...(earlier.length === 0 ? {} : { continuation: { ...prepared.continuation,
-        stopEarlier: earlier.map((agentId) => ["stop", agentId, "--keep", "--backend", backendId]) } }),
+        stopEarlier: earlier.map((agentId) => ["stop", agentId, "--backend", backendId]) } }),
       ...(registration ? { registration } : {}) };
   }
   const code = receipt.terminalCode ?? receipt.recovery?.error_code ?? "agent_spawn_incomplete";

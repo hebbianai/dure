@@ -313,7 +313,6 @@ describe("multi-backend selection (review point 1) and unread protection (review
     // Both A (local) and B (devbox) are named "reviewer" -> MUST refuse as ambiguous!
     const ambiguous = await collectAgentStop({
       selector: "reviewer",
-      keep: true,
       registry,
       resolveBackend,
       requestBackend,
@@ -346,7 +345,6 @@ describe("multi-backend selection (review point 1) and unread protection (review
     });
     const stopped = await collectAgentStop({
       selector: "reviewer",
-      keep: true,
       registry,
       resolveBackend,
       requestBackend: requestWhenBRenamed,
@@ -379,7 +377,6 @@ describe("multi-backend selection (review point 1) and unread protection (review
     // Strict stop by name MUST refuse because agent-a was in unread!
     const stopByName = await collectAgentStop({
       selector: "reviewer",
-      keep: true,
       registry,
       resolveBackend: async () => local,
       requestBackend,
@@ -424,7 +421,6 @@ describe("multi-backend selection (review point 1) and unread protection (review
     // Exact ID STILL succeeds despite agent-a being unread!
     const stopById = await collectAgentStop({
       selector: "agent-b",
-      keep: true,
       registry,
       resolveBackend: async () => local,
       requestBackend,
@@ -458,7 +454,6 @@ describe("multi-backend selection (review point 1) and unread protection (review
 
     const stopUnlisted = await collectAgentStop({
       selector: "reviewer",
-      keep: true,
       registry,
       resolveBackend: async () => local,
       requestBackend,
@@ -486,7 +481,6 @@ describe("multi-backend selection (review point 1) and unread protection (review
     // Exact unlisted Run agentId STILL succeeds despite agent-a being unread.
     const stopByExactId = await collectAgentStop({
       selector: "agent-unlisted",
-      keep: true,
       registry,
       resolveBackend: async () => local,
       requestBackend,
@@ -515,7 +509,6 @@ describe("multi-backend selection (review point 1) and unread protection (review
 
     const unscoped = await collectAgentStop({
       selector: "reviewer",
-      keep: true,
       registry,
       resolveBackend,
       requestBackend,
@@ -524,7 +517,6 @@ describe("multi-backend selection (review point 1) and unread protection (review
 
     const scoped = await collectAgentStop({
       selector: "reviewer",
-      keep: true,
       backendId: "devbox",
       registry,
       resolveBackend,

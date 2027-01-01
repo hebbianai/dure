@@ -216,7 +216,7 @@ describe("dure backend remove --stop-agents", () => {
     const f = server({ capabilities: current.filter((name) => name !== missing), schedules: [schedule("daily")] });
     const plan = await f.plan(true);
     expect(plan.canStopAgents).toBe(false);
-    expect(plan.refusal.message).toContain("dure stop <AGENT> --keep --backend build");
+    expect(plan.refusal.message).toContain("dure stop <AGENT> --backend build");
     expect(f.asked).not.toContain("schedule.put");
     expect(f.stopped).toEqual([]);
   });

@@ -263,7 +263,7 @@ export function caseContext(out, name) {
 
 /** Stops the case's `agents`, newest first, and everything its home started. */
 export async function stopCase(context, agents) {
-  for (const agent of [...agents].reverse()) await context.dure(["stop", agent, "--yes"], { allowFailure: true, timeout: 60_000 });
+  for (const agent of [...agents].reverse()) await context.dure(["remove", agent, "--yes"], { allowFailure: true, timeout: 60_000 });
   await stopDisposableRoot({ root: context.root, dureHome: path.join(context.home, ".dure"), marks: context.marks });
   for (const close of context.closers) close();
 }

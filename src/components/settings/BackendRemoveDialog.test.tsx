@@ -153,7 +153,7 @@ describe("the dialog that removes a backend", () => {
 		]);
 		await screen.findByText(t("settings.backends.remove.refused.agents"));
 		expect(screen.getByRole("dialog").textContent).toContain(
-			"dure stop AGENT --keep --backend build",
+			"dure stop AGENT --backend build",
 		);
 		expect(screen.queryByText(/Stop these/)).toBeNull();
 		expect(

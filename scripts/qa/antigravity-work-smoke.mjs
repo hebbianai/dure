@@ -286,7 +286,7 @@ async function exerciseHost({ root, environment, work, home, discovery, dureHome
   const team = async (change) => (await call("team.personal_command", { command: change })).reply;
   let agent;
   const stop = async () => {
-    if (agent) await dure("stop", agent, "--keep");
+    if (agent) await dure("stop", agent);
     agent = undefined;
   };
   let db;

@@ -6572,15 +6572,15 @@ describe("Resume from a provider conversation ID", () => {
     const terminal = (agentId) => ({ session: { sessionId: `session-of-${agentId}`, workspaceId: "workspace-1" } });
     const records = { ...Object.fromEntries(Object.keys(said).map((agentId) => [agentId, terminal(agentId)])),
       "agent-retired": { ended: true }, "agent-unmanaged": {}, [own]: terminal(own) };
-    const stop = ["stop", "agent-lead", "--keep", "--backend", "local"];
+    const stop = ["stop", "agent-lead", "--backend", "local"];
     expect(await next(records, { unrecorded: said })).toEqual({ stops: [stop], lines: ["Next: agent-lead still has this conversation " +
-      "and is not ended. To end it and keep it for reading: dure stop agent-lead --keep --backend local"] });
+      "and is not ended. To end it and keep it for reading: dure stop agent-lead --backend local"] });
     // Hmux here doesn't answer, so the record may be older than what the Agent works on now.
     expect(await next(records, { unrecorded: said, answers: false })).toEqual({ stops: undefined, lines: [] });
     // A Chat keeps its conversation in the backend's own record.
     const chat = { ...fixture().runtime, receipt: { ...fixture().runtime.receipt, agentId: "agent-chat" } };
     chat.projectionContext = { ...chat.projectionContext, agent: { ...chat.projectionContext.agent, agentId: "agent-chat" } };
-    const stopChat = ["stop", "agent-chat", "--keep", "--backend", "local"];
+    const stopChat = ["stop", "agent-chat", "--backend", "local"];
     expect((await next({ "agent-chat": {} }, { states: { "agent-chat": chat } })).stops).toEqual([stopChat]);
     // A change that failed can be stopped; one under way refuses that.
     const changing = (stage) => ({ schemaVersion: 1, state: "transitioning", agentId: "agent-chat", operationId: "change-1", stage,
