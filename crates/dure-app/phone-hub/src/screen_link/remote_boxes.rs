@@ -385,7 +385,8 @@ impl FrameWriter for SocketWriter {
     }
 
     /// The other side reads to the end and closes: a socket has a write half of
-    /// its own.
+    /// its own. A pipe has none, so on Windows this ends what comes back too:
+    /// nobody is left to read it.
     fn close_write(&mut self) -> Result<(), TransportError> {
         self.0
             .shutdown(Shutdown::Write)

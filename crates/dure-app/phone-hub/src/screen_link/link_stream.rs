@@ -1,10 +1,11 @@
 //! One connection between the hub and the app's screen on this computer.
 //!
-//! Dure on Windows hosts no hub yet: there the type has no value, so nothing
-//! that needs a connection can run.
+//! On Windows it is a pipe. Each end has checked that the other is a program of
+//! this account with the same rights before anything is said, as the app and the
+//! backend do. A pipe can't end in one direction only, so a shutdown ends both.
 
 #[cfg(windows)]
-pub use nothing_yet::LinkStream;
+pub use hmux_local_platform::transport::windows_named_pipe::PipeStream as LinkStream;
 #[cfg(unix)]
 pub use std::os::unix::net::UnixStream as LinkStream;
 
@@ -34,79 +35,9 @@ pub(super) fn closed_by_its_peer(stream: &LinkStream) -> bool {
     read == 0 || (read < 0 && !waits())
 }
 
+/// Whether the other end closed the stream. What it still wrote before that counts as
+/// open, and nothing is read off.
 #[cfg(windows)]
-pub(super) use nothing_yet::closed_by_its_peer;
-
-#[cfg(windows)]
-mod nothing_yet {
-    use std::convert::Infallible;
-    use std::io::{self, Read, Write};
-    use std::net::Shutdown;
-    use std::path::Path;
-    use std::time::Duration;
-
-    #[derive(Debug)]
-    pub struct LinkStream(Infallible);
-
-    impl LinkStream {
-        pub fn connect(_path: impl AsRef<Path>) -> io::Result<Self> {
-            Err(io::ErrorKind::Unsupported.into())
-        }
-
-        pub fn try_clone(&self) -> io::Result<Self> {
-            match self.0 {}
-        }
-
-        pub fn shutdown(&self, _how: Shutdown) -> io::Result<()> {
-            match self.0 {}
-        }
-
-        pub fn set_nonblocking(&self, _on: bool) -> io::Result<()> {
-            match self.0 {}
-        }
-
-        pub fn set_read_timeout(&self, _limit: Option<Duration>) -> io::Result<()> {
-            match self.0 {}
-        }
-
-        pub fn set_write_timeout(&self, _limit: Option<Duration>) -> io::Result<()> {
-            match self.0 {}
-        }
-    }
-
-    impl Read for LinkStream {
-        fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
-            match self.0 {}
-        }
-    }
-
-    impl Read for &LinkStream {
-        fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
-            match self.0 {}
-        }
-    }
-
-    impl Write for LinkStream {
-        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
-            match self.0 {}
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            match self.0 {}
-        }
-    }
-
-    impl Write for &LinkStream {
-        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
-            match self.0 {}
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            match self.0 {}
-        }
-    }
-
-    pub fn closed_by_its_peer(stream: &LinkStream) -> bool {
-        match stream.0 {}
-    }
+pub(super) fn closed_by_its_peer(stream: &LinkStream) -> bool {
+    stream.has_ended()
 }

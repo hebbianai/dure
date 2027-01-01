@@ -23,10 +23,14 @@ pub mod desktop;
 pub mod folder_questions;
 pub mod hub;
 pub mod key_asks;
+#[cfg(windows)]
+mod link_listener;
 mod link_stream;
 pub mod remote_boxes;
 pub mod screen;
 pub mod server_messages;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_link;
 pub mod wire;
 
 use crate::permission::PhonePermission;
@@ -35,6 +39,8 @@ use dure_hub_protocol::frame::FrameError;
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+pub use link_listener::LinkListener;
 pub use link_stream::LinkStream;
 use link_stream::closed_by_its_peer;
 
@@ -127,10 +133,10 @@ impl Write for UntilStream {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "screen_link/link_tests.rs"]
 mod tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "screen_link/round_trip_tests.rs"]
 mod round_trip_tests;
