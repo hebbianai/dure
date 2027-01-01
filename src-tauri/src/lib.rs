@@ -2438,6 +2438,7 @@ pub fn run() {
             mail::writes::app_write_requests,
             mail::writes::app_write_answer,
             mail::mail_connections,
+            mail::mail_agent_connections,
             mail::mail_connect,
             mail::issues_connect,
             mail::custom_connect,
