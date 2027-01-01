@@ -447,8 +447,8 @@ fn of_git_bash(path: &Path) -> Option<PathBuf> {
     is_drive.then(|| Path::new(&format!("{drive}:\\")).join(parts.as_path()))
 }
 
-/// `folder` by the names the disk keeps: Windows gives `%TEMP%` with a short
-/// one (`PERSON~1`) where the account's is long. Nothing else may differ. Where
+/// `folder` by the names the disk keeps: Windows gives `%TEMP%`, and with it a
+/// project in there, with a short one (`PERSON~1`) where the account's is long. Nothing else may differ. Where
 /// a link leads to it, it stays as it is, and the walk refuses the link.
 fn in_full(folder: &Path) -> PathBuf {
     // With a separator at its end, as `%TEMP%` has one, a link would be looked
@@ -520,24 +520,24 @@ impl Places {
         dure_home: &Path,
     ) -> Option<Self> {
         let homes = [dunce::canonicalize(home).ok()?, real(home)];
+        let mut called = Vec::new();
+        let mut place = |folder: &Path| {
+            let given = real(folder);
+            if !cfg!(windows) {
+                return given;
+            }
+            let kept = in_full(&given);
+            called.push((given, kept.clone()));
+            kept
+        };
         // A working folder that holds the home folder is no work's.
-        let working = working.map(real).filter(|folder| {
+        let working = working.map(&mut place).filter(|folder| {
             folder.is_absolute() && homes.iter().all(|home| below(home, folder).is_none())
         });
-        let mut temporary: Vec<_> = temporary.iter().map(|folder| real(folder)).collect();
-        let mut called = Vec::new();
-        if cfg!(windows) {
-            let kept: Vec<_> = temporary.iter().map(|folder| in_full(folder)).collect();
+        let temporary: Vec<_> = temporary.iter().map(|folder| place(folder)).collect();
+        if let Some(kept) = temporary.first().filter(|_| cfg!(windows)) {
             // In Git Bash `/tmp` is the person's temporary folder.
-            let in_bash = kept
-                .first()
-                .map(|kept| (PathBuf::from("/tmp"), kept.clone()));
-            called = temporary
-                .into_iter()
-                .zip(kept.clone())
-                .chain(in_bash)
-                .collect();
-            temporary = kept;
+            called.push((PathBuf::from("/tmp"), kept.clone()));
         }
         Some(Self {
             working,
@@ -552,8 +552,11 @@ impl Places {
     fn find(&self, path: &str) -> Result<Found, NotSent> {
         let path = real(Path::new(path));
         let path = of_git_bash(&path).filter(|_| cfg!(windows)).unwrap_or(path);
-        let kept = |(called, kept): &(PathBuf, PathBuf)| Some(kept.join(below(&path, called)?));
-        let path = self.called.iter().find_map(kept).unwrap_or(path);
+        let called = self.called.iter();
+        let kept = called
+            .filter_map(|(called, kept)| Some((depth(called), kept.join(below(&path, called)?))))
+            .max_by_key(|(depth, _)| *depth);
+        let path = kept.map_or(path, |(_, kept)| kept);
         let path = if path.is_absolute() {
             path
         } else {
@@ -997,7 +1000,8 @@ mod tests {
             format!("/{}/{below}", drive.to_lowercase()),
             format!("{drive}:/{below}"),
             path.to_uppercase(),
-            format!(r"\\?\{path}"),
+            // Behind this prefix Windows takes no `/`.
+            format!(r"\\?\{}", path.replace('/', "\\")),
         ]
     }
 
@@ -1032,6 +1036,17 @@ mod tests {
         for folder in [&short, &long] {
             let chart = folder.join("mine").join("chart.png");
             assert_eq!(open(&places, chart.to_str().unwrap()), Ok(()), "{chart:?}");
+        }
+        // A project in there, which the agent's start names by the short name.
+        computer.write("a long name for a folder/mine/out.txt");
+        let (working, shared) = (short.join("mine"), std::slice::from_ref(&short));
+        let places = Places::among(Some(&working), shared, &home, &dure_home).unwrap();
+        for path in [
+            "out.txt",
+            working.join("out.txt").to_str().unwrap(),
+            long.join("mine").join("out.txt").to_str().unwrap(),
+        ] {
+            assert_eq!(open(&places, path), Ok(()), "{path}");
         }
     }
 
@@ -1120,13 +1135,22 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_home_folder_in_other_letters_is_no_working_folder() {
+    fn a_home_folder_by_another_name_is_no_working_folder() {
         let computer = Computer::new();
         computer.write("home/notes.txt");
         let (home, dure_home) = (computer.path("home"), computer.path("home/dure"));
+        let refused = |other: &Path, home: &Path, dure_home: &Path| {
+            let places = Places::among(Some(other), &[], home, dure_home).unwrap();
+            // By its words alone, before the disk is asked.
+            assert_eq!(places.find("notes.txt"), Err(NotSent::Outside), "{other:?}");
+        };
         let other = PathBuf::from(home.to_str().unwrap().to_uppercase());
-        let places = Places::among(Some(&other), &[], &home, &dure_home).unwrap();
-        assert_eq!(open(&places, "notes.txt"), Err(NotSent::Outside));
+        refused(&other, &home, &dure_home);
+        let long = computer.path("a person with a long name");
+        fs::rename(&home, &long).unwrap();
+        if let Some(short) = short_name(&long) {
+            refused(&short, &long, &long.join("dure"));
+        }
     }
 
     #[tokio::test]
