@@ -16,7 +16,7 @@ import {
 } from "./contracts/agent-runtime.mjs";
 import { personAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { dureCommandLine } from "./dure-command-line.mjs";
+import { dureCommandLine, quoteArgument } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import { chatCommandRefusal, providerCommandName } from "./provider-command.mjs";
 import {
@@ -80,17 +80,20 @@ export async function sendTargetAgent(registry, query, { environment, targetBack
 /** The Agent a Run name, project/name, Agent ID or Run operation ID names,
  * with its runtime observation and the name of its project. When the target
  * may still be a Session: `{ notFound }`, the backend's answer that it runs
- * no such Agent, or `{}` when it cannot look one up. A project/name names
- * no Session, so there nothing is sent. */
-async function namedAgent(target, scope, environment, retry) {
+ * no such Agent, or `{}` when it cannot look one up. A selector that cannot
+ * be a Session ID (such as a multi-word name or `project/name`) stops here,
+ * carrying any configured-backend or `--to-client` route hints. */
+async function namedAgent(target, scope, environment, retry, routeScope) {
   const { agent, observation, error, unread } = await locateAgent({ selector: target, retry, ...scope, environment })
     .catch((failure) => ({ error: failure }));
   if (unread) throw unreadable(target, error);
   if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) {
     if (isDureDomainIdV1(target)) return error.code === "run_not_found" ? { notFound: error } : {};
-    throw new SendFailure("dure_send_target_not_found", isBackendRequestError(error)
+    const base = isBackendRequestError(error)
       ? `${backendRequestFailure(error).message}. Nothing was sent.`
-      : `${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
+      : `${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`;
+    const routes = error?.code === "run_not_found" ? await otherBackendRoutes(target, routeScope) : null;
+    throw new SendFailure("dure_send_target_not_found", routes ? `${base} ${routes}` : base);
   }
   if (error?.code === "run_selector_ambiguous") throw ambiguousSendTarget(error);
   if (error) throw unreadable(target, error);
@@ -113,12 +116,39 @@ async function sessionBeginning(target, scope) {
   return workspaceId === undefined ? null : sessionId;
 }
 
+const MAX_NAMED_BACKENDS = 5;
+
+/** Routes to try when `target` is not on `backend`: other configured backend
+ * profiles on this host (when `--backend` wasn't given) and `--to-client` /
+ * `--via` routes when `backend` keeps a client outbox. */
+async function otherBackendRoutes(target, { backend, environment, backendSpecified, listBackends }) {
+  const parts = [];
+  if (!backendSpecified && typeof listBackends === "function") {
+    const listed = await Promise.resolve().then(() => listBackends()).catch(() => []);
+    const others = Array.isArray(listed) ? listed.filter((id) => typeof id === "string" && id && id !== backend?.profile?.id) : [];
+    const targetArgs = target.startsWith("-") ? ["--", target] : [target];
+    if (others.length === 1) {
+      parts.push(`If it runs on configured backend ${others[0]}, use ` +
+        `${dureCommandLine(["send", "--backend", others[0], ...targetArgs])} (or list all with dure ls --all-backends --alive).`);
+    } else if (others.length > 1) {
+      const shown = others.slice(0, MAX_NAMED_BACKENDS).join(", ");
+      const more = others.length > MAX_NAMED_BACKENDS ? ` and ${others.length - MAX_NAMED_BACKENDS} more` : "";
+      const targetArg = target.startsWith("-") ? `-- ${quoteArgument(target)}` : quoteArgument(target);
+      parts.push(`If it runs on another configured backend (${shown}${more}), find it with ` +
+        `dure ls --all-backends --alive and send with dure send --backend <profile> ${targetArg}.`);
+    }
+  }
+  const clientRoutes = toClientRoutes(target, { backend, environment });
+  if (clientRoutes) parts.push(clientRoutes);
+  return parts.length ? parts.join(" ") : null;
+}
+
 /** What `notFound` says of `target`, and the sends that reach it when it is
- * an agent on a computer that uses this backend or on another backend that
- * computer uses, which this backend cannot know. A Session bound to an Agent
- * here (`agentId`) is on neither. */
-function notAgent({ message, agentId }, target, scope) {
-  const routes = agentId === target ? toClientRoutes(target, scope) : null;
+ * on another configured backend, on a computer that uses this backend, or on
+ * another backend that computer uses. A Session bound to an Agent here
+ * (`agentId`) is on none of them. */
+async function notAgent({ message, agentId }, target, routeScope) {
+  const routes = agentId === target ? await otherBackendRoutes(target, routeScope) : null;
   return routes ? `${message} ${routes}` : message;
 }
 
@@ -208,7 +238,8 @@ const wakeStep = (agentId, dormant, backend) =>
  * conversation: nothing is sent, and the refusal says to retry (#1893).
  */
 export async function findUnlistedTarget(typed, { workspace, backendSpecified }, {
-  backend, pickBackend, onBackend, requestBackend = performBackendProfileRequest, environment = process.env, pause,
+  backend, pickBackend, onBackend, requestBackend = performBackendProfileRequest, environment = process.env,
+  listBackends, pause,
 }) {
   if (hasNoSendBackend(backend)) {
     return { agent: typed };
@@ -218,21 +249,22 @@ export async function findUnlistedTarget(typed, { workspace, backendSpecified },
       if (hasNoSendBackend(currentBackend)) return { agent: typed };
       requireSendBackend(currentBackend);
       const scope = { backend: currentBackend, requestBackend };
+      const routeScope = { backend: currentBackend, environment, backendSpecified, listBackends };
       // A send that named its backend names it again in what it suggests.
       const retry = (agentId) => ["send", ...(backendSpecified ? ["--backend", currentBackend.profile.id] : []), agentId];
       let target = typed;
-      let named = await namedAgent(target, scope, environment, retry);
+      let named = await namedAgent(target, scope, environment, retry, routeScope);
       const whole = named.agentId || workspace !== undefined ? null : await sessionBeginning(target, scope);
       if (whole) {
         target = whole;
-        named = await namedAgent(target, scope, environment, retry);
+        named = await namedAgent(target, scope, environment, retry, routeScope);
       }
       if (named.agentId) return { agent: inputTarget(named, currentBackend) };
       const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
       if (chatAgentId) return { agent: { id: chatAgentId, name: chatAgentId, chat: true } };
       // A Session the backend lists is here, whether or not an Agent runs in it.
       if (whole || !named.notFound) return { agent: target };
-      return { agent: target, notAgent: notAgent(named.notFound, target, { backend: currentBackend, environment }) };
+      return { agent: target, notAgent: await notAgent(named.notFound, target, routeScope) };
     }, { backend, pickBackend, onBackend, pause });
   } catch (error) {
     if (error instanceof SendFailure) return { refusal: error };

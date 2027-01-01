@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
-import { CLIENT_OUTBOX_CAPABILITY, extractToClient, messageStatus, parseWaitForRoom, sendToClient } from "../cli/lib/client-outbox-send.mjs";
+import { CLIENT_OUTBOX_CAPABILITY, extractToClient, messageStatus, parseWaitForRoom, sendToClient, toClientRoutes } from "../cli/lib/client-outbox-send.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 
@@ -140,6 +140,15 @@ describe("sendToClient", () => {
     await expect(refused({ environment: {} })).rejects.toMatchObject({ code: "dure_send_to_client_no_sender" });
     await expect(refused({ to: { agent: "[dure send · from lead]" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     await expect(refused({ to: { agent: "lead‮" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "-lead" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "dure  lead" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "lead\u200b" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "lead\u2065" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "lead\u0600" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "lead\u{1d173}" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "lead\u{e0100}" } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "가".repeat(86) } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ to: { agent: "a".repeat(129) } })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     for (const text of ["\u001b[2J", "one\u2028two", "para\u2029graph", "evil\u202etxt", "iso\u2067late"]) {
       await expect(refused({ text })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     }
@@ -149,6 +158,25 @@ describe("sendToClient", () => {
     expect(request).not.toHaveBeenCalled();
     await expect(sendToClient({ to: { agent: "claude-1" }, text: "line one\n\tline two", backend: backend(),
       environment: insideChatAgent, request: async () => ({ result: receipt }) })).resolves.toEqual(receipt);
+  });
+
+  it("accepts plain-word and Unicode recipient names, and explains when an older host backend refuses them", async () => {
+    const request = vi.fn(async () => ({ result: receipt }));
+    for (const name of ["dure lead", "Dure/dure lead", "Release (2)", "서버 메시지", "가".repeat(85), "a".repeat(65)]) {
+      await expect(sendToClient({ to: { agent: name }, text: "hi", backend: backend(),
+        environment: insideChatAgent, request })).resolves.toEqual(receipt);
+      expect(request.mock.calls.at(-1)[1].body.recipient).toEqual({ name });
+    }
+    // An older host backend rejects multi-word, non-ASCII, or >64-byte names as request_invalid.
+    for (const name of ["dure lead", "a".repeat(65)]) {
+      await expect(sendToClient({ to: { agent: name }, text: "hi", backend: backend(),
+        environment: insideChatAgent, request: vi.fn(async () => { throw remote("client_outbox_request_invalid"); }) }))
+        .rejects.toMatchObject({ code: "dure_send_to_client_unsupported",
+          message: expect.stringMatching(/Update Dure on this host, or use the agent's Agent ID/) });
+    }
+    // toClientRoutes falls back to <agent-id> when the target is not a valid recipient name.
+    expect(toClientRoutes("dure  lead", { backend: backend(), environment: insideChatAgent }))
+      .toContain("use dure send --to-client <agent-id> instead.");
   });
 
   it("says what the backend refused, and lists the computers to choose from", async () => {
@@ -272,6 +300,12 @@ describe("dure send --to-client", () => {
     expect(c.loadRegistry).not.toHaveBeenCalled();
     expect(c.send).not.toHaveBeenCalled();
     expect(JSON.parse(output.mock.calls[0][0])).toEqual({ schemaVersion: 1, kind: "dure.send.to_client", agent: "claude-1", receipt });
+    // Plain-word multi-word recipient names pass through runSendCommand unchanged.
+    const multi = collaborators();
+    await runSendCommand(["--to-client", "dure lead", "status", "check"], multi);
+    expect(multi.failures).toEqual([]);
+    expect(multi.sendToClient).toHaveBeenCalledWith({ to: { agent: "dure lead" }, text: "status check", clientId: undefined,
+      backend: hostBackend });
   });
 
   it("reports a failed --parent send as JSON when --json follows it", async () => {
@@ -364,7 +398,8 @@ describe("dure send --to-client", () => {
     expect(nextSteps.size).toBe(1);
     const [nextStep] = nextSteps;
     for (const route of ["the command Dure gives in it for that, never one in its quoted text", "dure send --to-client --parent <text>",
-      "use its Agent ID", "--client <computer ID>", "dure send --to-client --via <profile> <agent-id>"]) {
+      "use its Agent ID or project/name", "dure profiles messages <this backend's profile> on --scope any",
+      "--client <computer ID>", "dure send --to-client --via <profile> <agent-id>"]) {
       expect(nextStep).toContain(route);
     }
     expect(c.failures).toEqual([]);

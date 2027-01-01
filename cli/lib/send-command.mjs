@@ -361,7 +361,7 @@ async function sendCommand(args, {
   requestBackend = performBackendProfileRequest, environment = process.env,
   resolveAgent = (registry, query) => sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }),
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
-  identify, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
+  listBackends, identify, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
   ownBackend = appBackendContext, signal,
 }, onMissing) {
   const target = await fromInput(() => extractToClient(args));
@@ -429,6 +429,7 @@ async function sendCommand(args, {
     found = await findUnlistedTarget(listed, opts, {
       backend: lookupBackend, pickBackend: () => repickBackend(listed),
       onBackend: (next) => { lookupBackend = next; }, requestBackend, environment: caller,
+      listBackends: listBackends ? () => listBackends(environment) : undefined,
     });
     if (!opts.workspace && (found.notAgent || found.refusal?.code === "dure_send_target_not_found")) {
       onMissing({ backend: lookupBackend, requestBackend, environment: caller, registry,

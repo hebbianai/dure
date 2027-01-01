@@ -4,19 +4,39 @@
 //! read.
 
 use dure_app::{
-    AgentIdV1, AgentRecordV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1,
-    CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1, CLIENT_LINK_MAX_RUNS_PER_PROFILE_V1,
-    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkIntroductionV1, ClientLinkRunV1,
-    DomainStoreErrorV1, OperationIdV1,
+    AgentIdV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1,
+    CLIENT_LINK_MAX_RUNS_PER_PROFILE_V1, ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1,
+    ClientLinkIntroductionV1, ClientLinkRunV1, DomainStoreErrorV1, OperationIdV1, agent_name_key,
 };
 use sqlx::SqliteConnection;
 use std::collections::BTreeMap;
 
 use crate::SqliteDomainStore;
 use crate::agent_queue::not_unconfirmed_fallback_sql;
-use crate::error::map_sqlx;
-use crate::records::agent_from_row;
+use crate::agent_runtime_removal::completed_removal_predicate;
+use crate::error::{corrupt_identifier, map_sqlx};
 use crate::remote_servers::{agent_ids_json, agent_pairs, forget_ended_servers};
+
+pub(crate) const AGENTS_NAMED_SQL: &str = concat!(
+    "SELECT agent_id, display_name, given_name FROM agents ",
+    "WHERE NOT EXISTS (",
+    " SELECT 1 FROM agent_runtime_closes AS closed ",
+    " INDEXED BY agent_runtime_closes_completed_removal_idx ",
+    " WHERE closed.agent_id = agents.agent_id AND ",
+    completed_removal_predicate!("closed.removal_json"),
+    ") ORDER BY agent_id",
+);
+
+pub(crate) const AGENTS_WITH_ID_BEGINNING_SQL: &str = concat!(
+    "SELECT agent_id FROM agents ",
+    "WHERE agent_id >= ?1 AND agent_id < ?2 ",
+    "AND NOT EXISTS (",
+    " SELECT 1 FROM agent_runtime_closes AS closed ",
+    " INDEXED BY agent_runtime_closes_completed_removal_idx ",
+    " WHERE closed.agent_id = agents.agent_id AND ",
+    completed_removal_predicate!("closed.removal_json"),
+    ") ORDER BY agent_id LIMIT ?3",
+);
 
 /// The first string after every string that starts with `prefix`, for a
 /// range that an index serves: `prefix` with its last byte one higher. Every
@@ -541,47 +561,91 @@ impl SqliteDomainStore {
         .map_err(|error| map_sqlx("read_client_link_queued_inputs", error))
     }
 
-    /// The agents with display name `name`, at most a few: enough to tell
-    /// one from several.
-    pub async fn agents_named(&self, name: &str) -> Result<Vec<AgentRecordV1>, DomainStoreErrorV1> {
-        let rows = sqlx::query(
-            "SELECT agent_id, workspace_id, provider_id, display_name, created_at_ms, \
-             updated_at_ms FROM agents WHERE display_name = ?1 ORDER BY agent_id LIMIT ?2",
-        )
-        .bind(name)
-        .bind(i64::try_from(CLIENT_LINK_MAX_AGENTS_NAMED_V1).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("read_agents_named", error))?;
-        rows.into_iter().map(agent_from_row).collect()
+    /// The present agents whose display name or given name matches `name` (as
+    /// [`agent_name_key`] compares names), at most a few: enough to tell one
+    /// from several. Completed removals are excluded so removed agents cannot
+    /// exhaust the cap.
+    pub async fn agents_named(&self, name: &str) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+        Ok(self.agents_named_with_fallback(name, None).await?.0)
     }
 
-    /// The agents whose ID begins with `beginning`, at most a few: enough to
-    /// tell one from several.
+    /// Single-scan lookup for link delivery: returns present agents directly
+    /// matching `name` (capped at [`CLIENT_LINK_MAX_AGENTS_NAMED_V1`]) and,
+    /// when `fallback_local_name` is set (the name part of `project/name`), all
+    /// present agents matching that local name so the caller can narrow by
+    /// project before applying the cap.
+    pub async fn agents_named_with_fallback(
+        &self,
+        name: &str,
+        fallback_local_name: Option<&str>,
+    ) -> Result<(Vec<AgentIdV1>, Vec<AgentIdV1>), DomainStoreErrorV1> {
+        let direct_key = agent_name_key(name);
+        let fallback_key = fallback_local_name
+            .map(agent_name_key)
+            .filter(|key| !key.is_empty());
+        if direct_key.is_empty() && fallback_key.is_none() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(AGENTS_NAMED_SQL)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_agents_named", error))?;
+        let mut direct = Vec::new();
+        let mut fallback = Vec::new();
+        for (raw_id, display_name, given_name) in rows {
+            let display_key = agent_name_key(&display_name);
+            let given_key = given_name.as_deref().map(agent_name_key);
+            let matches_key =
+                |target: &str| display_key == target || given_key.as_deref() == Some(target);
+            let mut parsed: Option<AgentIdV1> = None;
+            let mut parse_id = || -> Result<AgentIdV1, DomainStoreErrorV1> {
+                if let Some(id) = &parsed {
+                    return Ok(id.clone());
+                }
+                let id = AgentIdV1::new(raw_id.clone())
+                    .map_err(|error| corrupt_identifier("agent", error))?;
+                parsed = Some(id.clone());
+                Ok(id)
+            };
+            if !direct_key.is_empty() && matches_key(&direct_key) {
+                direct.push(parse_id()?);
+                if direct.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
+                    break;
+                }
+            }
+            if let Some(local_key) = fallback_key.as_deref()
+                && matches_key(local_key)
+            {
+                fallback.push(parse_id()?);
+            }
+        }
+        Ok((direct, fallback))
+    }
+
+    /// The present agents whose ID begins with `beginning`, at most a few:
+    /// enough to tell one from several.
     pub async fn agents_with_id_beginning(
         &self,
         beginning: &str,
-    ) -> Result<Vec<AgentRecordV1>, DomainStoreErrorV1> {
-        let rows = sqlx::query(
-            "SELECT agent_id, workspace_id, provider_id, display_name, created_at_ms, \
-             updated_at_ms FROM agents WHERE agent_id >= ?1 AND agent_id < ?2 \
-             ORDER BY agent_id LIMIT ?3",
-        )
-        .bind(beginning)
-        .bind(after_all(beginning))
-        .bind(i64::try_from(CLIENT_LINK_MAX_AGENTS_NAMED_V1).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("read_agents_with_id_beginning", error))?;
-        rows.into_iter().map(agent_from_row).collect()
+    ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+        let rows: Vec<String> = sqlx::query_scalar(AGENTS_WITH_ID_BEGINNING_SQL)
+            .bind(beginning)
+            .bind(after_all(beginning))
+            .bind(i64::try_from(CLIENT_LINK_MAX_AGENTS_NAMED_V1).unwrap_or(i64::MAX))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_agents_with_id_beginning", error))?;
+        rows.into_iter()
+            .map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("agent", error)))
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use dure_app::{
-        CURRENT_STORE_SCHEMA_VERSION, DomainStore, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
-        WorkspaceIdV1, WorkspaceRecordV1,
+        AgentRecordV1, CURRENT_STORE_SCHEMA_VERSION, DomainStore, ProjectIdV1, ProjectRecordV1,
+        ProviderIdV1, WorkspaceIdV1, WorkspaceRecordV1,
     };
     use tempfile::TempDir;
 
@@ -929,30 +993,21 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let ids = |records: Vec<AgentRecordV1>| {
-            records
-                .into_iter()
-                .map(|record| record.agent_id)
-                .collect::<Vec<_>>()
-        };
         assert_eq!(
-            ids(store.agents_named("builder").await.unwrap()),
+            store.agents_named("builder").await.unwrap(),
             [agent(1), agent(2)]
         );
-        assert_eq!(
-            ids(store.agents_named("reviewer").await.unwrap()),
-            [agent(3)]
-        );
+        assert_eq!(store.agents_named("reviewer").await.unwrap(), [agent(3)]);
         assert!(store.agents_named("nobody").await.unwrap().is_empty());
         // Nothing in a name reads as a pattern.
         assert!(store.agents_named("%").await.unwrap().is_empty());
         // The beginning of an Agent ID is a range of IDs, never a pattern.
         assert_eq!(
-            ids(store.agents_with_id_beginning("agent-").await.unwrap()),
+            store.agents_with_id_beginning("agent-").await.unwrap(),
             [agent(1), agent(2), agent(3)]
         );
         assert_eq!(
-            ids(store.agents_with_id_beginning("agent-2").await.unwrap()),
+            store.agents_with_id_beginning("agent-2").await.unwrap(),
             [agent(2)]
         );
         for nothing in ["agent-4", "agent-%", "agent-_"] {
@@ -963,6 +1018,241 @@ mod tests {
                     .unwrap()
                     .is_empty(),
                 "{nothing}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn agents_named_matches_given_names_case_insensitively_and_skips_removed() {
+        use dure_app::{AgentNameInputV1, AgentNamedByV1};
+
+        let (_root, store) = store().await;
+        store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: ProjectIdV1::new("project-1").unwrap(),
+                root_path: "/workspace/project".into(),
+                display_name: "Project".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                project_id: ProjectIdV1::new("project-1").unwrap(),
+                root_path: "/workspace/project".into(),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        for (id, display) in [
+            ("agent-renamed-1", "claude-1"),
+            ("agent-renamed-2", "claude-2"),
+            ("agent-present-worker", "worker"),
+            ("agent-00000001ffff00000000000000000000", "prefix-live"),
+        ] {
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: AgentIdV1::new(id).unwrap(),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+                    display_name: display.into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .await
+                .unwrap();
+        }
+        store
+            .rename_agent(
+                &AgentIdV1::new("agent-renamed-1").unwrap(),
+                Some(&AgentNameInputV1::new("lead-agents").unwrap()),
+                AgentNamedByV1::Person,
+                false,
+            )
+            .await
+            .unwrap();
+        store
+            .rename_agent(
+                &AgentIdV1::new("agent-renamed-2").unwrap(),
+                Some(&AgentNameInputV1::new("dure lead").unwrap()),
+                AgentNamedByV1::Person,
+                false,
+            )
+            .await
+            .unwrap();
+        // Unicode given names (case-folded and non-Latin).
+        for (id, given) in [
+            ("agent-unicode-1", "Ärger im Büro"),
+            ("agent-unicode-2", "서버 메시지"),
+        ] {
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: AgentIdV1::new(id).unwrap(),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+                    display_name: id.into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .await
+                .unwrap();
+            store
+                .rename_agent(
+                    &AgentIdV1::new(id).unwrap(),
+                    Some(&AgentNameInputV1::new(given).unwrap()),
+                    AgentNamedByV1::Person,
+                    false,
+                )
+                .await
+                .unwrap();
+        }
+        // Malformed removal_json on a present agent must neither break name
+        // reads nor exclude the agent as removed.
+        sqlx::query(
+            "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+             journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
+             VALUES ('close-corrupt', 'close-corrupt', 'agent-present-worker', 'stopped', 2, '{}', '{', 1, 2)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        // Seed 70 completed-removal agents sharing both the name `worker` and
+        // the prefix `agent-00000001` (exceeding CLIENT_LINK_MAX_AGENTS_NAMED_V1).
+        for n in 0..70_u32 {
+            let id = format!("agent-00000001{n:024x}");
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: AgentIdV1::new(id.clone()).unwrap(),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+                    display_name: "worker".into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+                 journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
+                 VALUES (?1, ?1, ?2, 'stopped', 2, '{}', '{\"completedAtMs\":500}', 1, 2)",
+            )
+            .bind(format!("close-removed-{n}"))
+            .bind(&id)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        }
+        let ids = |ids: Vec<AgentIdV1>| {
+            ids.into_iter()
+                .map(|id| id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(store.agents_named("lead-agents").await.unwrap()),
+            ["agent-renamed-1"]
+        );
+        assert_eq!(
+            ids(store.agents_named("LEAD-AGENTS").await.unwrap()),
+            ["agent-renamed-1"]
+        );
+        assert_eq!(
+            ids(store.agents_named("claude-1").await.unwrap()),
+            ["agent-renamed-1"]
+        );
+        assert_eq!(
+            ids(store.agents_named("dure lead").await.unwrap()),
+            ["agent-renamed-2"]
+        );
+        assert_eq!(
+            ids(store.agents_named("Dure  Lead").await.unwrap()),
+            ["agent-renamed-2"]
+        );
+        assert_eq!(
+            ids(store.agents_named("ärger im büro").await.unwrap()),
+            ["agent-unicode-1"]
+        );
+        assert_eq!(
+            ids(store.agents_named("서버 메시지").await.unwrap()),
+            ["agent-unicode-2"]
+        );
+        assert_eq!(
+            ids(store.agents_named("worker").await.unwrap()),
+            ["agent-present-worker"]
+        );
+        assert_eq!(
+            ids(store
+                .agents_with_id_beginning("agent-00000001")
+                .await
+                .unwrap()),
+            ["agent-00000001ffff00000000000000000000"]
+        );
+        // Single-scan fallback returns direct and local-name candidates together.
+        let (direct, fallback) = store
+            .agents_named_with_fallback("Project/worker", Some("worker"))
+            .await
+            .unwrap();
+        assert!(direct.is_empty());
+        assert_eq!(ids(fallback), ["agent-present-worker"]);
+
+        // Both SQL statements keep their index plans before and after ANALYZE.
+        use sqlx::Row as _;
+        for analyzed in [false, true] {
+            if analyzed {
+                sqlx::query("ANALYZE").execute(&store.pool).await.unwrap();
+            }
+            let named_plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {AGENTS_NAMED_SQL}"
+            )))
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get("detail"))
+            .collect();
+            assert!(
+                named_plan.iter().any(|step| {
+                    step == "SEARCH closed USING INDEX agent_runtime_closes_completed_removal_idx (agent_id=?)"
+                }),
+                "analyzed={analyzed}, plan={named_plan:#?}"
+            );
+            assert!(
+                !named_plan
+                    .iter()
+                    .any(|step| step == "SCAN closed" || step == "SCAN agent_runtime_closes"),
+                "analyzed={analyzed}, plan={named_plan:#?}"
+            );
+
+            let prefix_plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {AGENTS_WITH_ID_BEGINNING_SQL}"
+            )))
+            .bind("agent-00000001")
+            .bind(after_all("agent-00000001"))
+            .bind(i64::try_from(CLIENT_LINK_MAX_AGENTS_NAMED_V1).unwrap())
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get("detail"))
+            .collect();
+            assert!(
+                prefix_plan.iter().any(|step| {
+                    step.contains("SEARCH agents USING COVERING INDEX sqlite_autoindex_agents_1")
+                }),
+                "analyzed={analyzed}, plan={prefix_plan:#?}"
+            );
+            assert!(
+                prefix_plan.iter().any(|step| {
+                    step == "SEARCH closed USING INDEX agent_runtime_closes_completed_removal_idx (agent_id=?)"
+                }),
+                "analyzed={analyzed}, plan={prefix_plan:#?}"
+            );
+            assert!(
+                !prefix_plan.iter().any(|step| step.contains("SCAN ")),
+                "analyzed={analyzed}, plan={prefix_plan:#?}"
             );
         }
     }
