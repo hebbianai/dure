@@ -64,19 +64,17 @@ export function pairedNotice(probe: HubProbe): ToastModel | undefined {
   return undefined;
 }
 
-/** Only a pairing made here starts a window. Reopening an old computer never does. */
+/** Only a redemption in this app run starts feedback. A background key request never does. */
 export function createServerNotices() {
-  const recent = new Map<string, { until: number; seen: Set<string> }>();
+  const pairings = new Map<string, { seen: Set<string>; notice?: ToastModel; count: number }>();
   return {
-    paired(id: string, now: number) {
-      for (const [computer, pairing] of recent) {
-        if (now >= pairing.until) recent.delete(computer);
-      }
-      recent.set(id, { until: now + 10 * 60_000, seen: new Set() });
+    paired(probe: HubProbe) {
+      if (probe.sent_server_key) pairings.set(probe.id, { seen: new Set(), count: 0 });
+      else pairings.delete(probe.id);
     },
-    read(probe: HubProbe, now: number): ToastModel | undefined {
-      const pairing = recent.get(probe.id);
-      if (!pairing || now >= pairing.until) return undefined;
+    read(probe: HubProbe, visible?: string | Notice): ToastModel | undefined {
+      const pairing = pairings.get(probe.id);
+      if (!pairing) return undefined;
       const failed = [];
       for (const row of probe.failed_servers ?? []) {
         if (pairing.seen.has(row.id)) continue;
@@ -84,13 +82,17 @@ export function createServerNotices() {
         failed.push(row.label);
       }
       if (!failed.length) return undefined;
+      // Dismissal ends the visible count, but the servers remain remembered.
+      pairing.count = (visible && visible === pairing.notice ? pairing.count : 0) + failed.length;
       const computer = probe.box_label;
-      return {
+      pairing.notice = {
         tone: "destructive",
-        title: failed.length === 1
+        updateKey: probe.id,
+        title: pairing.count === 1
           ? t("pairing.notice.serverAccessFailed", { server: failed[0], computer })
-          : t("pairing.notice.severalServerAccessFailed", { count: failed.length, computer }),
+          : t("pairing.notice.severalServerAccessFailed", { count: pairing.count, computer }),
       };
+      return pairing.notice;
     },
   };
 }

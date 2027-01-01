@@ -3217,6 +3217,7 @@ fn describe(
         // 이 함수는 저장하지 않는다. 채우는 곳은 [`remember_layout`] 한 군데다.
         layout_note: None,
         direct_pairing: None,
+        sent_server_key: false,
         failed_servers: Vec::new(),
         direct_pairing_error: None,
         list_error: None,
@@ -3381,6 +3382,9 @@ pub struct HubProbe {
     pub layout_note: Option<String>,
     pub direct_pairing: Option<PairingOutcome>,
     pub direct_pairing_error: Option<CommandError>,
+    /// Only the result of redeeming a code with the key starts pairing feedback.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sent_server_key: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failed_servers: Vec<direct_hosts::FailedServer>,
     /// Why the first session list of a computer that has just been paired

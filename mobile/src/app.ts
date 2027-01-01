@@ -173,7 +173,7 @@ import {
 } from "./hostKeys";
 import { renderHostKeysScreen } from "./hostKeysView";
 import { renderConfirmDialog } from "./confirmDialog";
-import { asNotice, type Notice, renderToast, REPORT_MS } from "./toast";
+import { asNotice, type Notice, renderToast, REPORT_MS, updateBanner } from "./toast";
 import { createKeyboardHeightRecorder, keyboardCoverage } from "./keyboardHeight";
 import { EMPTY_LEDGER, markEntrances, type MotionLedger } from "./enterMotion";
 import {
@@ -1140,7 +1140,11 @@ export function startApp(root: HTMLElement): () => void {
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     if (!hasWorkspace && !keeping) terminalPicture.left(false);
-    for (const child of [...view.children]) if ((!hasWorkspace || child !== workspace.node) && !child.classList.contains("work-queue-sheet")) child.remove();
+    const keptBanner = updateBanner(view, state.banner);
+    for (const child of [...view.children]) {
+      if (child === keptBanner || (hasWorkspace && child === workspace.node) || child.classList.contains("work-queue-sheet")) continue;
+      child.remove();
+    }
 
     // The camera only shows through a webview with nothing painted on it, so
     // the attribute that strips every app surface is set here — the one place
@@ -1174,7 +1178,7 @@ export function startApp(root: HTMLElement): () => void {
     // somebody pressed stays under the finger still on it (`toast.ts`).
     for (const [key, tone] of [["banner", "destructive"], ["report", "neutral"]] as const) {
       const notice = state[key];
-      if (!notice) continue;
+      if (!notice || (key === "banner" && keptBanner)) continue;
       view.insertBefore(
         renderToast({ tone, ...asNotice(notice) }, { dismiss: () => setState({ [key]: undefined }) }),
         workspace.node.isConnected ? workspace.node : null,
@@ -2746,7 +2750,7 @@ export function startApp(root: HTMLElement): () => void {
         });
         return;
       }
-      if (!hub.account) sessionCensus.paired(hub.id);
+      if (!hub.account) sessionCensus.paired(probe);
       setState({
         hubs,
         hubLayouts: rememberLayout(hub.id, probe),

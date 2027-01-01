@@ -633,6 +633,7 @@ export const settings: Record<string, string> = {
 	"settings.general.appUpdates.betaDesc": "새 버전이 빌드되는 즉시 받습니다. 끄면 베타에서 검증된 버전만 받고, 안정 채널에 더 새 버전이 나올 때까지 지금 버전을 유지합니다.",
 	"settings.mobile.subtitle": "폰에 앱을 설치하고 이 컴퓨터와 페어링하는 두 단계입니다.",
 	"settings.mobile.subtitleWithServers": "폰에 앱을 설치하고 직접 연결할 서버를 고른 뒤, 이 컴퓨터와 페어링하세요.",
+	"settings.mobile.subtitleThroughComputer": "폰에 앱을 설치하고 이 컴퓨터와 페어링하는 두 단계입니다. 이 컴퓨터가 켜져 있는 동안 폰에서 이 컴퓨터를 거쳐 서버에 연결할 수 있습니다.",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "앱을 받고 페어링하세요.",
 	"settings.mobile.install.step1": "폰 플랫폼을 고르세요 — QR이 그 설치 페이지로 바뀝니다.",

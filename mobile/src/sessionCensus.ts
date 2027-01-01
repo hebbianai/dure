@@ -134,7 +134,7 @@ export function createSessionCensus(options: {
   refresh: () => Promise<void>;
   /** The Hubs only; `fresh` after this phone changed something there. */
   hubs: (read?: { fresh?: boolean }) => Promise<void>;
-  paired: (id: string) => void;
+  paired: (probe: HubProbe) => void;
   /** Redraw the list at its next quiet deadline without reading a Hub. */
   finishAt: (deadline: number | undefined) => void;
   sync: () => void;
@@ -419,7 +419,7 @@ export function createSessionCensus(options: {
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: lastHubFailure(current.hubErrors[hub.id], failure) };
       const hubs = withHubOfflineSince(current.hubs, hub.id, probe ? undefined : failure, Date.now());
-      const banner = probe && !hub.account && notices.read(probe, Date.now());
+      const banner = probe && !hub.account && notices.read(probe, current.banner);
       const patch = {
         ...(banner ? { banner } : {}),
         ...(hubs ? { hubs } : {}),
@@ -521,7 +521,7 @@ export function createSessionCensus(options: {
   return {
     refresh: () => read(true),
     hubs: (hubs) => read(false, hubs?.fresh),
-    paired: (id) => notices.paired(id, Date.now()),
+    paired: notices.paired,
     finishAt, sync, dispose,
   };
 }

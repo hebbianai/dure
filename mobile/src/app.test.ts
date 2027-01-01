@@ -7305,7 +7305,41 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".home__empty-title")?.textContent).toBe("Waiting for 맥북");
   });
 
-  /** Nothing adds these servers later, so the reason has to stay on screen. */
+  it.each([true, false])("updates one visible failure only when the pairing sent a key (%s)", async (sent) => {
+    const { ipc } = await import("./ipc");
+    const root = await openPairing();
+    hubRows = [hubRow()];
+    const catalog = { ...hubProbe(), agent_spawn: undefined, sessions: [] };
+    const pairing = vi.spyOn(ipc, "hubProbe").mockResolvedValue({ ...catalog, sent_server_key: sent });
+    const failed = [{ id: "build", label: "Builder" }];
+    const list = vi.spyOn(ipc, "hubOpen").mockImplementation(async () => ({ ...catalog, failed_servers: [...failed] }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      pairing.mockRestore();
+      list.mockRestore();
+    });
+    await connectWithOneTimeCode(root);
+    const toast = root.querySelector(".toast--destructive");
+    if (!sent) {
+      expect(toast).toBeNull();
+      return;
+    }
+    expect(toast?.textContent).toContain("Builder");
+    failed.push({ id: "next", label: "Runner" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(root.querySelectorAll(".toast--destructive")).toHaveLength(1);
+    expect(root.querySelector(".toast--destructive")).toBe(toast);
+    expect(toast?.textContent).toContain("2 servers");
+    pick(root, ".toast__close").click();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(root.querySelector(".toast--destructive")).toBeNull();
+    failed.push({ id: "docs", label: "Docs" });
+    const restarted = await launch();
+    expect(restarted.querySelector(".toast--destructive")).toBeNull();
+  });
+
+  /** A failed invitation keeps its own error on screen. */
   it("keeps saying that the code's servers were not added", async () => {
     hubProbeServersError = { code: "pairing_unreachable", message: "No servers were added" };
     const root = await openPairing();

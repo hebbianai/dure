@@ -109,6 +109,8 @@ export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> 
   layout_note: string | null;
   direct_pairing: PairingOutcome | null;
   direct_pairing_error: CommandError | null;
+  /** True only on a pairing result whose redemption included this phone's key. */
+  sent_server_key?: boolean;
   /** Unusable rows from a computer's latest server list, for pairing feedback. */
   failed_servers?: { id: string; label: string }[];
   /** Why a computer just paired could not list its sessions. `sessions` is then unread, not empty. */

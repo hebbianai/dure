@@ -51,7 +51,7 @@ pub(crate) fn receive(
     let hosts: Vec<_> = rows.iter().cloned().map(PairedHost::from).collect();
     *failed = hosts
         .iter()
-        .filter(|host| !host.is_usable())
+        .filter(|host| !host.is_usable() && !host.is_loopback())
         .map(|host| FailedServer {
             id: host.id.clone(),
             label: host.label(),

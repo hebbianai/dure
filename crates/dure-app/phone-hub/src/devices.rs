@@ -1021,6 +1021,33 @@ mod tests {
     }
 
     #[test]
+    fn a_later_versions_server_key_costs_no_phone_its_pairing() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let redeemed = serde_json::json!({"at_ms":100,"connected":true});
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+        let file = serde_json::json!({"hub_devices_version":1, "devices":[
+            {"device_id":"later", "token":"t", "label":"Phone", "redeemed":redeemed,
+             "server_key":{"kind":"another"}, "servers":{"source":"another","refused":true}},
+            {"device_id":"today", "token":"u", "label":"Phone", "redeemed":redeemed,
+             "server_key":key, "servers":{"source":"redemption"}},
+        ]});
+        std::fs::write(&registry.path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let phones = registry.list(None).unwrap();
+        assert_eq!(phones.len(), 2);
+        assert!(phones[0].server_key.is_none() && phones[0].servers.refused);
+        assert_eq!(phones[0].servers.source, None);
+        assert!(phones[1].server_key.as_ref().unwrap().as_str() == key);
+        assert_eq!(phones[1].servers.source, Some(ServerKeySource::Redemption));
+        // What can't be read never counts as the key that came with the code.
+        assert!(registry.ask_server_key("later", true).unwrap());
+        assert!(registry.save_server_key("t", key.parse().unwrap()).unwrap());
+        let phones = registry.list(None).unwrap();
+        assert_eq!(phones[0].servers.source, Some(ServerKeySource::Later));
+    }
+
+    #[test]
     fn rewriting_an_untouched_pairing_adds_no_server_fields() {
         let root = tempfile::tempdir().unwrap();
         let registry = DeviceRegistry::new(root.path());

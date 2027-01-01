@@ -86,19 +86,22 @@ pub(crate) fn pair<G>(
                 };
                 (known_as, public_key)
             };
-            if public_key.is_some() {
+            let sent_server_key = public_key.is_some();
+            if sent_server_key {
                 invitation = None;
             }
             let token = redeem(offer, secret, device_label, known_as, public_key)
                 .map_err(|error| client_error(&error))?;
             let entry = entry_for(offer, token);
             keep(entry.clone(), None)?;
-            list(entry).or_else(|error| {
+            let mut probe = list(entry).or_else(|error| {
                 // The device was reset meanwhile: the computer is not saved any
                 // more, and nothing else of this pairing may go on.
                 guard()?;
                 Ok::<_, CommandError>(unlisted(offer, device_label, error))
-            })?
+            })?;
+            probe.sent_server_key = sent_server_key;
+            probe
         }
     };
     Ok((probe, invitation))
@@ -116,6 +119,7 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
         layout: None,
         layout_note: None,
         direct_pairing: None,
+        sent_server_key: false,
         failed_servers: Vec::new(),
         direct_pairing_error: None,
         list_error: Some(error),

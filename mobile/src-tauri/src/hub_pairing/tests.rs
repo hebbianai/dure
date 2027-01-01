@@ -266,8 +266,9 @@ fn only_a_redemption_that_sent_the_key_skips_the_invitation() {
         if !kept {
             std::fs::write(&keys, b"").unwrap();
         }
-        let (_, invitation) = phone.connect(&code).unwrap();
+        let (probe, invitation) = phone.connect(&code).unwrap();
         let sent = flag && kept && !token;
+        assert_eq!(probe.sent_server_key, sent);
         assert_eq!(invitation.is_none(), sent);
         if !sent {
             assert!(invitation == code.direct_pairing_payload);
@@ -299,7 +300,9 @@ fn a_repeated_redemption_sends_the_same_key_and_skips_the_invitation() {
     code.server_key_v1 = true;
     hub.desk().dying.push_back(Some(Dies::Unanswered));
     assert!(phone.connect(&code).is_err());
-    assert!(phone.connect(&code).unwrap().1.is_none());
+    let (probe, invitation) = phone.connect(&code).unwrap();
+    assert!(probe.sent_server_key);
+    assert!(invitation.is_none());
     let desk = hub.desk();
     let keys: Vec<_> = desk
         .greetings
@@ -359,6 +362,7 @@ fn a_computer_without_an_ssh_invitation_pairs_without_a_server_error() {
     assert!(scanned.direct_pairing_payload.is_none());
     let probe = phone.pair(&scanned).expect("paired through the relay");
     assert!(probe.list_error.is_none());
+    assert!(!probe.sent_server_key);
     assert!(probe.direct_pairing.is_none());
     assert!(probe.direct_pairing_error.is_none());
     assert_eq!(phone.saved()[0].endpoint, "computer.invalid:0");
@@ -609,9 +613,10 @@ fn a_hosts_own_code_keeps_its_account_and_names_the_phone_at_its_computer() {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&body).unwrap())
     );
 
-    let (_, invitation) = phone
+    let (probe, invitation) = phone
         .connect(&offer::decode(&scanned).unwrap())
         .expect("the Host");
+    assert!(!probe.sent_server_key);
     assert!(invitation.is_none());
 
     let saved = phone.saved();

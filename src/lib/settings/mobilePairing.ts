@@ -46,6 +46,12 @@ export const MOBILE_INSTALL_URL: Record<MobilePlatform, string> = {
  */
 export const ONE_TIME_CODES_SINCE: string | undefined = "0.1.10";
 
+/**
+ * Whether a Windows computer's backend turns its phone hub on (#1954). Until
+ * it does, the page says so there and offers nothing.
+ */
+export const PHONES_ON_WINDOWS: boolean = false;
+
 /** A moment on both of the page's clocks: the wall clock can be set back,
  *  and the monotonic one may stand still while the computer sleeps. */
 export interface Moment {

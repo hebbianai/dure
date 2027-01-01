@@ -105,7 +105,7 @@ mockIPC((command, args) => {
     case "hub_probe":
       if (serverCase) {
         paired = true;
-        return catalog;
+        return { ...catalog, sent_server_key: true };
       }
       if (code !== "unlisted" && code !== "outdated") throw { code: "hub_offer_spent", message: "Spent pairing code" };
       paired = true;

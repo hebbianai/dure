@@ -168,6 +168,54 @@ fn an_invitation_or_a_manual_entry_survives_the_first_list() {
 }
 
 #[test]
+fn loopbacks_never_count_as_failed_or_added() {
+    let phone = Phone::new();
+    for (host, installed, pinned) in [
+        ("localhost", false, true),
+        ("[::1]", true, false),
+        ("127.0.0.1", true, true),
+    ] {
+        let mut row = build();
+        row.host = host.into();
+        row.installed = installed;
+        if !pinned {
+            row.host_key_fingerprint = None;
+        }
+        assert!(phone.list("one", &[row]).is_empty());
+        assert!(phone.saved().is_empty());
+        assert!(!phone.keys().exists());
+    }
+}
+
+#[test]
+fn one_unreadable_server_leaves_the_whole_list_untouched() {
+    let phone = Phone::new();
+    phone.list("one", &[build()]);
+    let mut other = build();
+    other.id = "other".into();
+    let mut wire = serde_json::json!(dure_hub_protocol::HubCatalog::default());
+    wire["direct_hosts"] = serde_json::json!([other, null]);
+    let catalog: dure_hub_protocol::HubCatalog = serde_json::from_value(wire).unwrap();
+    assert!(catalog.direct_hosts.is_none());
+    assert!(phone
+        .read("one", "paired-token", catalog.direct_hosts.as_deref())
+        .is_empty());
+    assert_eq!(phone.applied(), Some(vec![build()]));
+    assert_eq!(phone.saved().len(), 1);
+    assert_eq!(phone.saved()[0].id, "build");
+    assert!(identity_store::has_key(
+        &phone.keys(),
+        "build",
+        KeyRole::Attach
+    ));
+    assert!(!identity_store::has_key(
+        &phone.keys(),
+        "other",
+        KeyRole::Attach
+    ));
+}
+
+#[test]
 fn failed_or_unpinned_servers_lose_only_this_grant_and_loopbacks_stay_out() {
     let phone = Phone::new();
     phone.list("one", &[build()]);

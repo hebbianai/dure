@@ -530,7 +530,7 @@ impl PairedHost {
 
     /// An address on the computer that listed it, such as a port forward
     /// there: a loopback or unspecified address, or a `localhost` name.
-    fn is_loopback(&self) -> bool {
+    pub(crate) fn is_loopback(&self) -> bool {
         let host = self
             .host
             .trim()

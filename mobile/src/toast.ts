@@ -38,6 +38,8 @@ interface ToastAction {
 export interface Notice {
   /** What happened, or what did not. */
   readonly title: string;
+  /** A title-only failure whose text can change while the same card stays up. */
+  readonly updateKey?: string;
   /** A second, muted line — which machine, what to look at, the code support
    * asks for. Optional. */
   readonly detail?: string;
@@ -54,6 +56,16 @@ export function asNotice(notice: string | Notice): Notice {
   return typeof notice === "string" ? { title: notice } : notice;
 }
 
+/** Keep the close target and the entrance ledger intact as the count changes. */
+export function updateBanner(view: HTMLElement, notice?: string | Notice): HTMLElement | undefined {
+  if (typeof notice !== "object" || !notice.updateKey) return;
+  const card = view.querySelector<HTMLElement>(":scope > .toast--destructive");
+  if (card?.dataset.updateKey !== notice.updateKey) return;
+  const title = card.querySelector(".toast__title");
+  if (title && title.textContent !== notice.title) title.textContent = notice.title;
+  return card;
+}
+
 export function renderToast(
   model: ToastModel,
   actions: { readonly dismiss: () => void },
@@ -63,6 +75,7 @@ export function renderToast(
   // The entrance ledger keys the toast by its text: a new message rises
   // again, a render that rebuilds the same one stands still.
   card.dataset.text = model.title;
+  if (model.updateKey) card.dataset.updateKey = model.updateKey;
   // A failure asserts, a report is polite — the desktop's own live regions.
   card.setAttribute("role", failure ? "alert" : "status");
   card.setAttribute("aria-atomic", "true");

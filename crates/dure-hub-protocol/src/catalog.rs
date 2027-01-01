@@ -1211,18 +1211,21 @@ fn read_direct_hosts<'de, D: serde::Deserializer<'de>>(
     let serde_json::Value::Array(rows) = serde_json::Value::deserialize(input)? else {
         return Ok(None);
     };
-    // Truncating an oversized list would withdraw grants on the phone.
+    // A shortened list would withdraw servers that work on the phone, so one
+    // that is too long, or has a row this version can't read, says nothing.
     if rows.len() > MAX_DIRECT_HOSTS
         || serde_json::to_vec(&rows).map_or(true, |bytes| bytes.len() > MAX_DIRECT_HOSTS_BYTES)
     {
         return Ok(None);
     }
-    Ok(Some(
-        rows.into_iter()
-            .filter_map(|row| serde_json::from_value(row).ok())
-            .filter(DirectHost::is_well_formed)
-            .collect(),
-    ))
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            serde_json::from_value(row)
+                .ok()
+                .filter(DirectHost::is_well_formed)
+        })
+        .collect())
 }
 
 /// The most boxes a catalog names ([`HubCatalog::boxes`]).
@@ -2714,13 +2717,13 @@ mod tests {
     }
 
     #[test]
-    fn direct_hosts_drop_bad_rows_and_ignore_unreadable_lists() {
+    fn a_list_of_servers_with_an_unreadable_row_says_nothing() {
         use serde_json::json;
         let mut wire = json!(catalog());
         assert!(wire.get("direct_hosts").is_none());
         let good = json!({"id":"dev","name":"Dev","host":"dev.example","port":65535,
             "user":"me","installed":true, "host_key_fingerprint":crate::fingerprint::of_der(b"host")});
-        let mut rows = vec![good.clone(), json!(null)];
+        let mut bad_rows = vec![json!(null)];
         for (field, value) in [
             ("port", json!(0)),
             ("port", json!(65536)),
@@ -2738,19 +2741,26 @@ mod tests {
         ] {
             let mut bad = good.clone();
             bad[field] = value;
-            rows.push(bad);
+            bad_rows.push(bad);
         }
         let failed =
             json!({"id":"box","name":"Box","host":"box","port":1,"user":"you","installed":false});
-        rows.push(failed.clone());
-        rows[0]["future"] = true.into();
+        let mut newer = good.clone();
+        newer["future"] = true.into();
         let mut read = |list| {
             wire["direct_hosts"] = list;
             let frame = frame::encode(&wire, MAX_CATALOG_BYTES).unwrap();
             json!(super::read(&mut frame.as_slice()).unwrap())
         };
-        assert_eq!(read(json!(rows))["direct_hosts"], json!([good, failed]));
+        assert_eq!(
+            read(json!([newer, failed]))["direct_hosts"],
+            json!([good, failed])
+        );
         assert_eq!(read(json!([]))["direct_hosts"], json!([]));
+        for bad in bad_rows {
+            let list = read(json!([good, bad]));
+            assert!(list.get("direct_hosts").is_none(), "{bad}");
+        }
         for bad in [json!(null), json!("?"), json!(vec![good; 129])] {
             assert!(read(bad).get("direct_hosts").is_none());
         }

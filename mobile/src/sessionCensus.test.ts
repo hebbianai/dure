@@ -559,10 +559,17 @@ it("catches up on returning to Work when the day elapsed in the background", () 
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("shows a failed server on a later poll once, even when the sessions stay the same", async () => {
+it("shows a failed server once after an empty list and a good server, even much later", async () => {
   state = { ...state, hubs: [hubs[0]] };
-  census.paired(probe.id);
+  census.paired({ ...probe, sent_server_key: true });
   await census.hubs();
+  expect(state.banner).toBeUndefined();
+  native.hubOpen.mockResolvedValue({ ...probe, host_labels_revision: 1 });
+  native.listServers.mockResolvedValue({ servers: [{ id: "good", label: "Good" }] });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(state.servers?.map((row) => row.id)).toEqual(["good"]);
+  expect(state.banner).toBeUndefined();
+  vi.setSystemTime(Date.now() + 60 * 60_000);
   native.hubOpen.mockResolvedValue({ ...probe, failed_servers: [{ id: "server", label: "Builder" }] });
   await vi.advanceTimersByTimeAsync(2_000);
   expect(state.banner).toMatchObject({ title: expect.stringContaining("Builder") });

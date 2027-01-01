@@ -83,34 +83,57 @@ describe("pairedNotice", () => {
     expect(pairedNotice(paired)).toBeUndefined();
   });
 
-  it("reports only new failed servers during the first ten minutes of this pairing", () => {
+  it("reports each failure until restart only for a pairing that sent the server key", () => {
     speak("en");
     const notices = createServerNotices();
     const failed = (...ids: string[]) => ({
       ...paired, failed_servers: ids.map((id) => ({ id, label: `Build ${id}` })),
     });
-    expect(notices.read(failed("A"), 0)).toBeUndefined();
-    notices.paired(paired.id, 1000);
-    expect(notices.read(paired, 1001)).toBeUndefined();
-    expect(notices.read({ ...failed("A"), id: "older" }, 1002)).toBeUndefined();
-    expect(notices.read(failed("A"), 1100)).toEqual({
+    expect(notices.read(failed("A"))).toBeUndefined();
+    notices.paired(paired);
+    expect(notices.read(failed("A"))).toBeUndefined();
+    const sent = { ...paired, sent_server_key: true };
+    notices.paired(sent);
+    expect(notices.read(paired)).toBeUndefined();
+    expect(notices.read({ ...failed("A"), id: "older" })).toBeUndefined();
+    expect(notices.read(failed("A"))).toEqual({
       tone: "destructive",
+      updateKey: paired.id,
       title: "Couldn't set up access to Build A. Try again in Settings → Phone on Studio.",
     });
-    expect(notices.read(failed("A"), 1200)).toBeUndefined();
-    expect(notices.read(failed("A", "B", "C"), 1300)?.title).toBe(
+    expect(notices.read(failed("A"))).toBeUndefined();
+    expect(notices.read(failed("A", "B", "C"))?.title).toBe(
       "Couldn't set up access to 2 servers. Try again in Settings → Phone on Studio.",
     );
-    expect(notices.read(failed("C", "A", "B"), 1400)).toBeUndefined();
+    expect(notices.read(failed("C", "A", "B"))).toBeUndefined();
     speak("ko");
-    expect(notices.read(failed("D"), 600999)?.title).toBe(
+    expect(notices.read(failed("D"))?.title).toBe(
       "Build D 서버에 접속할 수 있도록 설정하지 못했습니다. Studio의 설정 → 휴대폰에서 다시 시도하세요.",
     );
-    expect(notices.read(failed("E"), 601000)).toBeUndefined();
-    notices.paired(paired.id, 602000);
-    expect(notices.read(failed("A", "B"), 603000)?.title).toBe(
+    expect(notices.read(failed("E"))?.title).toContain("Build E");
+    expect(createServerNotices().read(failed("F"))).toBeUndefined();
+    notices.paired(sent);
+    expect(notices.read(failed("A", "B"))?.title).toBe(
       "서버 2대에 접속할 수 있도록 설정하지 못했습니다. Studio의 설정 → 휴대폰에서 다시 시도하세요.",
     );
+    notices.paired(paired);
+    expect(notices.read(failed("C"))).toBeUndefined();
+  });
+
+  it("counts successive failures together only while this computer's notice is visible", () => {
+    speak("en");
+    const notices = createServerNotices();
+    notices.paired({ ...paired, sent_server_key: true });
+    const failed = (id: string) => ({ ...paired, failed_servers: [{ id, label: id }] });
+    const first = notices.read(failed("Builder"));
+    expect(first?.title).toContain("Builder");
+    expect(notices.read(failed("Builder"), first)).toBeUndefined();
+    const second = notices.read(failed("Runner"), first);
+    expect(second?.title).toBe("Couldn't set up access to 2 servers. Try again in Settings → Phone on Studio.");
+    expect(second?.updateKey).toBe(first?.updateKey);
+    expect(notices.read(failed("Docs"), second)?.title).toContain("3 servers");
+    expect(notices.read(failed("Backup"))?.title).toContain("Backup");
+    expect(notices.read(failed("Builder"))).toBeUndefined();
   });
 
   it("reports a list that has not loaded without calling it a failure", () => {

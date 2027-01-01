@@ -71,7 +71,7 @@ pub struct Reading {
 }
 
 /// The field when it reads, otherwise absent.
-fn readable<'de, T: DeserializeOwned, D: Deserializer<'de>>(
+pub(crate) fn readable<'de, T: DeserializeOwned, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     Ok(Option::<serde_json::Value>::deserialize(deserializer)?
