@@ -65,6 +65,14 @@ it("distinguishes expired mailboxes with the same name by their addresses", asyn
 	expect(action).toHaveBeenCalledWith("mail_reconnect", { id: expired.id });
 });
 
+it("distinguishes equally named address apps by host without showing their paths or queries", async () => {
+	connections = [custom, { ...custom, id: mail.id, address: "https://docs.example.org/private?token=secret" }];
+	render(<WorkSideApps agent={agent} />);
+	await screen.findByText("docs.example.org");
+	expect(screen.getByText("notes.example.org")).toBeTruthy();
+	expect(screen.getByRole("region").textContent).not.toMatch(/private|secret/);
+});
+
 it("asks for a passive read and leaves Apps out when the store is locked", async () => {
 	invoke.mockRejectedValueOnce("storage");
 	render(<WorkSideApps agent={agent} />);
