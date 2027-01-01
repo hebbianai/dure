@@ -50,6 +50,15 @@ function warningText(mode: NonNullable<CodexWarning>) {
 	return t(mode === "auto" ? "agents.signIn.codexAuto" : "agents.signIn.codexKeyring", { store });
 }
 
+// Radix defers close autofocus, so another control may already have focus.
+function returnFocusIfUnclaimed(button: HTMLButtonElement | null) {
+	if (!button?.isConnected) return;
+	const doc = button.ownerDocument;
+	const active = doc.activeElement;
+	if (active && active !== doc.body && active !== doc.documentElement) return;
+	button.focus();
+}
+
 function ConfirmSignIn({ account, warning, onCancel, onConfirm, returnFocus }: {
 	account: string;
 	warning: string;
@@ -162,7 +171,7 @@ export function useAccountActions(
 				<ConfirmSignIn
 					account={name}
 					warning={warning}
-					returnFocus={() => trigger.current?.focus()}
+					returnFocus={() => returnFocusIfUnclaimed(trigger.current)}
 					onCancel={() => setConfirming(false)}
 					onConfirm={() => {
 						setConfirming(false);
