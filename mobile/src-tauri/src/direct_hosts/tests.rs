@@ -168,6 +168,38 @@ fn an_invitation_or_a_manual_entry_survives_the_first_list() {
 }
 
 #[test]
+fn a_first_list_leaves_another_computers_server_alone() {
+    let phone = Phone::new();
+    let theirs = DirectHost {
+        user: "other".into(),
+        host_key_fingerprint: Some(dure_hub_protocol::fingerprint::of_der(b"other")),
+        ..build()
+    };
+    let stored = pairing::to_entry(&PairedHost::from(theirs.clone()), Some("two"));
+    server_store::upsert(&phone.servers(), stored.clone()).unwrap();
+    phone.list("one", &[build()]);
+    assert_eq!(phone.saved(), std::slice::from_ref(&stored));
+    phone.list("two", &[theirs]);
+    assert_eq!(phone.saved(), [stored]);
+    let mut moved = build();
+    moved.port += 1;
+    phone.list("one", &[moved.clone()]);
+    let saved = phone.saved().remove(0);
+    assert_eq!(saved, pairing::to_entry(&moved.into(), Some("one")));
+}
+
+#[test]
+fn a_first_list_adds_its_computer_to_the_same_account() {
+    let phone = Phone::new();
+    let stored = pairing::to_entry(&PairedHost::from(build()), Some("two"));
+    server_store::upsert(&phone.servers(), stored).unwrap();
+    phone.list("one", &[build()]);
+    let mut computers = phone.saved().remove(0).granted_by;
+    computers.sort();
+    assert_eq!(computers, ["one", "two"]);
+}
+
+#[test]
 fn pairing_again_with_the_key_brings_a_server_up_to_date() {
     let phone = Phone::new();
     let mut stored = pairing::to_entry(&PairedHost::from(build()), Some("one"));
