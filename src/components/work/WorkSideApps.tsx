@@ -42,23 +42,29 @@ function TerminalApps({ agentId, sessionId, workspaceId, profile }: {
 		return () => { current = false; };
 	}, [agentId, sessionId, workspaceId, profile, revision]);
 	if (!rows.length) return null;
-	const multiple = rows.filter(row => row.service === "mail").length > 1;
+	const mailboxes = rows.filter(row => row.service === "mail");
 	return (
 		<section aria-label={t("settings.nav.apps")} className="text-xs">
 			<h3 className="mb-1 font-medium text-muted-foreground">{t("settings.nav.apps")}</h3>
 			<ul>
 				{rows.map(row => (
-					<AppRow key={row.id} row={row} multiple={multiple} refresh={() => setRevision(n => n + 1)} />
+					<AppRow key={row.id} row={row} mailboxes={mailboxes} refresh={() => setRevision(n => n + 1)} />
 				))}
 			</ul>
 		</section>
 	);
 }
 
-function AppRow({ row, multiple, refresh }: { row: AppConnection; multiple: boolean; refresh: () => void }) {
+function AppRow({ row, mailboxes, refresh }: {
+	row: AppConnection;
+	mailboxes: AppConnection[];
+	refresh: () => void;
+}) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const mail = row.service === "mail";
+	const sameName = mail && row.name !== row.address &&
+		mailboxes.some(other => other.id !== row.id && other.name === row.name);
 	const custom = row.service === "custom";
 	const Icon = mail ? Mail : custom ? Blocks : CircleDot;
 
@@ -80,7 +86,11 @@ function AppRow({ row, multiple, refresh }: { row: AppConnection; multiple: bool
 				<Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 				<span className="min-w-0">
 					{custom ? <bdi>{row.name}</bdi> : t(mail ? "settings.mail.title" : "settings.issues.title")}
-					{mail && multiple && <span className="text-muted-foreground"> · <bdi>{row.name}</bdi></span>}
+					{mail && mailboxes.length > 1 && (
+						<span className="text-muted-foreground"> · <bdi>{row.name}</bdi>
+							{sameName && <> (<bdi>{row.address}</bdi>)</>}
+						</span>
+					)}
 				</span>
 				{row.needsSignIn && (
 					<Button type="button" size="xs" variant="outline" className="ml-auto shrink-0"
