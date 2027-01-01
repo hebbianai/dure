@@ -36,6 +36,14 @@ const STARTER_INSTALL_SUBPATH: &str = ".local/share/hebbian-ide-cli/session-star
 const STARTER_CURRENT_LINK: &str = "current";
 pub const STARTER_APP_NAME: &str = "Dure.app";
 pub const STARTER_EXECUTABLE_REL: &str = "Contents/MacOS/Dure";
+/// Opt-in environment variable that adds `AssociatedBundleIdentifiers`
+/// (`io.hebbian.ade`, per Apple TN3179) to the starter's transient `launchd`
+/// plist when set to `"1"`. Off by default.
+pub const ASSOCIATED_BUNDLE_ENV: &str = "DURE_MACOS_STARTER_ASSOCIATED_BUNDLE";
+const ASSOCIATED_BUNDLE_PLIST_ENTRY: &str = "\t<key>AssociatedBundleIdentifiers</key>\n\
+\t<array>\n\
+\t\t<string>io.hebbian.ade</string>\n\
+\t</array>\n";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Matches `desk::MAX_ORDER_BYTES` (2 MiB) so oversized orders fail before
@@ -294,8 +302,12 @@ pub fn launch_via_launchd_until(
         os_code: io_error_code(&error),
         detail: error.to_string(),
     })?;
-    let Some(plist_xml) = render_launchd_plist(&order.label, starter_executable, desk.name())
-    else {
+    let Some(plist_xml) = render_launchd_plist(
+        &order.label,
+        starter_executable,
+        desk.name(),
+        associated_bundle_enabled(),
+    ) else {
         return Err(LaunchFailure {
             step: LaunchStep::PlistRender,
             elapsed: started_at.elapsed(),
@@ -535,15 +547,29 @@ fn parse_darwin_major(release: &str) -> Option<u32> {
     release.split('.').next()?.parse::<u32>().ok()
 }
 
+fn associated_bundle_enabled() -> bool {
+    associated_bundle_enabled_from(env::var_os(ASSOCIATED_BUNDLE_ENV).as_deref())
+}
+
+fn associated_bundle_enabled_from(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
 fn render_launchd_plist(
     label: &str,
     starter_executable: &Path,
     service_name: &str,
+    associate_bundle: bool,
 ) -> Option<String> {
     let exe = starter_executable.to_str()?;
     if exe.contains('\0') || label.contains('\0') || service_name.contains('\0') {
         return None;
     }
+    let associated_bundle = if associate_bundle {
+        ASSOCIATED_BUNDLE_PLIST_ENTRY
+    } else {
+        ""
+    };
     Some(format!(
         concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
@@ -557,6 +583,7 @@ fn render_launchd_plist(
             "\t\t<string>{exe}</string>\n",
             "\t\t<string>{service}</string>\n",
             "\t</array>\n",
+            "{associated_bundle}",
             "\t<key>RunAtLoad</key>\n",
             "\t<true/>\n",
             "\t<key>KeepAlive</key>\n",
@@ -571,6 +598,7 @@ fn render_launchd_plist(
         label = escape_xml(label),
         exe = escape_xml(exe),
         service = escape_xml(service_name),
+        associated_bundle = associated_bundle,
     ))
 }
 
@@ -779,6 +807,7 @@ mod tests {
             "io.hebbian.ade.session.abc123",
             Path::new("/Users/a&b/Library/Dure's <App>/Contents/MacOS/Dure"),
             "io.hebbian.ade.session-starter.0123456789abcdef0123456789abcdef",
+            false,
         )
         .unwrap();
         assert!(plist.contains("<string>io.hebbian.ade.session.abc123</string>"));
@@ -789,6 +818,30 @@ mod tests {
         assert!(plist.contains("<key>ProcessType</key>\n\t<string>Interactive</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
         assert!(plist.contains("<key>KeepAlive</key>\n\t<false/>"));
+        assert!(!plist.contains("AssociatedBundleIdentifiers"));
+
+        let associated = render_launchd_plist(
+            "io.hebbian.ade.session.abc123",
+            Path::new("/Users/example/Dure.app/Contents/MacOS/Dure"),
+            "io.hebbian.ade.session-starter.0123456789abcdef0123456789abcdef",
+            true,
+        )
+        .unwrap();
+        assert!(associated.contains(
+            "<key>AssociatedBundleIdentifiers</key>\n\t<array>\n\t\t<string>io.hebbian.ade</string>\n\t</array>"
+        ));
+    }
+
+    #[test]
+    fn associated_bundle_opt_in_is_off_unless_set_to_one() {
+        use std::ffi::OsStr;
+
+        assert!(!associated_bundle_enabled_from(None));
+        assert!(!associated_bundle_enabled_from(Some(OsStr::new(""))));
+        assert!(!associated_bundle_enabled_from(Some(OsStr::new("0"))));
+        assert!(!associated_bundle_enabled_from(Some(OsStr::new("observe"))));
+        assert!(!associated_bundle_enabled_from(Some(OsStr::new("true"))));
+        assert!(associated_bundle_enabled_from(Some(OsStr::new("1"))));
     }
 
     #[test]
