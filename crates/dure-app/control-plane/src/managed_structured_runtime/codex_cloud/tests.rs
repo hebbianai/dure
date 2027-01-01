@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(windows)]
+use crate::fixture_executable::windows_script;
 use crate::fixture_executable::write_fixture_executable;
 use crate::timeline_bridge_test_support::{
     conversation_with_reference, newest_page, turn_boundaries,
@@ -35,6 +37,9 @@ fn installed_by_npm(dir: &TempDir, cli: &Path) -> PathBuf {
         .path()
         .join("npm/node_modules/@openai/codex/bin/codex.js");
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    // Node starts no program whose name has no extension.
+    let program = script.with_file_name("codex.exe");
+    windows_script::put(&program, &std::fs::read(cli).unwrap());
     // Codex gets the console's Ctrl+C itself, and its script waits for it.
     let starts = format!(
         r#"
@@ -42,7 +47,7 @@ const child = require("child_process").spawn({}, process.argv.slice(2), {{ stdio
 process.on("SIGINT", () => {{}});
 child.on("exit", (code) => process.exit(code ?? 1));
 "#,
-        json!(cli)
+        json!(program)
     );
     std::fs::write(&script, starts).unwrap();
     script
