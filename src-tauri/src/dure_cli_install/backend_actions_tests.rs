@@ -202,6 +202,24 @@ fn a_setup_refused_by_the_profile_step_keeps_that_code() {
 }
 
 #[test]
+fn a_refused_login_passes_its_case_on_only_with_a_command_of_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    for (command, passes) in [("icacls key", true), ("one\\ntwo", false)] {
+        let login =
+            format!(r#"{{"reason":"keyFileOpen","keyFile":"C:/key","command":"{command}"}}"#);
+        let refused = format!(
+            r#"{{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.error","error":{{"code":"backend_install_ssh_failed","message":"no","login":{login}}}}}"#
+        );
+        let (_, result) =
+            stages_of_action(BackendAction::Setup, &fake_cli(dir.path(), "", &refused, 2));
+        let passed = serde_json::to_value(result.unwrap_err()).unwrap();
+        let expected: Option<serde_json::Value> =
+            passes.then(|| serde_json::from_str(&login).unwrap());
+        assert_eq!(passed.get("login"), expected.as_ref());
+    }
+}
+
+#[test]
 fn an_install_answers_only_a_release_it_names_as_a_token() {
     let dir = tempfile::tempdir().unwrap();
     let report = |version: &str| {

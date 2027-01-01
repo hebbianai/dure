@@ -238,9 +238,16 @@ pub(crate) struct BackendSetupCheck {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct BackendUpdateError {
     code: String,
     message: String,
+    /// Which case a refused sign-in was, for the app to word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login: Option<RefusedLogin>,
+    /// "refused" when the server showed another key than the trusted one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_key: Option<String>,
     /// The releases an older-release refusal compared, for the row to name.
     #[serde(skip_serializing_if = "Option::is_none")]
     releases: Option<RefusedReleases>,
@@ -270,6 +277,18 @@ pub(crate) struct LostPart {
     there: bool,
 }
 
+/// Why a server took no key, and the key file others may open with the command
+/// that closes it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RefusedLogin {
+    reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+}
+
 /// What runs on the host now, and what this computer pinned there.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct RefusedReleases {
@@ -281,6 +300,8 @@ fn refusal(code: &str, message: impl Into<String>) -> BackendUpdateError {
     BackendUpdateError {
         code: code.to_string(),
         message: message.into(),
+        login: None,
+        server_key: None,
         releases: None,
         removal: None,
     }
@@ -750,9 +771,12 @@ struct Space {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ReportError {
     code: String,
     message: String,
+    login: Option<RefusedLogin>,
+    server_key: Option<String>,
     releases: Option<RefusedReleases>,
     step: Option<String>,
     reason: Option<String>,
@@ -841,6 +865,10 @@ fn checked(report: Report) -> BackendSetupCheck {
 fn cli_refusal(action: BackendAction, error: ReportError) -> BackendUpdateError {
     let a_line = |text: &String| text.len() <= 512 && !text.chars().any(char::is_control);
     BackendUpdateError {
+        login: error.login.filter(|login| {
+            valid_token(&login.reason) && login.key_file.iter().chain(&login.command).all(a_line)
+        }),
+        server_key: error.server_key.filter(|said| valid_token(said)),
         removal: (action == BackendAction::RemoveBackend).then(|| {
             Box::new(StoppedRemoval {
                 step: error

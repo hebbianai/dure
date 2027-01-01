@@ -330,6 +330,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["login-denied-en", "login-denied-ko"],
     about: "Settings → Servers with a backend whose server accepted none of this computer's SSH keys",
   },
+  "backend-server-refused": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 780, height: 700 },
+    scenes: ["key", "file", "server", "saved"].flatMap((what) => ["en", "ko"].map((lang) => `refused-${what}-${lang}`)),
+    about: "Settings → Servers when a server that is on refused: no key accepted, a key file others can open, another server key, and two rows",
+  },
   "backend-remove-dialog": {
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 720, height: 820 },

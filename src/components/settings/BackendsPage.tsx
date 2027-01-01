@@ -24,7 +24,6 @@ import {
 	BackendRemoveDialog,
 } from "@/components/settings/BackendRemoveDialog";
 import {
-	RunDetails,
 	StepLine,
 	WaitingLine,
 } from "@/components/settings/BackendRowLine";
@@ -33,6 +32,7 @@ import {
 	actionLine,
 	nextStep,
 } from "@/components/settings/backendRowSteps";
+import { FailedRunDetails } from "@/components/settings/BackendRefusal";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { ServerIdLine, useServerIds } from "@/components/common/ServerIds";
@@ -633,7 +633,7 @@ function BackendRow({
 				<WaitingLine backend={backend} server={title} />
 			)}
 			{!removal && (
-				<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
+				<FailedRunDetails run={run} />
 			)}
 			{!removal && children}
 			<NotForgotten profileId={backend.profileId} />
@@ -784,7 +784,7 @@ function HostRow({
 			) : (
 				step && <StepLine step={step} />
 			)}
-			<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
+			<FailedRunDetails run={run} />
 			{backend && <NotForgotten profileId={backend.profileId} />}
 			{backend?.kind === "gone" && run?.phase !== "running" && !stopped && halfway?.phase !== "running" && (
 				<LeaveButton ask="forget" onClick={() => onForget(backend)} />

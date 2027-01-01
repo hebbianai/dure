@@ -46,8 +46,9 @@ import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-refere
 import {
   describeSshDestination,
   describeSshFailure,
-  isExplained,
   exchangeOverSshProfile,
+  isExplained,
+  sshRefusal,
 } from "./backend-ssh-dial.mjs";
 import { BackendTransportError } from "./backend-transport-error.mjs";
 import {
@@ -330,6 +331,7 @@ async function readRemoteDescriptor(run) {
   if (exchange?.kind !== "success") {
     fail("backend_profiles_add_ssh_failed", {
       detail: describeSshFailure(exchange), explained: isExplained(exchange),
+      refused: sshRefusal(exchange),
     });
   }
   return parseRemoteDescriptor(exchange.stdout);

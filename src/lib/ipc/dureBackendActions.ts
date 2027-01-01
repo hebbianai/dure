@@ -40,10 +40,43 @@ export type BackendActionOutcome =
 			readonly code: string;
 			/** The CLI's English sentence, for the details. */
 			readonly message: string;
+			/** The server is on and took no key. */
+			readonly login?: RefusedLogin;
+			/** The server is on and showed another key than the trusted one. */
+			readonly serverKeyRefused?: true;
 			/** What an older-release refusal compared: the release running on
 			 * the host, and the one this computer pinned. */
 			readonly releases?: { readonly running: string; readonly pinned: string };
 	  };
+
+const REFUSED_LOGINS = [
+	"keyRejected",
+	"noKeyAccepted",
+	"agentUnreachable",
+	"noAgent",
+	"other",
+] as const;
+
+/** Why a server that is on took none of this computer's keys; `other` when
+ * only the CLI's own sentence says it. */
+export type RefusedLogin =
+	| { readonly reason: (typeof REFUSED_LOGINS)[number] }
+	| {
+			/** Other accounts may open the key file, so `ssh` passed over it. */
+			readonly reason: "keyFileOpen";
+			readonly keyFile: string;
+			/** Closes it, in PowerShell. */
+			readonly command: string;
+	  };
+
+function refusedLogin(value: unknown): RefusedLogin | undefined {
+	const login = record(value);
+	if (!login) return;
+	const { keyFile, command } = login;
+	if (login.reason === "keyFileOpen" && typeof keyFile === "string" && typeof command === "string")
+		return { reason: "keyFileOpen", keyFile, command };
+	return { reason: REFUSED_LOGINS.find((known) => known === login.reason) ?? "other" };
+}
 
 const ACTION_FAILED = "backend_update_failed";
 
@@ -62,11 +95,14 @@ function refused(
 ): Extract<BackendActionOutcome, { kind: "refused" }> {
 	const refusal = record(error);
 	const releases = record(refusal?.releases);
+	const login = refusedLogin(refusal?.login);
 	return {
 		kind: "refused",
 		code: typeof refusal?.code === "string" ? refusal.code : ACTION_FAILED,
 		message:
 			typeof refusal?.message === "string" ? refusal.message : String(error),
+		...(login && { login }),
+		...(refusal?.serverKey === "refused" && { serverKeyRefused: true }),
 		...(releases &&
 			isBackendReleaseVersion(releases.running) &&
 			isBackendReleaseVersion(releases.pinned) && {

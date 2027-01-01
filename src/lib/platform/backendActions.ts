@@ -13,6 +13,7 @@ import {
 	type BackendActionOutcome,
 	type BackendSetupCheck,
 	type BackendUpdateProgress,
+	type RefusedLogin,
 	pinDureBackendAgain,
 	repinDureBackend,
 	setupDureBackend,
@@ -40,6 +41,8 @@ export type BackendActionFailure =
 	| "busy"
 	| "running"
 	| "connection"
+	| "login"
+	| "serverKey"
 	| "release"
 	| "newer"
 	| "hostKey"
@@ -162,11 +165,19 @@ const ACTIONS: {
 	},
 };
 
+type BackendRefusal = Pick<
+	Extract<BackendActionOutcome, { kind: "refused" }>,
+	"code" | "login" | "serverKeyRefused"
+>;
+
 export function backendActionFailure(
 	action: BackendAction,
-	code: string,
+	{ code, login, serverKeyRefused }: BackendRefusal,
 ): BackendActionFailure {
-	return ACTIONS[action].failures.get(code) ?? "other";
+	const failure = ACTIONS[action].failures.get(code) ?? "other";
+	// A server that refused is on, so it isn't the connection that failed.
+	if (failure !== "connection") return failure;
+	return serverKeyRefused ? "serverKey" : login ? "login" : failure;
 }
 
 /** Whether a refusal only says another update of the host is under way:
@@ -221,6 +232,8 @@ export type BackendActionRun = {
 			readonly failure: BackendActionFailure;
 			/** The CLI's own sentence, shown under Details. */
 			readonly detail: string;
+			/** Which case a refused sign-in was. */
+			readonly login?: RefusedLogin;
 	  }
 );
 
@@ -356,8 +369,9 @@ function settled(
 				action,
 				basis,
 				phase: "failed",
-				failure: backendActionFailure(action, outcome.code),
+				failure: backendActionFailure(action, outcome),
 				detail: outcome.message,
+				login: outcome.login,
 			};
 }
 

@@ -20,6 +20,9 @@
 // build-box's backend, which both its Hosts' rows show.
 // `login-denied-en` and `-ko` have messages on for build-box, whose server
 // accepted none of this computer's keys (#4951).
+// `refused-{key,file,server}-{en,ko}` have Set up's check meet a server that
+// is on: it took no key, a key file others can open, and another server key.
+// `refused-saved-{en,ko}` shows two backends' rows after that (#1954).
 // `gone` has build-box's server answer without Dure on it, a
 // profile of no Host whose backend is gone too, and gpu-rig's server give no
 // answer. `pins-one` has build-box's profile pin
@@ -72,6 +75,7 @@ const requested = query.get("scene") ?? "page";
 const commands = /^commands-(en|ko)-(on|off|shared|shared-off|paired|absent)$/.exec(requested);
 const paused = /^setup-paused-(one|many)-(en|ko)$/.exec(requested);
 const loginDenied = /^login-denied-(en|ko)$/.exec(requested);
+const refusedSetup = /^refused-(key|file|server|saved)-(en|ko)$/.exec(requested);
 const removeDialog = /^remove-dialog-(agents|stopping|partial|paused)-(en|ko)$/.exec(requested);
 const scene = commands
 	? commands[2].startsWith("shared") ? "shared-both" : "shared"
@@ -87,7 +91,7 @@ const both = [
 	"shared-stopped",
 	"shared-relay",
 ].includes(scene);
-const lang = (paused?.[2] ?? commands?.[1] ?? loginDenied?.[1] ?? removeDialog?.[2] ?? query.get("lang") ?? "en") as Lang;
+const lang = (paused?.[2] ?? commands?.[1] ?? loginDenied?.[1] ?? refusedSetup?.[2] ?? removeDialog?.[2] ?? query.get("lang") ?? "en") as Lang;
 const WIDTH = Number(query.get("width") ?? 720);
 
 const host = (
@@ -287,6 +291,20 @@ const BUILD_KEY_ASK = {
 const LINGERING_REFUSED =
 	"that host ends this user's processes at logout, and only an administrator can let them keep running there: run sudo loginctl enable-linger $USER on that host once, then try again. Nothing was installed (Could not enable linger: Access denied)";
 
+const KEY_FILE = "C:\\Users\\mina\\.ssh\\id_lab";
+/** What the CLI says of a server that is on and refused. */
+const SERVER_REFUSALS: Record<string, object> = {
+	key: { login: { reason: "keyRejected" } },
+	file: {
+		login: {
+			reason: "keyFileOpen",
+			keyFile: KEY_FILE,
+			command: `icacls '${KEY_FILE}' /inheritance:r /grant:r '*S-1-5-21-1004336348-1177238915-682003330-1001:F' '*S-1-5-18:F' /remove:g '*S-1-5-32-545'`,
+		},
+	},
+	server: { serverKey: "refused" },
+};
+
 /** The confirmation's check, as each scene has it answer. */
 const CHECKS: Record<string, unknown> = {
 	// About 584 MiB: twice v0.2.131's backend payload and 64 MiB, #2268's rule.
@@ -319,6 +337,8 @@ bridge.invoke = (cmd, args) => {
 		return Promise.resolve([{ device_id: "here", label: "Pixel", held_hosts }]);
 	}
 	if (cmd === "dure_backend_setup_check") {
+		if (refusedSetup)
+			return Promise.reject({ code: "backend_install_ssh_failed", message: "", ...SERVER_REFUSALS[refusedSetup[1]] });
 		if (scene === "confirm-key")
 			return Promise.reject({
 				code: "backend_profiles_add_host_key_unknown",
@@ -648,7 +668,21 @@ function seed() {
 		});
 	if (removes) seedRemoval(scene, { build, gpu, ci, lab, oldVm: OLD_VM }, backend);
 	if (scene === "agents-gone") seedAgentsElsewhere(build, gpu);
-	if (scene.startsWith("confirm-")) askBackendSetup(lab.id);
+	if (refusedSetup?.[1] === "saved")
+		useBackendActionStore.setState({
+			runs: {
+				"ci-runner": {
+					action: "update",
+					basis: "behind:0.2.118",
+					phase: "failed",
+					failure: "login",
+					detail: "",
+					login: { reason: "keyRejected" },
+				},
+				[hostRunKey(lab.id)]: { action: "setup", basis: "absent", phase: "failed", failure: "serverKey", detail: "" },
+			},
+		});
+	else if (refusedSetup || scene.startsWith("confirm-")) askBackendSetup(lab.id);
 	if (scene === "shared-stopped") {
 		noteMessagesStopped(["build-box-2"], build.name);
 		useStore.setState({ sshHosts: [TWIN, gpu] });

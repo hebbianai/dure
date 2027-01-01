@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
+import { refusalStep } from "@/components/settings/BackendRefusal";
+import { StepLine } from "@/components/settings/BackendRowLine";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { actionLine } from "@/components/settings/backendRowSteps";
 import { Alert } from "@/components/ui/alert";
@@ -22,6 +24,8 @@ export function WorkNewBackendLine({
 		(state) => state.compatibility?.backend?.packageVersion,
 	);
 	const step = actionLine(run, host.user);
+	const refusal =
+		!message && run?.phase === "failed" ? refusalStep(run.action, run.failure, run.login) : undefined;
 	const text = message ? t(message, { host: host.name }) : step?.text;
 	return (
 		<Alert
@@ -57,6 +61,7 @@ export function WorkNewBackendLine({
 				)}
 			</div>
 			{step?.command && <CopyableCommand command={step.command} wrap />}
+			{refusal && <StepLine step={refusal} />}
 			{open && profileId && (
 				<BackendSetupDialog
 					host={host}

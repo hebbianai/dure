@@ -388,6 +388,21 @@ it("keeps the failure from an install after leaving New and coming back", async 
 	kept();
 });
 
+it("shows why the server refused the install, not only that it did", async () => {
+	setup.mockResolvedValue({
+		kind: "refused",
+		code: "backend_install_ssh_failed",
+		message: "the CLI's own words",
+		login: { reason: "noAgent" },
+	});
+	await openSetup();
+	await act(async () => fireEvent.click(button("Set up")));
+	expect(line()?.textContent).toContain(t("settings.backends.setup.failed.login"));
+	expect(line()?.textContent).toContain(t("settings.backends.refused.login.noAgent"));
+	blocked();
+	kept();
+});
+
 it("returns from Cancel without installing", async () => {
 	await openSetup();
 	fireEvent.click(button("Cancel"));
