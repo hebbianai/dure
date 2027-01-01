@@ -102,12 +102,12 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 					</Button>
 				)}
 			</SettingRow>
-			{saved && !recovering && <span role="status" className="text-muted-foreground">{t("common.saved")}</span>}
+			{saved && !recovering && !connection.renewalPending && <span role="status" className="text-muted-foreground">{t("common.saved")}</span>}
 			{recovering ? (
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<span className="text-status-warn">{t(unsaved ? "settings.apps.unsaved" : "settings.mail.removing")}</span>
 					<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: unsaved ? "mail_retry" : "mail_disconnect", id })}>
-						{t(unsaved ? "common.retry" : "settings.mail.finish")}
+						{t(unsaved ? "settings.apps.saveNow" : "settings.mail.finish")}
 					</Button>
 				</div>
 			) : confirm ? (
@@ -202,12 +202,14 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 
 export function AppsPage({ targetRule }: { targetRule?: string }) {
 	type Apps = NonNullable<Awaited<ReturnType<typeof mailConnections>>>;
-	// Native changes clear the list while it reloads. Keep only the IDs
-	// that were waiting for a save across that gap.
+	// Remember which connections needed a save during this visit. Native
+	// changes clear the list while it reloads, and usage can refresh it again.
 	const [{ apps, previouslyUnsaved }, setApps] = useReducer(
 		(previous: { apps?: Apps; previouslyUnsaved: string[] }, apps: Apps | undefined) => ({
 			apps,
-			previouslyUnsaved: previous.apps?.connections.filter(row => row.unsaved).map(row => row.id) ?? previous.previouslyUnsaved,
+			previouslyUnsaved: apps?.connections
+				.filter(row => row.unsaved || previous.previouslyUnsaved.includes(row.id))
+				.map(row => row.id) ?? previous.previouslyUnsaved,
 		}),
 		{ apps: undefined, previouslyUnsaved: [] },
 	);

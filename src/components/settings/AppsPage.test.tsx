@@ -139,7 +139,7 @@ describe("Apps › Mail", () => {
 		expect(action).toHaveBeenCalledWith("mail_disconnect", { id: mail.id });
 	});
 
-	it.each([true, false])("keeps Retry available and blocks new grants while saving (disconnect %s)", async removing => {
+	it.each([true, false])("keeps Save now available and blocks new grants while saving (disconnect %s)", async removing => {
 		connections = [{ ...mail, removing, unsaved: true, needsSignIn: true }];
 		show();
 		await screen.findByText(t("settings.apps.unsaved"));
@@ -151,7 +151,7 @@ describe("Apps › Mail", () => {
 		expect(screen.queryByText(t("agents.signIn.again"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
 		action.mockResolvedValueOnce({ connections: removing ? [] : [mail] });
-		press("common.retry");
+		press("settings.apps.saveNow");
 		if (removing) await screen.findByText(t("settings.mail.setup"));
 		else await screen.findByText(t("common.saved"));
 		expect(action).toHaveBeenCalledWith("mail_retry", { id: mail.id });
@@ -399,12 +399,12 @@ describe("Apps › Add by address", () => {
 		expect(action).not.toHaveBeenCalled();
 	});
 
-	it("allows another restriction while pending and reports recovery without pressing Retry", async () => {
+	it("allows another restriction while pending and reports recovery without pressing Save now", async () => {
 		const pending = { ...granted, unsaved: true };
 		connections = [pending];
 		show();
 		await screen.findByText(t("settings.apps.unsaved"));
-		expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("settings.apps.saveNow") })).toBeTruthy();
 		action.mockResolvedValueOnce({ connections: [{ ...pending, rules: [] }] });
 		press("common.remove");
 		await waitFor(() => expect(screen.queryByText(rule.tool)).toBeNull());
@@ -416,7 +416,11 @@ describe("Apps › Add by address", () => {
 		connections = [{ ...latest, unsaved: false }];
 		await act(async () => listen.mock.calls[0][1]());
 		await screen.findByText(t("common.saved"));
-		expect(screen.queryByText(t("common.retry"))).toBeNull();
+		await act(async () => listen.mock.calls[0][1]({ payload: "usage" }));
+		expect(screen.getByText(t("common.saved"))).toBeTruthy();
+		await act(async () => listen.mock.calls[0][1]());
+		await screen.findByText(t("common.saved"));
+		expect(screen.queryByText(t("settings.apps.saveNow"))).toBeNull();
 		expect(screen.queryByText(rule.tool)).toBeNull();
 		expect(action.mock.calls).toEqual([
 			["mail_remove_rule", { id: custom.id, ruleId: rule.id }],
@@ -433,7 +437,7 @@ describe("Apps › Add by address", () => {
 		await screen.findByText(t("settings.apps.unsaved"));
 		expect(screen.queryByText(rule.tool)).toBeNull();
 		action.mockResolvedValueOnce({ connections: [{ ...granted, rules: [] }] });
-		press("common.retry");
+		press("settings.apps.saveNow");
 		await screen.findByText(t("settings.custom.ask"));
 		expect(action.mock.calls).toEqual([
 			["mail_remove_rule", { id: custom.id, ruleId: rule.id }],
