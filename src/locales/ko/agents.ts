@@ -666,7 +666,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudAddress.public": "누구나 이 브랜치를 볼 수 있습니다.",
 	"agents.chat.cloudAddress.internal": "회사 구성원 모두가 이 브랜치를 볼 수 있습니다.",
 	"agents.chat.cloudAddress.unknown": "Dure가 이 저장소를 누가 볼 수 있는지 확인하지 못했습니다.",
-	"agents.chat.cloudAddress.recovery": "GitHub에서 브랜치를 삭제하고 no-reply 주소로 커밋을 다시 작성한 뒤 새 이름으로 푸시할 수 있습니다. 그래도 ID로 이전 커밋을 조회할 수 있다면 GitHub 지원팀에 삭제를 요청하세요.",
+	"agents.chat.cloudAddress.recovery": "GitHub에서 브랜치를 삭제하고 no-reply 주소로 커밋을 다시 작성한 뒤 새 이름으로 푸시할 수 있습니다. 이전 커밋은 ID로 계속 조회될 수 있습니다. GitHub 지원팀에 삭제를 요청하세요.",
 	"agents.chat.cloudResult.here": "변경 사항이 이 프로젝트의 {branch} 브랜치에 있습니다.",
 	"agents.chat.cloudResult.notFetched": "Dure가 변경 사항을 가져오지 못했습니다. origin에 {branch} 브랜치가 있는지 확인하세요.",
 	"agents.chat.cloudResult.different": "Dure가 변경 사항을 가져오지 않았습니다. origin의 {branch} 브랜치가 에이전트가 푸시했다고 한 내용과 다릅니다. 에이전트에게 확인을 요청하세요.",
