@@ -13,6 +13,7 @@ import { MemoWorkConversationRow } from "@/components/work/WorkConversationRow";
 import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { WorkListBand } from "@/components/work/WorkListBand";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
+import { WorkAppRequests } from "@/components/work/WorkAppRequests";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkMessageMatches } from "@/components/work/WorkMessageMatches";
 import { WorkStarts } from "@/components/work/WorkStarts";
@@ -53,6 +54,7 @@ import { groupDropChange, rowChoices } from "@/lib/work/workSections";
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
 	const newOpen = useWorkNewStore((state) => state.open);
+	const appsOpen = useWorkConversationStore((state) => state.appRequests.length > 0);
 	const query = useWorkConversationStore((state) => state.query);
 	const all = useWorkConversationStore((state) => state.all);
 	const queueByProfile = useWorkStartQueueStore((state) => state.byProfile);
@@ -204,7 +206,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 				compact={!view.showPreviews}
 				pinMark={!headedPinned}
 				markedUnread={rowChoices(row, list.choices).markedUnread}
-				selected={!newOpen && !selectedQueueKey && row.key === list.selected?.key}
+				selected={!newOpen && !appsOpen && !selectedQueueKey && row.key === list.selected?.key}
 				onSelectRow={handleSelectRow}
 			/>
 		</li>
@@ -262,6 +264,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 			className={cn("flex min-h-0 min-w-0 flex-col", className)}
 		>
 			<WorkListHead collapsibleGroupKeys={projected.collapsibleGroupKeys} />
+			<WorkAppRequests />
 			{!found && <WorkStarts starts={starts} />}
 			{isFilteredEmpty ? (
 				<div className="flex flex-col items-start gap-2 px-3 py-3 text-meta text-muted-foreground">
@@ -327,7 +330,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 								every={list.every}
 								nameOf={nameOf}
 								projectOf={projectOf}
-								selected={newOpen || selectedQueueKey ? undefined : list.selected?.key}
+								selected={newOpen || appsOpen || selectedQueueKey ? undefined : list.selected?.key}
 								noAgents={found.length === 0 && visibleQueuedEntries.length === 0}
 								onSelectRow={handleSelectRow}
 							/>

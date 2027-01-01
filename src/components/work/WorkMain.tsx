@@ -1,6 +1,8 @@
 import { History } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
+import { WorkAppRequestColumn } from "@/components/work/WorkAppRequests";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { WorkConversationColumns } from "@/components/work/WorkConversationColumns";
 import { WorkNewComposer } from "@/components/work/WorkNewComposer";
 import { WorkRecoveryRiskBanner } from "@/components/work/WorkRecoveryRiskBanner";
@@ -34,7 +36,8 @@ export function WorkMain() {
 		[queueByProfile, selectedQueueKey],
 	);
 	const queueShown = !newOpen && selectedQueueEntry !== null;
-	const newShown = newOpen || (!queueShown && !selected && !waiting);
+	const appsOpen = useWorkConversationStore((state) => state.appRequests.length > 0);
+	const newShown = newOpen || (!appsOpen && !queueShown && !selected && !waiting);
 	// What New opens beside it, such as a CLI's installer, goes on while the
 	// person looks at a conversation.
 	const setup = useWorkSignIn(() => {});
@@ -68,6 +71,8 @@ export function WorkMain() {
 					</section>
 				) : queueShown ? (
 					<WorkWaitingQueueDetail entry={selectedQueueEntry} />
+				) : appsOpen ? (
+					<WorkAppRequestColumn />
 				) : (
 					<WorkConversationColumns />
 				)}

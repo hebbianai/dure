@@ -84,6 +84,20 @@ fn understood_rules<'de, D: serde::Deserializer<'de>>(
         .collect())
 }
 
+// A future condition on one grant must neither broaden that grant nor
+// prevent the desktop from opening unrelated accounts.
+fn understood_servers<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> std::result::Result<Vec<super::server::Grant>, D::Error> {
+    let serde_json::Value::Array(items) = serde_json::Value::deserialize(data)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .collect())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
@@ -101,6 +115,13 @@ pub(super) struct Account {
     pub name: String,
     pub address: String,
     pub projects: BTreeSet<Project>,
+    // Old readers can drop this field. They must never see it as a local grant.
+    #[serde(
+        default,
+        deserialize_with = "understood_servers",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub servers: Vec<super::server::Grant>,
     #[serde(
         default,
         deserialize_with = "understood_rules",
@@ -133,6 +154,25 @@ impl Account {
         self.service == service && self.active() && self.projects.contains(project)
     }
 
+    pub fn allows(
+        &self,
+        service: Service,
+        project: &Project,
+        server: Option<&super::server::Server>,
+    ) -> bool {
+        match server {
+            None => self.permits(service, project),
+            Some(key) => {
+                self.service == service
+                    && self.active()
+                    && self
+                        .servers
+                        .iter()
+                        .any(|g| &g.server == key && &g.project == project)
+            }
+        }
+    }
+
     pub fn rule(&self, project: &Project, tool: &str) -> Option<&Rule> {
         self.rules
             .iter()
@@ -140,7 +180,10 @@ impl Account {
     }
 
     pub fn active(&self) -> bool {
-        !self.unsaved && !self.removing && !self.needs_sign_in && !self.projects.is_empty()
+        !self.unsaved
+            && !self.removing
+            && !self.needs_sign_in
+            && (!self.projects.is_empty() || !self.servers.is_empty())
     }
 
     pub fn label(&self) -> String {
@@ -260,6 +303,7 @@ impl<S: Vault> Accounts<S> {
                 }
                 if row.credential.load(&store)?.is_none() {
                     row.projects.clear();
+                    row.servers.clear();
                     row.removing = true;
                 }
                 row.retain_granted_rules();
@@ -277,6 +321,28 @@ impl<S: Vault> Accounts<S> {
             available,
             last_revision: 0,
         })
+    }
+
+    pub fn record_use(
+        &mut self,
+        id: &ConnectionIdV1,
+        server: &super::server::Server,
+        project: &Project,
+        agent: &str,
+    ) -> Result<()> {
+        let g = self
+            .current
+            .accounts
+            .iter_mut()
+            .find(|a| &a.id == id)
+            .and_then(|a| {
+                a.servers
+                    .iter_mut()
+                    .find(|g| &g.server == server && &g.project == project)
+            })
+            .ok_or("unavailable")?;
+        g.remember(agent);
+        Ok(())
     }
 
     pub fn rows(&self) -> &[Account] {
@@ -301,11 +367,24 @@ impl<S: Vault> Accounts<S> {
             .map_err(|_| STORAGE)
     }
 
+    #[cfg(test)]
     pub fn for_call(
         &mut self,
         id: &ConnectionIdV1,
         service: Service,
         project: &Project,
+        expected: Option<u64>,
+        fresh: Option<oauth::Authorized>,
+    ) -> Result<(u64, Zeroizing<Vec<u8>>)> {
+        self.for_origin(id, service, project, None, expected, fresh)
+    }
+
+    pub fn for_origin(
+        &mut self,
+        id: &ConnectionIdV1,
+        service: Service,
+        project: &Project,
+        server: Option<&super::server::Server>,
         expected: Option<u64>,
         fresh: Option<oauth::Authorized>,
     ) -> Result<(u64, Zeroizing<Vec<u8>>)> {
@@ -321,7 +400,9 @@ impl<S: Vault> Accounts<S> {
         }
         let row = self.find(id)?;
         let revision = row.revision;
-        if expected.is_some_and(|previous| previous != revision) || !row.permits(service, project) {
+        if expected.is_some_and(|previous| previous != revision)
+            || !row.allows(service, project, server)
+        {
             return Err("unavailable");
         }
         if !rotated && row.renewal_pending() {
@@ -441,6 +522,7 @@ impl<S: Vault> Accounts<S> {
             name: name.unwrap_or_else(|| auth.email.clone()),
             address: auth.email,
             projects: BTreeSet::new(),
+            servers: Vec::new(),
             rules: Vec::new(),
             needs_sign_in: false,
             temporary: false,
@@ -625,6 +707,7 @@ impl<S: Vault> Accounts<S> {
     pub fn begin_removal(&mut self, id: &ConnectionIdV1) -> Result<()> {
         self.restrict(id, |row| {
             row.projects.clear();
+            row.servers.clear();
             row.removing = true;
         })
     }

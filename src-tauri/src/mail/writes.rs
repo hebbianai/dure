@@ -1,6 +1,7 @@
 //! The relay can propose or withdraw a call and collect its result. Only Work
 //! can approve a call or save a rule. Credentials and rules stay on this desktop.
 use super::accounts::{Accounts, Rule, Vault};
+use super::server::{Request as Remote, Server};
 use super::{
     access, mail_supported, oauth, relay, Action, Answer, ConnectionIdV1, Mail, Query, Result,
     Service, STORAGE,
@@ -43,6 +44,7 @@ pub(super) fn register(app: &AppHandle, updates: bool) -> Result<Arc<Relay>> {
 }
 
 struct Proposal {
+    remote: Option<Remote>,
     caller: Caller,
     project: Project,
     connection: ConnectionIdV1,
@@ -64,6 +66,7 @@ enum Status {
     Allowed,
     Denied,
     Withdrawn,
+    Disconnected,
     Reconnect,
     Refused,
     Changed,
@@ -72,6 +75,7 @@ enum Status {
 }
 
 struct Card {
+    presented: bool,
     id: String,
     ticket: String,
     proposal: Arc<Proposal>,
@@ -103,7 +107,7 @@ fn nonce() -> Result<String> {
 
 // Keep JSON escapes intact. Reveal directional overrides, zero-width marks
 // and other non-printing characters even when they occur in a property name.
-fn visible(text: &str) -> String {
+pub(super) fn visible(text: &str) -> String {
     static MARK: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"\p{M}").expect("Unicode mark"));
     static PICTOGRAPH: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -142,6 +146,7 @@ impl Card {
     fn view(&self) -> Value {
         let p = &self.proposal;
         json!({
+            "remote":p.remote.as_ref().map(Remote::view),
             "id":self.id, "agentId":p.caller.agent, "projectId":p.project.id,
             "sessionId":p.caller.session.session_id,"workspaceId":p.caller.session.workspace_id,
             "host":p.host, "address":p.address, "name":visible(&p.name),
@@ -155,7 +160,10 @@ impl Card {
     }
 
     fn end(&mut self, status: Status) {
-        if self.proposal.updates && status != Status::Withdrawn {
+        if let Some(remote) = &self.proposal.remote {
+            remote.finished();
+        }
+        if self.proposal.updates && !matches!(status, Status::Withdrawn | Status::Disconnected) {
             self.notify = nonce().ok().map(|id| {
                 // Only pre-handoff failures become Changed or Reconnect.
                 // A 401 from the call itself gets the ordinary notice.
@@ -235,7 +243,7 @@ impl Card {
         match self.status {
             Status::Denied => Answer::Declined,
             // A result lookup may arrive via an older backend after a restart.
-            Status::Changed | Status::Withdrawn => Answer::Changed,
+            Status::Changed | Status::Withdrawn | Status::Disconnected => Answer::Changed,
             Status::Reconnect => Answer::Reconnect,
             Status::NoAccess => Answer::NoAccess,
             Status::Waiting | Status::Sending => Answer::Pending(self.ticket.clone()),
@@ -293,6 +301,7 @@ impl Scope {
 
 struct Conversation {
     scope: Scope,
+    watch: Option<Remote>,
     denied: BTreeSet<[u8; 32]>,
 }
 
@@ -323,6 +332,18 @@ enum Press {
 }
 
 impl Requests {
+    fn disconnect(&mut self) {
+        self.relay = Weak::new();
+        for card in self
+            .cards
+            .iter_mut()
+            .filter(|c| c.status == Status::Waiting)
+        {
+            card.end(Status::Disconnected);
+            card.notify = None;
+        }
+    }
+
     fn register(&mut self, updates: bool) -> Arc<Relay> {
         let relay = Arc::new(Relay { updates });
         self.relay = Arc::downgrade(&relay);
@@ -338,12 +359,12 @@ impl Requests {
         let card = self
             .cards
             .iter_mut()
-            .find(|c| c.id == id && c.status == Status::Waiting)
+            .find(|c| c.id == id && c.presented && c.status == Status::Waiting)
             .ok_or("unavailable")?;
         if !online {
             return Ok(Press::Offline);
         }
-        if card.repeat && choice == Choice::Always {
+        if (card.repeat || card.proposal.remote.is_some()) && choice == Choice::Always {
             return Err("unavailable");
         }
         if let Some(proposal) = card.press(choice != Choice::Deny)? {
@@ -374,8 +395,11 @@ impl Requests {
             project: proposal.project.clone(),
             connection: proposal.connection.clone(),
         };
-        let conversation = self.conversations.iter().find(|c| c.scope == scope);
-        if conversation.is_some_and(|c| c.denied.contains(&proposal.denial_key())) {
+        let conversation = self.conversations.iter_mut().find(|c| c.scope == scope);
+        if conversation
+            .as_ref()
+            .is_some_and(|c| c.denied.contains(&proposal.denial_key()))
+        {
             return Ok((Answer::Declined, None));
         }
 
@@ -425,10 +449,12 @@ impl Requests {
             Retry::Paused
         );
         let rule_id = rule
-            .filter(|r| !repeat && proposal.matches(r))
+            .filter(|r| proposal.remote.is_none() && !repeat && proposal.matches(r))
             .map(|r| r.id.clone());
+        let remote = proposal.remote.clone();
         let ticket = nonce()?;
         self.cards.push(Card {
+            presented: true,
             id: nonce()?,
             ticket: ticket.clone(),
             tool_changed: self.changed.remove(&(
@@ -452,14 +478,46 @@ impl Requests {
             collected: false,
             notify: None,
         });
-        let watch = conversation.is_none().then(|| {
-            self.conversations.push(Conversation {
-                scope: scope.clone(),
-                denied: BTreeSet::new(),
-            });
-            scope
-        });
+        // A session can outlive its SSH stream. Keep its denials, but check
+        // liveness through the newest request, even if its ID was reused.
+        let watch = match conversation {
+            None => {
+                self.conversations.push(Conversation {
+                    scope: scope.clone(),
+                    watch: remote,
+                    denied: BTreeSet::new(),
+                });
+                Some(scope)
+            }
+            Some(c) if remote.is_some() => {
+                c.watch = remote;
+                Some(scope)
+            }
+            Some(_) => None,
+        };
         Ok((Answer::Pending(ticket), watch))
+    }
+
+    // A server card can only be shown after its caller has a ticket.
+    fn received(&mut self, ticket: &str, delivered: bool) {
+        if let Some(i) = self
+            .cards
+            .iter()
+            .position(|c| c.ticket == ticket && !c.presented)
+        {
+            if delivered
+                && self.cards[i].status == Status::Waiting
+                && self.cards[i]
+                    .proposal
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| !r.closed())
+            {
+                self.cards[i].presented = true;
+            } else if let Some(remote) = &self.cards.remove(i).proposal.remote {
+                remote.finished();
+            }
+        }
     }
 
     fn views(&self) -> Vec<Value> {
@@ -469,6 +527,7 @@ impl Requests {
             .chain(
                 self.cards
                     .iter()
+                    .filter(|c| c.presented)
                     .filter(|c| {
                         c.ended
                             .is_none_or(|(at, _)| c.rule_id.is_none() && at.elapsed() < SHOW)
@@ -492,6 +551,8 @@ impl Requests {
             .ok_or("unavailable")?;
         if let Some(answer) = answer {
             card.finish(answer);
+        } else if card.proposal.remote.is_some() {
+            card.end(Status::Disconnected);
         } else if card.rule_id.is_some() {
             card.end(Status::Changed);
         } else {
@@ -581,6 +642,17 @@ impl Requests {
         answer
     }
 
+    fn watching(&self, scope: &Scope, request: Option<&Remote>) -> bool {
+        request.is_none_or(|r| {
+            self.conversations.iter().any(|c| {
+                c.scope == *scope
+                    && c.watch
+                        .as_ref()
+                        .is_some_and(|latest| latest.same_request(r))
+            })
+        })
+    }
+
     fn watch_updates(&mut self, scope: &Scope) -> Option<bool> {
         let index = self.conversations.iter().position(|c| c.scope == *scope)?;
         if self.conversations[index].denied.is_empty()
@@ -618,10 +690,60 @@ impl Requests {
     }
 }
 
-fn update<T>(app: &AppHandle, f: impl FnOnce(&mut Requests) -> Result<T>) -> Result<T> {
+// A server supplies all of its agent and project IDs. Give each verified
+// server its own ticket space, limits, denials and retry history.
+fn pool(state: &Mail, server: Option<&Server>) -> Result<Arc<Mutex<Requests>>> {
+    match server {
+        None => Ok(state.requests.clone()),
+        Some(key) => state
+            .remote
+            .lock()
+            .map_err(|_| STORAGE)?
+            .get(key)
+            .cloned()
+            .ok_or("unavailable"),
+    }
+}
+fn all(app: &AppHandle) -> Result<Vec<Arc<Mutex<Requests>>>> {
     let state = app.state::<Mail>();
-    let mut requests = state.requests.lock().map_err(|_| STORAGE)?;
+    let mut pools = vec![state.requests.clone()];
+    pools.extend(state.remote.lock().map_err(|_| STORAGE)?.values().cloned());
+    Ok(pools)
+}
+fn update<T>(app: &AppHandle, f: impl FnOnce(&mut Requests) -> Result<T>) -> Result<T> {
+    update_at(app, None, f)
+}
+fn update_at<T>(
+    app: &AppHandle,
+    server: Option<&Server>,
+    f: impl FnOnce(&mut Requests) -> Result<T>,
+) -> Result<T> {
+    let pool = pool(&app.state::<Mail>(), server)?;
+    let mut requests = pool.lock().map_err(|_| STORAGE)?;
     f(&mut requests)
+}
+
+pub(super) fn register_server(app: &AppHandle, server: &Server) -> Result<Arc<Relay>> {
+    app.state::<Mail>()
+        .remote
+        .lock()
+        .map_err(|_| STORAGE)?
+        .entry(server.clone())
+        .or_default();
+    update_at(app, Some(server), |q| {
+        // A replacement can register before the old task is dropped.
+        q.disconnect();
+        Ok(q.register(true))
+    })
+}
+pub(super) fn disconnected(app: &AppHandle, server: &Server, relay: &Weak<Relay>) {
+    let _ = update_at(app, Some(server), |q| {
+        if q.relay.ptr_eq(relay) {
+            q.disconnect();
+        }
+        Ok(())
+    });
+    changed(app)
 }
 
 pub(super) fn changed(app: &AppHandle) {
@@ -629,14 +751,16 @@ pub(super) fn changed(app: &AppHandle) {
 }
 
 pub(super) fn revalidate(app: &AppHandle, book: &Accounts<impl Vault>) {
-    let _ = update(app, |requests| {
-        for card in &mut requests.cards {
-            if !card.proposal.current(book) {
-                card.withdraw(&mut requests.retries);
+    for pool in all(app).unwrap_or_default() {
+        if let Ok(mut guard) = pool.lock() {
+            let requests = &mut *guard;
+            for card in &mut requests.cards {
+                if !card.proposal.current(book) {
+                    card.withdraw(&mut requests.retries);
+                }
             }
         }
-        Ok(())
-    });
+    }
     changed(app);
 }
 
@@ -697,8 +821,12 @@ pub(super) fn ask(
     live: &Weak<Relay>,
     tools: Vec<Tool>,
     marks: Option<Value>,
-    (deadline, delivered): (Instant, tokio::sync::oneshot::Receiver<()>),
+    (deadline, delivered, remote): (Instant, tokio::sync::oneshot::Receiver<()>, Option<&Remote>),
 ) -> Result<Answer> {
+    if remote.is_some_and(|r| !r.current()) {
+        return Err("unavailable");
+    }
+    let server = remote.map(|r| r.server.clone());
     let Action::RequestWrite {
         caller,
         tool,
@@ -719,17 +847,24 @@ pub(super) fn ask(
         || {},
         |book| {
             let row = book.find(&query.connection_id)?;
-            if revision != row.revision || !row.permits(Service::Custom, &query.project) {
+            if revision != row.revision
+                || !row.allows(Service::Custom, &query.project, server.as_ref())
+            {
                 return Err("unavailable");
             }
-            update(app, |requests| {
+            update_at(app, server.as_ref(), |requests| {
                 if !live.ptr_eq(&requests.relay) || Instant::now() >= deadline {
                     return Err("unavailable");
                 }
                 let start = requests.cards.is_empty();
-                let rule = row.rule(&query.project, &tool.name);
+                let rule = if remote.is_none() {
+                    row.rule(&query.project, &tool.name)
+                } else {
+                    None
+                };
                 let (answer, watch_scope) = requests.propose(
                     Proposal {
+                        remote: remote.cloned(),
                         caller,
                         project: query.project,
                         connection: query.connection_id,
@@ -744,6 +879,9 @@ pub(super) fn ask(
                     },
                     rule,
                 )?;
+                if remote.is_some() && matches!(answer, Answer::Pending(_)) {
+                    requests.cards.last_mut().ok_or("unavailable")?.presented = false;
+                }
                 let automatic = requests.cards.last().and_then(|card| {
                     let rule_id = card.rule_id.clone()?;
                     Some((card.id.clone(), Arc::clone(&card.proposal), rule_id))
@@ -753,18 +891,31 @@ pub(super) fn ask(
         },
     )?;
     if let Some(scope) = watch_scope {
-        tauri::async_runtime::spawn(watch(app.clone(), scope));
+        tauri::async_runtime::spawn(watch(app.clone(), scope, remote.cloned()));
     }
     if !matches!(answer, Answer::Pending(_)) {
         return Ok(answer);
     }
-    changed(app);
-    if let Some((id, proposal, rule_id)) = automatic {
+    if let (Some(origin), Answer::Pending(ticket)) = (remote.cloned(), &answer) {
+        let ticket = ticket.clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let ready = delivered.await.is_ok() && origin.may_show().await;
+            let _ = update_at(&app, Some(&origin.server), |q| {
+                q.received(&ticket, ready);
+                Ok(())
+            });
+            changed(&app);
+        });
+    } else if let Some((id, proposal, rule_id)) = automatic {
+        changed(app);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let delivered = delivered.await.is_ok();
             let _ = execute(app, id, proposal, Approval::Rule { rule_id, delivered }).await;
         });
+    } else {
+        changed(app);
     }
     if start {
         let app = app.clone();
@@ -772,7 +923,7 @@ pub(super) fn ask(
             let mut previous = Instant::now();
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                let tick = update(&app, |requests| {
+                let tick = update_at(&app, server.as_ref(), |requests| {
                     let now = Instant::now();
                     let refresh = requests.tick(previous, now);
                     for card in &mut requests.cards {
@@ -801,15 +952,31 @@ pub(super) fn ask(
 
 // Never hold either lock across an inspection. Only an affirmative end
 // for the original session can retire a still-waiting card.
-async fn watch(app: AppHandle, scope: Scope) {
+async fn watch(app: AppHandle, scope: Scope, remote: Option<Remote>) {
+    let server = remote.as_ref().map(|r| &r.server);
     loop {
         tokio::time::sleep(CHECK_INTERVAL).await;
-        let Ok(Some(updates)) = update(&app, |requests| Ok(requests.watch_updates(&scope))) else {
+        let Ok(Some(updates)) = update_at(&app, server, |requests| {
+            if !requests.watching(&scope, remote.as_ref()) {
+                return Ok(None);
+            }
+            Ok(requests.watch_updates(&scope))
+        }) else {
             return;
         };
-        if scope.ended(updates).await {
-            let _ = update(&app, |requests| {
-                requests.retire(&scope);
+        let ended = match &remote {
+            None => scope.ended(updates).await,
+            Some(r) => match r.check(relay::Check::Waiting).await {
+                Some(current) => !current,
+                None if r.closed() => return,
+                None => continue,
+            },
+        };
+        if ended {
+            let _ = update_at(&app, server, |requests| {
+                if requests.watching(&scope, remote.as_ref()) {
+                    requests.retire(&scope);
+                }
                 Ok(())
             });
             changed(&app);
@@ -820,11 +987,18 @@ async fn watch(app: AppHandle, scope: Scope) {
 
 // Serialize with a Work press. Never consume a result or undo a decision.
 // Keep the ticket in the bounded history so a lost acknowledgement is recoverable.
-pub(super) fn cancel(state: &Mail, query: &Query) -> Answer {
+#[cfg(test)]
+fn cancel(state: &Mail, query: &Query) -> Answer {
+    cancel_at(state, query, None)
+}
+pub(super) fn cancel_at(state: &Mail, query: &Query, server: Option<&Server>) -> Answer {
     let Action::WithdrawWrite { caller, ticket } = &query.action else {
         return Answer::Uncertain;
     };
-    let Ok(mut requests) = state.requests.try_lock() else {
+    let Ok(pool) = pool(state, server) else {
+        return Answer::Uncertain;
+    };
+    let Ok(mut requests) = pool.try_lock() else {
         return Answer::Retry;
     };
     let Some(card) = requests.cards.iter_mut().find(|c| &c.ticket == ticket) else {
@@ -846,10 +1020,15 @@ pub(super) fn cancel(state: &Mail, query: &Query) -> Answer {
 
 // This runs inline on the relay. Never wait on the credential store or
 // leave a worker that can take the single-use answer after a busy reply.
-pub(super) fn result(
+#[cfg(test)]
+fn result(state: &Mail, query: &Query, delivered: tokio::sync::oneshot::Receiver<()>) -> Answer {
+    result_at(state, query, delivered, None)
+}
+pub(super) fn result_at(
     state: &Mail,
     query: &Query,
     delivered: tokio::sync::oneshot::Receiver<()>,
+    server: Option<&Server>,
 ) -> Answer {
     let Ok(owner) = state.owner.try_lock() else {
         return Answer::Retry;
@@ -857,7 +1036,10 @@ pub(super) fn result(
     let Some(owner) = owner.as_ref() else {
         return Answer::Uncertain;
     };
-    let Ok(mut requests) = state.requests.try_lock() else {
+    let Ok(pool) = pool(state, server) else {
+        return Answer::Uncertain;
+    };
+    let Ok(mut requests) = pool.try_lock() else {
         return Answer::Retry;
     };
     requests.collect_result(&owner.accounts, query, delivered)
@@ -874,7 +1056,8 @@ impl Proposal {
     }
 
     fn matches(&self, rule: &Rule) -> bool {
-        rule.project == self.project
+        self.remote.is_none()
+            && rule.project == self.project
             && rule.tool == self.tool.name
             && rule.digest == oauth::custom::fingerprint(&self.tool, &self.marks)
     }
@@ -885,7 +1068,8 @@ impl Proposal {
         answer: &Option<Answer>,
         confirmed: bool,
     ) -> bool {
-        confirmed
+        self.remote.is_none()
+            && confirmed
             && matches!(answer, Some(Answer::ToolResult(_)))
             && self.current(book)
             && self.save_rule(book).is_ok()
@@ -917,11 +1101,18 @@ impl Proposal {
         book.find(&self.connection).is_ok_and(|row| {
             row.revision == self.revision
                 && row.address == self.address
-                && row.permits(Service::Custom, &self.project)
+                && row.allows(
+                    Service::Custom,
+                    &self.project,
+                    self.remote.as_ref().map(|r| &r.server),
+                )
         })
     }
 
     async fn check(&self, check: relay::Check) -> Option<bool> {
+        if let Some(remote) = &self.remote {
+            return remote.check(check).await;
+        }
         relay::check_write(&self.caller, &self.project, &self.connection, check).await
     }
 
@@ -964,6 +1155,7 @@ impl Proposal {
             app,
             &self.connection,
             &self.project,
+            self.remote.as_ref().map(|r| &r.server),
             self.revision,
             deadline,
         ) {
@@ -1000,7 +1192,12 @@ impl Proposal {
                 true
             },
         );
-        let current = access(app, || {}, |book| Ok(self.current(book))) == Ok(true);
+        let current = match &self.remote {
+            Some(origin) if sent.get() => {
+                super::server::used(app, origin, &self.project, &self.connection, self.revision)
+            }
+            _ => access(app, || {}, |book| Ok(self.current(book))) == Ok(true),
+        };
         if unavailable.get() && !sent.get() {
             return self.while_offline(app);
         }
@@ -1008,6 +1205,9 @@ impl Proposal {
     }
 
     fn while_offline(&self, app: &AppHandle) -> Option<Answer> {
+        if let Some(remote) = &self.remote {
+            return remote.unsent();
+        }
         // Only a failure before handoff may return the card to Waiting.
         if update(app, |requests| Ok(requests.online())) == Ok(false)
             || (self.updates
@@ -1042,7 +1242,17 @@ pub(crate) fn app_write_requests(app: AppHandle, webview: Webview) -> Result<Vec
     if !mail_supported(webview) {
         return Err("unavailable");
     }
-    update(&app, |requests| Ok(requests.views()))
+    let mut views = vec![];
+    let state = app.state::<Mail>();
+    views.extend(state.requests.lock().map_err(|_| STORAGE)?.views());
+    for (server, pool) in state.remote.lock().map_err(|_| STORAGE)?.clone() {
+        let profiles = json!(server.profiles(&app));
+        for mut row in pool.lock().map_err(|_| STORAGE)?.views() {
+            row["remote"]["profiles"] = profiles.clone();
+            views.push(row);
+        }
+    }
+    Ok(views)
 }
 
 #[tauri::command]
@@ -1055,7 +1265,15 @@ pub(crate) async fn app_write_answer(
     if !mail_supported(webview) {
         return Err("unavailable");
     }
-    let pressed = update(&app, |requests| requests.press(&id, choice))?;
+    let mut pressed = None;
+    for pool in all(&app)? {
+        let mut requests = pool.lock().map_err(|_| STORAGE)?;
+        if requests.cards.iter().any(|c| c.id == id) {
+            pressed = Some(requests.press(&id, choice)?);
+            break;
+        }
+    }
+    let pressed = pressed.ok_or("unavailable")?;
     changed(&app);
     let proposal = match pressed {
         Press::Offline => return Ok(false),
@@ -1115,7 +1333,11 @@ async fn execute(
                 } else {
                     None
                 };
-                update(&app, |requests| requests.complete(&id, answer, saved, book))
+                update_at(
+                    &app,
+                    proposal.remote.as_ref().map(|r| &r.server),
+                    |requests| requests.complete(&id, answer, saved, book),
+                )
             },
         )?;
         changed(&app);
@@ -1129,13 +1351,18 @@ async fn notice(app: AppHandle, check: relay::Check, id: String, proposal: Arc<P
     // Retry only the idempotent inbox notice, never the service call.
     for delay in [0, 1, 3, 10, 30].into_iter().chain(std::iter::repeat(60)) {
         tokio::time::sleep(Duration::from_secs(delay)).await;
-        if update(&app, |requests| {
-            Ok(requests
-                .cards
-                .iter()
-                .any(|c| c.id == id && c.needs_notice()))
-        }) != Ok(true)
+        if update_at(
+            &app,
+            proposal.remote.as_ref().map(|r| &r.server),
+            |requests| {
+                Ok(requests
+                    .cards
+                    .iter()
+                    .any(|c| c.id == id && c.needs_notice()))
+            },
+        ) != Ok(true)
             || proposal.check(check.clone()).await == Some(true)
+            || proposal.remote.as_ref().is_some_and(Remote::closed)
         {
             return;
         }
@@ -1157,8 +1384,141 @@ mod tests {
         ticket
     }
 
+    #[test]
+    fn a_known_session_is_watched_on_the_new_stream_and_retires_when_it_ends() {
+        let mut q = Requests::default();
+        let _first = q.register(true);
+        let old = super::super::server::fixture("Cedar");
+        let new = super::super::server::fixture("Cedar");
+        let mut p = proposal();
+        p.remote = Some(old.clone());
+        let (_, Some(scope)) = q.insert(p).unwrap() else {
+            panic!("first watch")
+        };
+        assert!(q.watching(&scope, Some(&old)));
+        q.disconnect();
+        let _second = q.register(true);
+        let mut p = proposal();
+        p.remote = Some(new.clone());
+        let (_, Some(next)) = q.insert(p).unwrap() else {
+            panic!("new watch")
+        };
+        assert!(next == scope);
+        assert!(!q.watching(&scope, Some(&old)));
+        assert!(q.watching(&next, Some(&new)));
+        assert_eq!(q.watch_updates(&next), Some(true));
+        q.retire(&next);
+        assert!(q.cards[1].status == Status::Changed);
+        assert!(q.cards[1].collected);
+        assert!(!q.watching(&next, Some(&new)));
+    }
+
+    #[test]
+    fn a_missing_ticket_receipt_removes_only_the_unseen_request() {
+        let mut q = Requests::default();
+        let _online = q.register(true);
+        let mut first = proposal();
+        first.remote = Some(super::super::server::fixture("Cedar"));
+        let mut other = proposal();
+        other.remote = first.remote.clone();
+        other.caller.agent = AgentIdV1::new("other").unwrap();
+        q.insert(first).unwrap();
+        let waiting = q.cards[0].id.clone();
+        let (Answer::Pending(ticket), _) = q.insert(other).unwrap() else {
+            panic!("pending")
+        };
+        q.cards[1].presented = false;
+        let id = q.cards[1].id.clone();
+        assert!(q.press(&id, Choice::Once).is_err());
+        assert_eq!(q.views().len(), 1);
+        q.received(&ticket, false);
+        assert_eq!(q.cards.len(), 1);
+        assert!(matches!(
+            q.press(&waiting, Choice::Once),
+            Ok(Press::Send(_))
+        ));
+    }
+
+    #[test]
+    fn a_server_cannot_spend_another_servers_or_the_local_agents_places_or_permissions() {
+        let mut cedar = Requests::default();
+        let mut fir = Requests::default();
+        let mut local = Requests::default();
+        let _connected = cedar.register(true);
+        for i in 0..MAX_REQUESTS {
+            let mut p = proposal();
+            p.remote = Some(super::super::server::fixture("Cedar"));
+            p.caller.agent = AgentIdV1::new(format!("agent-{i}")).unwrap();
+            cedar.insert(p).unwrap();
+        }
+        let mut other = proposal();
+        other.remote = Some(super::super::server::fixture("Fir"));
+        other.caller.agent = cedar.cards[0].proposal.caller.agent.clone();
+        let mut here = proposal();
+        here.caller.agent = other.caller.agent.clone();
+        assert!(cedar.insert(proposal()).is_err());
+        assert!(fir.insert(other).is_ok());
+        assert!(local.insert(here).is_ok());
+        let id = cedar.cards[0].id.clone();
+        assert!(cedar.press(&id, Choice::Always).is_err());
+        assert!(fir.press(&id, Choice::Once).is_err());
+        assert_eq!(cedar.cards[0].view()["remote"]["server"], "Cedar");
+        assert_eq!(fir.cards[0].view()["remote"]["server"], "Fir");
+        assert!(local.cards[0].view()["remote"].is_null());
+        cedar.disconnect();
+        assert!(cedar.cards.iter().all(|c| c.status == Status::Disconnected));
+        assert!(local.cards[0].status == Status::Waiting && fir.cards[0].status == Status::Waiting);
+        let _renewed = cedar.register(true);
+        assert!(cedar.press(&id, Choice::Once).is_err());
+    }
+
+    #[test]
+    fn a_disconnect_before_handoff_closes_unsent_and_a_lost_answer_after_handoff_never_replays() {
+        for sent in [false, true] {
+            let mut queue = Requests::default();
+            let _connected = queue.register(true);
+            let mut p = proposal();
+            let (mut book, id) =
+                crate::mail::accounts::tests::custom_book(&p.address, p.project.clone());
+            let grant = super::super::server::test_grant("Cedar", p.project.clone());
+            super::super::server::edit(&mut book, &id, &grant.key(), Some(grant)).unwrap();
+            p.remote = Some(super::super::server::fixture("Cedar"));
+            p.revision = book.find(&id).unwrap().revision;
+            p.connection = id;
+            let (answer, _) = queue.insert(p).unwrap();
+            assert!(matches!(answer, Answer::Pending(_)));
+            let id = queue.cards[0].id.clone();
+            let Press::Send(p) = queue.press(&id, Choice::Once).unwrap() else {
+                panic!("press")
+            };
+            assert!(p.current(&book));
+            queue.disconnect();
+            assert!(queue.cards[0].status == Status::Sending);
+            let answer =
+                sent.then(|| Proposal::outcome(Err(oauth::Error::Unavailable), true, true));
+            queue.complete(&id, answer, None, &book).unwrap();
+            let card = &mut queue.cards[0];
+            if sent {
+                assert!(card.status == Status::Uncertain);
+                assert!(matches!(
+                    card.collect(&p.caller, &p.project, &p.connection),
+                    Answer::Uncertain
+                ));
+            } else {
+                assert!(card.status == Status::Disconnected);
+                assert!(matches!(
+                    card.collect(&p.caller, &p.project, &p.connection),
+                    Answer::Changed
+                ));
+            }
+            let _renewed = queue.register(true);
+            assert!(queue.press(&id, Choice::Once).is_err());
+        }
+    }
+
     pub(super) fn proposal() -> Proposal {
         Proposal {
+            remote: None,
             updates: true,
             caller: Caller {
                 agent: AgentIdV1::new("agent-a").unwrap(),

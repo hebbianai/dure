@@ -4,6 +4,7 @@
 mod accounts;
 mod oauth;
 mod relay;
+mod server;
 pub(crate) mod writes;
 
 use crate::app_sign_in::SystemSignIns;
@@ -57,12 +58,14 @@ struct Owner {
 #[derive(Default)]
 pub(crate) struct Mail {
     owner: Mutex<Option<Owner>>,
-    requests: Mutex<writes::Requests>,
+    requests: Arc<Mutex<writes::Requests>>,
+    remote: Mutex<BTreeMap<server::Server, Arc<Mutex<writes::Requests>>>>,
 }
 
 pub(crate) fn start(app: &AppHandle) {
     if relay::supported() {
         relay::start(app.clone());
+        server::start(app.clone());
     }
 }
 
@@ -100,6 +103,7 @@ fn access<T>(
     let result = f(accounts);
     if accounts.last_revision != before {
         writes::revalidate(app, accounts);
+        server::changed();
         notify();
         let _ = app.emit("mail-connections-changed", ());
     }
@@ -111,7 +115,7 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
         Ok(book
             .rows()
             .iter()
-            .filter(|a| a.active())
+            .filter(|a| a.active() && !a.projects.is_empty())
             .map(|a| relay::Grant {
                 service: a.service,
                 connection_id: a.id.clone(),
@@ -128,6 +132,7 @@ struct TokenRequest<'a> {
     id: &'a ConnectionIdV1,
     service: Service,
     project: &'a relay::Project,
+    server: Option<&'a server::Server>,
     deadline: Instant,
 }
 
@@ -145,7 +150,16 @@ impl TokenRequest<'_> {
                 access(
                     app,
                     || {},
-                    |book| book.for_call(self.id, self.service, self.project, expected, fresh),
+                    |book| {
+                        book.for_origin(
+                            self.id,
+                            self.service,
+                            self.project,
+                            self.server,
+                            expected,
+                            fresh,
+                        )
+                    },
                 )
                 .inspect_err(|cause| {
                     if *cause == "unavailable" {
@@ -200,6 +214,7 @@ fn write_token(
     app: &AppHandle,
     id: &ConnectionIdV1,
     project: &relay::Project,
+    server: Option<&server::Server>,
     revision: u64,
     deadline: Instant,
 ) -> std::result::Result<Token, oauth::Error> {
@@ -207,6 +222,7 @@ fn write_token(
         id,
         service: Service::Custom,
         project,
+        server,
         deadline,
     }
     .token(app, &mut Some(revision), false, || {})
@@ -220,14 +236,19 @@ fn read(
     query: Query,
     deadline: Instant,
     live: &std::sync::Weak<writes::Relay>,
+    remote: Option<&server::Request>,
     delivered: tokio::sync::oneshot::Receiver<()>,
 ) -> Answer {
+    let server = remote.map(|r| &r.server);
+    if remote.is_some_and(|r| !r.current()) {
+        return Answer::Unavailable;
+    }
     match &query.action {
         Action::FinishWrite { .. } => {
-            return writes::result(&app.state::<Mail>(), &query, delivered);
+            return writes::result_at(&app.state::<Mail>(), &query, delivered, server);
         }
         Action::WithdrawWrite { .. } => {
-            let answer = writes::cancel(&app.state::<Mail>(), &query);
+            let answer = writes::cancel_at(&app.state::<Mail>(), &query, server);
             if matches!(answer, Answer::Withdrawn) {
                 writes::changed(app);
             }
@@ -244,6 +265,7 @@ fn read(
         id,
         service,
         project: &query.project,
+        server,
         deadline,
     };
     let prepare = |force| {
@@ -251,23 +273,38 @@ fn read(
             load_failure = Answer::Unavailable
         })
     };
-    let answer = with_token(service, prepare, |token: Token| match &query.action {
-        Action::Read(thread) => oauth::get_thread(&token, thread, deadline).map(Answer::Messages),
-        Action::Search(text) => oauth::search_threads(&token, text, deadline).map(Answer::Threads),
-        Action::RequestWrite { tool, .. } => {
-            marks = None;
-            oauth::custom::inspect(
-                &token,
-                tool,
-                &mut marks,
-                &writes::observe(app, id),
-                deadline,
-            )
+    let answer = with_token(service, prepare, |token: Token| {
+        if remote.is_some_and(|r| !r.current()) {
+            return Err(oauth::Error::Unavailable);
         }
-        action @ (Action::ListTools | Action::CallTool { .. } | Action::ListWrites) => {
-            oauth::custom::read(&token, action, &writes::observe(app, id), deadline)
+        match &query.action {
+            Action::Read(thread) => {
+                oauth::get_thread(&token, thread, deadline).map(Answer::Messages)
+            }
+            Action::Search(text) => {
+                oauth::search_threads(&token, text, deadline).map(Answer::Threads)
+            }
+            Action::RequestWrite { tool, .. } => {
+                marks = None;
+                oauth::custom::inspect(
+                    &token,
+                    tool,
+                    &mut marks,
+                    &writes::observe(app, id),
+                    deadline,
+                )
+            }
+            action @ (Action::ListTools | Action::CallTool { .. } | Action::ListWrites) => {
+                oauth::custom::read(&token, action, &writes::observe(app, id), deadline, || {
+                    if remote.is_none_or(|r| r.current()) {
+                        Ok(())
+                    } else {
+                        Err(oauth::Error::Unavailable)
+                    }
+                })
+            }
+            action => oauth::read_issues(&token, action, deadline).map(Answer::Issues),
         }
-        action => oauth::read_issues(&token, action, deadline).map(Answer::Issues),
     });
     let Some(revision) = revision else {
         return load_failure;
@@ -292,7 +329,7 @@ fn read(
             live,
             tools,
             marks,
-            (deadline, delivered),
+            (deadline, delivered, remote),
         )
         .unwrap_or(Answer::Retry),
         other => other,
@@ -384,6 +421,7 @@ async fn settings(
                         "service":row.service, "renewalPending": row.renewal_pending(),
                         "id": row.id, "name": row.name, "address": row.address,
                         "projects": row.projects, "temporary": row.temporary,
+                        "serverProjects": row.servers.iter().map(server::Grant::view).collect::<Vec<_>>(),
                         "rules": row.rules.iter().map(|r| json!({
                             "id":r.id, "project":r.project, "tool":r.tool
                         })).collect::<Vec<_>>(),
@@ -571,16 +609,28 @@ fn finish_custom_sign_in(
 }
 
 #[tauri::command]
-pub(crate) async fn mail_projects(webview: Webview) -> Result<Value> {
+pub(crate) async fn mail_projects(
+    app: AppHandle,
+    webview: Webview,
+    servers: Option<bool>,
+) -> Result<Value> {
     if !mail_supported(webview) {
         return Err("unavailable");
     }
-    let projects = relay::projects()
-        .await
-        .ok_or("unavailable")?
-        .into_iter()
-        .map(|(project, name)| json!({"project":project,"name":name}))
-        .collect::<Vec<_>>();
+    let projects: Vec<_> = if servers.unwrap_or(false) {
+        server::choices(&app)
+            .await
+            .into_iter()
+            .map(|g| json!({"project":g.view(),"name":g.name}))
+            .collect()
+    } else {
+        relay::projects()
+            .await
+            .ok_or("unavailable")?
+            .into_iter()
+            .map(|(project, name)| json!({"project":project,"name":name}))
+            .collect()
+    };
     Ok(json!({"projects":projects,"complete":true}))
 }
 
@@ -590,8 +640,35 @@ pub(crate) async fn mail_project(
     webview: Webview,
     id: ConnectionIdV1,
     project: relay::Project,
+    server: Option<String>,
     allow: bool,
 ) -> Result<Value> {
+    if let Some(key) = server {
+        if !mail_supported(webview.clone()) {
+            return Err("unavailable");
+        }
+        let selected = if allow {
+            Some(
+                server::choices(&app)
+                    .await
+                    .into_iter()
+                    .find(|g| g.key() == key && g.project == project)
+                    .ok_or("unavailable")?,
+            )
+        } else {
+            None
+        };
+        return settings(app, webview, move |app| {
+            if let Some(g) = selected.as_ref() {
+                if !g.proved(app) {
+                    return Err("unavailable");
+                }
+            }
+            with_accounts(app, |book| server::edit(book, &id, &key, selected))?;
+            Ok(SettingsOutcome::Ok)
+        })
+        .await;
+    }
     if allow
         && (crate::full_window::caller(&webview).is_none()
             || !relay::supported()

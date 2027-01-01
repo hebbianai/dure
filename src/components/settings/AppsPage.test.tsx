@@ -520,3 +520,50 @@ it("keeps expired custom services private through reconnect and disconnect", asy
 	expect(screen.queryByText(custom.name)).toBeNull();
 	expect(action).toHaveBeenLastCalledWith("mail_disconnect", { id: renewed.id });
 });
+
+it("keeps the menu's distinguishing project label in the grant, with separate writing directions", async () => {
+	const name = "حديقة";
+	const entries = ["east", "west"].map((id, i) => ({
+		name,
+		project: { ...garden, id, remote: { name, server: "server-one", user: "sprout", key: String(i).repeat(64),
+			target: { source: "ssh", hostId: "server-one", remote: { host: "Cedar", user: "sprout", port: 22 } } } },
+	}));
+	projects.mockResolvedValue({ ...local, projects: [...local.projects, ...entries] });
+	show();
+	await screen.findByText("Studio");
+	fireEvent.keyDown(screen.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
+	const project = "\u2068حديقة (west)\u2069";
+	const server = "\u2068Cedar\u2069";
+	fireEvent.click(await screen.findByRole("menuitem", { name: t("settings.apps.onServer", { name: project, server }) }));
+	expect((await screen.findByRole("alertdialog")).textContent)
+		.toContain(t("settings.mail.serverQuestion", { project, server, address: mail.address }));
+});
+
+it("names the login before the grant and lets the person revoke even when the server is away", async () => {
+	const remote = { name: "Garden", server: "server-one", user: "sprout", key: "e".repeat(64),
+		target: { source: "ssh", hostId: "server-one", remote: { host: "Cedar", user: "sprout", port: 22 } } };
+	const entry = { project: { ...garden, remote }, name: "Garden" };
+	projects.mockResolvedValue({ ...local, projects: [...local.projects, entry] });
+	show();
+	await screen.findByText("Studio");
+	fireEvent.keyDown(screen.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
+	const label = t("settings.apps.onServer", { name: "\u2068Garden\u2069", server: "\u2068Cedar\u2069" });
+	fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+	const dialog = await screen.findByRole("alertdialog");
+	const question = t("settings.mail.serverQuestion", { project: "\u2068Garden\u2069", server: "\u2068Cedar\u2069", address: mail.address });
+	const paragraphs = [t("settings.apps.serverWarning"),
+		t("settings.apps.serverGrant", { project: "\u2068Garden\u2069", server: "\u2068Cedar\u2069", user: "\u2068sprout\u2069" }), question];
+	expect(dialog.getAttribute("aria-label")).toBe(paragraphs.join(" "));
+	expect([...dialog.querySelectorAll("span > span")].map(node => node.textContent)).toEqual(paragraphs);
+	expect(action).not.toHaveBeenCalled();
+	projects.mockResolvedValue(local);
+	const used = { agent: "Robin", at: 1234 };
+	action.mockResolvedValueOnce({ connections: [{ ...mail, serverProjects: [{ ...garden, remote: { ...remote, used } }] }] });
+	fireEvent.click(within(dialog).getByRole("button", { name: t("settings.mail.add") }));
+	await screen.findByText(/Robin/);
+	expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: garden, server: remote.key, allow: true });
+	action.mockResolvedValueOnce({ connections: [mail] });
+	fireEvent.click(screen.getByRole("button", { name: t("settings.mail.remove", { project: label }) }));
+	await waitFor(() => expect(screen.queryByText(label)).toBeNull());
+	expect(action).toHaveBeenLastCalledWith("mail_project", { id: mail.id, project: garden, server: remote.key, allow: false });
+});
