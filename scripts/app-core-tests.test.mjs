@@ -73,7 +73,7 @@ describe("control plane library parts", () => {
   });
 
   it("keeps Windows partitions, packages and name filters, and runs programs only once", () => {
-    const packages = ["dure-control-plane", "dure-provider-runtime", "dure-provider-profile", "dure-provider-adapter", "dure-app"];
+    const packages = ["dure-control-plane", "dure-provider-runtime", "dure-provider-profile", "dure-provider-adapter", "dure-phone-hub", "dure-app"];
     const args = ["--partition", "slice:1/3", "a_test"];
     const [first, second] = windowsCommands(["--lib", "--bins", ...args]);
     expect(first).toEqual(["nextest", "run", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
