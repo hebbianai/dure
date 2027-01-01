@@ -276,7 +276,7 @@ const PHONE_ANSWERS: &str = "phone_hub.phone_answers";
 const APP_HOME: &str = "phone_hub_home_used_by_app";
 /// Refused: an app's hub in a full Host's own hub's home.
 const HOST_HOME: &str = "phone_hub_home_is_a_host_hub";
-/// Refused: a phone registered without a code, on a full Host's own hub.
+/// Refused: registering a phone ahead on a full Host's own hub, or on Windows.
 const CODES_ONLY: &str = "phone_hub_pairs_by_code";
 /// Refused: giving up the phones of a hub whose device list is lost.
 const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
@@ -1247,9 +1247,11 @@ impl PhoneHubService {
             }
             PAIR => {
                 let request: PairRequest = parse(body)?;
-                // Its codes are drawn over SSH by a computer that checked the
+                // A Host's codes are drawn over SSH by a computer that checked the
                 // Host's key, and name the account a phone tells its rows by.
-                if hosting.is_host() {
+                // Windows draws one-time codes only: this kind holds a token that
+                // lasts, for a phone that is registered before it came.
+                if hosting.is_host() || cfg!(windows) {
                     return Err(BackendDispatchError::from(CODES_ONLY));
                 }
                 let identity = hosted(hosting)?;
