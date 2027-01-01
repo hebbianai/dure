@@ -244,6 +244,13 @@ pub async fn hub_removal_stop(app: tauri::AppHandle, device_id: String) -> Resul
     let invites = phones::AppInvites(app.clone());
     let answer = removed_phones::stop(&invites, &removed, &device_id).await;
     tell_removals(&app);
+    // An acknowledged warning leaves the last look to do.
+    if answer.is_ok() {
+        let asked = app.clone();
+        tauri::async_runtime::spawn(async move {
+            try_to_remove(&asked, &device_id, Asks::TheApp).await;
+        });
+    }
     answer
 }
 
@@ -439,10 +446,7 @@ fn stop_invite_after_withdrawal(outcome: &Result<Withdrawal, String>) -> bool {
     outcome.is_err()
 }
 
-async fn withdraw_code(
-    app: &tauri::AppHandle,
-    device_id: &str,
-) -> Result<Withdrawal, String> {
+async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdrawal, String> {
     // The timer and the closing window can overlap. Read before asking the
     // hub, while the other withdrawal cannot yet have settled this answer.
     let invited = phones::open_codes(app)

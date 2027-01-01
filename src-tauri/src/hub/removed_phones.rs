@@ -608,12 +608,8 @@ pub(super) async fn stop(
     if phone.cut != Some(Cut::Saved) {
         return Err("The phone connection has not saved the removal yet".into());
     }
-    // Acknowledging a warning leaves quiet server retries and the last look.
-    if !phone.connections.is_empty()
-        && phone.left.is_empty()
-        && phone.unsure.is_none()
-        && (!phone.servers.is_empty() || removed.looks_again)
-    {
+    // Acknowledging a warning only clears it. The next try ends the removal.
+    if !phone.connections.is_empty() && phone.left.is_empty() && phone.unsure.is_none() {
         removed.update(device_id, |phone| phone.connections.clear());
         return Ok(());
     }
