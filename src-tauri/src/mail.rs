@@ -545,38 +545,59 @@ pub(crate) async fn mail_agent_connections(
     if !mail_supported(webview) {
         return Err("unavailable");
     }
-    let route = DureBackendRouteV1::Selected {
-        profile_id: Some(profile.clone()),
-    };
-    let answer = app
-        .state::<DureBackendTransportState>()
-        .request(
-            &app_root().map_err(|_| "unavailable")?,
-            &route,
-            "apps.project.v1",
-            json!({"schemaVersion":1, "agentId":agent_id, "session":session}),
-            None,
+    let transport = app.state::<DureBackendTransportState>();
+    let body = json!({"schemaVersion":1, "agentId":agent_id, "session":session});
+    let operation = "apps.project.v1";
+    let (answer, server) = if profile == "local" {
+        let route = DureBackendRouteV1::Selected {
+            profile_id: Some(profile),
+        };
+        let answer = transport
+            .request(
+                &app_root().map_err(|_| "unavailable")?,
+                &route,
+                operation,
+                body,
+                None,
+            )
+            .await
+            .map_err(|_| "unavailable")?;
+        let local = relay::local().ok_or("unavailable")?;
+        if !answer
+            .route_authority
+            .same_route(&route_authority::authority_for(&local))
+        {
+            return Err("unavailable");
+        }
+        (answer.result, None)
+    } else {
+        // A profile may pin several machines. Only the connection that
+        // answers this read can prove which one's grants to show.
+        let proof = server::proof_for(&app, &profile).ok_or("unavailable")?;
+        let machine = transport
+            .one_machine(&profile)
+            .await
+            .map_err(|_| "unavailable")?;
+        if !machine.matches_server(&proof) {
+            return Err("unavailable");
+        }
+        let answer = machine
+            .request_result(operation, body)
+            .await
+            .map_err(|_| "unavailable")?;
+        if !server::current(&app, &proof) {
+            return Err("unavailable");
+        }
+        (
+            answer,
+            Some(server::Server::of(&proof).ok_or("unavailable")?),
         )
-        .await
-        .map_err(|_| "unavailable")?;
-    if answer.result["schemaVersion"] != 1 {
+    };
+    if answer["schemaVersion"] != 1 {
         return Err("unavailable");
     }
     let project: relay::Project =
-        serde_json::from_value(answer.result["project"].clone()).map_err(|_| "unavailable")?;
-    let (selected, server) = if profile == "local" {
-        (relay::local().ok_or("unavailable")?, None)
-    } else {
-        let proof = server::proof_for(&app, &profile).ok_or("unavailable")?;
-        let server = server::Server::of(&proof).ok_or("unavailable")?;
-        (proof.selected, Some(server))
-    };
-    if !answer
-        .route_authority
-        .same_route(&route_authority::authority_for(&selected))
-    {
-        return Err("unavailable");
-    }
+        serde_json::from_value(answer["project"].clone()).map_err(|_| "unavailable")?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::keystore::without_prompts(|| {
             with_accounts(&app, |book| {

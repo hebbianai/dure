@@ -165,7 +165,7 @@ pub(super) fn proof_for(app: &AppHandle, profile: &str) -> Option<ProvenServer> 
     .then_some(proof)
 }
 
-fn current(app: &AppHandle, proof: &ProvenServer) -> bool {
+pub(super) fn current(app: &AppHandle, proof: &ProvenServer) -> bool {
     proof_for(app, &proof.selected.profile.id).is_some_and(|now| {
         now.key == proof.key && proof.selected.same_connection_identity(&now.selected)
     })

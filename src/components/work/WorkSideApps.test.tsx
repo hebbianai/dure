@@ -54,6 +54,19 @@ it("shows only this terminal's grants, naming each mailbox and reconnecting the 
 	expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("keeps the pending sign-in and its error through a connection refresh", async () => {
+	let fail!: (reason: string) => void;
+	action.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+	render(<WorkSideApps agent={agent} />);
+	await screen.findByText(expired.name);
+	fireEvent.click(reconnect());
+	await act(async () => listen.mock.calls[0][1]({}));
+	expect(reconnect().hasAttribute("disabled")).toBe(true);
+	await act(async () => fail("storage"));
+	expect(screen.getByRole("alert").textContent).toBe(t("settings.mail.storage"));
+	expect(reconnect().hasAttribute("disabled")).toBe(false);
+});
+
 it("distinguishes expired mailboxes with the same name by their addresses", async () => {
 	connections = [{ ...mail, needsSignIn: true }, { ...expired, name: mail.name }];
 	render(<WorkSideApps agent={agent} />);
