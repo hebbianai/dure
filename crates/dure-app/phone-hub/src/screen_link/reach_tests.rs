@@ -27,7 +27,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// that is not this computer's.
 struct Desktop {
     /// The far end of each gateway it opened, as the box would hold it.
-    boxes: Mutex<Sender<UnixStream>>,
+    boxes: Mutex<Sender<LinkStream>>,
     chats: Arc<Backend>,
     widths: Mutex<Sender<Snapshot>>,
     /// The time it was given to list each box.
@@ -35,7 +35,7 @@ struct Desktop {
 }
 
 struct Reached {
-    boxes: Receiver<UnixStream>,
+    boxes: Receiver<LinkStream>,
     chats: Arc<Backend>,
     widths: Receiver<Snapshot>,
     listed_within: Receiver<Duration>,
@@ -68,14 +68,14 @@ impl Answers for Desktop {
             .into()
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         match serves {
             wire::REMOTE_ATTACH => answer_attach(stream, |host_id, writable, within, _| {
                 assert!(writable && within > Duration::from_secs(10), "{within:?}");
                 if host_id != REMOTE_BOX {
                     return Err("no route to the box".to_string().into());
                 }
-                let (screen_end, box_end) = UnixStream::pair().unwrap();
+                let (screen_end, box_end) = test_link::pair();
                 box_end.set_read_timeout(Some(PATIENCE)).unwrap();
                 self.boxes.lock().unwrap().send(box_end).unwrap();
                 Ok(RemoteGateway::over(screen_end, ()).unwrap())
@@ -104,14 +104,14 @@ fn sessions(hub: &Hub) -> LocalSessions {
 }
 
 /// Hold each request at the app until the test answers it or drops the link.
-struct Requests(Sender<UnixStream>);
+struct Requests(Sender<LinkStream>);
 
 impl Answers for Requests {
     fn serves(&self) -> Vec<String> {
         vec![wire::REMOTE_ATTACH.into()]
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         assert_eq!(serves, wire::REMOTE_ATTACH);
         self.0.send(stream).unwrap();
     }
@@ -123,7 +123,7 @@ impl Answers for Requests {
     fn terminal_widths(&self, _: Snapshot) {}
 }
 
-fn serving(hub: &Hub) -> (TestHub, Attachment, Receiver<UnixStream>) {
+fn serving(hub: &Hub) -> (TestHub, Attachment, Receiver<LinkStream>) {
     let (send, questions) = channel();
     let (screen, _) = hub.attach(Arc::new(Requests(send)));
     let phones = TestHub::start(|services| HubServices {
@@ -133,7 +133,7 @@ fn serving(hub: &Hub) -> (TestHub, Attachment, Receiver<UnixStream>) {
     (phones, screen, questions)
 }
 
-fn question(questions: &Receiver<UnixStream>) -> UnixStream {
+fn question(questions: &Receiver<LinkStream>) -> LinkStream {
     let mut stream = questions.recv_timeout(PATIENCE).unwrap();
     let request: Value = frame::read(&mut stream, wire::MAX_REQUEST_BYTES).unwrap();
     assert_eq!(request["host_id"], REMOTE_BOX);
@@ -141,7 +141,7 @@ fn question(questions: &Receiver<UnixStream>) -> UnixStream {
 }
 
 /// A refusal from the same app must be readable while both ends are present.
-fn password_refusal(phones: &TestHub, questions: &Receiver<UnixStream>) {
+fn password_refusal(phones: &TestHub, questions: &Receiver<LinkStream>) {
     let phone = ask_outcome(phones, REMOTE_BOX);
     let mut stream = question(questions);
     stream
@@ -448,7 +448,7 @@ fn remote_attach_an_older_backend_reads_the_refusal_without_private_details() {
         (None, ""),
         (Some(Failure::Password), r#","code":"password""#),
     ] {
-        let (mut backend, app) = UnixStream::pair().unwrap();
+        let (mut backend, app) = test_link::pair();
         backend
             .write_all(&framed(
                 br#"{"host_id":"gate","writable":true,"within_ms":1000}"#,
@@ -523,7 +523,7 @@ fn a_remote_box_is_listed_through_the_screen() {
     assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
 }
 
-fn until_asked_for_rows(control: &mut UnixStream) {
+fn until_asked_for_rows(control: &mut LinkStream) {
     while !matches!(
         frame::read(control, wire::MAX_CONTROL_BYTES).unwrap(),
         wire::ToScreen::RemoteRowsAsk { .. }
@@ -592,7 +592,7 @@ fn a_remote_box_is_given_what_the_list_has_left() {
 }
 
 /// A phone attached to the remote box through the screen, and the box's end.
-fn attached(hub: &Hub, reached: &Reached) -> (TestHub, PhoneStream, UnixStream) {
+fn attached(hub: &Hub, reached: &Reached) -> (TestHub, PhoneStream, LinkStream) {
     let (phone_hub, phone) = attach(sessions(hub), Arc::clone(&hub.widths));
     let box_end = reached.boxes.recv_timeout(PATIENCE).expect("a gateway");
     (phone_hub, phone, box_end)
@@ -971,7 +971,7 @@ fn a_request_the_screen_took_and_lost_is_not_called_undone() {
                 _ => continue,
             }
         };
-        let mut stream = UnixStream::connect(&hub.path).unwrap();
+        let mut stream = LinkStream::connect(&hub.path).unwrap();
         let hello = wire::encode_hello(Stream::Request {
             attach_id: "attach-1".into(),
             stream_id,
@@ -1014,7 +1014,7 @@ fn a_watch_tells_each_change_until_either_side_ends_it() {
 /// No change comes to notice by, so the screen looks.
 #[test]
 fn a_quiet_watch_is_let_go_when_the_hub_leaves() {
-    let (hub_end, mut screen_end) = UnixStream::pair().unwrap();
+    let (hub_end, mut screen_end) = test_link::pair();
     let backend = Backend::default();
     let changes = backend.subscribe("remote", json!({}), PATIENCE).unwrap();
     std::thread::scope(|scope| {
@@ -1041,7 +1041,7 @@ impl Answers for PastingDesktop {
         vec![wire::REMOTE_PASTE.to_string()]
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         assert_eq!(serves, wire::REMOTE_PASTE);
         crate::screen_link::remote_boxes::answer_paste(
             stream,
@@ -1303,7 +1303,7 @@ impl crate::host::RemoteBoxes for Asleep {
         _: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, crate::host::GatewayError> {
         if self.opens.load(std::sync::atomic::Ordering::Relaxed) {
-            let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (ours, _theirs) = test_link::pair();
             let open = RemoteGateway::over(ours, ()).unwrap();
             let interrupt = Arc::new(Ends(self.asked.clone()));
             return Ok(RemoteGateway { interrupt, ..open });

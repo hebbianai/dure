@@ -1226,6 +1226,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hebbian-bounded-process",
  "hmux-client",
+ "hmux-local-platform",
  "hmux-runtime-contract",
  "hmux-session-protocol",
  "hmux-ssh-transport",

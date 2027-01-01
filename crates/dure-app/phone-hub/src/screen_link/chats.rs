@@ -10,7 +10,7 @@
 
 use super::UntilStream;
 use super::hub::{HubLink, RequestStream, Unanswered};
-use super::link_stream::LinkStream;
+use super::link_stream::{LinkStream, closed_by_its_peer};
 use super::screen::read_question;
 use super::wire::{self, ChatAnswer, ChatChanged, ChatRequest, ChatWatchRequest};
 use crate::agent_chat::{BackendFailure, ChatBackend, ChatChanges, ChatHint};
@@ -20,7 +20,7 @@ use crate::permission::Asks;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::watch::{Change, Changes as _, WatchPace};
 use serde_json::Value;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Write as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -277,7 +277,7 @@ pub(super) fn follow(
     loop {
         let goes_on = match changes.next(quiet) {
             Change::Changed => stream.write_all(changed).is_ok(),
-            Change::Silent => !has_ended(stream),
+            Change::Silent => !closed_by_its_peer(stream),
             Change::Ended => false,
         };
         if !goes_on {
@@ -295,14 +295,4 @@ pub(super) fn tell(
         Err(BackendFailure { code, message }) => ChatAnswer::Failed { code, message },
     };
     dure_hub_protocol::watch::tell(stream, frame::encode(&answer, wire::MAX_CHAT_ANSWER_BYTES))
-}
-
-/// Whether the hub closed the stream. It says nothing on a watch after its
-/// question, so there is nothing else to read.
-fn has_ended(stream: &mut LinkStream) -> bool {
-    let read = stream
-        .set_nonblocking(true)
-        .and_then(|()| stream.read(&mut [0_u8; 1]));
-    let open = matches!(&read, Err(error) if error.kind() == io::ErrorKind::WouldBlock);
-    !open || stream.set_nonblocking(false).is_err()
 }

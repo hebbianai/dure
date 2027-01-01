@@ -26,10 +26,9 @@ describe("a dure runs command that can't be read", () => {
       + "follow-pr, follow-checks, lifecycle, response, rename, handover, compact, review, answer, parent, queue."],
     [["restart", "worker"], "dure runs has no restart. To start an agent again with its conversation: "
       + "dure runs resume AGENT previews, and --confirm-restart does it."],
-    // A plain `dure stop` removes the agent, so the advice names the form that keeps it.
-    [["stop", "worker"], "dure runs has no stop. To end an agent's session and keep the agent: dure stop AGENT --keep."],
+    [["stop", "worker"], "dure runs has no stop. To end an agent's session and keep the agent: dure stop AGENT."],
     [["remove", "worker"], "dure runs has no remove. To remove an agent for good: dure remove AGENT. "
-      + "To end only its session: dure stop AGENT --keep."],
+      + "To end only its session: dure stop AGENT."],
     [["switch", "worker", "chat"], "dure runs has no switch. To change an agent's account: "
       + "dure runs switch-account AGENT --account ACCOUNT. Between Chat and terminal: dure runtime switch AGENT_ID chat|terminal."],
     [["toString", "worker"], "dure runs has no toString. Its actions: list, show, open, resume, switch-account, move, notify, "

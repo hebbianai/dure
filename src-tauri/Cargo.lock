@@ -1532,7 +1532,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.3.164"
+version = "0.3.165"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1783,6 +1783,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hebbian-bounded-process",
  "hmux-client",
+ "hmux-local-platform",
  "hmux-runtime-contract",
  "hmux-session-protocol",
  "hmux-ssh-transport",

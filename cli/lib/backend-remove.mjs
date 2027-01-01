@@ -91,7 +91,7 @@ const MESSAGES = Object.freeze({
   // Those that the app runs there over SSH, without the backend, are counted
   // too: they share one folder of sessions with the backend's.
   backend_remove_agents_running:
-    "agents are running there, or may be. Stop them first: dure stop <AGENT> --keep --backend <ID> stops one that the " +
+    "agents are running there, or may be. Stop them first: dure stop <AGENT> --backend <ID> stops one that the " +
     "backend runs and keeps it for reading. Those that the app runs there over SSH count too; stop them in the app",
 });
 

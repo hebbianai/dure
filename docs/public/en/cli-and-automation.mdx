@@ -31,6 +31,17 @@ If you also work on SSH backends, `dure ls --all-backends` lists the sessions on
 
 `dure ls` and `dure inspect` also name the Dure release each session's Host runs, in the `HOST` column and as `hostBuild` with `--json`. A Host keeps the release it started with. After you update Dure, a session that was already running keeps that release, and every bug fixed since, until it moves to a new Host: its `HOST` says `(older)`, and a line below the table counts these sessions. `dure hmux rehost --name <project/agent>` previews moving one agent, between its turns where its backend can, and `--confirm-restart` does what the preview says. Rows a backend lists (`--backend`, and `--all-backends` once backends are configured) name each Host's release without marking it, because a backend does not say which release it installs.
 
+## Stop or remove an agent
+
+```sh
+dure stop <agent>                # end the session and keep the agent
+dure remove <agent> --yes        # stop the agent and remove it for good
+```
+
+`dure stop` ends an agent's session and keeps the agent: its name, manager, children, unread messages and goal. It stays in the list as stopped until someone removes it, and `dure runs resume <agent> --confirm-restart` starts it again on the same conversation. Its children keep running, and their results wait in its inbox. Its worktree stays registered to it, so reclaiming the worktree needs `dure remove` first (`dure storage` names which agents hold it). `--keep` is still accepted and does the same.
+
+`dure remove` stops the agent and removes its registration and panes for good. Use it for a finished temporary worker. Workspaces, worktrees and conversation history are kept, but the agent cannot restart in place; `dure runs resume <agent-id>` names its conversation to continue in a new agent. To change an agent's account, use `dure runs switch-account` without stopping it first. `dure hmux stop` is another name for `dure stop`.
+
 ## Wait for the agents you started
 
 When an agent runs `dure run` from its Dure terminal pane, the new Run records that agent as its parent. The calling agent can then wait for all of its children at once instead of polling each one:

@@ -247,7 +247,7 @@ the tracking issue still shows that item as in progress.
 
 Never `/exit`, kill a PID or delete a worktree to "clean up"; use `dure remove`
 for a finished worker (never on a lead, whose workers and unread Messages don't
-follow). Use `dure stop AGENT --keep` to stop and keep an agent, and
+follow). Use `dure stop AGENT` to stop and keep an agent, and
 `dure runs switch-account AGENT --account ACCOUNT [--confirm-restart]` to move accounts.
 
 ## 6. Merge and report
