@@ -130,6 +130,13 @@ export function accountRefusal(code, message, { accountId, providerId, backendId
       }),
     };
   }
+  if (code === MULTIPLE_ACCOUNTS_UNSUPPORTED && PROVIDERS[providerId]?.accountsOnWindows) {
+    return {
+      [reviewedAccountRefusal]: true,
+      message: `The backend predates several ${providerId} accounts on Windows. Update Dure there, or run the ` +
+        "command again without --account.",
+    };
+  }
   return {
     [reviewedAccountRefusal]: true,
     message: accountFolderSentence({ code, message }) ?? ACCOUNT_REFUSALS[code],

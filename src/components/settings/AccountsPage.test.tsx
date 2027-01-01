@@ -627,6 +627,17 @@ describe("AccountsPage", () => {
 		expect(createAccountDirMock).toHaveBeenCalledTimes(1);
 	});
 
+	it("says in words that other accounts may change the account's folder", async () => {
+		createAccountDirMock.mockRejectedValue(
+			"credential_changeable_by_others: Other accounts on this computer may change codex-work in accounts.",
+		);
+		render(<AccountsPage />);
+		submitFirstProvider();
+		fireEvent.click(screen.getByRole("button", { name: "추가" }));
+		expect(await screen.findByText(t("agents.accountCheck.changeable"))).toBeTruthy();
+		expect(document.body.textContent).not.toContain("credential_changeable_by_others");
+	});
+
 	it("이름 입력의 Escape는 폼만 닫고 위로 새지 않는다", () => {
 		render(<AccountsPage />);
 		fireEvent.click(screen.getAllByRole("button", { name: /계정 추가/ })[0]);

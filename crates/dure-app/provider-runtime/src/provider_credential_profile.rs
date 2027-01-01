@@ -1002,6 +1002,13 @@ impl ProviderCredentialLaunchFailureV1 {
             .to_string()
     }
 
+    /// What to do about a folder or sign-in of the account that other accounts
+    /// of the computer may change, where that is the reason.
+    pub fn changeable_by_others(&self) -> Option<&str> {
+        let (code, sentence) = self.public_check()?.split_once(": ")?;
+        (code == dure_provider_profile::CHANGEABLE_BY_OTHERS).then_some(sentence)
+    }
+
     fn for_account(mut self, provider_id: &ProviderIdV1, reference_id: &str) -> Self {
         self.detail = self.detail.map(|check| {
             format!(
@@ -1778,6 +1785,28 @@ where
         self.resolve_with_detail(provider_id, execution_profile, AccountLookup::Bound)
             .await
             .map_err(|failure| failure.error)
+    }
+
+    /// `resolve_bound` for a program started on the account without a launch's
+    /// preparation, as a turn in the cloud is.
+    pub async fn resolve_bound_to_start(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
+    {
+        let resolved = self
+            .resolve_with_detail(provider_id, execution_profile, AccountLookup::Bound)
+            .await?;
+        if let Some(account) = &resolved {
+            dure_provider_profile::close_account_to_others(
+                provider_id.as_str(),
+                &self.home,
+                account.directory(),
+            )
+            .map_err(ProviderCredentialLaunchFailureV1::unavailable)?;
+        }
+        Ok(resolved)
     }
 
     async fn inspect_registration(

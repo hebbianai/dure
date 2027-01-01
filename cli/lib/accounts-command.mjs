@@ -9,6 +9,7 @@ import { addAccount, requestRegistration, signInGuidance, terminalCodeReader } f
 import { showUsage, usageGuidance } from "./accounts-usage.mjs";
 import { processInterrupt } from "./process-interrupt.mjs";
 import { environmentValue } from "./program-launch.mjs";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -143,8 +144,13 @@ The desktop app on the backend's own computer lists a registered login once
 you open Settings → Agents, the new-agent dialog or an agent's account menu.`;
 
 function registerGuidance({ code, remoteCode }, { providerId, directory }, profile, platform) {
-  if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) return ONE_SIGN_IN_ON_WINDOWS;
   const backendId = profile?.id;
+  if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) {
+    // This release knows more of Windows than the backend that refused.
+    return PROVIDERS[providerId]?.accountsOnWindows
+      ? `Backend ${backendId} predates several ${providerId} accounts on Windows. ${backendUpdateAdvice(profile)}.`
+      : ONE_SIGN_IN_ON_WINDOWS;
+  }
   if (remoteCode === CHANGEABLE_BY_OTHERS) {
     return `Other accounts on backend ${backendId}'s computer may change what ${directory} uses. ${CLOSE_TO_OTHERS}`;
   }

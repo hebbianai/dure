@@ -222,6 +222,18 @@ posix("a newly created home has nothing to lose", () => {
   assert.equal(result.stderr, "started\n");
 });
 
+test.skipIf(process.platform !== "win32")("no sign-in starts in an account's folder that others may change", () => {
+  const f = fixture();
+  const icacls = (...args) => assert.equal(spawnSync("icacls", [f.home, ...args]).status, 0);
+  icacls("/grant", "*S-1-1-0:(OI)(CI)M");
+  const refused = f.run("success");
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /^Other accounts on this computer may change this account's folder/u);
+  assert.ok(!fs.existsSync(join(f.root, "call")) && fs.readFileSync(f.auth).equals(f.old));
+  icacls("/remove:g", "*S-1-1-0");
+  assert.doesNotMatch(f.run("success").stderr, /Other accounts on this computer/u);
+});
+
 test("accounts login is local, interactive and Codex only", () => {
   assert.match(ACCOUNTS_HELP, /dure accounts login codex \[--device-auth\]/u);
   for (const args of [[], ["claude"], ["codex", "--backend", "vm"], ["codex", "--json"],

@@ -3,14 +3,16 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
-import { appRootDirectory, createPrivateFolder, ownsEntry } from "./app-control-location.mjs";
+import { appRootDirectory, createPrivateFolder, othersMayChange, ownsEntry } from "./app-control-location.mjs";
 import { ownerAbsent } from "./dure-cli-mutation-lock.mjs";
 import { programCandidates, spawn } from "./program-launch.mjs";
+import { CLOSE_TO_OTHERS } from "./spawn-credential-refusal.mjs";
 import { tomlStatements } from "./toml-statements.mjs";
 
 const STAGE = /^\.dure-codex-login-([1-9]\d{0,9})-[a-f0-9]{24}$/u;
 const MIN_AGE_MS = 60 * 60 * 1000;
 const PUT_FAILED = "Dure couldn't put the new login in place. An earlier login, if there was one, is unchanged. Sign in again.";
+class ChangeableByOthers extends Error {}
 const REMOVE = { recursive: true, force: true, maxRetries: 3, retryDelay: 50 };
 const PRIVATE = { mode: 0o600, flag: "wx" };
 
@@ -209,12 +211,18 @@ async function publish(folder, auth, canceled, sleep, errorOutput) {
 
 /**
  * Makes `home` when it is missing, and answers whether it did. On Windows a
- * mode closes nothing, so an account's folder in Dure's gets a closed list.
+ * mode closes nothing, so an account's folder in Dure's gets a closed list. One
+ * that is there already and that other accounts may change could hold settings
+ * of theirs, which would decide where the sign-in goes.
  */
 function makeHome(home, environment, homeDirectory) {
-  const place = relative(resolve(appRootDirectory(environment, homeDirectory), "accounts"), home);
-  if (process.platform === "win32" && place && !/^\.\.(?:[\\/]|$)/u.test(place) && !isAbsolute(place) &&
-    !fs.existsSync(home)) {
+  const accounts = resolve(appRootDirectory(environment, homeDirectory), "accounts");
+  const place = relative(accounts, home);
+  if (process.platform === "win32" && place && !/^\.\.(?:[\\/]|$)/u.test(place) && !isAbsolute(place)) {
+    if (fs.existsSync(home)) {
+      if (othersMayChange(accounts) || othersMayChange(home)) throw new ChangeableByOthers();
+      return false;
+    }
     createPrivateFolder(home);
     return true;
   }
@@ -271,8 +279,10 @@ export async function loginCodex({ deviceAuth }, { environment, homeDirectory, e
     clearTimeout(timer);
     if (canceled || code !== 0) return false;
     return !folder || await publish(folder, auth, () => canceled, sleep, errorOutput);
-  } catch {
-    errorOutput(folder && child?.pid ? PUT_FAILED
+  } catch (error) {
+    errorOutput(error instanceof ChangeableByOthers
+      ? `Other accounts on this computer may change this account's folder, so Dure didn't start the sign-in. ${CLOSE_TO_OTHERS}`
+      : folder && child?.pid ? PUT_FAILED
       : "Could not start Codex sign-in. Check that Codex is installed and the folder is accessible.");
     return false;
   } finally {

@@ -172,17 +172,23 @@ async fn read_profile(
     require_login_file(codex_home)?;
     let (shared_home, profile) = (home.to_path_buf(), codex_home.to_path_buf());
     let linked = tokio::task::spawn_blocking(move || {
-        let usable = !registered
+        // Nothing is removed in a folder that others may have changed.
+        let dure_home = profile.ancestors().nth(2);
+        if registered
+            && !dure_home.is_some_and(|dure_home| {
+                crate::close_account_to_others(PROVIDER, dure_home, &profile).is_ok()
+            })
+        {
+            return false;
+        }
+        sweep_abandoned_marketplace_staging(&profile, SystemTime::now());
+        !registered
             || crate::overlay_topology::link_provider_profile_shared_state(
                 PROVIDER,
                 &shared_home,
                 &profile,
             )
-            .is_ok();
-        if usable {
-            sweep_abandoned_marketplace_staging(&profile, SystemTime::now());
-        }
-        usable
+            .is_ok()
     })
     .await;
     if !matches!(linked, Ok(true)) {

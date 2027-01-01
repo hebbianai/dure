@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { refusedKeyFile } from "../cli/lib/app-control-location.mjs";
+import { othersMayChange, refusedKeyFile } from "../cli/lib/app-control-location.mjs";
 import { keepAnswersComing } from "../cli/lib/backend-install.mjs";
 import { profileSshProgram, sshOptionPath } from "../cli/lib/backend-ssh-options.mjs";
 import { exchangeOverSshProfile } from "../cli/lib/backend-ssh-dial.mjs";
@@ -58,6 +58,24 @@ describe("a command that ends without reading its input", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     stopElsewhere();
     expect(elsewhere.readableLength).toBe(0);
+  });
+});
+
+describe("an account's folder before a sign-in", () => {
+  const ME = "S-1-5-21-1-2-3-1001";
+  const OTHER = "S-1-5-21-1-2-3-1002";
+  const said = (owner, ...rules) =>
+    othersMayChange("C:\\accounts\\codex-work", {
+      run: () => ({ status: 0, stdout: [`${ME} ${owner} False`, `${ME} Allow 2032127`, ...rules].join("\r\n") }),
+    });
+
+  it("counts as changeable where others may write, own it, or that can't be read", () => {
+    expect(said(ME, "S-1-5-18 Allow 2032127", "S-1-5-32-544 Allow 2032127")).toBe(false);
+    // Reading alone is closed at the account's next start.
+    expect(said("S-1-5-32-544", `${OTHER} Allow 1179817`)).toBe(false);
+    expect(said(ME, `${OTHER} Allow 1245631`)).toBe(true);
+    expect(said(OTHER)).toBe(true);
+    expect(othersMayChange("C:\\gone", { run: () => ({ status: 1, stdout: "" }) })).toBe(true);
   });
 });
 

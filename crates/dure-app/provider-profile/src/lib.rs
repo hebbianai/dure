@@ -754,6 +754,24 @@ pub fn account_folder_others_may_change(dure_home: &Path, name: &str) -> Option<
     }
 }
 
+/// For a program that is started on `account` without a launch's preparation: a
+/// list of models, a usage check, a turn in the cloud. On Windows its folder
+/// and sign-in are closed first, or refused where other accounts may change them.
+pub fn close_account_to_others(
+    provider: &str,
+    dure_home: &Path,
+    account: &Path,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    if let Ok(policy) = reviewed_overlay_policy(provider) {
+        platform::own_dure_root(dure_home)?;
+        platform::close_account(&dure_home.join("accounts"), account, policy)?;
+    }
+    #[cfg(unix)]
+    let _ = (provider, dure_home, account);
+    Ok(())
+}
+
 /// Why `path` couldn't be closed to other accounts.
 fn not_secured(code: &str, label: &str, path: &Path, error: &std::io::Error) -> String {
     if !platform::changed_by_others(error) {
@@ -1238,7 +1256,8 @@ pub fn resolve_codex_canonical_state_directory(home: &str) -> Result<PathBuf, St
 /// Resolve a non-secret account reference into the private, per-process state
 /// roots carried to a new managed Host. The renderer supplies the profile path
 /// from its account registry; this boundary verifies that it is a real
-/// directory owned by Dure's account root before accepting it.
+/// directory owned by Dure's account root before accepting it, and on Windows
+/// that no other account may change it.
 pub fn managed_provider_state_environment(
     provider: &str,
     home: &str,
@@ -1251,6 +1270,11 @@ pub fn managed_provider_state_environment(
         return provider_default_state_environment(provider);
     };
     require_multiple_accounts(provider)?;
+    close_account_to_others(
+        provider,
+        &Path::new(home).join(crate::app_home::DIR_NAME),
+        &account_directory,
+    )?;
     provider_state_environment(provider, home, account_directory)
 }
 

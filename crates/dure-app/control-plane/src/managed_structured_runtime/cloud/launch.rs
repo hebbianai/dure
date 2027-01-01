@@ -86,9 +86,15 @@ pub(crate) async fn preflight_resume(
     }
     state
         .credential_profiles
-        .resolve_bound(provider, &source.execution_profile)
+        .resolve_bound_to_start(provider, &source.execution_profile)
         .await
-        .map_err(|error| error.code().to_owned())?;
+        .map_err(|failure| {
+            let refusal = crate::BackendDispatchError::from(failure.error.code().to_owned());
+            match failure.changeable_by_others() {
+                Some(sentence) => refusal.with_message(sentence),
+                None => refusal,
+            }
+        })?;
     crate::agent_runtime_transition_apply::runtime_workspace(state, source)
         .await
         .map_err(String::from)?;
