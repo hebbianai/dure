@@ -15,7 +15,7 @@ Usage:
   dure run --worktree fix-12 --prompt-file brief.md
   dure run --provider codex --model MODEL --effort EFFORT "Review"
 
-Ordinary local runs share the project folder.
+Local runs share the project. Use --worktree for edits.
 From an agent, omit --space for no pane. Closing it keeps the agent running.
 
 Task and folder
