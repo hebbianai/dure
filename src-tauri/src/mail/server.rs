@@ -65,7 +65,7 @@ impl Server {
             .collect();
         profiles
     }
-    fn of(proof: &ProvenServer) -> Option<Self> {
+    pub(super) fn of(proof: &ProvenServer) -> Option<Self> {
         let ProfileTransport::Ssh {
             host,
             port,
@@ -150,7 +150,7 @@ pub(super) fn edit(
     }
 }
 
-fn proof_for(app: &AppHandle, profile: &str) -> Option<ProvenServer> {
+pub(super) fn proof_for(app: &AppHandle, profile: &str) -> Option<ProvenServer> {
     let proofs = app.state::<DureBackendTransportState>().proven_servers();
     let proof = proofs.borrow().get(profile)?.clone();
     let selected =
@@ -165,7 +165,7 @@ fn proof_for(app: &AppHandle, profile: &str) -> Option<ProvenServer> {
     .then_some(proof)
 }
 
-fn current(app: &AppHandle, proof: &ProvenServer) -> bool {
+pub(super) fn current(app: &AppHandle, proof: &ProvenServer) -> bool {
     proof_for(app, &proof.selected.profile.id).is_some_and(|now| {
         now.key == proof.key && proof.selected.same_connection_identity(&now.selected)
     })
@@ -377,8 +377,14 @@ pub(super) fn start(app: AppHandle) {
                 continue;
             }
             tokio::select! {
-                _=CHANGED.notified()=>(),
-                update=proofs.changed()=>if update.is_err(){break},
+                _ = CHANGED.notified() => (),
+                update = proofs.changed() => {
+                    if update.is_err() {
+                        break;
+                    }
+                    // A restored terminal can be visible before the first proof.
+                    let _ = app.emit("mail-connections-changed", "server");
+                },
             }
         }
         for (_, worker) in workers {
@@ -916,6 +922,13 @@ mod tests {
         assert_eq!(key, first.key());
         edit(&mut book, &id, &first.key(), Some(first.clone())).unwrap();
         assert!(edit(&mut book, &id, &key, Some(second.clone())).is_err());
+
+        let row = book.find(&id).unwrap();
+        assert!(row.granted(&project, Some(&second.server)));
+        assert!(!row.granted(&project, Some(&fixture("Fir").server)));
+        let mut replaced = project.clone();
+        replaced.scope_id = "another".into();
+        assert!(!row.granted(&replaced, Some(&second.server)));
 
         let saved = wanted(&book).remove(&first.server).unwrap().0;
         let mut proved = BTreeMap::new();

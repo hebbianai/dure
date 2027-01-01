@@ -10,8 +10,8 @@
 
 use super::{
     app_root, coordinator_error, parse_response, request_id, selected_profile, serialize_request,
-    DureBackendTransportError, DureBackendTransportState, PersistentConnection, RuntimeConfig,
-    SelectedProfile, SupportedOperation,
+    DureBackendTransportError, DureBackendTransportState, PersistentConnection, ProvenServer,
+    RuntimeConfig, SelectedProfile, SupportedOperation,
 };
 use dure_backend_client::pinned_keys::PinnedKey;
 use dure_backend_client::{pinned_keys_of, run_script_pinned_to, ssh_references};
@@ -97,6 +97,10 @@ impl OneMachine {
     /// The host key the machine proved that it holds.
     pub(crate) fn key(&self) -> &PinnedKey {
         &self.key
+    }
+
+    pub(crate) fn matches_server(&self, proof: &ProvenServer) -> bool {
+        self.key == proof.key && self.selected.same_connection_identity(&proof.selected)
     }
 
     /// One request, answered with the operation's result. The connection is
@@ -263,6 +267,13 @@ done
                 .await
                 .unwrap();
             assert_eq!(machine.key().blob, held);
+            let mut proof = ProvenServer {
+                selected: machine.selected().clone(),
+                key: machine.key().clone(),
+            };
+            assert!(machine.matches_server(&proof));
+            proof.key.blob = if held == FIRST { SECOND } else { FIRST }.into();
+            assert!(!machine.matches_server(&proof));
             assert_eq!(status(&machine).await, Ok(json!({ "schemaVersion": 1 })));
             let given = std::fs::read_to_string(home.path().join("tried")).unwrap();
             assert_eq!(given.lines().count(), tried, "{given}");
