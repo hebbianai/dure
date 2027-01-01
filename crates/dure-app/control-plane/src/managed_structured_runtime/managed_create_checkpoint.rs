@@ -192,7 +192,7 @@ pub(super) async fn recover_wake(
     use super::recovery_pending;
     use hmux_client::recovery_journal::managed_create_ledger::{
         ManagedCreateSuccessorChainResolution as Chain, completed_generation_evidence,
-        prepare_chain_reconciliation, resolve_successor_chain,
+        conversation_writer_holder, prepare_chain_reconciliation, resolve_successor_chain,
     };
     use hmux_client::{CreatedManagedSession, ManagedCreateReconcileRequest};
 
@@ -247,14 +247,27 @@ pub(super) async fn recover_wake(
                 let evidence = completed_generation_evidence(&root, chain.effective())
                     .map_err(|_| recovery_pending())?
                     .ok_or_else(recovery_pending)?;
+                // A fresh launch may have learned its first conversation
+                // since admission. A known identity is an additional fence.
                 if evidence.receipt() != receipt.as_ref()
                     || receipt.provider_id() != provider
                     || receipt.discovery_root() != root
-                    // An exact fresh launch may have acquired its first
-                    // conversation since admission. Never override a known one.
-                    || evidence.known_conversation().is_some_and(|known| Some(known) != conversation.as_ref())
+                    || evidence
+                        .known_conversation()
+                        .is_some_and(|known| Some(known) != conversation.as_ref())
                 {
                     return Err(recovery_pending());
+                }
+                // The binding can precede the Host's first observation. A
+                // completed receipt alone does not own the learned thread.
+                if let Some(thread) = &conversation
+                    && conversation_writer_holder(&root, thread, &[chain.effective()])
+                        .map_err(|_| recovery_pending())?
+                        .is_some()
+                {
+                    return Err(wake_pending(
+                        hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
+                    ));
                 }
             }
             Ok(resolved)

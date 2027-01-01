@@ -400,22 +400,11 @@ async fn recover_exited_launch(case: ExitCase, reason: &str) {
     assert_eq!(chat.asked("thread/resume"), 1);
 }
 
-#[tokio::test]
-async fn a_wake_held_by_another_session_names_it_once_and_leaves_it_alone() {
-    use crate::agent_runtime_transition_apply::{
-        AgentRuntimeInspectBodyV1,
-        deferred::{WakeBodyV1, wake},
-        inspect_projection,
-    };
+fn reserve_competing_writer(state: &crate::ServiceState) -> &'static str {
     use hmux_client::recovery_journal::managed_create_ledger::{
         ManagedCreateLedgerState, reserve_with_rehost_recipe_and_conversation,
     };
 
-    let (_root, old) = crate::service_fixture::goal_runtime_fixture().await;
-    let chat = fixture(None, "completed").await;
-    let state = updated_backend(&old, &chat).await;
-    let agent = &chat.selection.agent_id;
-    let asleep = crate::service_fixture::put_to_rest(&state, agent, "rest").await;
     let session = "session-0123456789abcdef0123456789abcdef";
     let conversation =
         hmux_client::ProviderConversationIdentitySeed::new("codex", "thread-left").unwrap();
@@ -435,6 +424,35 @@ async fn a_wake_held_by_another_session_names_it_once_and_leaves_it_alone() {
     };
     other.checkpoint_pre_spawn_absence().unwrap();
     drop(other);
+    session
+}
+
+#[tokio::test]
+async fn a_fresh_launch_cannot_resume_a_thread_another_session_now_writes() {
+    let (_root, chat, state, wake) = interrupted_with_seed(true, None).await;
+    let _guard = state
+        .agent_operations
+        .acquire(&chat.selection.agent_id)
+        .await;
+    reserve_competing_writer(&state);
+    assert_eq!(drive_locked(&state, wake, None).await.unwrap_err(), HELD);
+    assert_eq!(chat.asked("thread/resume"), 0);
+    assert!(chat.hmux_calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_wake_held_by_another_session_names_it_once_and_leaves_it_alone() {
+    use crate::agent_runtime_transition_apply::{
+        AgentRuntimeInspectBodyV1,
+        deferred::{WakeBodyV1, wake},
+        inspect_projection,
+    };
+    let (_root, old) = crate::service_fixture::goal_runtime_fixture().await;
+    let chat = fixture(None, "completed").await;
+    let state = updated_backend(&old, &chat).await;
+    let agent = &chat.selection.agent_id;
+    let asleep = crate::service_fixture::put_to_rest(&state, agent, "rest").await;
+    let session = reserve_competing_writer(&state);
     frame(
         &chat.hmux_runtime.with_extension("advance"),
         &hmux_client::ManagedCreateAdvanceBrokerResponse::refused(HELD, "held"),
