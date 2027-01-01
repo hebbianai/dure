@@ -773,6 +773,40 @@ fn what_was_open_before_is_closed_with_all_that_is_inside() {
     works_there.wait().unwrap();
 }
 
+/// What is moved in keeps what its old folder gave others. Closed, it would pass
+/// for this account's own.
+#[test]
+fn closing_a_folder_leaves_what_others_may_change_in_it_as_it_is() {
+    let base = tempfile::tempdir().unwrap();
+    let (mine, shared) = (base.path().join("mine"), base.path().join("shared"));
+    for folder in [&mine, &mine.join("inner"), &shared, &shared.join("folder")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let_everyone_read(&mine);
+    icacls(&shared, &["/grant", &format!("{EVERYONE}:(OI)(CI)M")]);
+    let own = mine.join("inner/own");
+    for file in [&own, &shared.join("file"), &shared.join("folder/inside")] {
+        fs::write(file, "text").unwrap();
+    }
+    for name in ["file", "folder"] {
+        fs::rename(shared.join(name), mine.join("inner").join(name)).unwrap();
+    }
+    let moved = ["inner/file", "inner/folder", "inner/folder/inside"].map(|name| mine.join(name));
+    for _ in 0..2 {
+        let closed = close_entries(base.path(), |name| name == "mine").unwrap();
+        assert!(closed.left.is_empty(), "{:?}", closed.left);
+        for path in [&mine, &mine.join("inner"), &own] {
+            assert!(Entry::at(path).unwrap().kept_from_others(), "{path:?}");
+        }
+        for path in &moved {
+            assert!(Entry::at(path).unwrap().others_may_write(), "{path:?}");
+        }
+    }
+    // The person takes the access away as for any other file.
+    icacls(&moved[0], &["/remove:g", EVERYONE]);
+    assert!(Entry::at(&moved[0]).unwrap().owner_only());
+}
+
 #[test]
 fn what_somebody_makes_inside_meanwhile_is_closed_too() {
     use std::sync::atomic::{AtomicBool, Ordering};
