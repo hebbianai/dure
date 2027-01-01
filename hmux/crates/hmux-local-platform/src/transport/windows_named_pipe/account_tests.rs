@@ -1,7 +1,7 @@
 //! What a second local account, and this account with other rights, can do to
 //! a private pipe. For a machine that is thrown away: they make local accounts.
 
-use super::{WindowsNamedPipeListener, create_server_end, open_client_end};
+use super::{PipeStream, WindowsNamedPipeListener, create_server_end, open_client_end};
 use crate::local_peer_identity::{
     PeerIdentityError, verify_named_pipe_same_user, verify_named_pipe_server_same_user,
 };
@@ -157,6 +157,8 @@ fn another_account_can_neither_open_nor_pass_for_a_private_pipe() {
         "{refused:?}"
     );
     drop(client);
+    let refused = PipeStream::connect(&theirs).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
     fs::write(base.path().join("enough"), "").unwrap();
     other.finish();
 }
@@ -288,10 +290,42 @@ fn one_of_two_programs_of_an_account() {
     exchange(&client, true);
     exchange(&server, false);
     let to_client = verify_named_pipe_same_user(server.as_raw_handle());
-    let said = format!("server: {to_server:?}\nclient: {to_client:?}\ndone");
+    let streams = [us, other].map(|name| address(&format!("{name}-stream")));
+    let (stream_to_server, stream_to_client) = both_ends_of_streams(streams, deadline);
+    let said = format!(
+        "server: {to_server:?}\nclient: {to_client:?}\nstream to the server: {stream_to_server:?}\nstream to the client: {stream_to_client:?}\ndone"
+    );
     fs::write(base.join(format!("{us}.txt")), said).unwrap();
     // The other end has to be there while it is looked at.
     wait_for(&base.join(format!("{other}.txt")));
+}
+
+/// What a stream makes of the other program as its server, and as its client.
+fn both_ends_of_streams(
+    [ours, theirs]: [PathBuf; 2],
+    deadline: Instant,
+) -> (io::ErrorKind, io::ErrorKind) {
+    let mut listener = WindowsNamedPipeListener::bind(&ours).unwrap();
+    let to_server = loop {
+        match PipeStream::connect(&theirs).unwrap_err().kind() {
+            io::ErrorKind::NotFound if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            refused => break refused,
+        }
+    };
+    // It says something all the same, as a client would that checks nothing.
+    let client = open_client_end(&theirs).unwrap();
+    exchange(&client, true);
+    let to_client = loop {
+        let accepted = listener.accept_before(Some(deadline)).unwrap();
+        match accepted.into_stream_before(deadline).unwrap_err().kind() {
+            // The one that saw whose the pipe is, and left.
+            io::ErrorKind::UnexpectedEof => {}
+            refused => break refused,
+        }
+    };
+    (to_server, to_client)
 }
 
 #[test]
@@ -314,7 +348,9 @@ fn an_accounts_elevated_and_ordinary_programs_refuse_each_other() {
         let said = wait_for(&base.path().join(name).with_extension("txt"));
         assert!(
             said.contains("server: Err(SecurityPostureMismatch)")
-                && said.contains("client: Err(SecurityPostureMismatch)"),
+                && said.contains("client: Err(SecurityPostureMismatch)")
+                && said.contains("stream to the server: PermissionDenied")
+                && said.contains("stream to the client: PermissionDenied"),
             "{name}: {said}"
         );
     }
