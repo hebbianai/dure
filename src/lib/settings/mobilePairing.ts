@@ -40,12 +40,6 @@ export const MOBILE_INSTALL_URL: Record<MobilePlatform, string> = {
 	android: "https://github.com/hebbianai/hebbian-releases/releases/latest",
 };
 
-/**
- * The first phone release that redeems one-time codes. Settings draws these
- * by default and offers the earlier kind under "My app is older".
- */
-export const ONE_TIME_CODES_SINCE: string | undefined = "0.1.10";
-
 /** A moment on both of the page's clocks: the wall clock can be set back,
  *  and the monotonic one may stand still while the computer sleeps. */
 export interface Moment {
@@ -63,17 +57,15 @@ export const momentAfter = (start: Moment, ms: number): Moment => ({
 
 /** A pairing code as the page follows it. */
 export interface PairingCode {
-	/** The device it is for. A one-time code's is on the list once redeemed. */
+	/** The device the hub lists once the phone redeems the code. */
 	deviceId: string;
 	/** When a one-time code ends, counted from before it was asked for, so the
-	 *  page never shows a code the hub has dropped. Absent for the other kind,
-	 *  whose device is on the list from the start and says nothing about a
-	 *  phone. */
-	endsAt?: Moment;
+	 *  page never shows a code the hub has dropped. */
+	endsAt: Moment;
 	/** The last moment the hub could still take it, counted from its answer:
 	 *  the hub drew it somewhere in between. A phone that uses it after the
 	 *  page stopped showing it is still found until then. */
-	takenUntil?: Moment;
+	takenUntil: Moment;
 	/** The hub said that a phone has used it. It is never open again. */
 	used?: true;
 }
@@ -83,13 +75,12 @@ const isPast = (moment: Moment, now: Moment) =>
 
 /** Whether a one-time code has ended at `now`, on either clock. */
 export function codeEnded(code: PairingCode, now: Moment): boolean {
-	return code.endsAt !== undefined && isPast(code.endsAt, now);
+	return isPast(code.endsAt, now);
 }
 
 /** Whether no phone can use a one-time code any more at `now`. */
 export function codeSpent(code: PairingCode, now: Moment): boolean {
-	const last = code.takenUntil ?? code.endsAt;
-	return last !== undefined && isPast(last, now);
+	return isPast(code.takenUntil, now);
 }
 
 /** How long after a phone used a code the page keeps looking for its first
@@ -121,9 +112,6 @@ export function pairingCodeState(
 	ended: boolean,
 ): PairingCodeState {
 	const device = devices.find((device) => device.device_id === code.deviceId);
-	if (code.endsAt === undefined) {
-		return device?.connected ? { kind: "paired", device } : { kind: "open" };
-	}
 	if (device) return { kind: (device.redeemed?.connected ?? true) ? "paired" : "used", device };
 	return { kind: ended ? "expired" : "open" };
 }
