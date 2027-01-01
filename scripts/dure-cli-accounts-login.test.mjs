@@ -228,7 +228,7 @@ test.skipIf(process.platform !== "win32")("no sign-in starts on what others may 
   const own = join(f.root, ".codex");
   fs.mkdirSync(own, { recursive: true });
   const icacls = (path, ...args) => {
-    const ran = spawnSync("icacls", [path, ...args], { encoding: "utf8" });
+    const ran = spawnSync(join(process.env.SystemRoot, "System32", "icacls.exe"), [path, ...args], { encoding: "utf8" });
     assert.equal(ran.status, 0, ran.stderr);
     return ran.stdout;
   };
