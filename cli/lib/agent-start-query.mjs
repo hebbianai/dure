@@ -86,7 +86,7 @@ export function launchSupport(profile, starts, request, choice, unattended, star
     message: refusal.message, disposition: "terminal", profileId: profile.id,
   } } };
   if (request.workLevel !== undefined && (!starts || providerId !== "auto" || request.model !== undefined ||
-      executionProfile !== undefined || choice || worktree.kind === "cloud" || !validLevelRequest(request.workLevel))) {
+      executionProfile !== undefined || choice || worktree?.kind === "cloud" || !validLevelRequest(request.workLevel))) {
     return { unsupported: { code: "agent_spawn_request_invalid", details: {
       message: "Choose a valid kind of work for a new start on this computer or a server.", disposition: "terminal",
     } } };
@@ -99,11 +99,12 @@ export function launchSupport(profile, starts, request, choice, unattended, star
 }
 
 export function startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent, workLevel) {
-  const required = worktree.kind === "cloud"
+  const cloud = worktree?.kind === "cloud";
+  const required = cloud
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
-  if (worktree.kind === "cloud" && providerId === "claude") required.push("agent_spawn.cloud_claude.v1");
-  const remote = worktree.kind === "cloud" && providerId === "antigravity";
+  if (cloud && providerId === "claude") required.push("agent_spawn.cloud_claude.v1");
+  const remote = cloud && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
   if (providerId === "auto") required.push(PROVIDER_CHOICE);
   if (workLevel) required.push(WORK_LEVEL);
@@ -121,7 +122,7 @@ export function startSupport(profile, worktree, providerId, choice, executionPro
   return { unsupported: {
     code: "agent_spawn_start_unsupported",
     details: {
-      message: worktree.kind === "cloud"
+      message: cloud
         ? "Update the backend to start a Cloud agent."
         : workLevel ? "Update the selected backend to start by kind of work."
           : "Update the backend to start a new agent from this note.",

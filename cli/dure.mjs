@@ -1879,8 +1879,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
-  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
-  if (opts.whenRoom || (!legacySpawn && !opts.now && !opts.cloud && runParent.startedByAgent)) if (await (await import("./lib/run-queue.mjs")).maybeQueueAgentRun(opts, { projectPath, providerId, workLevel, worktree, executionProfile, runInterface, runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, handOff, backend, deadlineMs })) return;
+  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey, placeChoice: place });
+  if (opts.whenRoom || (!legacySpawn && !opts.now && !opts.cloud && runParent.startedByAgent)) if (await (await import("./lib/run-queue.mjs")).maybeQueueAgentRun(opts, { projectPath, providerId, workLevel, worktree, suppliedName, executionProfile, runInterface, runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, handOff, backend, deadlineMs })) return;
   const { report, presentationProject, interactionFallback, recordedLocalParent } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
     newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, explicitAccount: opts.account !== undefined, issue: opts.issue,

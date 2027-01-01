@@ -11,7 +11,7 @@ import { expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { WORK_LEVEL, QUEUED_WORK_LEVEL } from "../cli/lib/contracts/work-level-launch.mjs";
 import { PROVIDER_CHECKING, PROVIDER_CHOICE } from "../cli/lib/contracts/launch-provider.mjs";
-import { receipt, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { receipt, succeededStructuredReceipt, worktree } from "./fixtures/agent-spawn-receipts.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 
 const cli = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
@@ -43,6 +43,7 @@ it.runIf(process.platform !== "win32")("applies once after a cold check and queu
       });
     }
     const { note, place, name, prepareOnly, workLevel, ...settings } = body;
+    settings.worktree ??= worktree();
     if (workLevel) {
       settings.model = "chosen-model";
       settings.effort ??= "high";
@@ -69,7 +70,9 @@ it.runIf(process.platform !== "win32")("applies once after a cold check and queu
       env: { PATH: process.env.PATH, HOME: home, DURE_HOME: home, DURE_APP_CHANNEL: "stable",
         HMUX_DISCOVERY_ROOT: join(home, "discovery") },
     });
-    await run("--cloud-if-possible");
+    const { stdout } = await run("--cloud-if-possible");
+    expect(JSON.parse(stdout).hostWarnings[0].message).toContain("It works in its own worktree, branch agent/codex-1.");
+    for (const { body } of requests) expect(body).not.toHaveProperty("worktree");
     expect(requests.map(({ body }) => [body.providerId, body.prepareOnly])).toEqual([
       ["auto", true], ["auto", true], ["codex", false],
     ]);

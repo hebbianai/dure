@@ -91,7 +91,7 @@ export function previewRequest(options) {
     ...(options.sendDelivery === undefined ? {} : { sendDelivery: options.sendDelivery }),
     agentName: options.agentName,
     ...(options.agentNameSupplied ? { agentNameSupplied: true } : {}),
-    worktree: options.worktree,
+    ...(options.worktree === undefined ? {} : { worktree: options.worktree }),
     ...(options.permissionOverride === undefined
       ? {}
       : { permissionOverride: options.permissionOverride }),

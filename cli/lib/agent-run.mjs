@@ -52,18 +52,20 @@ export function defaultAgentRunName(providerId, idempotencyKey) {
 }
 
 // New delegates naming to the backend. Legacy spawn keeps its old rule.
-export function runDestination(opts, { providerId, legacySpawn, idempotencyKey }) {
+export function runDestination(opts, { providerId, legacySpawn, idempotencyKey, placeChoice }) {
   const explicit = typeof opts.worktree === "string" ? opts.worktree : undefined;
   const suppliedName = opts.name || explicit;
   const agentName = suppliedName || (legacySpawn ? defaultAgentRunName(providerId, idempotencyKey) : undefined);
   const legacyWorktree = legacySpawn && (opts.agent || opts.prompt) && opts.worktree !== false;
   const worktreeName = explicit || (legacyWorktree ? agentName : undefined);
+  // With no worktree, New reuses the plan on retry or creates a worktree in Git.
+  const letBackendChoose = placeChoice?.destination.kind === "here" && opts.worktree === undefined;
   const worktree = opts.cloud ? { kind: "cloud", ...(opts.environmentId === undefined ? {} : { environmentId: opts.environmentId }) }
     : worktreeName ? {
       kind: "dedicated",
       ...(opts.baseCommit !== undefined ? { base_commit_sha: opts.baseCommit } : {}),
       branch: opts.branch ?? `agent/${worktreeName}`,
-    } : { kind: "project_root" };
+    } : letBackendChoose ? undefined : { kind: "project_root" };
   return { suppliedName, agentName, worktree };
 }
 
@@ -340,7 +342,7 @@ async function startAgentRun({
   prompt,
   idempotencyKey,
   generatedKey = false,
-  worktree = { kind: "project_root" },
+  worktree = newAgent ? undefined : { kind: "project_root" },
   permissionOverride,
   handOff,
   model,
@@ -404,7 +406,7 @@ async function startAgentRun({
   // A fact the backend can't record is refused before anything is planned,
   // and so is an inbox the provider has none of.
   const automatic = providerId === "auto";
-  if (automatic && (!newAgent || executionProfile || worktree.kind === "cloud")) {
+  if (automatic && (!newAgent || executionProfile || worktree?.kind === "cloud")) {
     return { report: failed("preview", "agent_spawn_request_invalid", {
       disposition: "terminal", message: "Use --provider auto on a new local or remote Run without --account.",
     }), presentationProject: null };
@@ -424,7 +426,7 @@ async function startAgentRun({
     if (code === "backend_projects_request_invalid") details.disposition = "terminal";
     return { report: failed("preview", code, details), presentationProject: null };
   }
-  if (newAgent && worktree.kind === "cloud" && providerId === "codex") {
+  if (newAgent && worktree?.kind === "cloud" && providerId === "codex") {
     const { selectCloudEnvironment } = await import("./run-cloud-environments.mjs");
     const choice = await selectCloudEnvironment(worktree.environmentId, {
       backend, requestBackend, executionProfile, projectId: project.projectId, projectPath, implicitProject,
@@ -585,9 +587,9 @@ async function startAgentRun({
         : `Results can't reach you automatically, so follow the worker with \`${follow}\`.`;
     hostWarnings.push({ code: "run_parent_unreachable", cause: missingRoute, message });
   }
-  const place = !automatic && placeChoice && await import("./run-place.mjs");
+  const place = placeChoice && await import("./run-place.mjs");
   if (accountNotice && (!checkLead || gemini) && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
-  if (place) hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: place.placeLine(placeChoice, previewReport) });
+  if (place && !automatic) hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: place.placeLine(placeChoice, previewReport) });
   const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({
     issue, root: presentationProject?.root, backend, requestBackend, registry, deadlineMs, warn,
   });
@@ -615,7 +617,7 @@ async function startAgentRun({
   if (previewReport.providerNotice && report.receipt?.state === "succeeded") {
     report.providerNotice = previewReport.providerNotice;
     const line = providerLine(report.receipt.plan.request, report.providerNotice, hostName(backend.profile)) +
-      (placeChoice ? " Cloud currently requires a named provider." : "");
+      (place ? " Cloud currently requires a named provider." + place.worktreeLine(receipt, placeChoice.destination.why) : "");
     if (placeChoice) report.hostWarnings = [{ code: "place_chosen", cause: "here", message: line }, ...hostWarnings];
     if (!json) warn(line + "\n");
   }
