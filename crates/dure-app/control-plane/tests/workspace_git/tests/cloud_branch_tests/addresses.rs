@@ -155,12 +155,20 @@ async fn a_fetched_tip_counts_even_when_the_local_branch_cannot_move() {
     let missing = result(root, &absent, Repository::Public).await;
     assert_eq!(missing.state, State::NotFetched);
     assert_eq!(missing.address_warning, None);
+    assert_eq!(
+        git(root, &["for-each-ref", "refs/dure/cloud-default"]).await,
+        ""
+    );
     git(origin, &["checkout", "-qb", BRANCH]).await;
     let tip = commit(origin, NEW, NEW, "both roles").await;
     git(origin, &["checkout", "-q", "trunk"]).await;
     let different = result(root, &absent, Repository::Public).await;
     assert_eq!(different.state, State::Different);
     assert_eq!(different.address_warning, None);
+    assert_eq!(
+        git(root, &["for-each-ref", "refs/dure/cloud-default"]).await,
+        ""
+    );
     for state in [State::CheckedOut, State::OwnCommits] {
         let found = result(root, &tip, Repository::Internal).await;
         assert_eq!(found.state, state);

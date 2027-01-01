@@ -80,6 +80,18 @@ async fn bring(
         && git_fetch(project_root, &agent, Some(&format!("+HEAD:{base}")))
             .await
             .is_ok_and(|output| output.status.success());
+    // Read and deleted before anything can return, so the ref never stays. The
+    // commit is enough for the check that follows.
+    let mut default = None;
+    if check {
+        let reference = if both {
+            &base
+        } else {
+            "refs/remotes/origin/HEAD"
+        };
+        default = read_ref(project_root, reference).await.ok().flatten();
+        let _ = git_output(project_root, ["update-ref", "-d", &base], None).await;
+    }
     if !both
         && !git_fetch(project_root, &agent, None)
             .await?
@@ -94,17 +106,6 @@ async fn bring(
         return Ok((State::Different, None));
     }
     let state = move_branch(project_root, &local, &given, commit).await?;
-    if !check {
-        return Ok((state, None));
-    }
-    let reference = if both {
-        &base
-    } else {
-        "refs/remotes/origin/HEAD"
-    };
-    let default = read_ref(project_root, reference).await.ok().flatten();
-    // The commit is enough for the check that follows.
-    let _ = git_output(project_root, ["update-ref", "-d", &base], None).await;
     Ok((state, default))
 }
 
