@@ -787,14 +787,26 @@ async fn append_event_on(
     .await
     .map_err(|error| map_sqlx("append_agent_spawn_event", error))?;
     persist_receipt(connection, &receipt).await?;
-    if matches!(
-        event.body,
-        AgentSpawnJournalEventBodyV1::StageCommitted {
-            evidence: dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { .. },
-            ..
-        }
-    ) {
-        crate::agent_runtime_transition::continuation::continued_on(connection, &receipt).await?;
+    // The continuation can hold both a transition and a close. Keep those
+    // journals out of the future every spawn append carries, even a preview.
+    if receipt
+        .plan
+        .request
+        .provider_conversation_ref
+        .as_option()
+        .is_some()
+        && matches!(
+            event.body,
+            AgentSpawnJournalEventBodyV1::StageCommitted {
+                evidence: dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { .. },
+                ..
+            }
+        )
+    {
+        Box::pin(crate::agent_runtime_transition::continuation::continued_on(
+            connection, &receipt,
+        ))
+        .await?;
     }
     if receipt.state == AgentSpawnJournalStateV1::Failed {
         crate::agent_start_names::forget_on(connection, &receipt.plan.agent_id).await?;

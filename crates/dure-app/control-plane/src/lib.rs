@@ -2362,8 +2362,10 @@ async fn apply_agent_spawn_in(
     attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
-    let applied =
-        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance).await;
+    let applied = boxed_operation(|| {
+        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance)
+    })
+    .await;
     if applied.is_err() {
         folder_questions::broke_off(state, &operation_id).await;
     }
