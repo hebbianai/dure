@@ -20,7 +20,7 @@ use crate::permission::Asks;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::watch::{Change, Changes as _, WatchPace};
 use serde_json::Value;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Write as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

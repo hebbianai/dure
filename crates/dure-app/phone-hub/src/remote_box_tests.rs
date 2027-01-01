@@ -7,6 +7,7 @@
 pub(crate) use super::remote_box_fixtures::*;
 use super::*;
 use crate::catalog::HubBox;
+use crate::screen_link::{LinkStream, test_link};
 use crate::server::{CatalogSource, HubServices, LocalSessions};
 use crate::terminal_width::TerminalWidths;
 use crate::test_hub::{BOX_ID, PhoneStream, TestHub};
@@ -14,7 +15,6 @@ use dure_hub_protocol::hello::HubRequest;
 use hmux_client::transport::TransportError;
 use std::io::Write as _;
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -25,7 +25,7 @@ const QUIET: Duration = Duration::from_millis(300);
 /// A host that reaches [`REMOTE_BOX`], whose gateway is the socket it was
 /// given, and not [`SILENT_BOX`].
 struct OneRemoteBox {
-    gateway: Mutex<Option<UnixStream>>,
+    gateway: Mutex<Option<LinkStream>>,
 }
 
 impl RemoteBoxes for OneRemoteBox {
@@ -53,8 +53,8 @@ impl RemoteBoxes for OneRemoteBox {
 
 /// The same with a host that reaches [`REMOTE_BOX`] itself, and the far end of
 /// that box's gateway.
-fn two_remote_boxes() -> (LocalSessions, UnixStream) {
-    let (hub_end, box_end) = UnixStream::pair().unwrap();
+fn two_remote_boxes() -> (LocalSessions, LinkStream) {
+    let (hub_end, box_end) = test_link::pair();
     box_end.set_read_timeout(Some(PATIENCE)).unwrap();
     let remotes = OneRemoteBox {
         gateway: Mutex::new(Some(hub_end)),
@@ -63,7 +63,7 @@ fn two_remote_boxes() -> (LocalSessions, UnixStream) {
 }
 
 /// A phone attached to [`REMOTE_BOX`], and that box's end of the gateway.
-fn attached() -> (TestHub, PhoneStream, UnixStream) {
+fn attached() -> (TestHub, PhoneStream, LinkStream) {
     let (sessions, box_end) = two_remote_boxes();
     let (hub, phone) = attach(sessions, Arc::default());
     (hub, phone, box_end)
@@ -222,7 +222,7 @@ fn a_remote_attach_ends_when_the_phones_connection_closes_on_a_quiet_box() {
 /// still has its end open. The other phone's goes on.
 #[test]
 fn a_removed_phones_terminal_ends_at_once_and_no_other() {
-    struct EachOnce(Mutex<Vec<UnixStream>>);
+    struct EachOnce(Mutex<Vec<LinkStream>>);
     impl RemoteBoxes for EachOnce {
         fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
             rows_of(&host.id).map(ListedBox::from)
@@ -243,8 +243,8 @@ fn a_removed_phones_terminal_ends_at_once_and_no_other() {
             Ok(RemoteGateway::over(stream, ()).unwrap())
         }
     }
-    let (first, mut of_first) = UnixStream::pair().unwrap();
-    let (second, mut of_second) = UnixStream::pair().unwrap();
+    let (first, mut of_first) = test_link::pair();
+    let (second, mut of_second) = test_link::pair();
     for end in [&of_first, &of_second] {
         end.set_read_timeout(Some(PATIENCE)).unwrap();
     }
@@ -277,7 +277,7 @@ fn a_removed_phones_terminal_ends_at_once_and_no_other() {
 #[test]
 fn a_terminal_that_opens_after_its_phone_was_removed_is_closed() {
     struct Slow {
-        opened: Mutex<Option<UnixStream>>,
+        opened: Mutex<Option<LinkStream>>,
         began: std::sync::mpsc::Sender<()>,
         goes_on: Mutex<std::sync::mpsc::Receiver<()>>,
         wanted: std::sync::mpsc::Sender<bool>,
@@ -301,7 +301,7 @@ fn a_terminal_that_opens_after_its_phone_was_removed_is_closed() {
             Ok(RemoteGateway::over(stream, ()).unwrap())
         }
     }
-    let (hub_end, mut box_end) = UnixStream::pair().unwrap();
+    let (hub_end, mut box_end) = test_link::pair();
     box_end.set_read_timeout(Some(PATIENCE)).unwrap();
     let (began, has_begun) = std::sync::mpsc::channel();
     let (go_on, goes_on) = std::sync::mpsc::channel();
