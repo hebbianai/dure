@@ -15,7 +15,7 @@ import {
 	projectAgentRuntimeAtRest,
 	projectAgentRuntimeTransition,
 } from "@/lib/agents/agentRuntimeStoreProjector";
-import { beginRepairObservation } from "@/lib/agents/agentRuntimeTransitionAction";
+import { observeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
 import { convergeUnmanagedAgentSuccessor } from "@/lib/agents/agentRuntimeUnmanagedSuccessor";
 import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import {
@@ -342,28 +342,31 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 		source: ProjectionSource,
 	): Promise<ReconciliationRead> => {
 		const { agentId, backendProfileId } = source;
-		// A different session can take or release the conversation without
-		// settling the wake. Keep the visible notice current on each read.
-		const inspect = () => {
-			const notice = dependencies.snapshot().agentRuntimeRepair[agentId];
+		// A writer can take or release the conversation without settling the
+		// wake. An open Chat needs the first notice as well as later changes.
+		const inspect = async () => {
+			const before = dependencies.snapshot();
+			const notice = before.agentRuntimeRepair[agentId];
+			const current = await dependencies.inspect(source);
 			if (
-				!notice ||
-				!("conversationHolderSessionId" in notice) ||
-				notice.routeAuthority.profileId !== backendProfileId
-			)
-				return dependencies.inspect(source);
-			const observe = beginRepairObservation(agentId);
-			return dependencies.inspect(source).then((current) => {
+				current.state !== "stable" &&
+				((current.state === "transitioning" && current.conversationHolderSessionId) ||
+					(notice && "conversationHolderSessionId" in notice)) &&
+				current.agentId === agentId &&
+				current.backendProfileId === backendProfileId &&
+				(!notice || notice.routeAuthority.profileId === backendProfileId) &&
+				isCurrent(source)
+			) {
+				const snapshot = dependencies.snapshot();
+				const agent = targetAgent(snapshot, source);
 				if (
-					current.state !== "stable" &&
-					current.agentId === agentId &&
-					current.backendProfileId === backendProfileId &&
-					isCurrent(source) &&
-					dependencies.snapshot().agentRuntimeRepair[agentId] === notice
+					agent?.interactionProfile?.kind === "structured_protocol" &&
+					agent === snapshot.agents.find((candidate) => candidate.id === agentId) &&
+					snapshot.agentRuntimeRepair[agentId] === notice
 				)
-					observe(current);
-				return current;
-			});
+					observeAgentRuntimeRepair(agentId, current);
+			}
+			return current;
 		};
 		const observation = await observeRuntimeConvergence(
 			{ inspect },

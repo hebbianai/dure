@@ -179,6 +179,7 @@ pub(super) async fn recover_wake(
     configuration: &super::ManagedStructuredRuntimeConfiguration,
     workspace_id: &str,
     files: &RuntimeFiles,
+    request: &hmux_client::ManagedCreateRequest,
     digest: &str,
 ) -> Result<Option<hmux_client::SessionDescriptor>, Error> {
     use super::recovery_pending;
@@ -192,10 +193,22 @@ pub(super) async fn recover_wake(
         ManagedCreateReconcileRequest::new(&files.idempotency_key, &files.session_id, workspace_id)
             .map_err(|_| recovery_pending())?;
     let root = configuration.discovery_root.clone();
-    let chain = tokio::task::spawn_blocking(move || resolve_successor_chain(&root, &launch))
-        .await
-        .map_err(|_| recovery_pending())?
-        .map_err(|_| recovery_pending())?;
+    let creator = hmux_client::ManagedSessionCreator::new(&configuration.hmux_runtime)
+        .with_discovery_root(&root);
+    let changed = checkpoint.request_digest != digest;
+    let chain = tokio::task::spawn_blocking(move || {
+        let resolved = resolve_successor_chain(&root, &launch)?;
+        if changed && let Chain::Pending { chain } | Chain::Retiring { chain, .. } = &resolved {
+            // Only Hmux may settle a launch interrupted before it spawned
+            // or finish a retirement. Re-read its proof before any rewrite.
+            let _ = creator.reconcile_identity(chain.effective().clone());
+            return resolve_successor_chain(&root, &launch);
+        }
+        Ok(resolved)
+    })
+    .await
+    .map_err(|_| recovery_pending())?
+    .map_err(|_| recovery_pending())?;
     let (next, driver) = match chain {
         Chain::Completed { receipt, .. } => {
             if receipt.provider_id() != configuration.provider.kind.id()
@@ -211,9 +224,23 @@ pub(super) async fn recover_wake(
             )?;
             // A completed receipt may outlive its generation. Only Hmux can
             // authorize an advance past it if it can no longer be opened.
-            let driver = CreatedManagedSession::from_completed_receipt(*receipt)
-                .ok()
-                .map(|live| live.session().descriptor().clone());
+            let driver = match CreatedManagedSession::from_completed_receipt(*receipt) {
+                Ok(live)
+                    if live.session().descriptor().lifecycle
+                        == hmux_client::SessionLifecycle::Ready =>
+                {
+                    let descriptor = live.session().descriptor();
+                    if live.receipt().permission_mode() != request.permission_mode()
+                        || !request
+                            .required_host_capabilities()
+                            .all(|cap| descriptor.lists_capability(cap))
+                    {
+                        return Err(recovery_pending());
+                    }
+                    Some(descriptor.clone())
+                }
+                _ => None,
+            };
             (next, driver)
         }
         Chain::NotFound | Chain::TerminalWithoutSuccessor { .. } => {

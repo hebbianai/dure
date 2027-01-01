@@ -840,7 +840,7 @@ it("projects a Chat account change only on the computer that announced it", asyn
 	runtime.stop();
 });
 
-it("replaces and clears a visible holder on backend announcements while Chat is still waiting", async () => {
+it("shows, replaces and clears a holder on backend announcements while Chat is still waiting", async () => {
 	vi.useFakeTimers();
 	const chat = agentFixture({
 		interactionProfile: {
@@ -861,12 +861,14 @@ it("replaces and clears a visible holder on backend announcements while Chat is 
 	const notice = (conversationHolderSessionId: string) => ({
 		operationId: wake.operationId, routeAuthority, conversationHolderSessionId,
 	});
-	useStore.getState().setAgentRuntimeRepair(chat.id, notice("holder-1"));
 	const { inspect, projectRuntime, runtime } = harness();
 	const announce = async (evidence: string) => {
 		runtime.request({ agentId: chat.id, backendProfileId, evidence, origin: "backend" });
 		await vi.runAllTimersAsync();
 	};
+	inspect.mockResolvedValue({ ...wake, conversationHolderSessionId: "holder-1" });
+	await announce("first-holder");
+	expect(useStore.getState().agentRuntimeRepair[chat.id]).toEqual(notice("holder-1"));
 	inspect.mockResolvedValue({ ...wake, conversationHolderSessionId: "holder-2" });
 	await announce("changed-holder");
 	expect(useStore.getState().agentRuntimeRepair[chat.id]).toEqual(notice("holder-2"));

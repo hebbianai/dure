@@ -858,7 +858,9 @@ where
                     error.kind.into(),
                     attach_began.elapsed(),
                 ));
-                if mode == ManagedLaunchMode::RecoverExisting
+                let adopted = !started
+                    && matches!(mode, ManagedLaunchMode::TransitionEnsure { waking: true });
+                if (mode == ManagedLaunchMode::RecoverExisting || adopted)
                     && error.kind == ErrorKind::LaunchFailed
                 {
                     // A provider that was running when this backend came, and

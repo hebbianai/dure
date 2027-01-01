@@ -719,7 +719,7 @@ export async function refreshAgentRuntimeRepair(agentId: string): Promise<void> 
 }
 
 /** Records whether an inspection shows a change parked for repair. */
-function observeAgentRuntimeRepair(
+export function observeAgentRuntimeRepair(
 	agentId: string,
 	observation: DureAgentRuntimeInspectResultV1 | undefined,
 ) {
@@ -735,7 +735,7 @@ const repairObservations = new Map<string, number>();
  * A newly parked change is recorded once the backend's intent for it names
  * which change it was (`unknown` if that cannot be read), so the ways on
  * are never offered for a change not yet named. */
-export function beginRepairObservation(agentId: string) {
+function beginRepairObservation(agentId: string) {
 	const sequence = (repairObservations.get(agentId) ?? 0) + 1;
 	repairObservations.set(agentId, sequence);
 	const newest = () => repairObservations.get(agentId) === sequence;

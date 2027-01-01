@@ -6,16 +6,17 @@ use crate::backend_log::{self, event};
 use hmux_client::recovery_journal::managed_create_ledger::conversation_writer_holder;
 use hmux_client::{ManagedCreateReconcileRequest, ProviderConversationIdentitySeed};
 use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE as HELD;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 #[derive(Default)]
 pub(crate) struct HeldWakes(Mutex<BTreeMap<OperationIdV1, Blocked>>);
 
-#[derive(Clone, PartialEq)]
+#[derive(Default)]
 struct Blocked {
     revision: i64,
     holder: Option<ManagedCreateReconcileRequest>,
+    logged: BTreeSet<(&'static str, Option<String>)>,
 }
 
 async fn writer(
@@ -113,28 +114,28 @@ fn note(
     let Ok(mut recorded) = state.held_wakes.0.lock() else {
         return;
     };
-    let observation = Blocked {
-        revision: step.journal_revision,
-        holder,
-    };
-    if recorded.get(operation) == Some(&observation) {
-        return;
+    let seen = recorded.entry(operation.clone()).or_default();
+    if seen.revision != step.journal_revision {
+        *seen = Blocked {
+            revision: step.journal_revision,
+            ..Default::default()
+        };
     }
-    if recorded
-        .get(operation)
-        .is_none_or(|seen| seen.revision != step.journal_revision)
-    {
+    // A pending launch can later name a writer. Keep each distinct
+    // diagnosis once even when two failures alternate on the same step.
+    let session = holder.as_ref().map(|claim| claim.session_id());
+    if seen.logged.insert((reason, session.map(str::to_owned))) {
         backend_log::record(event::chat_wake_blocked(
             event::AgentId::of(agent),
             event::ChangeId::of(operation),
-            observation
-                .holder
-                .as_ref()
-                .and_then(|seen| event::SessionId::of(seen.session_id())),
+            session.and_then(event::SessionId::of),
             event::Reason::of(reason),
         ));
     }
-    recorded.insert(operation.clone(), observation);
+    if seen.holder == holder {
+        return;
+    }
+    seen.holder = holder;
     state.agent_runtime_changes.announce(agent);
 }
 
@@ -152,20 +153,15 @@ pub(super) async fn session(
     state: &ServiceState,
     step: &AgentRuntimeTransitionRecordV1,
 ) -> Option<String> {
-    let Blocked {
-        revision,
-        holder: Some(seen),
-    } = state
-        .held_wakes
-        .0
-        .lock()
-        .ok()?
-        .get(&step.intent.operation_id)?
-        .clone()
-    else {
-        return None;
+    let seen = {
+        let recorded = state.held_wakes.0.lock().ok()?;
+        let blocked = recorded.get(&step.intent.operation_id)?;
+        if blocked.revision != step.journal_revision {
+            return None;
+        }
+        blocked.holder.clone()?
     };
-    if revision != step.journal_revision || writer(state, step).await? != seen {
+    if writer(state, step).await? != seen {
         return None;
     }
     Some(seen.session_id().to_owned())

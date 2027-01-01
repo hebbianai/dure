@@ -262,6 +262,7 @@ pub(super) async fn create_managed_connection_driver(
             configuration,
             workspace_id,
             files,
+            &request,
             &request_digest,
         )
         .await?

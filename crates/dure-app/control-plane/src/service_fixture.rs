@@ -109,7 +109,11 @@ pub(crate) async fn stop_for_replacement(
             conversation,
         )
         .unwrap(),
-        target_launch_selection: None,
+        target_launch_selection: (!deferred).then(|| dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: None,
+            effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse("high").unwrap()),
+            permission_mode: None,
+        }),
         workspace_move: None,
         requested_at_ms,
         pending_scheduled_prompts: None,

@@ -175,18 +175,22 @@ pub(super) async fn drive_prepared_with_repeat(
                 )));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
-                let target = held_wake::watch(state, &transition, async {
-                    Box::pin(left_work::keep_restart(state, &transition))
-                        .await
-                        .map_err(TargetStartFailure::retryable)?;
-                    if !transition.permits_target_effects() {
-                        return Ok(None);
-                    }
-                    launched_at_ms = Some(transition.updated_at_ms);
-                    start_target(state, &transition, prepared_profile.take())
-                        .await
-                        .map(Some)
-                })
+                let target = held_wake::watch(
+                    state,
+                    &transition,
+                    Box::pin(async {
+                        Box::pin(left_work::keep_restart(state, &transition))
+                            .await
+                            .map_err(TargetStartFailure::retryable)?;
+                        if !transition.permits_target_effects() {
+                            return Ok(None);
+                        }
+                        launched_at_ms = Some(transition.updated_at_ms);
+                        start_target(state, &transition, prepared_profile.take())
+                            .await
+                            .map(Some)
+                    }),
+                )
                 .await;
                 match target {
                     Ok(None) => return Ok(TransitionDriveOutcome::Deferred),

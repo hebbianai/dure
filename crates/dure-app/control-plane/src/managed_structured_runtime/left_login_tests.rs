@@ -54,7 +54,7 @@ pub(super) enum FailedLogin {
 #[cfg(unix)]
 pub(super) struct Fixture {
     _root: TempDir,
-    _host: LifetimeLock,
+    host: LifetimeLock,
     hmux_runtime: PathBuf,
     pub(super) manager: Arc<ManagedStructuredRuntimeManager<SqliteDomainStore>>,
     pub(super) binding: AgentInteractionBindingV1,
@@ -403,13 +403,22 @@ async fn driver_fixture(
     let files = runtime_files(&manager.configuration, &binding).unwrap();
     ensure_runtime_directory(&files.directory).unwrap();
     let workspace_id = agent.workspace_id.as_str();
-    let (host, receipt) = publish_completed_successor(
-        &discovery_root,
-        workspace_id,
-        &files.session_id,
-        &files.idempotency_key,
-        kind.id(),
-    );
+    let (host, receipt) = if waking {
+        wake::publish_target(
+            &discovery_root,
+            workspace_id,
+            &files.session_id,
+            &files.idempotency_key,
+        )
+    } else {
+        publish_completed_successor(
+            &discovery_root,
+            workspace_id,
+            &files.session_id,
+            &files.idempotency_key,
+            kind.id(),
+        )
+    };
     if waking {
         // A new installation has a different launcher command. Replaying
         // create cannot reproduce the earlier request digest.
@@ -507,7 +516,7 @@ async fn driver_fixture(
     );
     Fixture {
         _root: root,
-        _host: host,
+        host,
         hmux_runtime,
         manager: Arc::new(manager),
         binding,
