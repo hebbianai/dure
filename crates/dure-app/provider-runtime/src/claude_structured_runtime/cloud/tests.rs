@@ -325,10 +325,10 @@ fi
     assert_eq!(receipt.provider_receipt.unwrap()["delivery"], "sent");
     let launch = fs::read_to_string(dir.path().join("launch")).unwrap();
     let asked = format!(
-        "commit them and push the commit to the branch {branch} of sample/repo. Push to no other branch, never force a push, and open a pull request only if the user asks for one. {PUSH_ONCE}\n\n{}\n",
+        "Whenever you change files of the repository in this conversation, and unless the user says not to publish them: commit them and push the commit to the branch {branch} of sample/repo. Push to no other branch, never force a push, and open a pull request only if the user asks for one. When you push, do it once, after the work for every message you have by then is done.\n\n{}\n",
         first.input
     );
-    assert!(launch.ends_with(&asked), "{launch}");
+    assert_eq!(launch, asked);
     let page = newest_page(&service, &binding).await;
     // The conversation says what Dure added.
     let added = AgentCloudPushRequestV1 {
@@ -458,6 +458,7 @@ fi
             branch: branch.clone(),
             commit: pushed.clone(),
             state: AgentCloudResultStateV1::Here,
+            address_warning: None,
         })
     );
     assert_eq!(git(&root, &["rev-parse", &branch]), pushed);
@@ -541,6 +542,8 @@ printf '%s\n' "$2" > ../launch
     };
     let _ = service.start_turn(&provider, &first, None).await;
     let launch = fs::read_to_string(dir.path().join("launch")).unwrap();
+    assert!(launch.contains("Commit as noreply@anthropic.com"));
+    assert!(launch.contains("git log"));
     assert!(
         launch.starts_with("Only publish what the user asks for."),
         "{launch}"

@@ -11,7 +11,12 @@ use tempfile::TempDir;
 fn request(branch: &str, repository: &Repository, allowed: bool) -> String {
     result::request(
         branch,
-        &cloud::push_request::push_request(branch, repository, allowed),
+        &cloud::push_request::push_request(
+            branch,
+            repository,
+            allowed,
+            &ProviderIdV1::new("codex").unwrap(),
+        ),
     )
 }
 
@@ -19,6 +24,7 @@ fn unknown() -> Repository {
     Repository {
         name: None,
         seen_by: AgentCloudRepositoryV1::Unknown,
+        account: None,
     }
 }
 
@@ -1032,8 +1038,8 @@ async fn the_branch_an_agent_pushed_is_in_the_project_when_its_turn_ends() {
     let (temp, provider, binding) = client(&format!(
         r#"
 branch=$(sed -n 's/^Branch `\(.*\)` at `COMMIT`.*/\1/p' prompts)
-export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.test
-export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.test
+export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com
+export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com
 git -C cloud commit -q --allow-empty -m work
 git -C cloud push -q origin "HEAD:refs/heads/$branch"
 commit=$(git -C cloud rev-parse HEAD)
@@ -1080,12 +1086,28 @@ echo '{{"type":"turn.completed"}}'
         assert_eq!(git(&["rev-parse", &format!("refs/heads/{branch}")]), pushed);
         let results = cloud_results(&page);
         assert_eq!(results.len(), at + 1);
+        // The second tip still includes the first commit. Warn only about the new one.
+        let value = serde_json::to_value(&results[at]).unwrap();
+        assert_eq!(
+            value["addressWarning"],
+            json!({
+                "repository":"unknown","count":1,"commits":[pushed]
+            })
+        );
+        assert!(!value.to_string().contains('@'));
+        assert!(!results[at].summary().contains('@'));
+        assert!(!format!("{:?}", results[at]).contains('@'));
         assert_eq!(
             results[at],
             AgentCloudResultV1 {
                 branch: branch.clone(),
-                commit: pushed,
+                commit: pushed.clone(),
                 state: AgentCloudResultStateV1::Here,
+                address_warning: Some(AgentCloudAddressWarningV1 {
+                    repository: AgentCloudRepositoryV1::Unknown,
+                    commits: vec![pushed],
+                    count: 1,
+                }),
             }
         );
         let outcome = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
@@ -1157,6 +1179,7 @@ async fn a_turn_whose_answer_names_its_commit_is_finished_after_a_restart() {
             branch,
             commit,
             state: AgentCloudResultStateV1::NotFetched,
+            address_warning: None,
         }]
     );
 }
@@ -1183,7 +1206,11 @@ async fn only_a_private_repository_is_asked_for_a_push_by_default() {
         (None, "echo private", "Fix it.", Unknown),
     ] {
         let name = (origin == github).then(|| "sample/repo".to_owned());
-        let repository = Repository { name, seen_by };
+        let repository = Repository {
+            name,
+            seen_by,
+            account: None,
+        };
         let (temp, mut provider, binding) = client(&format!(
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
@@ -1225,6 +1252,17 @@ echo '{{"type":"turn.completed"}}'
             format!("{order}\n\n{request}")
         );
         let by_default = seen_by == Private;
+        if by_default {
+            assert_eq!(
+                request,
+                format!(
+                    "Whenever you change files of the repository in this conversation, and unless the user says not to publish them: commit them and push the commit to the branch {branch} of sample/repo. Push to no other branch, never force a push, and open a pull request only if the user asks for one. Then end your answer with this line, with the full commit ID that you pushed:\nBranch `{branch}` at `COMMIT`"
+                )
+            );
+        } else {
+            assert!(request.contains("Commit as noreply@openai.com"));
+            assert!(request.contains("git log"));
+        }
         assert_eq!(
             request.contains("unless the user says not to publish"),
             by_default
@@ -1240,7 +1278,7 @@ echo '{{"type":"turn.completed"}}'
                 std::fs::read_to_string(temp.path().join("gh.args"))
                     .unwrap()
                     .trim(),
-                "api --hostname github.com repos/sample/repo --jq .visibility"
+                "api --hostname github.com repos/sample/repo --jq [.visibility, .permissions.push] | @tsv"
             );
         }
         let added = AgentCloudPushRequestV1 {

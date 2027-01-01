@@ -88,11 +88,13 @@ where
     git_output_bound(project_root, arguments, stdin, &[]).await
 }
 
-/// Fetches one refspec from `origin`. Nobody watches it, so neither Git nor SSH
+/// Fetches only the named refs. An empty refmap keeps Git from also updating
+/// remote-tracking branches. Nobody watches it, so neither Git nor SSH
 /// asks for a password: a login they can't use by themselves fails.
 pub(super) async fn git_fetch(
     project_root: &Path,
     refspec: &str,
+    default: Option<&str>,
 ) -> Result<CommandOutput, WorkspaceFailure> {
     let arguments = [
         "-c",
@@ -102,10 +104,18 @@ pub(super) async fn git_fetch(
         "--no-tags",
         "--no-write-fetch-head",
         "--no-recurse-submodules",
+        "--refmap=",
         "origin",
         refspec,
     ];
-    run(project_root, arguments, None, &[], GIT_FETCH_TIMEOUT).await
+    run(
+        project_root,
+        arguments.into_iter().chain(default),
+        None,
+        &[],
+        GIT_FETCH_TIMEOUT,
+    )
+    .await
 }
 
 pub(super) async fn git_output_bound<I, S>(

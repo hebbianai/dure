@@ -35,6 +35,48 @@ pub struct AgentCloudResultV1 {
     pub branch: String,
     pub commit: String,
     pub state: AgentCloudResultStateV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_warning: Option<AgentCloudAddressWarningV1>,
+}
+
+/// Commits with an address Dure didn't find in the default branch's history.
+/// Only the commit IDs leave the check.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCloudAddressWarningV1 {
+    pub repository: AgentCloudRepositoryV1,
+    pub count: usize,
+    /// Up to twenty full IDs, newest first.
+    pub commits: Vec<String>,
+}
+
+impl AgentCloudAddressWarningV1 {
+    fn summary(&self) -> String {
+        use AgentCloudRepositoryV1::{Internal, Private, Public, Unknown};
+        let audience = match self.repository {
+            Public => "Everyone can see the branch.",
+            Internal => "Everyone in the company can see the branch.",
+            Unknown => "Dure couldn't tell who can see this repository.",
+            Private => return String::new(),
+        };
+        let mut ids = self
+            .commits
+            .iter()
+            .filter_map(|id| id.get(..8))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.count > self.commits.len() {
+            ids.push_str(", …");
+        }
+        let affected = if self.count == 1 {
+            format!("1 commit ({ids}) contains")
+        } else {
+            format!("{} commits ({ids}) contain", self.count)
+        };
+        format!(
+            " {affected} an email address Dure didn't find in the default branch's history. {audience} Tell the person. They can delete the branch on GitHub, rewrite the commits with a no-reply address and push under a new name. GitHub may still serve the old commits by ID, so GitHub Support may need to remove them. This is for the person to decide. Do not delete, rewrite or push anything on your own."
+        )
+    }
 }
 
 pub const AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1: &str = "cloud_push_request";
@@ -149,7 +191,7 @@ impl AgentCloudResultV1 {
     #[must_use]
     pub fn summary(&self) -> String {
         let Self { branch, commit, .. } = self;
-        match self.state {
+        let mut summary = match self.state {
             AgentCloudResultStateV1::Here => {
                 format!("Its changes are in this project, in branch `{branch}` at `{commit}`.")
             }
@@ -165,7 +207,11 @@ impl AgentCloudResultV1 {
             AgentCloudResultStateV1::OwnCommits => format!(
                 "Its changes are on origin, in branch `{branch}` at `{commit}`. The branch of that name in this project has commits of its own, so Dure left it as it was."
             ),
+        };
+        if let Some(warning) = &self.address_warning {
+            summary.push_str(&warning.summary());
         }
+        summary
     }
 }
 
@@ -173,6 +219,49 @@ impl AgentCloudResultV1 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_finding_survives_a_round_trip_and_old_readers_keep_the_state() {
+        #[derive(Deserialize)]
+        struct OldResult {
+            branch: String,
+            commit: String,
+            state: AgentCloudResultStateV1,
+        }
+        let old = json!({"branch":"codex/dure-1","commit":"a".repeat(40),"state":"here"});
+        let plain: AgentCloudResultV1 = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&plain).unwrap(), old);
+        for (repository, audience) in [
+            ("public", "Everyone can see"),
+            ("internal", "Everyone in the company can see"),
+            ("unknown", "Dure couldn't tell who can see this repository"),
+        ] {
+            let mut value = old.clone();
+            value["addressWarning"] = json!({
+                "repository":repository, "count":2, "commits":["a".repeat(40), "b".repeat(40)]
+            });
+            let result: AgentCloudResultV1 = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&result).unwrap(), value);
+            let older: OldResult = serde_json::from_value(value).unwrap();
+            assert_eq!(older.branch, plain.branch);
+            assert_eq!(older.commit, plain.commit);
+            assert_eq!(older.state, plain.state);
+            let summary = result.summary();
+            assert!(summary.starts_with(&plain.summary()));
+            for words in [
+                audience,
+                "2 commits",
+                "aaaaaaaa, bbbbbbbb",
+                "Tell the person",
+                "no-reply",
+                "new name",
+                "GitHub Support",
+                "person to decide",
+            ] {
+                assert!(summary.contains(words), "{words}");
+            }
+        }
+    }
 
     #[test]
     fn a_push_request_is_evidence_of_dures_own() {
@@ -194,6 +283,7 @@ mod tests {
             branch: "codex/dure-1".into(),
             commit: "a".repeat(40),
             state: AgentCloudResultStateV1::CheckedOut,
+            address_warning: None,
         };
         let body = result.clone().into_body();
         assert_eq!(

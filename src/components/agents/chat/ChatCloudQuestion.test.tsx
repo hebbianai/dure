@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatCloudChanges, ChatCloudQuestionContext } from "@/components/agents/chat/ChatCloudBranch";
+import { ChatCloudChanges, ChatCloudQuestionContext, ChatCloudResult } from "@/components/agents/chat/ChatCloudBranch";
 import { useCloudQuestion } from "@/components/agents/chat/useCloudQuestion";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { openCloudQuestion } from "@/lib/agents/chat/cloudQuestion";
@@ -80,6 +80,13 @@ beforeEach(() => {
 	seen.main = true;
 });
 afterEach(cleanup);
+
+it("keeps the address warning visible below the branch without offering an action", () => {
+	const result = { branch, here: true, copy: "agents.chat.cloudResult.here", warning: "Check aaaaaaaa" } as const;
+	const { container } = render(<ChatCloudResult result={result} rowKey="result" />);
+	expect(container.textContent).toBe(t(result.copy, { branch }) + result.warning);
+	expect(screen.queryByRole("button")).toBeNull();
+});
 
 describe("the question whether to bring a cloud agent's changes here", () => {
 	it("asks on the newest turn alone, and sends the agent the request", async () => {

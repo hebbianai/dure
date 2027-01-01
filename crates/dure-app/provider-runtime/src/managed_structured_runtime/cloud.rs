@@ -1,5 +1,6 @@
 //! Shared cloud destinations, eligibility and delivery of results to the project.
 use crate::managed_provider_connection::unavailable;
+use crate::provider_timeline_journal::ProviderTimelineJournal;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
 };
@@ -40,13 +41,26 @@ pub async fn bring_result(
     directory: &std::path::Path,
     branch: &str,
     commit: &str,
+    forge: &dure_source_control::forge::Forge,
+    journal: &ProviderTimelineJournal<SqliteDomainStore>,
 ) -> AgentCloudResultV1 {
-    let state = crate::workspace_git::bring_branch(directory, branch, commit).await;
-    AgentCloudResultV1 {
-        branch: branch.to_owned(),
-        commit: commit.to_owned(),
-        state,
+    // Visibility can change between launch and delivery. Never look up the
+    // signed-in account here.
+    let repository = repository::read(directory, forge, repository::Purpose::Visibility).await;
+    let mut reported = std::collections::HashSet::new();
+    if repository.seen_by != dure_app::AgentCloudRepositoryV1::Private
+        && let Ok(snapshot) = journal.existing_rows().await
+    {
+        for row in snapshot.rows {
+            if let Some(warning) =
+                AgentCloudResultV1::read(&row.item.body).and_then(|result| result.address_warning)
+            {
+                reported.extend(warning.commits);
+            }
+        }
     }
+    crate::workspace_git::bring_branch(directory, branch, commit, repository.seen_by, reported)
+        .await
 }
 
 /// The code a cloud refusal is recorded under. Local providers use the bare
