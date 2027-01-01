@@ -663,7 +663,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.earlierRights": "폰의 기존 연결에는 이전 권한이 아직 남아 있을 수 있습니다.",
 	"settings.mobile.access.failed": "키가 변경됐는지 확인할 수 없습니다.",
 	"settings.mobile.access.readFailed": "이 컴퓨터에서 폰의 키를 읽을 수 없습니다.",
-	"settings.mobile.access.noKey": "이 컴퓨터에 이 폰의 SSH 키가 없습니다. 폰을 다시 페어링하세요.",
+	"settings.mobile.access.noKey": "이 컴퓨터에 이 폰의 SSH 키가 없습니다. 등록을 해제한 뒤 다시 페어링하세요.",
 	"settings.mobile.pair.serversChanged": "서버 목록이 바뀌었습니다. 뒤로 가서 다시 고르세요.",
 	"settings.mobile.pair.failed": "페어링 코드를 만들지 못했습니다. 다시 시도하세요.",
 	"settings.mobile.devices.removeFailed": "폰이 등록 해제되었는지 확인하지 못했습니다.",

@@ -660,7 +660,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.access.earlierRights": "A conexão aberta do telefone ainda pode ter as permissões anteriores.",
 	"settings.mobile.access.failed": "Não foi possível confirmar a alteração da chave.",
 	"settings.mobile.access.readFailed": "Não foi possível ler as chaves dos telefones neste computador.",
-	"settings.mobile.access.noKey": "Este computador não tem a chave SSH deste telefone. Pareie o telefone novamente.",
+	"settings.mobile.access.noKey": "Este computador não tem a chave SSH deste telefone. Remova o telefone e pareie-o novamente.",
 	"settings.mobile.pair.serversChanged": "A lista de servidores mudou. Volte e escolha novamente.",
 	"settings.mobile.pair.failed": "Não foi possível obter um código de pareamento. Tente de novo.",
 	"settings.mobile.devices.removeFailed": "Não foi possível confirmar a remoção do telefone.",
