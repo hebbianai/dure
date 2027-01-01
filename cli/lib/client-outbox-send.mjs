@@ -47,7 +47,7 @@ const RECIPIENT_FORBIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u
 /** Whether `value` is a valid recipient name for `--to-client`: either a plain
  * token (`AGENT`) or a single-line plain-word name matching
  * `dure_app::client_outbox::recipient_name`. */
-export function validRecipientName(value) {
+function validRecipientName(value) {
   if (typeof value !== "string") return false;
   if (AGENT.test(value)) return true;
   return value.length > 0 && value.trim() === value && !value.includes("  ") &&
