@@ -139,7 +139,8 @@ function readConnection(value: unknown): AppConnection {
 }
 
 export type AppAction =
-	| { command: "mail_connections" | "issues_connect" }
+	| { command: "mail_connections"; passive?: true }
+	| { command: "issues_connect" }
 	| { command: "custom_connect"; address: string; signInHost?: string }
 	| { command: "mail_connect"; name: string | null }
 	| { command: "mail_reconnect"; id: string; signInHost?: string }
@@ -171,7 +172,7 @@ export async function mailConnections(action: AppAction) {
 // namespaces. Only the desktop can match this terminal's project and SSH
 // proof to its grants, including expired connections.
 export async function terminalApps(agentId: string, profile: string, session: { sessionId: string; workspaceId: string }) {
-	const list = await mailConnections({ command: "mail_connections" });
+	const list = await mailConnections({ command: "mail_connections", passive: true });
 	const candidates = list?.connections.filter(row => !row.removing && !row.unsaved &&
 		row.projects.some(project => Boolean(project.remote) === (profile !== "local")));
 	if (!candidates?.length) return [];

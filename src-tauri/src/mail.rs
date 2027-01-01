@@ -44,6 +44,7 @@ fn clear_renewal_lock(id: &ConnectionIdV1) {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SettingsOutcome {
     Ok,
+    PassiveRead,
     Cancelled,
     MissingSignIn,
     UnconfirmedRevocation,
@@ -465,14 +466,16 @@ async fn settings(
         return Err("unavailable");
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let (missing, unconfirmed, confirm_host) = match action(&app)? {
-            SettingsOutcome::Ok => (false, false, None),
+        let outcome = action(&app)?;
+        let passive = outcome == SettingsOutcome::PassiveRead;
+        let (missing, unconfirmed, confirm_host) = match outcome {
+            SettingsOutcome::Ok | SettingsOutcome::PassiveRead => (false, false, None),
             SettingsOutcome::Cancelled => return Ok(Value::Null),
             SettingsOutcome::MissingSignIn => (true, false, None),
             SettingsOutcome::UnconfirmedRevocation => (false, true, None),
             SettingsOutcome::ConfirmSignInHost(host) => (false, false, Some(host)),
         };
-        with_accounts(&app, |book| {
+        let read = |book: &mut Accounts<SystemSignIns>| {
             let connections: Vec<_> = book
                 .rows()
                 .iter()
@@ -499,15 +502,31 @@ async fn settings(
                 reply["confirmSignInHost"] = json!(host);
             }
             Ok(reply)
-        })
+        };
+        if passive {
+            crate::keystore::without_prompts(|| with_accounts(&app, read))
+        } else {
+            with_accounts(&app, read)
+        }
     })
     .await
     .map_err(|_| "unavailable")?
 }
 
 #[tauri::command]
-pub(crate) async fn mail_connections(app: AppHandle, webview: Webview) -> Result<Value> {
-    settings(app, webview, |_| Ok(SettingsOutcome::Ok)).await
+pub(crate) async fn mail_connections(
+    app: AppHandle,
+    webview: Webview,
+    passive: Option<bool>,
+) -> Result<Value> {
+    settings(app, webview, move |_| {
+        Ok(if passive == Some(true) {
+            SettingsOutcome::PassiveRead
+        } else {
+            SettingsOutcome::Ok
+        })
+    })
+    .await
 }
 
 // The backend sees only the terminal identity. Match its registered
@@ -559,15 +578,17 @@ pub(crate) async fn mail_agent_connections(
         return Err("unavailable");
     }
     tauri::async_runtime::spawn_blocking(move || {
-        with_accounts(&app, |book| {
-            Ok(book
-                .rows()
-                .iter()
-                .filter(|row| {
-                    !row.removing && !row.unsaved && row.granted(&project, server.as_ref())
-                })
-                .map(|row| row.id.clone())
-                .collect())
+        crate::keystore::without_prompts(|| {
+            with_accounts(&app, |book| {
+                Ok(book
+                    .rows()
+                    .iter()
+                    .filter(|row| {
+                        !row.removing && !row.unsaved && row.granted(&project, server.as_ref())
+                    })
+                    .map(|row| row.id.clone())
+                    .collect())
+            })
         })
     })
     .await

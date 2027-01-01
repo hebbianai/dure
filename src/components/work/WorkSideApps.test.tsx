@@ -53,6 +53,14 @@ it("shows only this terminal's grants, naming each mailbox and reconnecting the 
 	expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("asks for a passive read and leaves Apps out when the store is locked", async () => {
+	invoke.mockRejectedValueOnce("storage");
+	render(<WorkSideApps agent={agent} />);
+	await waitFor(() => expect(invoke).toHaveBeenCalledWith("mail_connections", { passive: true }));
+	expect(grants).not.toHaveBeenCalled();
+	expect(screen.queryByRole("region")).toBeNull();
+});
+
 it("shows only granted IDs, ignores usage, and hides the section on revocation", async () => {
 	connections = [mail, expired];
 	grants.mockResolvedValue([mail.id]);
