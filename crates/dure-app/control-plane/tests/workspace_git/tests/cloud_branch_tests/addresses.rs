@@ -135,11 +135,14 @@ async fn default_history_covers_both_identities_and_both_trailers() {
         assert_eq!(found.state, State::Here);
         assert_eq!(found.address_warning, None);
     }
-    assert!(
-        read_ref(root, &format!("refs/remotes/origin/{BRANCH}"))
-            .await
-            .unwrap()
-            .is_none()
+    // Git knows the agent's branch as pushed, and nothing else stays behind.
+    assert_eq!(
+        git(root, &["rev-parse", &format!("origin/{BRANCH}")]).await,
+        tip
+    );
+    assert_eq!(
+        git(root, &["for-each-ref", "refs/dure/cloud-default"]).await,
+        ""
     );
 }
 

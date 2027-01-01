@@ -94,16 +94,17 @@ async fn bring(
         return Ok((State::Different, None));
     }
     let state = move_branch(project_root, &local, &given, commit).await?;
-    let default = if check {
-        let reference = if both {
-            &base
-        } else {
-            "refs/remotes/origin/HEAD"
-        };
-        read_ref(project_root, reference).await.ok().flatten()
+    if !check {
+        return Ok((state, None));
+    }
+    let reference = if both {
+        &base
     } else {
-        None
+        "refs/remotes/origin/HEAD"
     };
+    let default = read_ref(project_root, reference).await.ok().flatten();
+    // The commit is enough for the check that follows.
+    let _ = git_output(project_root, ["update-ref", "-d", &base], None).await;
     Ok((state, default))
 }
 
