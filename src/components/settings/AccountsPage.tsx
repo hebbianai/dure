@@ -51,6 +51,7 @@ import {
 	supportsLimitResetContinuation,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
+import { accountCheckWords } from "@/lib/agents/ownLoginCause";
 import { keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { registryKeeps, directoryName, loginReferenceIds } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
@@ -192,7 +193,11 @@ export function AccountsPage({
 			setAdding(null);
 			signIn(provider, acc.name, acc, created);
 		} catch (e) {
-			setError({ provider, message: String(e) });
+			const said = String(e);
+			const [check] = said.split(":", 1);
+			// Every other refusal names what is in the way.
+			const words = check === "credential_changeable_by_others" && accountCheckWords(check);
+			setError({ provider, message: words || said });
 		} finally {
 			setSubmitting(false);
 		}

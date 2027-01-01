@@ -20,6 +20,10 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validAnswer, validProfileDirectory, validSignIn } from "./contracts/provider-sign-in.mjs";
 import { accountRows, onThisComputer, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS, wordList }
   from "./recovery-accounts.mjs";
+import {
+  CHANGEABLE_BY_OTHERS, CLOSE_TO_OTHERS, MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS,
+} from "./spawn-credential-refusal.mjs";
+import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 
 const OPERATIONS = {
   start: "provider_credential_profile.sign_in.start",
@@ -43,6 +47,14 @@ class SignInResponseError extends Error {
     super("The backend returned an invalid sign-in.");
     this.failure = { code: "accounts_add_response_invalid", message: this.message };
   }
+}
+
+/** What a Windows backend means that refused a second account: this release may
+ * know more of Windows than that backend does. */
+export function oneSignInGuidance(providerId, profile) {
+  return PROVIDERS[providerId]?.accountsOnWindows
+    ? `Backend ${profile?.id} predates several ${providerId} accounts on Windows. ${backendUpdateAdvice(profile)}.`
+    : ONE_SIGN_IN_ON_WINDOWS;
 }
 
 /** What a sign-in failure or a refused request means for the person, by code. */
@@ -92,6 +104,10 @@ export function signInGuidance(failure, { providerId, directory, signInId }, pro
     case "provider_sign_in_canceled":
       return `The sign-in in ${directory} on backend ${backendId} was canceled.`;
     case "provider_credential_profile_unavailable":
+      if (failure.message?.includes(CHANGEABLE_BY_OTHERS)) {
+        return `Other accounts on backend ${backendId}'s computer may change what ${directory} uses. ${CLOSE_TO_OTHERS}`;
+      }
+      if (failure.message?.includes(MULTIPLE_ACCOUNTS_UNSUPPORTED)) return oneSignInGuidance(providerId, profile);
       return `Folder ${directory} can't be signed in on backend ${backendId}.${said}`;
     case "provider_executable_not_found":
     case "provider_executable_not_executable":

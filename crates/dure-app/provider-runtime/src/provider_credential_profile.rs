@@ -1002,6 +1002,13 @@ impl ProviderCredentialLaunchFailureV1 {
             .to_string()
     }
 
+    /// What to do about a folder or sign-in of the account that other accounts
+    /// of the computer may change, where that is the reason.
+    pub fn changeable_by_others(&self) -> Option<&str> {
+        let (code, sentence) = self.public_check()?.split_once(": ")?;
+        (code == dure_provider_profile::CHANGEABLE_BY_OTHERS).then_some(sentence)
+    }
+
     fn for_account(mut self, provider_id: &ProviderIdV1, reference_id: &str) -> Self {
         self.detail = self.detail.map(|check| {
             format!(
@@ -1780,6 +1787,52 @@ where
             .map_err(|failure| failure.error)
     }
 
+    /// `resolve_bound` for a program started on the account without a launch's
+    /// preparation, as a turn in the cloud is.
+    pub async fn resolve_bound_to_start(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
+    {
+        let resolved = self
+            .resolve_with_detail(provider_id, execution_profile, AccountLookup::Bound)
+            .await?;
+        self.close_to_others(provider_id, resolved.as_ref())?;
+        Ok(resolved)
+    }
+
+    /// `inspect_launch_profile` for a program that asks who is signed in there.
+    pub async fn inspect_launch_profile_to_start(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
+    {
+        let seen = self
+            .inspect_launch_profile(provider_id, execution_profile)
+            .await?;
+        self.close_to_others(provider_id, seen.as_ref())?;
+        Ok(seen)
+    }
+
+    fn close_to_others(
+        &self,
+        provider_id: &ProviderIdV1,
+        account: Option<&ResolvedProviderCredentialProfileV1>,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        let Some(account) = account else {
+            return Ok(());
+        };
+        dure_provider_profile::close_account_to_others(
+            provider_id.as_str(),
+            self.launch_preparer.platform_home(),
+            &self.home,
+            account.directory(),
+        )
+        .map_err(ProviderCredentialLaunchFailureV1::unavailable)
+    }
+
     async fn inspect_registration(
         &self,
         provider_id: &ProviderIdV1,
@@ -1834,7 +1887,11 @@ where
             // (#2662).
             if profile_directory_present(&self.home, &registration.profile_directory_name) {
                 return ProviderCredentialLaunchFailureV1::unavailable(
-                    PRIVATE_FOLDER_REFUSAL.to_owned(),
+                    dure_provider_profile::account_folder_others_may_change(
+                        &self.home,
+                        registration.profile_directory_name.as_str(),
+                    )
+                    .unwrap_or_else(|| PRIVATE_FOLDER_REFUSAL.to_owned()),
                 )
                 .for_account(provider_id, reference_id);
             }
@@ -1868,7 +1925,7 @@ where
     }
 
     /// `resolve`, keeping what an unavailable credential lacked.
-    async fn resolve_with_detail(
+    pub async fn resolve_with_detail(
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
@@ -3158,8 +3215,11 @@ where
         let environment = match (prepared.as_ref(), prepared_launch) {
             (Some(profile), Some(launch))
                 if launch.directory() == profile.directory()
-                    && launch.directory_device() == profile.directory_device
-                    && launch.directory_inode() == profile.directory_inode =>
+                    && launch.directory_id()
+                        == (dure_private_files::FileId {
+                            volume: profile.directory_device,
+                            file: profile.directory_inode.into(),
+                        }) =>
             {
                 launch.into_environment()
             }
@@ -3746,6 +3806,119 @@ mod tests {
         dure_private_files::create_private_directory(path).unwrap();
     }
 
+    /// Registers the account and starts on it as an Agent does, with the folders
+    /// as another program may have left them.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_account_only_too_open_to_read_starts_and_one_others_may_change_is_named() {
+        let open_to = |path: &Path, rights: Option<&str>| {
+            let mut icacls = std::process::Command::new("icacls");
+            icacls.arg(path);
+            match rights {
+                Some(rights) => icacls.args(["/grant", &format!("*S-1-1-0:(OI)(CI){rights}")]),
+                None => icacls.args(["/remove:g", "*S-1-1-0"]),
+            };
+            assert!(icacls.output().unwrap().status.success());
+        };
+        let root = crate::fixture_files::private_root();
+        let platform_home = dunce::canonicalize(root.path()).unwrap();
+        let dure_home = platform_home.join(".dure");
+        let accounts = dure_home.join("accounts");
+        let folder = accounts.join("codex-work");
+        for path in [&dure_home, &accounts, &folder] {
+            owner_directory_at(path);
+        }
+        fs::create_dir(platform_home.join(".codex")).unwrap();
+        let store = Arc::new(
+            SqliteDomainStore::open(dure_home.join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let registry = ProviderCredentialProfileRegistry::with_platform_home(
+            dure_home.clone(),
+            Some(platform_home.clone()),
+            store,
+        );
+        let codex = ProviderIdV1::new("codex").unwrap();
+        open_to(&folder, Some("RX"));
+        let profile = registry
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "codex".into(),
+                reference_id: "acc-work".into(),
+                profile_directory_name: "codex-work".into(),
+            })
+            .await
+            .unwrap();
+        let account = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-work".into(),
+            credential_generation: Some(profile.credential_generation),
+        };
+        let start = || registry.prepare_for_launch_with_detail(&codex, &account);
+        for path in [&folder, &accounts] {
+            open_to(path, Some("RX"));
+            start().await.map_err(|failure| failure.detail).unwrap();
+            assert!(dure_private_files::Entry::at(path).unwrap().owner_only());
+        }
+        // Registering closes the folder. A file moved in from a folder that others
+        // may change still counts as changed by them.
+        let shared = platform_home.join("shared");
+        let by_hand = accounts.join("codex-moved");
+        for path in [&shared, &by_hand] {
+            fs::create_dir(path).unwrap();
+        }
+        open_to(&shared, Some("M"));
+        fs::write(shared.join("config.toml"), "").unwrap();
+        fs::rename(shared.join("config.toml"), by_hand.join("config.toml")).unwrap();
+        let moved = registry
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "codex".into(),
+                reference_id: "acc-moved".into(),
+                profile_directory_name: "codex-moved".into(),
+            })
+            .await
+            .unwrap();
+        let moved = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-moved".into(),
+            credential_generation: Some(moved.credential_generation),
+        };
+        for _ in 0..2 {
+            let Err(failure) = registry
+                .prepare_for_launch_with_detail(&codex, &moved)
+                .await
+            else {
+                panic!("started on settings that others may change");
+            };
+            let refused = failure.spawn_preparation_error();
+            assert!(
+                refused.contains(" may change config.toml in codex-moved. "),
+                "{refused}"
+            );
+        }
+        let sign_in = folder.join("auth.json");
+        fs::write(&sign_in, "{}").unwrap();
+        for (path, named) in [
+            (&folder, "codex-work in accounts"),
+            (&accounts, "accounts in .dure"),
+            (&dure_home, "Dure's own folder .dure"),
+        ] {
+            open_to(path, Some("M"));
+            let Err(failure) = start().await else {
+                panic!("started although others may change {named}");
+            };
+            let refused = failure.spawn_preparation_error();
+            assert!(
+                refused.starts_with("credential_changeable_by_others: ")
+                    && refused.contains(&format!(" may change {named}. ")),
+                "{refused}"
+            );
+            open_to(path, None);
+            start().await.map_err(|failure| failure.detail).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&sign_in).unwrap(), "{}");
+    }
+
     fn profile_generation_path(profile_path: &Path) -> PathBuf {
         profile_path.join(marker::PROFILE_GENERATION_FILE_NAME.to_str().unwrap())
     }
@@ -3860,10 +4033,7 @@ mod tests {
 
     /// Another account of the person's has its own record.
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn a_new_worktree_takes_on_the_repositorys_trust_in_another_account_too() {
         let root = tempfile::tempdir().unwrap();
         let home = dunce::canonicalize(root.path()).unwrap();
@@ -3936,10 +4106,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn claude_provider_default_launch_converges_shared_state_without_moving_identity() {
         let temporary = tempfile::tempdir().unwrap();
         let platform_home = temporary.path();
@@ -4409,10 +4576,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn legacy_registration_survives_device_number_drift_without_advancing_generation() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path();
@@ -4895,10 +5059,7 @@ mod tests {
     /// alone; the listing also weighs the stored credential. Both are pinned
     /// for every pair of the two.
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn recovery_and_the_listing_read_sign_in_by_their_own_rules() {
         const NOW_MS: i64 = 2_000_000_000_000;
         let temporary = tempfile::tempdir().unwrap();
@@ -5019,10 +5180,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn each_registered_login_is_observed_once_by_the_rules_recovery_uses() {
         const NOW_S: i64 = 2_000_000_000;
         let temporary = tempfile::tempdir().unwrap();

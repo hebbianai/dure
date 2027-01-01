@@ -3,25 +3,27 @@ use dure_private_files::FileId;
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
-pub(crate) fn multiple_accounts() -> String {
-    typed_error(
+/// Whether `provider` can have further accounts beside the person's own login.
+pub(crate) fn multiple_accounts_of(provider: &str) -> Result<(), String> {
+    if provider == "codex" {
+        return Ok(());
+    }
+    Err(typed_error(
         "credential_multiple_accounts_unsupported",
-        "Several accounts aren't available on Windows yet.",
-    )
+        "Only Codex can have several accounts on Windows yet.",
+    ))
 }
 
-pub fn prepare_provider_profile_launch(
-    _provider: &str,
-    _dure_home: &Path,
-    _platform_home: &Path,
-    _account_directory: &Path,
-    _codex_notify_command: Option<&str>,
-) -> Result<PreparedProviderProfileLaunch, String> {
-    Err(multiple_accounts())
-}
+const CHANGED_BY_OTHERS: &str = "other accounts on this computer may change it";
+const SOMEONE_ELSES: &str = "it belongs to another account of this computer";
 
-const CHANGED_BY_OTHERS: &str = "other accounts on this computer may change it; take their access \
-     away under Properties, Security";
+/// Reading an account's sign-in to send it to a server.
+pub(super) fn may_send_sign_in() -> Result<(), String> {
+    Err(typed_error(
+        "credential_transfer_unavailable",
+        "Dure can't send an account's sign-in to a server from Windows yet",
+    ))
+}
 
 /// Let nobody else open `path`, a folder or file of this account's own. One
 /// that others may only read is closed, and one a program running as
@@ -34,8 +36,22 @@ pub(super) fn restrict_mode(path: &Path, _mode: u32) -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
-        entry.way_out().unwrap_or(CHANGED_BY_OTHERS),
+        why_not_closed(&entry).unwrap_or(CHANGED_BY_OTHERS),
     ))
+}
+
+/// Why an entry can't be closed where taking others' access away won't help.
+fn why_not_closed(entry: &Entry) -> Option<&'static str> {
+    entry
+        .way_out()
+        .or_else(|| (!entry.is_this_accounts()).then_some(SOMEONE_ELSES))
+}
+
+/// Whether [`restrict_mode`] refused what other accounts may change.
+pub(super) fn changed_by_others(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|reason| reason.to_string() == CHANGED_BY_OTHERS)
 }
 
 /// A sign-in is a real file of this account with one name, closed to others
@@ -63,11 +79,70 @@ pub(super) fn close_sign_in(credential: &Path, label: &str) -> Result<(), String
         ));
     }
     restrict_mode(credential, 0o600).map_err(|error| {
-        typed_error(
+        not_secured(
             "credential_file_untrusted",
-            format!("secure {label} credential: {error}"),
+            &format!("{label} credential"),
+            credential,
+            &error,
         )
     })
+}
+
+/// The settings in `folder`, which say what a provider starts and where it signs
+/// in. Closing the folder leaves an entry that only such a file has, so one that
+/// others may change is refused, and so is another account's: an owner can always
+/// take the access back. Who may read them stays as it is.
+pub(super) fn own_settings(folder: &Path) -> Result<(), String> {
+    let files = kept_settings::CODEX_FILES
+        .iter()
+        .chain(kept_settings::CLAUDE_FILES)
+        .map(|file| file.name);
+    for name in files.chain([claude_shared_state::STATE_FILE]) {
+        let what = || {
+            let folder = folder.file_name().unwrap_or_default().to_string_lossy();
+            format!("{name} in {folder}")
+        };
+        match Entry::at(&folder.join(name)) {
+            Ok(entry) if !entry.is_this_accounts() => {
+                return Err(typed_error(
+                    "credential_overlay_source_untrusted",
+                    format!("{}: {SOMEONE_ELSES}", what()),
+                ));
+            }
+            Ok(entry) if entry.others_may_write() => return Err(changeable_by_others(&what())),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(typed_error(
+                    "credential_overlay_io",
+                    format!("inspect {name}: {error}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Closes the folder of accounts, `account` in it and its sign-in, or says which
+/// of them or of its settings other accounts may change, before a program is
+/// started on them that isn't a launch.
+pub(super) fn close_account(
+    account_root: &Path,
+    account: &Path,
+    policy: &OverlayPolicy,
+) -> Result<(), String> {
+    for (label, path) in [
+        ("account root", account_root),
+        ("profile directory", account),
+    ] {
+        restrict_mode(path, 0o700)
+            .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))?;
+    }
+    own_settings(account)?;
+    close_sign_in(
+        &account.join(policy.credential_file_name),
+        policy.credential_label,
+    )
 }
 
 /// Dure's own folder, made when it is missing. Others may read the names in it,
@@ -81,7 +156,9 @@ pub(super) fn own_dure_root(path: &Path) -> Result<PathBuf, String> {
 /// of its own that reads there. Nobody else may change it, since accounts take
 /// their settings from it.
 pub(super) fn own_provider_directory(path: &Path) -> Result<PathBuf, String> {
-    changed_by_nobody_else(path, "your user folder's", reserve_shared_directory)
+    let directory = changed_by_nobody_else(path, "your user folder's", reserve_shared_directory)?;
+    own_settings(&directory)?;
+    Ok(directory)
 }
 
 /// The backend shows a refusal only without a path, so it says whose folder
@@ -106,11 +183,13 @@ fn changed_by_nobody_else(
     match Entry::at(&directory) {
         Ok(entry) if entry.is_this_accounts() && !entry.others_may_write_inside() => Ok(directory),
         entry => {
-            let way_out = entry.ok().and_then(|entry| entry.way_out());
-            Err(typed_error(
-                "credential_directory_untrusted",
-                format!("{label}: {}", way_out.unwrap_or(CHANGED_BY_OTHERS)),
-            ))
+            let why = entry.ok().and_then(|entry| why_not_closed(&entry));
+            Err(match why {
+                Some(why) => {
+                    typed_error("credential_directory_untrusted", format!("{label}: {why}"))
+                }
+                None => changeable_by_others(label),
+            })
         }
     }
 }

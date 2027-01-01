@@ -301,7 +301,7 @@ async fn a_busy_chat_keeps_an_account_change_and_takes_it_as_its_turn_ends() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_chat_that_takes_no_pick_in_place_keeps_a_model_change_for_its_rest() {
     let (_root, _destination, state, runtime) = chat("claude", false, working()).await;
 
@@ -606,7 +606,7 @@ async fn a_chats_change_whose_deadline_passed_does_not_apply() {
 /// must not leave the Chat stopped: it goes back to what it ran on, and the
 /// change ends with why.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_chat_whose_target_does_not_start_goes_back_to_what_it_ran_on() {
     let (_root, _destination, state, runtime) = chat("claude", true, working()).await;
     let ran_on = selection(&state).await.execution_profile;
@@ -730,7 +730,7 @@ async fn queued_inbox_messages(state: &ServiceState) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_ended_account_switch_tells_its_agent_once_and_a_model_change_does_not() {
     // 1. Deadline passed: agent hears it once, even across ticks and a backend restart.
     let (_root, _destination, mut state, runtime) = chat("claude", false, working()).await;
@@ -797,7 +797,7 @@ async fn an_ended_account_switch_tells_its_agent_once_and_a_model_change_does_no
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn handover_only_the_exact_completed_chat_answer_can_restart_the_same_agent() {
     use crate::agent_compaction::handover::{advance, ask};
     use dure_app::{
@@ -1044,7 +1044,7 @@ async fn a_handover_waiting_at_another_selection_cancels_only_its_own_request() 
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn handover_after_an_older_backend_moved_the_agent_on() {
     use crate::agent_compaction::handover::{advance, ask};
     let (_root, _destination, state, runtime) =
@@ -1172,13 +1172,13 @@ async fn saved_handover(state: &ServiceState) -> String {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn handover_follows_a_model_change_after_commit() {
     changed_after_commit(false).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn handover_follows_a_kept_account_change_after_commit() {
     changed_after_commit(true).await;
 }
@@ -1229,19 +1229,19 @@ async fn changed_after_commit(kept: bool) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn handover_failed_first_effect_releases_the_queue() {
     first_effect(None).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn handover_failed_first_effect_after_reattach_releases_the_queue() {
     first_effect(Some(false)).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn handover_uncertain_first_effect_after_reattach_releases_the_queue() {
     first_effect(Some(true)).await;
 }
@@ -1336,7 +1336,7 @@ async fn first_effect(reattach: Option<bool>) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn handover_repair_then_replacement_keeps_the_answer() {
     use crate::agent_compaction::handover::{advance, ask};
     let (_root, _destination, state, _runtime) =
@@ -1371,7 +1371,7 @@ async fn handover_times_out_before_the_switch() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn handover_times_out_after_the_switch() {
     idle_timeout(true).await;
 }

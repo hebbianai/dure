@@ -1,4 +1,6 @@
 mod account;
+#[cfg(all(test, windows))]
+mod changeable_folder_tests;
 #[cfg(all(test, unix))]
 mod occupied_folder_tests;
 mod provider;
@@ -508,9 +510,13 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     let credential = state
         .credential_profiles
-        .resolve(&request.provider_id, &request.execution_profile)
+        .resolve_with_detail(
+            &request.provider_id,
+            &request.execution_profile,
+            provider_credential_profile::AccountLookup::Registered,
+        )
         .await
-        .map_err(|error| error.code().to_string())?;
+        .map_err(|failure| account_refusal(failure.spawn_preparation_error()))?;
     if existing.is_none()
         && request.setup_command.is_some()
         && hebbian_bounded_process::command_shell::resolve(project.root(), "/bin/sh").is_none()
@@ -906,7 +912,8 @@ fn windows_account_refusal_is_terminal() {
 pub(super) fn account_refusal(refusal: String) -> BackendDispatchError {
     let refused = BackendDispatchError::from(refusal);
     let message = match refused.code.as_str() {
-        provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED => None,
+        provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED
+        | dure_provider_profile::CHANGEABLE_BY_OTHERS => None,
         "codex_app_server_credential_unavailable" => Some(
             "No one is signed in to Codex on this account, so nothing was started. Sign in to it or \
              choose another account, then try again.",
@@ -927,7 +934,13 @@ pub(super) fn account_refusal(refusal: String) -> BackendDispatchError {
         }
         _ => return refused,
     };
-    let refused = refused.with_disposition(BackendFailureDispositionV1::Terminal);
+    let mut refused = refused.with_disposition(BackendFailureDispositionV1::Terminal);
+    // New shows this message as it is, so the code doesn't stand before it.
+    if refused.code == dure_provider_profile::CHANGEABLE_BY_OTHERS
+        && let Some((_, said)) = refused.message.split_once(": ")
+    {
+        refused.message = said.to_owned();
+    }
     match message {
         Some(message) => refused.with_message(message),
         None => refused,

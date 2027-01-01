@@ -19,7 +19,7 @@ const reviewedAccountRefusal = Symbol("reviewed account refusal");
 export const CODEX_LOGIN_UNAVAILABLE = "codex_app_server_credential_unavailable";
 export const MULTIPLE_ACCOUNTS_UNSUPPORTED = "credential_multiple_accounts_unsupported";
 export const ONE_SIGN_IN_ON_WINDOWS =
-  "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now.";
+  "On Windows, only Codex can have more than one account for now. Other agents use this computer's sign-in.";
 
 // The backend refused the request: the login of a provider that keeps it in
 // the account's folder, settings files that can't be written, or a mistake in
@@ -30,10 +30,19 @@ const BLOCKED_LINK = "The account folder has its own files, folders or links whe
   "Sign in separately with dure accounts add PROVIDER --name NEW_NAME on the same backend. " +
   "Start a new Run with --account NEW_ID and omit --idempotency-key or use a new key.";
 
+export const CHANGEABLE_BY_OTHERS = "credential_changeable_by_others";
+export const CLOSE_TO_OTHERS = "Look under Properties, Security at .dure and the provider's own folder (.codex or " +
+  ".claude) in your user folder, and in .dure at the accounts folder, the account's own folder and the sign-in " +
+  "and settings files in it. Take the other accounts' access away, check the settings for anything you didn't " +
+  "add, then run the command again.";
+
 const ACCOUNT_REFUSALS = {
   [MULTIPLE_ACCOUNTS_UNSUPPORTED]: `${ONE_SIGN_IN_ON_WINDOWS} Run the command again without --account.`,
   credential_overlay_wrong_type: BLOCKED_LINK,
   credential_overlay_wrong_target: BLOCKED_LINK,
+  // The app shows the backend's own sentence, which names the folder.
+  [CHANGEABLE_BY_OTHERS]: "Other accounts on this computer may change what this account uses, so nothing " +
+    `was started. ${CLOSE_TO_OTHERS}`,
   credential_overlay_io: "Dure couldn't inspect the account's shared folders. Check that the backend user can " +
     "read and enter both the provider's and the account's folders, then try again.",
   credential_overlay_source_untrusted: "Dure couldn't verify the provider's shared files. Check that the backend " +
@@ -120,6 +129,13 @@ export function accountRefusal(code, message, { accountId, providerId, backendId
         backendId,
         alternative: validAlternative,
       }),
+    };
+  }
+  if (code === MULTIPLE_ACCOUNTS_UNSUPPORTED && PROVIDERS[providerId]?.accountsOnWindows) {
+    return {
+      [reviewedAccountRefusal]: true,
+      message: `The backend predates several ${providerId} accounts on Windows. Update Dure there, or run the ` +
+        "command again without --account.",
     };
   }
   return {

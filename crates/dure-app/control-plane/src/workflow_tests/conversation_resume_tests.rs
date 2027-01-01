@@ -313,7 +313,7 @@ fn succeeding(starts: usize) -> Vec<LaunchOutcome> {
 /// The start finds the folder once at preview and names it when asked, while
 /// the Agent's workspace stays the checkout.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
     let (root, mut state, launcher, _) = fixture(succeeding(2)).await;
     let project = ClaudeProject::new(root.path(), &mut state).await;
@@ -358,7 +358,7 @@ async fn spawn_resumes_a_claude_conversation_in_the_subfolder_it_started_in() {
 /// directory even when the subfolder disappears or appears between tries, so
 /// Hmux reconciles to the running session instead of stopping it (#2062).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_folder_is_gone() {
     let (root, mut state, launcher, _) = fixture(vec![
         LaunchOutcome::Fail("hmux_managed_create_pending"),
@@ -416,7 +416,7 @@ async fn spawn_retry_after_uncertain_launch_keeps_frozen_subfolder_even_when_fol
 /// Claude finds a conversation by its ID from the root too, so a start that
 /// can't use the recorded folder is neither refused nor put anywhere else.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
     let (root, mut state, launcher, _) = fixture(succeeding(7)).await;
     let project = ClaudeProject::new(root.path(), &mut state).await;

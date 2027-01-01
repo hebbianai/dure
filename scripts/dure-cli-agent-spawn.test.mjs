@@ -457,9 +457,13 @@ describe("agent spawn query contract", () => {
   it("explains the Windows sign-in limit in both text and JSON when a backend refuses a start", () => {
     const remoteCode = "credential_multiple_accounts_unsupported";
     const error = { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" };
-    const message = "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now. " +
+    const message = "On Windows, only Codex can have more than one account for now. Other agents use this computer's sign-in. " +
       "Run the command again without --account.";
     expect(accountRefusal(remoteCode, error.message)?.message).toBe(message);
+    expect(accountRefusal(remoteCode, error.message, { providerId: "claude" })?.message).toBe(message);
+    // This release knows that Codex can, so the backend that refused is older.
+    expect(accountRefusal(remoteCode, error.message, { providerId: "codex" })?.message)
+      .toContain("The backend predates several codex accounts on Windows. Update Dure there");
     expect(spawnUnavailableText(error)).toBe(`Dure agent spawn unavailable: ${remoteCode}\n${message}`);
     const json = JSON.parse(JSON.stringify(spawnFailureDetail({ ...error })));
     expect(json).toEqual({ code: "backend_transport_remote_error", remoteCode, message });
@@ -472,6 +476,7 @@ describe("agent spawn query contract", () => {
       "provider_account_login_exposed\nThe account's sign-in can be read by other users of this computer, so " +
       "Dure won't start the provider with it. Sign the account in again with dure accounts add, or remove it " +
       "with dure accounts remove.");
+    expect(refused("credential_changeable_by_others")).toContain("Take the other accounts' access away, check the settings for anything you didn't add, then run");
     expect(refused("credential_overlay_unwritable")).toContain("Dure couldn't write the account's settings files.");
     expect(refused("credential_overlay_home_unreadable")).toContain("settings file has a mistake in it");
     expect(refused("credential_overlay_io")).toContain("read and enter");

@@ -1361,11 +1361,15 @@ describe("StructuredAgentPanel mount", () => {
 		});
 	});
 
-	it.each(["windows", "macos"] as const)("offers local Add account only where supported on %s", (platform) => {
+	it.each([
+		["codex", "windows", true],
+		["claude", "windows", false],
+		["claude", "macos", true],
+	] as const)("offers a local %s agent Add account on %s: %s", (provider, platform, offered) => {
 		setDesktopPlatform(platform);
 		render(
 			<StructuredAgentPanel
-				agent={agent}
+				agent={{ ...agent, provider }}
 				profile={profile}
 				panelProps={panelProps}
 				launchSelection={launchSelection}
@@ -1376,8 +1380,9 @@ describe("StructuredAgentPanel mount", () => {
 		);
 		expect(mocks.accountProps).toBeDefined();
 		expect(mocks.accountProps?.signIn).toBeUndefined();
-		if (platform === "windows") expect(mocks.accountProps?.onManageAccounts).toBeUndefined();
-		else expect(mocks.accountProps?.onManageAccounts).toBeTypeOf("function");
+		expect(typeof mocks.accountProps?.onManageAccounts).toBe(
+			offered ? "function" : "undefined",
+		);
 	});
 
 	it.each(["linux", "windows"] as const)("offers a remote backend's own logins and switches only to one of them from %s (#1432)", async (platform) => {

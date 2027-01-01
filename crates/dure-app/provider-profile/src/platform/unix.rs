@@ -14,64 +14,19 @@ pub(super) fn restrict_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
-/// Converge one authorized profile and return the exact environment for exec.
-pub fn prepare_provider_profile_launch(
-    provider: &str,
-    dure_home: &Path,
-    platform_home: &Path,
-    account_directory: &Path,
-    codex_notify_command: Option<&str>,
-) -> Result<PreparedProviderProfileLaunch, String> {
-    let dure_home = require_owned_real_directory(dure_home, "Dure root")?;
-    let account_root = require_owned_real_directory(&dure_home.join("accounts"), "account root")?;
-    let before = require_owned_real_directory(account_directory, "profile directory")?;
-    let expected_prefix = format!("{provider}-");
-    if before.parent() != Some(account_root.as_path())
-        || !before
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(&expected_prefix))
-    {
-        return Err(typed_error(
-            "credential_directory_untrusted",
-            "profile is outside the provider account root",
-        ));
-    }
-    let before_metadata = std::fs::symlink_metadata(&before).map_err(|error| {
-        typed_error(
-            "credential_directory_untrusted",
-            format!("inspect profile directory: {error}"),
-        )
-    })?;
-    let unrefreshed =
-        prepare_provider_profile_directory(provider, platform_home, &before, codex_notify_command)?;
-    let after = require_owned_real_directory(account_directory, "profile directory")?;
-    let after_metadata = std::fs::symlink_metadata(&after).map_err(|error| {
-        typed_error(
-            "credential_directory_untrusted",
-            format!("inspect profile directory: {error}"),
-        )
-    })?;
-    if before != after
-        || before_metadata.dev() != after_metadata.dev()
-        || before_metadata.ino() != after_metadata.ino()
-    {
-        return Err(typed_error(
-            "credential_directory_untrusted",
-            "profile changed while it was prepared",
-        ));
-    }
-    let home = platform_home
-        .to_str()
-        .ok_or_else(|| typed_error("credential_directory_untrusted", "home is not UTF-8"))?;
-    let environment = provider_state_environment(provider, home, after.clone())?;
-    Ok(PreparedProviderProfileLaunch {
-        directory: after,
-        directory_device: after_metadata.dev(),
-        directory_inode: after_metadata.ino(),
-        environment,
-        unrefreshed,
-    })
+/// Every provider can have further accounts beside the person's own login.
+pub(crate) fn multiple_accounts_of(_provider: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// Closing what another account may change is refused on Windows only.
+pub(super) fn changed_by_others(_error: &std::io::Error) -> bool {
+    false
+}
+
+/// Reading an account's sign-in to send it to a server.
+pub(super) fn may_send_sign_in() -> Result<(), String> {
+    Ok(())
 }
 
 pub(super) fn staged_entry(file: File, _path: &Path) -> std::io::Result<Entry> {

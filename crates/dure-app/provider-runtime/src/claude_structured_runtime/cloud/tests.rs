@@ -559,10 +559,6 @@ printf '%s\n' "$2" > ../launch
 /// A cloud Agent's next turn on an account the person forgot still runs on
 /// its folder (#3202).
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
 async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
     let (dir, service, mut binding) = conversation_with_reference("claude", None).await;
     let journal = Journal::new(service.clone(), &binding).await.unwrap();

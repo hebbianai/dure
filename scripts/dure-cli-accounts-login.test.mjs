@@ -9,6 +9,7 @@ import { afterEach, test, vi } from "vitest";
 import * as location from "../cli/lib/app-control-location.mjs";
 import * as programs from "../cli/lib/program-launch.mjs";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
+import { CODEX_SETTINGS } from "../cli/lib/accounts-login.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 
 const roots = [];
@@ -97,7 +98,9 @@ if (END === "crash") process.kill(process.pid, "SIGKILL");
     } else assert.ok(fs.readFileSync(auth).equals(old));
   }
   const run = (END, ...args) => spawnSync(process.execPath, [...cli, ...args], {
-    env: { ...env, END }, cwd: root, encoding: "utf8", input: "interactive", timeout: 10000,
+    env: { ...env, END }, cwd: root, encoding: "utf8", input: "interactive",
+    // PowerShell says who may open a folder, and its first start on a computer can take 16 seconds.
+    timeout: process.platform === "win32" ? 60_000 : 10_000,
   });
   return { root, home, env, auth, old, check, call, run };
 }
@@ -220,6 +223,62 @@ posix("a newly created home has nothing to lose", () => {
   const result = f.run("no-file");
   assert.equal(result.status, 0);
   assert.equal(result.stderr, "started\n");
+});
+
+test.skipIf(process.platform !== "win32")("no sign-in starts on what others may change, and what they can read is closed", () => {
+  const f = fixture();
+  // Where Windows says the home folder is, and so the .codex in it.
+  f.env.USERPROFILE = f.root;
+  const dure = join(f.root, ".dure");
+  const own = join(f.root, ".codex");
+  fs.mkdirSync(own, { recursive: true });
+  fs.writeFileSync(join(f.home, "config.toml"), "");
+  const icacls = (path, ...args) => {
+    const ran = spawnSync(join(process.env.SystemRoot, "System32", "icacls.exe"), [path, ...args], { encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout;
+  };
+  for (const [path, inside] of [[dure, "(OI)(CI)"], [own, "(OI)(CI)"], [f.home, "(OI)(CI)"], [f.auth, ""], [join(f.home, "config.toml"), ""]]) {
+    icacls(path, "/grant", `*S-1-1-0:${inside}M`);
+    const refused = f.run("success");
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, /^Other accounts on this computer may change what this account uses/u);
+    icacls(path, "/remove:g", "*S-1-1-0");
+  }
+  // A file moved in keeps what its old folder gave others until this folder's list changes.
+  icacls(f.home, "/grant", "*S-1-1-0:(OI)(CI)R");
+  const shared = join(f.root, "shared");
+  fs.mkdirSync(shared);
+  icacls(shared, "/grant", "*S-1-1-0:(OI)(CI)M");
+  for (const name of ["config.toml", "hooks.json"]) {
+    fs.writeFileSync(join(shared, name), "");
+    fs.rmSync(join(f.home, name), { force: true });
+    fs.renameSync(join(shared, name), join(f.home, name));
+    for (let again = 0; again < 2; again++) {
+      assert.match(f.run("success").stderr, /^Other accounts on this computer may change/u, name);
+    }
+    fs.rmSync(join(f.home, name));
+  }
+  fs.writeFileSync(join(f.home, "config.toml"), "");
+  // No folder is made for a new account where others may put theirs.
+  const accounts = dirname(f.home);
+  icacls(accounts, "/grant", "*S-1-1-0:(OI)(CI)M");
+  const work = f.env.CODEX_HOME;
+  f.env.CODEX_HOME = join(accounts, "codex-new");
+  assert.match(f.run("success").stderr, /^Other accounts on this computer may change/u);
+  assert.ok(!fs.existsSync(f.env.CODEX_HOME));
+  f.env.CODEX_HOME = work;
+  icacls(accounts, "/remove:g", "*S-1-1-0");
+  icacls(f.home, "/grant", "*S-1-1-0:(OI)(CI)R");
+  icacls(f.auth, "/grant", "*S-1-1-0:R");
+  assert.doesNotMatch(f.run("success").stderr, /Other accounts|make sure/u);
+  for (const path of [f.home, f.auth]) assert.doesNotMatch(icacls(path), /Everyone/u);
+}, 240_000);
+
+test("the command line judges the same settings files of Codex's as the backend", () => {
+  const source = fs.readFileSync(new URL("../crates/dure-app/provider-profile/src/kept_settings.rs", import.meta.url), "utf8");
+  const files = /CODEX_FILES: [^=]*= &\[(.*?)\n\];/su.exec(source)[1];
+  assert.deepEqual([...files.matchAll(/name: "([^"]+)"/gu)].map(([, name]) => name).sort(), [...CODEX_SETTINGS].sort());
 });
 
 test("accounts login is local, interactive and Codex only", () => {
@@ -515,6 +574,7 @@ posix("Windows uses ProgramData, ignores legacy managed settings and names Crede
     queueMicrotask(() => child.emit("close", 0));
     return child;
   });
+  vi.spyOn(location, "closeToOthers").mockReturnValue("closed");
   vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
   const ok = await runAccountsCommand(["login", "codex"], {
     environment: { ...f.env, NODE_ENV: undefined, ProgramData: f.root }, homeDirectory: f.root,
@@ -525,6 +585,58 @@ posix("Windows uses ProgramData, ignores legacy managed settings and names Crede
   assert.deepEqual(events, [
     "Codex keeps this login in Windows Credential Manager. If you start signing in again and don't finish, the account is signed out.", "started",
   ]);
+});
+
+posix.each([
+  ["changeable", ".dure", /^Other accounts on this computer may change what this account uses/u],
+  ["changeable", "auth.json", /^Other accounts on this computer may change what this account uses/u],
+  ["changeable", "config.toml", /^Other accounts on this computer may change what this account uses/u],
+  ["changeable", ".codex", /^Other accounts on this computer may change what this account uses/u],
+  ["unknown", "codex-work", /^Dure couldn't make sure that only you can open .*codex-work, so it didn't start the sign-in/u],
+])("Windows starts no sign-in where the answer is %s for %s", async (stands, name, says) => {
+  const f = fixture();
+  fs.mkdirSync(join(f.root, ".codex"));
+  for (const settings of ["config.toml", "hooks.json"]) fs.writeFileSync(join(f.home, settings), "");
+  const asked = [];
+  vi.spyOn(location, "closeToOthers").mockImplementation((path, { file = false, readable = false } = {}) => {
+    asked.push([basename(path), file, readable]);
+    return basename(path) === name ? stands : "closed";
+  });
+  const started = vi.spyOn(programs, "spawn");
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const errors = [];
+  const ok = await runAccountsCommand(["login", "codex"], {
+    environment: { ...f.env, NODE_ENV: undefined }, homeDirectory: f.root,
+    onInterrupt: () => () => {}, errorOutput: (line) => errors.push(line),
+  });
+  vi.unstubAllGlobals();
+  assert.equal(ok, false);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], says);
+  assert.equal(started.mock.calls.length, 0);
+  if (name === "auth.json") {
+    assert.deepEqual(asked, [[".dure", false, true], [".codex", false, true], ["accounts", false, true], ["codex-work", false, true],
+      ["config.toml", true, true], ["hooks.json", true, true], ["auth.json", true, false]]);
+  }
+});
+
+posix("Windows makes no folder for a new account where others may change the ones above it", async () => {
+  const f = fixture();
+  fs.rmSync(f.home, { recursive: true });
+  vi.spyOn(location, "closeToOthers").mockImplementation((path) => basename(path) === "accounts" ? "changeable" : "closed");
+  const started = vi.spyOn(programs, "spawn");
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  const errors = [];
+  const ok = await runAccountsCommand(["login", "codex"], {
+    environment: { ...f.env, NODE_ENV: undefined }, homeDirectory: f.root,
+    onInterrupt: () => () => {}, errorOutput: (line) => errors.push(line),
+  });
+  vi.unstubAllGlobals();
+  assert.equal(ok, false);
+  // Making the folder first would end in another sentence here.
+  assert.match(errors.join("\n"), /^Other accounts on this computer may change what this account uses/u);
+  assert.equal(fs.existsSync(f.home), false);
+  assert.equal(started.mock.calls.length, 0);
 });
 
 posix("Windows runs an absolute non-npm codex.cmd shim with fixed device arguments", async () => {
@@ -541,6 +653,7 @@ posix("Windows runs an absolute non-npm codex.cmd shim with fixed device argumen
     queueMicrotask(() => child.emit("close", 0));
     return child;
   });
+  vi.spyOn(location, "closeToOthers").mockReturnValue("closed");
   vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
   const ok = await runAccountsCommand(["login", "codex", "--device-auth"], {
     environment: f.env, homeDirectory: f.root, onInterrupt: () => () => {}, errorOutput: () => {},

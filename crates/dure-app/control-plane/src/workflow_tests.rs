@@ -1491,7 +1491,6 @@ fn the_fake_stop_runtime_reads_each_request_before_it_answers() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn native_credential_replacement_persists_the_advanced_successor_and_journaled_target() {
     let (root, mut state, launcher, _) =
         fixture(vec![LaunchOutcome::AdvancedAfterProviderPathExists {
@@ -3047,7 +3046,6 @@ async fn assert_spawn_preview_can_project_root(with_git: bool) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn initial_native_spawn_prepares_the_selected_provider_profile_before_launch() {
     let (root, state, launcher, _) =
         fixture(vec![LaunchOutcome::AdvancedAfterProviderPathExists {

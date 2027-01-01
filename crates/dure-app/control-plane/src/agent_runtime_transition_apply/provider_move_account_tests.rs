@@ -64,7 +64,7 @@ async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
 /// A Codex Chat goes on in Claude's, in the same conversation of the same
 /// Agent: a new Claude conversation takes over and is handed the work.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_codex_chat_goes_on_with_claude_and_is_handed_its_work() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -132,7 +132,7 @@ async fn a_codex_chat_goes_on_with_claude_and_is_handed_its_work() {
 /// The person's message was waiting before Claude failed its first start: the
 /// next one is told once what was done, before that message, which stays.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_message() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -212,7 +212,6 @@ async fn a_failed_first_start_on_claude_hands_over_once_before_the_waiting_messa
 /// ends right after the commit has not lost it. Until then the new provider
 /// takes nothing, neither what waits nor what is sent now.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -291,7 +290,6 @@ async fn the_handover_waits_before_the_move_commits_and_nothing_goes_before_it()
 /// unread. Nothing reaches it, also while the person goes back and that fails,
 /// and another try at the move adds no second handover.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_refused_commit_keeps_one_handover_and_holds_the_queue() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -414,7 +412,7 @@ async fn waiting(
 /// waits, in its order and in the timeline the Chat shows. The handover, which
 /// says that the work moved away, goes. The conversation is the one it had.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn going_back_from_an_unsettled_move_takes_along_what_waits() {
     for case in ["commit refused", "start failed"] {
         let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -462,7 +460,7 @@ async fn going_back_from_an_unsettled_move_takes_along_what_waits() {
 /// that ends without a word goes on when it is tried again, and a login that
 /// is gone before the move is tried again doesn't hold the agent.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn going_back_goes_on_after_a_start_that_was_cut_off() {
     for case in ["start failed", "start unknown"] {
         let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -532,7 +530,6 @@ async fn going_back_goes_on_after_a_start_that_was_cut_off() {
 /// before: that handover still waits for it, and the one of the move that
 /// failed goes.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn going_back_keeps_the_handover_its_provider_has_not_read() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -582,7 +579,6 @@ async fn going_back_keeps_the_handover_its_provider_has_not_read() {
 /// under way: going back is refused and leaves what waits where it was, and
 /// the move, tried again, brings the handover ahead of it.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_refused_way_back_leaves_what_waits() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -659,7 +655,7 @@ impl AgentProviderCommands for Given {
 /// the new provider is given the handover once, ahead of the next message it
 /// takes. The record keeps that message as it was sent.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -736,7 +732,6 @@ async fn an_agent_moved_at_rest_starts_nothing_until_its_next_message() {
 /// The new provider refuses the turn that goes on where a stopped one ended:
 /// it knows nothing of the work, so the next message brings the handover, once.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_refused_handover_goes_with_the_next_message() {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     crate::service_fixture::make_fixture_mutation_authority(&mut fixture.state);
@@ -791,7 +786,7 @@ async fn a_refused_handover_goes_with_the_next_message() {
 /// handover is in: it isn't opened as a terminal. A command of Claude Code's
 /// own goes as it was written, and the handover with the message after it.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_resting_handover_waits_for_a_message_claude_reads() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
@@ -981,7 +976,6 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
 /// while a login whose provider account cannot be known does not count as
 /// inside the group (#4643).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_to_another_provider_matches_group_by_provider_account_and_skips_unknown() {
     use dure_app::{ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore};
 

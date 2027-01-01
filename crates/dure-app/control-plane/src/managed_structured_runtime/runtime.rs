@@ -9,20 +9,38 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
     ) -> Result<PreparedProviderCredential, Error> {
-        // A preview must not prepare shared files in the account.
-        let login = self
-            .credential_profiles
-            .inspect_launch_profile(provider_id, execution_profile)
-            .await
-            .map_err(map_credential_error)?;
-        let env = native_provider_state_environment(provider_id, login.as_ref())
-            .map_err(map_credential_error)?;
+        let env =
+            preview_environment(&self.credential_profiles, provider_id, execution_profile).await?;
         prepared_provider_credential_from_environment(
             self.configuration.provider.kind,
             execution_profile,
             env,
         )
     }
+}
+
+/// What the provider is asked with who is signed in. It starts on the account,
+/// so that is closed to others first, but no shared files are prepared there.
+pub(super) async fn preview_environment(
+    profiles: &ProviderCredentialProfileRegistry<SqliteDomainStore>,
+    provider_id: &ProviderIdV1,
+    execution_profile: &AgentExecutionProfileV1,
+) -> Result<ProviderStateEnvironment, Error> {
+    let login = profiles
+        .inspect_launch_profile_to_start(provider_id, execution_profile)
+        .await
+        .map_err(|failure| match failure.changeable_by_others() {
+            Some(sentence) => {
+                let mut refused = error(
+                    ErrorKind::CredentialUnavailable,
+                    dure_provider_profile::CHANGEABLE_BY_OTHERS,
+                );
+                refused.detail = Some(sentence.to_owned());
+                refused
+            }
+            None => map_credential_error(failure.error),
+        })?;
+    native_provider_state_environment(provider_id, login.as_ref()).map_err(map_credential_error)
 }
 
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {

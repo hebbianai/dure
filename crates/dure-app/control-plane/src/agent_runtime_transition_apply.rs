@@ -335,7 +335,8 @@ impl TargetStartFailure {
                 replacement_authority,
                 replacement_workspace,
             } => Self::RepairRequired {
-                failure: failure.with_check(check),
+                failure: failure
+                    .with_check(check.map(crate::runtime_login_failures::journal_check)),
                 replacement_authority,
                 replacement_workspace,
             },

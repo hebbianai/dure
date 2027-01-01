@@ -24,8 +24,8 @@ use windows_sys::Win32::Security::Authorization::{
     SE_FILE_OBJECT, SetNamedSecurityInfoW, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
-    GetSecurityDescriptorDacl, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    GetSecurityDescriptorDacl, INHERIT_ONLY_ACE, INHERITED_ACE, OWNER_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSID, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -235,6 +235,68 @@ pub fn close_entry(path: &Path, file: &File) -> Result<(), StorageError> {
         "close an entry",
         path,
         io::Error::other("another entry took its place"),
+    ))
+}
+
+/// Gives what `file`, from [`open_entry_to_close`], has open a list of its own
+/// that says what its list says now. A file moved in from another folder keeps
+/// what that one gave others only until its new folder's list changes; after
+/// this it stays. `path` is only named in an error.
+pub fn keep_entry_access(path: &Path, file: &File) -> Result<(), StorageError> {
+    let security = SecurityInfo::read(path, file.as_raw_handle(), DACL_SECURITY_INFORMATION)?;
+    if security.dacl.is_null() {
+        return Err(StorageError::io(
+            "keep an entry's access list",
+            path,
+            io::Error::other("it has none, so anyone may change it"),
+        ));
+    }
+    // SAFETY: the list is non-null and belongs to the live descriptor.
+    let size = usize::from(unsafe { (*security.dacl).AclSize });
+    // A list has to begin at a multiple of four.
+    let mut list = vec![0_u32; size.div_ceil(size_of::<u32>())];
+    // SAFETY: both are valid for `size` bytes and don't overlap.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            security.dacl.cast::<u8>(),
+            list.as_mut_ptr().cast::<u8>(),
+            size,
+        );
+    }
+    let list = list.as_mut_ptr().cast::<ACL>();
+    let inherited = u8::try_from(INHERITED_ACE).expect("ACE flag fits u8");
+    // SAFETY: the copy is a whole list.
+    let count = unsafe { (*list).AceCount };
+    for index in 0..u32::from(count) {
+        let mut raw = null_mut();
+        // SAFETY: `index` is below the list's count and `raw` is writable.
+        if unsafe { GetAce(list, index, &raw mut raw) } == 0 || raw.is_null() {
+            return Err(last_error("read an entry's access list", path));
+        }
+        // SAFETY: GetAce returned an entry inside the copy, which is writable.
+        unsafe { (*raw.cast::<ACE_HEADER>()).AceFlags &= !inherited };
+    }
+    // SAFETY: the handle is live and was opened to change its list, and the
+    // copy outlives the call.
+    let result = unsafe {
+        SetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            list,
+            null_mut(),
+        )
+    };
+    if result == ERROR_SUCCESS {
+        return Ok(());
+    }
+    let source = io::Error::from_raw_os_error(i32::try_from(result).unwrap_or(i32::MAX));
+    Err(StorageError::io(
+        "keep an entry's access list",
+        path,
+        source,
     ))
 }
 

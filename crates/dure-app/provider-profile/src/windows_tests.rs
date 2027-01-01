@@ -145,12 +145,12 @@ fn claude_keeps_a_folder_with_forward_slashes() {
 }
 
 #[test]
-fn a_default_login_needs_no_account_folder_and_a_second_is_refused_before_creation() {
+fn a_default_login_needs_no_account_folder_and_a_second_of_claude_is_refused_before_creation() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().to_str().unwrap();
     let app = root.path().join(".dure");
-    let refused = "credential_multiple_accounts_unsupported: Several accounts aren't available on Windows yet.";
-    for provider in ["claude", "codex"] {
+    let refused = "credential_multiple_accounts_unsupported: Only Codex can have several accounts on Windows yet.";
+    for provider in ["claude", "antigravity", "kimi"] {
         prepare_managed_provider_profile(provider, home, None, None).unwrap();
         assert_eq!(
             create_account_profile_directory(provider, home, "second").unwrap_err(),
@@ -189,7 +189,7 @@ fn an_existing_profile_is_readable_and_refusing_to_change_it_leaves_it_intact() 
         resolve_account_profile_directory("claude", home.to_str().unwrap(), "work", directory),
         Ok(dunce::canonicalize(&account).unwrap())
     );
-    let refused = platform::multiple_accounts();
+    let refused = platform::multiple_accounts_of("claude").unwrap_err();
     assert_eq!(
         prepare_provider_profile_launch("claude", &app, home, &account, None).err(),
         Some(refused.clone())
@@ -275,35 +275,40 @@ fn a_registered_environment_is_refused_even_when_the_profile_is_readable() {
     assert_eq!(
         managed_provider_state_environment("claude", home, Some("work"), Some(directory))
             .unwrap_err(),
-        platform::multiple_accounts()
+        platform::multiple_accounts_of("claude").unwrap_err()
     );
     assert_eq!(std::fs::read_dir(account).unwrap().count(), 0);
 }
 
+/// The person's trust in a project counts for their own login although a folder
+/// lies there of an account that can't start yet. That one stays as it is.
 #[test]
-fn trusting_a_project_in_several_homes_is_refused_before_writing_any_of_them() {
+fn trusting_a_project_leaves_an_account_that_cannot_start_as_it_is() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let app = home.join(".dure");
     let account = app.join("accounts/claude-work");
     std::fs::create_dir_all(&account).unwrap();
+    std::fs::create_dir(app.join("accounts/codex-work")).unwrap();
     let folder = home.join("workspace");
     std::fs::create_dir(&folder).unwrap();
     for directory in [home, &account] {
         std::fs::write(directory.join(".claude.json"), "{}").unwrap();
     }
-    assert_eq!(
-        trust_project(&app, home, &folder),
-        Err(platform::multiple_accounts())
+    assert_eq!(trust_project(&app, home, &folder), Ok(()));
+    let own: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join(".claude.json")).unwrap()).unwrap();
+    let projects = own["projects"].as_object().unwrap();
+    assert!(
+        projects
+            .values()
+            .all(|project| project["hasTrustDialogAccepted"] == true)
     );
-    for directory in [home, &account] {
-        assert_eq!(
-            std::fs::read(directory.join(".claude.json")).unwrap(),
-            b"{}"
-        );
+    assert!(!projects.is_empty());
+    assert_eq!(std::fs::read(account.join(".claude.json")).unwrap(), b"{}");
+    for (folder, left) in [(&account, 1), (&app.join("accounts/codex-work"), 0)] {
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), left);
     }
-    assert_eq!(std::fs::read_dir(&app).unwrap().count(), 1);
-    assert_eq!(std::fs::read_dir(app.join("accounts")).unwrap().count(), 1);
 }
 
 #[test]
@@ -325,7 +330,7 @@ fn a_registered_grant_is_refused_before_the_ledger_is_created() {
     };
     assert_eq!(
         grant_folder_trust(&app, home, &grant, || Ok(())),
-        Err(platform::multiple_accounts())
+        platform::multiple_accounts_of("claude").map(|()| false)
     );
     assert_eq!(std::fs::read(&settings).unwrap(), b"{}");
     assert_eq!(std::fs::read_dir(&app).unwrap().count(), 1);
@@ -626,17 +631,159 @@ fn what_others_may_have_changed_is_refused_and_stays() {
         prepare_codex_overlay_for_test(&home, &account, None).unwrap();
         let sign_in = account.join("auth.json");
         std::fs::write(&sign_in, "sign-in").unwrap();
-        let open = if open_folder { &account } else { &sign_in };
+        let (open, named) = if open_folder {
+            (&account, "codex-work in accounts")
+        } else {
+            (&sign_in, "auth.json in codex-work")
+        };
         others(open, Some("M"));
         let refused = prepare_codex_overlay_for_test(&home, &account, None).unwrap_err();
-        assert!(
-            refused.contains("other accounts on this computer may change it"),
-            "{refused}"
-        );
+        says_which_folder_and_what_to_do(&refused, named);
         assert!(!owner_only(open));
         others(open, None);
         prepare_codex_overlay_for_test(&home, &account, None).unwrap();
     }
+}
+
+/// A list of models starts Codex on the account too, with no launch before it.
+#[test]
+fn an_account_is_closed_or_refused_before_anything_else_starts_on_it() {
+    let (_root, home, account) = codex_account();
+    let sign_in = account.join("auth.json");
+    std::fs::write(&sign_in, "sign-in").unwrap();
+    let environment = || {
+        managed_provider_state_environment(
+            "codex",
+            home.to_str().unwrap(),
+            Some("work"),
+            account.to_str(),
+        )
+    };
+    for path in [&account, &sign_in] {
+        others(path, Some("RX"));
+    }
+    environment().unwrap();
+    assert!(owner_only(&account) && owner_only(&sign_in));
+    for (path, named) in [
+        (&account, "codex-work in accounts"),
+        (&sign_in, "auth.json in codex-work"),
+        (&home.join(".dure"), "Dure's own folder .dure"),
+        // The account's shared links lead there.
+        (&home.join(".codex"), "your user folder's .codex"),
+    ] {
+        others(path, Some("M"));
+        says_which_folder_and_what_to_do(&environment().unwrap_err(), named);
+        others(path, None);
+    }
+    environment().unwrap();
+}
+
+/// What a settings file says can start programs. Closing its folder leaves an
+/// entry that the file alone has.
+#[test]
+fn nothing_starts_on_settings_that_others_may_change() {
+    let (_root, home, account) = codex_account();
+    let start = || prepare_codex_overlay_for_test(&home, &account, None).map(drop);
+    let anything_else = || {
+        let dure_home = home.join(".dure");
+        crate::close_account_to_others("codex", Some(&home), &dure_home, &account)
+    };
+    std::fs::write(home.join(".codex/hooks.json"), "{}").unwrap();
+    start().unwrap();
+    for (settings, named) in [
+        (account.join("config.toml"), "config.toml in codex-work"),
+        (account.join("hooks.json"), "hooks.json in codex-work"),
+        (home.join(".codex/config.toml"), "config.toml in .codex"),
+    ] {
+        let before = std::fs::read(&settings).unwrap();
+        others(&settings, Some("M"));
+        says_which_folder_and_what_to_do(&start().unwrap_err(), named);
+        says_which_folder_and_what_to_do(&anything_else().unwrap_err(), named);
+        assert_eq!(std::fs::read(&settings).unwrap(), before);
+        // Who may only read them doesn't matter.
+        others(&settings, None);
+        others(&settings, Some("RX"));
+        anything_else().unwrap();
+        start().unwrap();
+    }
+}
+
+/// A file that is moved brings along what its old folder gave others. Closing the
+/// new folder doesn't hide that.
+#[test]
+fn what_others_may_change_stays_refused_when_its_folder_is_closed() {
+    let (root, home, account) = codex_account();
+    let dure_home = home.join(".dure");
+    let shared = root.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    others(&shared, Some("M"));
+    for name in ["config.toml", "auth.json"] {
+        std::fs::write(shared.join(name), "").unwrap();
+        let moved = account.join(name);
+        std::fs::rename(shared.join(name), &moved).unwrap();
+        assert!(Entry::at(&moved).unwrap().others_may_write());
+        let named = format!("{name} in codex-work");
+        // Once more each: what was refused isn't closed meanwhile.
+        for _ in 0..2 {
+            let start = prepare_codex_overlay_for_test(&home, &account, None);
+            let checked =
+                crate::close_account_to_others("codex", Some(&home), &dure_home, &account);
+            for refused in [start.map(drop).unwrap_err(), checked.unwrap_err()] {
+                says_which_folder_and_what_to_do(&refused, &named);
+            }
+        }
+        assert!(Entry::at(&moved).unwrap().others_may_write());
+        std::fs::remove_file(moved).unwrap();
+    }
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+}
+
+/// Its owner can always change it again, so taking the access away doesn't help.
+/// A Codex that ran as administrator leaves files that are this account's.
+#[test]
+fn nothing_starts_on_settings_of_another_account() {
+    let (_root, home, account) = codex_account();
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    let anything_else = || {
+        let dure_home = home.join(".dure");
+        crate::close_account_to_others("codex", Some(&home), &dure_home, &account)
+    };
+    let user = std::env::var("USERNAME").unwrap();
+    for (settings, named) in [
+        (account.join("config.toml"), "config.toml in codex-work"),
+        (home.join(".codex/config.toml"), "config.toml in .codex"),
+    ] {
+        give(&settings, "*S-1-5-32-544");
+        anything_else().unwrap();
+        give(&settings, "*S-1-5-18");
+        assert!(!Entry::at(&settings).unwrap().others_may_write());
+        let start = prepare_codex_overlay_for_test(&home, &account, None).map(drop);
+        for refused in [anything_else(), start] {
+            assert_eq!(
+                refused.unwrap_err(),
+                format!(
+                    "credential_overlay_source_untrusted: {named}: it belongs to another account of this computer"
+                )
+            );
+        }
+        give(&settings, &user);
+        anything_else().unwrap();
+    }
+}
+
+/// Taking others' access away doesn't help where one of them is the owner.
+#[test]
+fn a_folder_of_another_account_is_refused_for_its_owner() {
+    let (_root, home, account) = codex_account();
+    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+    // The system, which may open any folder of this account's too.
+    give(&account, "*S-1-5-18");
+    let refused = platform::restrict_mode(&account, 0o700).unwrap_err();
+    assert!(!platform::changed_by_others(&refused), "{refused}");
+    assert!(
+        refused.to_string().contains("belongs to another account"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -654,14 +801,10 @@ fn a_sign_in_with_a_second_name_is_refused_and_a_missing_one_is_not() {
 
 /// The backend shows a refusal only as one short line without a path.
 fn says_which_folder_and_what_to_do(refused: &str, folder: &str) {
+    assert_eq!(refused, crate::changeable_by_others(folder));
     let message = refused
-        .strip_prefix("credential_directory_untrusted: ")
-        .unwrap_or_else(|| panic!("{refused}"));
-    assert!(message.starts_with(folder), "{refused}");
-    assert!(
-        message.ends_with("take their access away under Properties, Security"),
-        "{refused}"
-    );
+        .strip_prefix("credential_changeable_by_others: ")
+        .unwrap();
     assert!(
         message.len() <= 240 && !message.contains(['/', '\\', '~', '\n']),
         "{refused}"

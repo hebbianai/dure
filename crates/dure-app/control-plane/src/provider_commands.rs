@@ -60,7 +60,12 @@ pub(super) async fn dispatch(
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
         }
         "provider_credential_profile.register" => {
-            register(state, &request.body, cfg!(not(windows))).await
+            register(
+                state,
+                &request.body,
+                dure_provider_profile::can_have_several_accounts,
+            )
+            .await
         }
         provider_account_name::RENAME_OPERATION => {
             provider_account_name::rename(state, &request.body).await
@@ -139,21 +144,49 @@ pub(super) async fn dispatch(
 async fn register(
     state: &ServiceState,
     body: &Value,
-    multiple_accounts_supported: bool,
+    can_have_several_accounts: fn(&str) -> bool,
 ) -> Result<Value, BackendDispatchError> {
-    // Registration publishes a generation in the folder and in the store.
-    // Refuse before either is opened, leaving existing logins available to list and forget.
-    if !multiple_accounts_supported {
-        return Err(BackendDispatchError::terminal(
-            provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED,
-        ));
-    }
     let body: provider_credential_profile::RegisterProviderCredentialProfileBodyV1 =
         serde_json::from_value(body.clone()).map_err(|_| {
             BackendDispatchError::from("provider_credential_profile_request_invalid")
         })?;
-    let profile = state.credential_profiles.register(body).await?;
+    // Registration publishes a generation in the folder and in the store.
+    // Refuse before either is opened, leaving existing logins available to list and forget.
+    if !can_have_several_accounts(body.provider_id.as_str()) {
+        return Err(BackendDispatchError::terminal(
+            provider_credential_profile::MULTIPLE_ACCOUNTS_UNSUPPORTED,
+        ));
+    }
+    let folder = body.profile_directory_name.clone();
+    let registered = state.credential_profiles.register(body).await;
+    let profile = registered.map_err(|error| registration_refusal(state, &folder, error))?;
     Ok(json!({ "schemaVersion": 1, "profile": profile }))
+}
+
+/// Why `folder` couldn't be registered. The app registers the account a person
+/// picks before it starts an agent there, so a folder that other accounts may
+/// change is refused in the words of a start. Unlike a start, the same request
+/// may be sent again: it succeeds once the person closed the folder, and the app
+/// never repeats one that is refused for good.
+fn registration_refusal(
+    state: &ServiceState,
+    folder: &str,
+    error: provider_credential_profile::ProviderCredentialProfileErrorV1,
+) -> BackendDispatchError {
+    use provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable;
+    let changeable = matches!(error, Unavailable)
+        .then(|| {
+            dure_provider_profile::account_folder_others_may_change(
+                state.credential_profiles.dure_home(),
+                folder,
+            )
+        })
+        .flatten();
+    match changeable {
+        Some(refusal) => crate::agent_spawn_preview::account_refusal(refusal)
+            .with_disposition(BackendFailureDispositionV1::RetrySame),
+        None => error.into(),
+    }
 }
 
 /// A refused account removal, with the check that refused it as its reason.
@@ -175,10 +208,11 @@ mod provider_credential_profile_tests {
     use super::*;
     use dure_app::ProviderCredentialProfileStore as _;
 
-    fn registration() -> Value {
+    fn registration(provider: &str) -> Value {
+        let account = format!("{provider}-work");
         json!({
-            "schemaVersion": 1, "providerId": "codex",
-            "referenceId": "codex-work", "profileDirectoryName": "codex-work"
+            "schemaVersion": 1, "providerId": provider,
+            "referenceId": account, "profileDirectoryName": account
         })
     }
 
@@ -190,7 +224,9 @@ mod provider_credential_profile_tests {
         dure_private_files::create_private_directory(&accounts).unwrap();
         dure_private_files::create_private_directory(&folder).unwrap();
 
-        let error = register(&state, &registration(), false).await.unwrap_err();
+        let error = register(&state, &registration("codex"), |_| false)
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "credential_multiple_accounts_unsupported");
         assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
@@ -207,11 +243,15 @@ mod provider_credential_profile_tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn windows_refuses_registration_before_looking_for_the_folder() {
+    async fn windows_refuses_a_claude_registration_before_looking_for_the_folder() {
         let (_root, state, _, _) = crate::service_fixture::fixture(Vec::new()).await;
         let operation = "provider_credential_profile.register";
-        let request =
-            crate::service_fixture::test_request(&state, operation, &[operation], registration());
+        let request = crate::service_fixture::test_request(
+            &state,
+            operation,
+            &[operation],
+            registration("claude"),
+        );
         let error = super::dispatch(&state, &serde_json::from_value(request).unwrap())
             .await
             .unwrap_err();

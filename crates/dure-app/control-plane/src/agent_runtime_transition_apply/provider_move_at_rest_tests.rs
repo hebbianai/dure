@@ -118,7 +118,6 @@ async fn waiting(state: &ServiceState) -> Vec<String> {
 /// The turn goes on, and at its end the Agent moves once: its handover goes
 /// first, then what its person sent meanwhile.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_waits_until_the_turn_ends() {
     let fixture = working().await;
     let state = &fixture.state;
@@ -140,7 +139,6 @@ async fn a_move_waits_until_the_turn_ends() {
 
 /// It picks a login alone: the row holds nothing else beside it.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_that_waits_picks_no_model() {
     let fixture = working().await;
     let body = AgentRuntimeTransitionApplyBodyV1 {
@@ -162,7 +160,6 @@ async fn a_move_that_waits_picks_no_model() {
 /// What says no when the turn ends is about the target: the change ends with
 /// that reason instead of trying again for a day, and the Agent stays.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_refused_when_the_turn_ends_is_over_and_says_why() {
     for (case, cause) in [
         ("group", "agent_runtime_transition_request_invalid"),
@@ -234,7 +231,6 @@ async fn a_move_refused_when_the_turn_ends_is_over_and_says_why() {
 /// The folder question comes at the press, while its person is there, and
 /// holds the move alone until it is answered.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_that_waits_asks_about_the_folder_at_the_press() {
     let fixture = working().await;
     let state = &fixture.state;
@@ -261,7 +257,6 @@ async fn a_move_that_waits_asks_about_the_folder_at_the_press() {
 /// While the question about a move stands, the change it is to replace doesn't
 /// apply. Without the move it does.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_that_asks_holds_the_choice_it_replaces() {
     for now in [false, true] {
         let fixture = working().await;
@@ -311,7 +306,6 @@ async fn a_move_waits_on_while_the_projects_accounts_cannot_be_read() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_waits_on_while_its_login_cannot_be_read() {
     let fixture = working().await;
     let state = &fixture.state;
@@ -336,7 +330,7 @@ async fn a_move_waits_on_while_its_login_cannot_be_read() {
 /// Its person chose something else, or took that back, while the question
 /// stood: an answer given then moves nothing.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn an_answer_after_another_choice_moves_nothing() {
     let fixture = working().await;
     let state = &fixture.state;
@@ -368,7 +362,6 @@ async fn an_answer_after_another_choice_moves_nothing() {
 /// The turn ends at a limit while the move waits: the Agent moves once, as
 /// its person chose, and recovery makes no move of its own.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_the_move_that_waits_goes_before_recovery() {
     let fixture = started().await;
     asked(&fixture).await;
@@ -404,7 +397,6 @@ async fn at_a_limit_the_move_that_waits_goes_before_recovery() {
 /// The Agent is on that provider already: the change is over, and nothing
 /// starts again.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_to_where_the_agent_is_already_is_over() {
     let fixture = working().await;
     let state = &fixture.state;
@@ -438,7 +430,7 @@ async fn a_move_to_where_the_agent_is_already_is_over() {
 /// The other provider doesn't start: the Agent goes back by itself, and what
 /// waited is still there in its order.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_target_that_does_not_start_sends_the_chat_back() {
     let fixture = working().await;
     let state = &fixture.state;

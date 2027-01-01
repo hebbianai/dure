@@ -17,7 +17,6 @@ use crate::{agent_runtime_close_apply, agent_runtime_transition_apply, now_ms};
 /// new Codex agent there would ask, before it stops anything, and goes on by
 /// itself with the answer.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_move_asks_whether_the_other_provider_may_trust_the_folder() {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     make_fixture_mutation_authority(&mut fixture.state);
@@ -84,7 +83,6 @@ async fn a_move_asks_whether_the_other_provider_may_trust_the_folder() {
 /// A move that recovery makes asks the same, once, and the agent waits for its
 /// own reset meanwhile. The question goes with the stop it was asked for.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
     let reset = now_ms().unwrap() + 3_600_000;
     for (answered, resets_at_ms) in [
@@ -135,7 +133,6 @@ async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
 /// Trust given after the person ended the agent doesn't start it again, whoever
 /// asked for the move.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
     let left = crate::agent_conversation_outcome::LEFT_ENDED;
     for (by_itself, exits) in [
@@ -193,7 +190,6 @@ async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
 /// The question about an account that is gone goes with it, and no longer keeps
 /// the agent from resting.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_forgotten_account_takes_its_question_with_it() {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     make_fixture_mutation_authority(&mut fixture.state);
@@ -229,7 +225,6 @@ async fn a_forgotten_account_takes_its_question_with_it() {
 /// An agent that was ended when its person asked can be asked about, until it
 /// is removed.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_removed_agent_takes_its_question_with_it() {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     make_fixture_mutation_authority(&mut fixture.state);

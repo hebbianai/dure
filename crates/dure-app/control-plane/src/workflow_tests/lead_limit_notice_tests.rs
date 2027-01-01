@@ -200,7 +200,6 @@ async fn a_full_backup_protects_nobody_even_with_continuation_after_reset() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn each_live_lead_hears_only_its_own_live_children_on_the_login() {
     let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 5]).await;
     let first = BusyLead::start(&state, &["alpha-worker", "finished-worker"]).await;

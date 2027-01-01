@@ -112,7 +112,6 @@ async fn contextual_stop_fixture(
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn definitive_selected_source_refusal_is_durably_retained_once() {
     let (_root, state, agent_id, operation_id, stop_count, open_count) =
         contextual_stop_fixture(Some(StopError::RuntimeConflict)).await;
@@ -161,7 +160,6 @@ async fn definitive_selected_source_refusal_is_durably_retained_once() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn failed_target_cleanup_refusal_stays_source_stopped_and_retryable() {
     let (_root, state, _agent_id, operation_id, stop_count, open_count) =
         contextual_stop_fixture(None).await;
@@ -206,7 +204,6 @@ async fn failed_target_cleanup_refusal_stays_source_stopped_and_retryable() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn partial_source_stop_retries_without_retaining_source_or_starting_target() {
     let (_root, state, agent_id, operation_id, stop_count, open_count) =
         contextual_stop_fixture(Some(StopError::StopFailed)).await;

@@ -330,7 +330,6 @@ async fn a_chat_agent_another_failure_stopped_is_not_read_for_a_limit() {
 /// The limit of the account it left doesn't hold it, though the failed turn
 /// stays its last.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn a_chat_agent_moved_to_another_account_is_listed_no_more() {
     let resets_at_s = now_ms().unwrap() / 1000 + 3600;
     let (_root, state, _, agent_id) = recovery_pool_fixture(&["other"], &[], |_, home| {

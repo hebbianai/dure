@@ -515,7 +515,7 @@ async fn get_reports_outside_agents_without_stopping_them_and_survives_catalog_r
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn preview_enforces_project_set_cloud_starts_and_cross_project_helper_intersection() {
     let (_root, home, state) = project_accounts_fixture().await;
     let _dir_a = register_project_on(&state, &home, "proj-a").await;
@@ -1699,7 +1699,7 @@ async fn project_accounts_set_succeeds_without_outside_agents_if_store_read_fail
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn conversation_resume_into_wider_project_is_refused_in_preview_and_apply() {
     let (_root, home, state) = project_accounts_fixture().await;
     let _dir_a = register_project_on(&state, &home, "proj-a").await;
@@ -2030,7 +2030,7 @@ async fn kept_preview(kind: &str, parent: bool, auto: bool, with_set: bool) {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn keep_alone_checks_new_agent() {
     kept_preview("project_root", false, false, false).await;
 }
@@ -2047,7 +2047,7 @@ async fn keep_reports_the_only_account_removed_from_auto_by_a_keep() {
     kept_preview("project_root", false, true, true).await;
 }
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn keep_follows_the_helper_project_only() {
     kept_preview("project_root", true, false, false).await;
 }

@@ -326,7 +326,7 @@ pub(crate) fn target(
             if !named {
                 return Err("this is not an account of the provider".into());
             }
-            crate::require_multiple_accounts()?;
+            crate::require_multiple_accounts(record.provider)?;
             dure_home.join("accounts").join(account)
         }
     };

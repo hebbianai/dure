@@ -122,8 +122,12 @@ impl Entry {
         }
         let file = open_entry_to_close(path)?;
         // What is open is judged once more, whatever was put there meanwhile.
-        if !Self::read(path, &file)?.is_ours_to_close()? {
+        let entry = Self::read(path, &file)?;
+        if !entry.is_ours_to_close()? {
             return Ok(false);
+        }
+        if entry.metadata.is_dir() {
+            Self::keep_what_others_may_change(path)?;
         }
         close_entry(path, &file)?;
         if Self::read(path, &file)?.only_lacks_its_owner() {
@@ -131,6 +135,43 @@ impl Entry {
             let _ = Self::take_from_administrators(path);
         }
         Ok(true)
+    }
+
+    /// Closing `folder` ends what the entries in it took over from a folder they
+    /// were moved from. One that others may change would then pass for this
+    /// account's own, so it gets a list of its own first and stays as it is.
+    /// What has one already takes nothing over, and neither does what is in it.
+    /// Where this account can't change a list, Windows doesn't either.
+    #[cfg(windows)]
+    fn keep_what_others_may_change(folder: &Path) -> io::Result<()> {
+        use hmux_local_platform::private_storage::{keep_entry_access, open_entry_to_close};
+        let keep = |path: &Path| {
+            let entry = Self::at(path)?;
+            if entry.facts.own_list {
+                return Ok(());
+            }
+            if entry.facts.others_may_write || entry.facts.others_may_write_inside {
+                return Ok(keep_entry_access(path, &open_entry_to_close(path)?)?);
+            }
+            if entry.metadata.is_dir() && !entry.is_link() {
+                return Self::keep_what_others_may_change(path);
+            }
+            Ok(())
+        };
+        for entry in std::fs::read_dir(folder)? {
+            match keep(&entry?.path()) {
+                Err(error)
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    return Err(error);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Whether nobody else may open it, whatever its folder's list says later.

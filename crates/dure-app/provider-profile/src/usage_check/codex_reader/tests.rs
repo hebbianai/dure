@@ -556,7 +556,7 @@ fn unstarted_account(home: &Path) -> PathBuf {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn only_the_default_login_reaches_the_probe_on_windows() {
+async fn the_default_login_and_an_account_reach_the_probe_on_windows() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let default = home.join(".codex");
@@ -578,9 +578,79 @@ async fn only_the_default_login_reaches_the_probe_on_windows() {
         read_profile(&missing, "1.2.3", home, &default, true, &account)
             .await
             .unwrap_err(),
-        UNAVAILABLE
+        "codex_usage_probe_spawn_failed"
     );
-    assert_eq!(std::fs::read_dir(account).unwrap().count(), 1);
+    // The account got its links to the shared state first, and kept its login.
+    assert_eq!(
+        dunce::canonicalize(account.join("skills")).unwrap(),
+        dunce::canonicalize(default.join("skills")).unwrap()
+    );
+    let sign_in = account.join("auth.json");
+    assert_eq!(std::fs::read(&sign_in).unwrap(), b"{}\n");
+    // Codex is started on a sign-in as a launch would leave it, or not at all.
+    let closed = || {
+        dure_private_files::Entry::at(&sign_in)
+            .unwrap()
+            .owner_only()
+    };
+    let dure = home.join(".dure");
+    let copy = account.join(".tmp/marketplaces/.staging/marketplace-upgrade-a");
+    for (open, rights, answer, kept_closed) in [
+        (&sign_in, "R", "codex_usage_probe_spawn_failed", true),
+        (&sign_in, "M", UNAVAILABLE, false),
+        (&dure, "M", UNAVAILABLE, true),
+    ] {
+        abandon(&copy);
+        crate::windows_tests::others(open, Some(rights));
+        assert_eq!(
+            read_profile(&missing, "1.2.3", home, &default, true, &account)
+                .await
+                .unwrap_err(),
+            answer
+        );
+        assert_eq!(closed(), kept_closed, "{rights}");
+        // Nothing is removed in a folder that others may have changed.
+        assert_eq!(copy.exists(), rights == "M", "{rights}");
+        crate::windows_tests::others(open, None);
+    }
+}
+
+/// A copy of a marketplace that was left behind two hours ago.
+fn abandon(copy: &Path) {
+    std::fs::create_dir_all(copy).unwrap();
+    #[cfg(unix)]
+    let folder = std::fs::File::open(copy).unwrap();
+    #[cfg(windows)]
+    let folder = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        open.open(copy).unwrap()
+    };
+    let left = SystemTime::now() - 2 * MARKETPLACE_STAGING_ABANDONED_AFTER;
+    folder.set_modified(left).unwrap();
+}
+
+/// The copies fill the disk of an account Codex isn't started on, too.
+#[tokio::test]
+async fn abandoned_copies_go_from_an_account_whose_links_cannot_be_made() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let default = home.join(".codex");
+    std::fs::create_dir(&default).unwrap();
+    let account = unstarted_account(home);
+    std::fs::create_dir(account.join("skills")).unwrap();
+    std::fs::write(account.join("skills/own"), b"").unwrap();
+    let copy = account.join(".tmp/marketplaces/.staging/marketplace-upgrade-a");
+    abandon(&copy);
+    let missing = LaunchCommand {
+        executable: home.join("missing"),
+        environment: Default::default(),
+    };
+    let read = read_profile(&missing, "1.2.3", home, &default, true, &account).await;
+    assert_eq!(read.unwrap_err(), UNAVAILABLE);
+    assert!(!copy.exists());
 }
 
 #[cfg(unix)]

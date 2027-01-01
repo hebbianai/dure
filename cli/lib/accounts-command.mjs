@@ -5,7 +5,7 @@ import { listAccountAgents, readAccountSessions } from "./accounts-list-agents.m
 import { loginCodex } from "./accounts-login.mjs";
 import { forgetAccount, forgetGuidance } from "./accounts-forget.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
-import { addAccount, requestRegistration, signInGuidance, terminalCodeReader } from "./accounts-sign-in.mjs";
+import { addAccount, oneSignInGuidance, requestRegistration, signInGuidance, terminalCodeReader } from "./accounts-sign-in.mjs";
 import { showUsage, usageGuidance } from "./accounts-usage.mjs";
 import { processInterrupt } from "./process-interrupt.mjs";
 import { environmentValue } from "./program-launch.mjs";
@@ -15,7 +15,9 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { SIGN_IN_ID, validAnswer, validProfileDirectory, validSignInName } from "./contracts/provider-sign-in.mjs";
 import { formatRegisteredAccounts, onThisComputer, readRegisteredAccounts, SIGN_IN_PROVIDERS, wordList } from "./recovery-accounts.mjs";
-import { MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS } from "./spawn-credential-refusal.mjs";
+import {
+  CHANGEABLE_BY_OTHERS, CLOSE_TO_OTHERS, MULTIPLE_ACCOUNTS_UNSUPPORTED, ONE_SIGN_IN_ON_WINDOWS,
+} from "./spawn-credential-refusal.mjs";
 
 const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
@@ -110,6 +112,7 @@ ${hostSignInLines("codex", "codex-work").join("\n")}
 ${hostSignInLines("claude", "claude-work").at(-1)}
 
 Both folders must belong to the backend's user and be closed to other users.
+On Windows, use dure accounts add codex --name NAME instead.
 Only sign in there: a Run links history, plugins and sessions into the folder
 from the provider's own home (~/.codex, ~/.claude). A session started directly
 in the folder leaves its own copies, and a Run then refuses the folder, naming
@@ -139,11 +142,16 @@ Dure never copies credentials between machines.
 The desktop app on the backend's own computer lists a registered login once
 you open Settings → Agents, the new-agent dialog or an agent's account menu.`;
 
-function registerGuidance({ code, remoteCode }, { providerId, directory }, profile) {
-  if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) return ONE_SIGN_IN_ON_WINDOWS;
+function registerGuidance({ code, remoteCode }, { providerId, directory }, profile, platform) {
   const backendId = profile?.id;
-  // Its own sign-in would sign the person's own login in, not the folder's.
-  if (remoteCode === "provider_credential_profile_unavailable" && PROVIDERS[providerId]?.accountsThroughDure) {
+  if ((remoteCode ?? code) === MULTIPLE_ACCOUNTS_UNSUPPORTED) return oneSignInGuidance(providerId, profile);
+  if (remoteCode === CHANGEABLE_BY_OTHERS) {
+    return `Other accounts on backend ${backendId}'s computer may change what ${directory} uses. ${CLOSE_TO_OTHERS}`;
+  }
+  // Its own sign-in would sign the person's own login in, not the folder's. On
+  // Windows the steps by hand don't close the folder; Dure's sign-in does.
+  if (remoteCode === "provider_credential_profile_unavailable" && (PROVIDERS[providerId]?.accountsThroughDure ||
+    (platform === "win32" && profile && onThisComputer(profile)))) {
     return `Directory ${directory} is not ready on backend ${backendId}. Sign it in with Dure, which ` +
       `registers it too: dure accounts add ${providerId} --name ${directory.slice(providerId.length + 1)} ` +
       `--backend ${backendId}`;
@@ -341,7 +349,7 @@ export async function runAccountsCommand(args, {
   // backend chose for it.
   const refuse = (failure, subject = command) => {
     const profile = backend?.profile;
-    const guidance = action.guidance?.(failure, subject, profile);
+    const guidance = action.guidance?.(failure, subject, profile, platform);
     if (command.json) {
       output(JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.error", action: command.action,
         complete: false, error: { ...failure, ...(profile ? { profileId: profile.id } : {}),
@@ -350,7 +358,8 @@ export async function runAccountsCommand(args, {
     return false;
   };
   try {
-    const windowsRegistration = command.action === "register" && platform === "win32";
+    const windowsRegistration = command.action === "register" && platform === "win32" &&
+      !PROVIDERS[command.providerId]?.accountsOnWindows;
     backend = await resolveBackend({ backend: command.backend,
       backendSpecified: command.backend !== undefined }, { recordedOnly: windowsRegistration });
     // Without a catalog or a selector, normal resolution would create the local backend.

@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { refusedKeyFile } from "../cli/lib/app-control-location.mjs";
+import { closeToOthers, refusedKeyFile } from "../cli/lib/app-control-location.mjs";
 import { keepAnswersComing } from "../cli/lib/backend-install.mjs";
 import { profileSshProgram, sshOptionPath } from "../cli/lib/backend-ssh-options.mjs";
 import { exchangeOverSshProfile } from "../cli/lib/backend-ssh-dial.mjs";
@@ -58,6 +58,42 @@ describe("a command that ends without reading its input", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     stopElsewhere();
     expect(elsewhere.readableLength).toBe(0);
+  });
+});
+
+describe("an account's folder before a sign-in", () => {
+  const ME = "S-1-5-21-1-2-3-1001";
+  const OTHER = "S-1-5-21-1-2-3-1002";
+  const lists = (owner, ...rules) => [`${ME} ${owner} False`, `${ME} Allow 2032127`, ...rules].join("\r\n");
+  const said = (owner, ...rules) =>
+    closeToOthers("C:\\accounts\\codex-work", { run: () => ({ status: 0, stdout: lists(owner, ...rules) }) });
+
+  it("stays as it is where others may write or own it, and isn't judged where that can't be read", () => {
+    expect(said(ME, "S-1-5-18 Allow 2032127", "S-1-5-32-544 Allow 2032127")).toBe("closed");
+    expect(said(ME, `${OTHER} Allow 1245631`)).toBe("changeable");
+    expect(said(OTHER)).toBe("changeable");
+    expect(closeToOthers("C:\\gone", { run: () => ({ status: 1, stdout: "" }) })).toBe("unknown");
+  });
+
+  it("is closed where others could only read it", () => {
+    const calls = [];
+    const path = "C:\\accounts\\codex-work\\auth.json";
+    const close = (works, options) => {
+      let open = true;
+      calls.length = 0;
+      return closeToOthers(path, { systemRoot: "C:\\Windows", ...options, run: (program, args) => {
+        calls.push(program.split("\\").at(-1), ...(program.endsWith("icacls.exe") ? [args] : []));
+        if (program.endsWith("icacls.exe")) open = !works;
+        return { status: 0, stdout: lists(ME, ...(open ? [`${OTHER} Allow 1179817`] : [])) };
+      } });
+    };
+    expect(close(true, { file: true })).toBe("closed");
+    expect(calls).toEqual(["powershell.exe", "icacls.exe", [path, "/inheritance:r", "/grant:r", `*${ME}:F`,
+      "*S-1-5-18:F", "/remove:g", `*${OTHER}`], "powershell.exe"]);
+    expect(close(false)).toBe("unknown");
+    // Dure's own folder and the provider's stay readable.
+    expect(close(true, { readable: true })).toBe("closed");
+    expect(calls).toEqual(["powershell.exe"]);
   });
 });
 

@@ -231,7 +231,7 @@ fn backend_launch_preparation_reuses_the_verified_profile_and_spawn_state() {
     .unwrap();
     let file = account.join("config.toml");
     let generation = FileGeneration::from(&std::fs::metadata(&file).unwrap());
-    let profile = std::fs::metadata(&account).unwrap();
+    let profile = dure_private_files::Entry::at(&account).unwrap().id();
     let prepared =
         prepare_provider_profile_launch("codex", &home.join(".dure"), home, &account, None)
             .unwrap();
@@ -239,10 +239,7 @@ fn backend_launch_preparation_reuses_the_verified_profile_and_spawn_state() {
         prepared.directory(),
         std::fs::canonicalize(&account).unwrap()
     );
-    assert_eq!(
-        (prepared.directory_device(), prepared.directory_inode()),
-        (profile.dev(), profile.ino())
-    );
+    assert_eq!(prepared.directory_id(), profile);
     assert_eq!(prepared.into_environment(), environment);
     assert_eq!(
         FileGeneration::from(&std::fs::metadata(file).unwrap()),

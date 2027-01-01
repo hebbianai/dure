@@ -36,7 +36,7 @@ pub fn check_provider_profile_links(
     home: &Path,
     account: &Path,
 ) -> Result<(), String> {
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
     check_links(provider, home, account)
 }
 
@@ -57,7 +57,7 @@ pub fn inspect_provider_profile_blocked_links(
     home: &Path,
     account: &Path,
 ) -> Option<super::BlockedProfileLinks> {
-    require_multiple_accounts().ok()?;
+    require_multiple_accounts(provider).ok()?;
     blocked_links(provider, home, account)
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn link_provider_profile_shared_state(
     home: &Path,
     account: &Path,
 ) -> Result<(), String> {
-    require_multiple_accounts()?;
+    require_multiple_accounts(provider)?;
     link_shared_state(provider, home, account)
 }
 
@@ -127,6 +127,8 @@ pub(crate) fn link_shared_state(provider: &str, home: &Path, account: &Path) -> 
                 "profile is outside the provider account root",
             )
         })?;
+    #[cfg(windows)]
+    platform::close_account(&account_root, &account, policy)?;
     let _lock = lock_profile(&account_root, profile_name)?;
     let entries = SharedEntries::inspect(home, &account, policy)?;
     let mut transaction = OverlayTransaction::default();

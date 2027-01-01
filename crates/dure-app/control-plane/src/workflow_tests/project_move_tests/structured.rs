@@ -242,10 +242,7 @@ async fn fixture_launching(
 /// A Chat whose transcript Claude has deleted moves to a Terminal session,
 /// which starts empty and says so (#4047).
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_chat_that_goes_to_terminal_without_its_transcript_is_told_so() {
     let (root, _destination, mut state, _runtime, launcher) =
         fixture_launching(vec![LaunchOutcome::Succeed], "claude", false, false).await;
@@ -289,10 +286,7 @@ async fn a_chat_that_goes_to_terminal_without_its_transcript_is_told_so() {
 }
 
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn structured_move_preserves_conversation_account_and_interaction_after_reopen() {
     for provider in ["codex", "claude"] {
         let (_root, _destination, mut state, runtime) = fixture(provider, false, false).await;
@@ -337,10 +331,6 @@ async fn structured_move_preserves_conversation_account_and_interaction_after_re
 }
 
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
 async fn a_started_move_is_kept_when_its_provider_program_is_gone_a_moment_later() {
     let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
     runtime.gone_once_started.store(true, Ordering::SeqCst);
@@ -430,10 +420,7 @@ async fn a_move_whose_source_changed_since_its_preview_is_stale_and_stops_nothin
 /// A move already admitted, by an older backend or an earlier apply, still
 /// prepares the login when it is driven, and waits for it without a stop.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_move_whose_login_its_launch_refuses_moves_nothing_until_it_works() {
     for ((provider, login_file), admitted) in [
         ("codex", "auth.json"),
@@ -516,10 +503,7 @@ async fn a_move_whose_login_its_launch_refuses_moves_nothing_until_it_works() {
 }
 
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn structured_move_source_repair_keeps_failed_destination_and_exact_lineage() {
     for provider in ["codex", "claude"] {
         let (_root, _destination, mut state, runtime) = fixture(provider, true, false).await;
@@ -835,10 +819,7 @@ async fn structured_move_busy_source_never_launches_destination() {
 }
 
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-)]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_failed_destination_opens_once_and_a_rejected_commit_quiesces_it() {
     // What a failed destination leaves is continued by a switch that names
     // it (structured_move_source_repair_keeps_failed_destination_and_exact_lineage).

@@ -72,6 +72,7 @@ export const PROVIDERS = {
     // reviewed directories are symlinked, append logs are hard-linked, and
     // SQLite remains under the canonical CODEX_SQLITE_HOME.
     configEnv: "CODEX_HOME",
+    accountsOnWindows: true,
     accountSharedStateEnv: 'CODEX_SQLITE_HOME="$HOME/.codex"',
     credentialFiles: ["auth.json"],
     core: true,

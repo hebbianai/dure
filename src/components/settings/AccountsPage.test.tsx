@@ -627,6 +627,24 @@ describe("AccountsPage", () => {
 		expect(createAccountDirMock).toHaveBeenCalledTimes(1);
 	});
 
+	it("says in words that other accounts may change the account's folder", async () => {
+		createAccountDirMock.mockRejectedValue(
+			"credential_changeable_by_others: Other accounts on this computer may change codex-work in accounts.",
+		);
+		render(<AccountsPage />);
+		submitFirstProvider();
+		expect(await screen.findByText(t("agents.accountCheck.changeable"))).toBeTruthy();
+		expect(document.body.textContent).not.toContain("credential_changeable_by_others");
+	});
+
+	it("keeps what a refusal says is in the way", async () => {
+		const said = "credential_overlay_wrong_type: plugins is the account's own";
+		createAccountDirMock.mockRejectedValue(said);
+		render(<AccountsPage />);
+		submitFirstProvider();
+		expect(await screen.findByText(said)).toBeTruthy();
+	});
+
 	it("이름 입력의 Escape는 폼만 닫고 위로 새지 않는다", () => {
 		render(<AccountsPage />);
 		fireEvent.click(screen.getAllByRole("button", { name: /계정 추가/ })[0]);
@@ -728,12 +746,16 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
-	it("keeps to this computer's own login on Windows and says so once (#1954)", async () => {
+	it("offers a further account of Codex alone on Windows and says so once (#1954)", async () => {
 		setDesktopPlatform("windows");
 		const { container } = render(<AccountsPage />);
 		await vi.waitFor(() => expect(container.querySelector('[data-provider="claude"]')).toBeTruthy());
 		expect(container.textContent?.split(t("settings.accounts.oneSignInOnWindows"))).toHaveLength(2);
-		expect(screen.queryByRole("button", { name: t("settings.accounts.add") })).toBeNull();
+		const add = { name: t("settings.accounts.add") };
+		const section = (provider: string) =>
+			within(container.querySelector<HTMLElement>(`[data-provider="${provider}"]`)!);
+		expect(section("codex").getByRole("button", add)).toBeTruthy();
+		expect(section("claude").queryByRole("button", add)).toBeNull();
 	});
 
 	it.each(["keyring", "auto"] as const)("reserves space only for a home that last reported %s", async (mode) => {

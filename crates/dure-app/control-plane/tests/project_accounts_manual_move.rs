@@ -648,14 +648,14 @@ async fn project_move_preview_requires_manual_override_and_leaves_permit_unconsu
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn account_switch_without_override_is_refused_and_valid_override_passes_gate_and_is_single_use()
  {
     exercise_account_switch(false, false).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn keep_alone_requires_the_same_once_only_move_proof() {
     exercise_account_switch(true, false).await;
     exercise_account_switch(true, true).await;

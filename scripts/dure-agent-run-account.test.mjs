@@ -29,17 +29,22 @@ describe("Run account selection on the backend registry", () => {
     policy:{accounts:[{profile:registered,name:"Work"}]}}}));
   const unknownToApp=async () => { throw new AppControlClientError("agent_launch_account_unavailable","credential reference is unavailable for codex: recovery-ref"); };
   it("explains why a named local account cannot start on Windows even with an empty registry", async () => {
-    const options = { platform: "win32", providerId: "codex",
+    const options = { platform: "win32", providerId: "claude",
       backend: { profile: { id: "local", transport: { kind: "local" } } },
       requestBackend: async () => ({ result: { schemaVersion: 1, profiles: [] } }) };
     await expect(resolveAgentRunAccount({ ...options, account: "Work" })).rejects.toMatchObject({
       code: "credential_multiple_accounts_unsupported",
-      message: "On Windows, agents use this computer's sign-in. A second account needs macOS or Linux for now. " +
+      message: "On Windows, only Codex can have more than one account for now. Other agents use this computer's sign-in. " +
         "Run the command again without --account.",
     });
     for (const account of ["default", undefined]) {
       expect(await resolveAgentRunAccount({ ...options, account })).toEqual({ kind: "provider_default" });
     }
+  });
+  it("resolves a named Codex account of this computer on Windows", async () => {
+    const local = { profile: { id: "local", transport: { kind: "local" } } };
+    expect(await resolveAgentRunAccount({ platform: "win32", backend: local, providerId: "codex",
+      account: "Work", requestBackend })).toMatchObject({ reference_id: "recovery-ref" });
   });
   it("still resolves an SSH backend's named account from Windows", async () => {
     const remote = { profile: { id: "vm", transport: { kind: "ssh_stdio" } } };

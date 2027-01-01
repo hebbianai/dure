@@ -915,6 +915,29 @@ async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
     );
 }
 
+/// The account's folder is its own, and only the sign-in in it isn't.
+#[cfg(windows)]
+#[tokio::test]
+async fn no_turn_starts_on_a_sign_in_that_others_may_change() {
+    let (_temp, provider, mut binding) = client("exit 1").await;
+    let (login, folder) = provider
+        .profiles
+        .forgotten_login_for_test("codex", "codex-work")
+        .await;
+    binding.execution_profile = login;
+    let sign_in = folder.join("auth.json");
+    std::fs::write(&sign_in, "sign-in").unwrap();
+    dure_backend_client::test_support::grant_everyone(&sign_in, "M");
+    let refused = provider
+        .command(&binding, true, &mut Clients::default())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("auth.json in codex-work"),
+        "{refused:?}"
+    );
+}
+
 #[tokio::test]
 async fn only_a_refusal_before_start_can_mean_the_cloud_thread_is_busy() {
     let (_temp, provider, mut binding) =

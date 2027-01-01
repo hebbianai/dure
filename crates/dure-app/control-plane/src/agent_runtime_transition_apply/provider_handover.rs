@@ -99,7 +99,7 @@ pub(super) async fn read_terminal(
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn a_provider_move_continues_a_failed_turn_longer_than_the_handover_pages() {
     use crate::claude_sdk_host_client::{ClaudeDch1ProviderEvent, ClaudeDch1QueryIdentity};
     use crate::timeline_bridge_test_support::turn_intent;

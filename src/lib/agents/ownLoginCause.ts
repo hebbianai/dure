@@ -35,6 +35,7 @@ const CHECKS: ReadonlyMap<string, string> = new Map([
 	["provider_account_login_unreadable", "agents.accountCheck.loginUnreadable"],
 	["credential_file_untrusted", "agents.accountCheck.signInFile"],
 	["credential_directory_untrusted", "agents.accountCheck.folderUntrusted"],
+	["credential_changeable_by_others", "agents.accountCheck.changeable"],
 ]);
 
 /** What a change the backend already admitted waits on, by the check its
@@ -63,6 +64,7 @@ const PENDING: ReadonlyMap<string, string> = new Map([
 	],
 	["credential_file_untrusted", "agents.accountPending.signInFile"],
 	["credential_directory_untrusted", "agents.accountPending.folderUntrusted"],
+	["credential_changeable_by_others", "agents.accountPending.changeable"],
 ]);
 
 /** The words after "…is under way." (#2662): the fix of a login check the

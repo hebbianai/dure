@@ -575,10 +575,7 @@ mod tests {
     /// The app registers an account's folder under its own ID, and a sign-in
     /// under the folder's name.
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn one_login_under_two_ids_is_no_move_to_another_account() {
         let fixture = fixture().await;
         let profile = fixture
@@ -609,10 +606,7 @@ mod tests {
     /// What a refusal is about travels as data, for a client to say in its
     /// own words.
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn a_refusal_names_the_conversation_beside_its_sentence() {
         let fixture = fixture().await;
         let shared = fixture.root.path().join(".gemini/antigravity-cli");
@@ -665,10 +659,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn only_accounts_that_keep_their_own_conversations_are_named() {
         let fixture = fixture().await;
         let AgentExecutionProfileV1::CredentialReference {
@@ -720,10 +711,7 @@ mod tests {
     /// A project the source began while it ran is known to the target when its
     /// provider starts, with nothing of what is allowed there.
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn a_switch_tells_the_target_the_projects_of_its_source() {
         let fixture = fixture().await;
         let root = fixture.root.path();
@@ -771,10 +759,7 @@ mod tests {
     /// only the person's folder, and is refused when the conversation is not
     /// there either.
     #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Dure keeps only one account per provider on Windows yet (#1954)"
-    )]
+    #[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
     async fn a_removed_account_holds_its_agents_back_only_with_their_conversation() {
         let fixture = fixture().await;
         let default = AgentExecutionProfileV1::ProviderDefault;

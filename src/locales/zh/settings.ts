@@ -1108,7 +1108,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.capability.group.run": "运行",
 	"settings.providers.capability.group.setup": "设置",
 	"settings.accounts.separationUnsupported": "此提供商不支持账户隔离，将直接使用此设备的系统登录。",
-	"settings.accounts.oneSignInOnWindows": "在 Windows 上，智能体使用此电脑的登录。第二个账号目前仅支持 macOS 和 Linux。",
+	"settings.accounts.oneSignInOnWindows": "在 Windows 上，目前只有 Codex 可以有多个账号。其他智能体使用此电脑的登录。",
 	"settings.accounts.rename": "重命名",
 	"settings.accounts.nameTaken": "另一个 {provider} 账号已叫「{name}」。",
 	"settings.accounts.renameFailed": "账号仍使用原来的名称：Dure 后端未能保存新名称。请重试。",

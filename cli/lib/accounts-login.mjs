@@ -3,14 +3,17 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
-import { appRootDirectory, createPrivateFolder, ownsEntry } from "./app-control-location.mjs";
+import { appRootDirectory, closeToOthers, createPrivateFolder, ownsEntry } from "./app-control-location.mjs";
 import { ownerAbsent } from "./dure-cli-mutation-lock.mjs";
 import { programCandidates, spawn } from "./program-launch.mjs";
+import { CLOSE_TO_OTHERS } from "./spawn-credential-refusal.mjs";
 import { tomlStatements } from "./toml-statements.mjs";
 
 const STAGE = /^\.dure-codex-login-([1-9]\d{0,9})-[a-f0-9]{24}$/u;
 const MIN_AGE_MS = 60 * 60 * 1000;
 const PUT_FAILED = "Dure couldn't put the new login in place. An earlier login, if there was one, is unchanged. Sign in again.";
+/** Why no sign-in starts in an account's folder, in words for the person. */
+class NotClosed extends Error {}
 const REMOVE = { recursive: true, force: true, maxRetries: 3, retryDelay: 50 };
 const PRIVATE = { mode: 0o600, flag: "wx" };
 
@@ -207,14 +210,47 @@ async function publish(folder, auth, canceled, sleep, errorOutput) {
   return false;
 }
 
+/** The settings of Codex's that can start programs: `CODEX_FILES` of the
+ * backend's `kept_settings.rs`, which a test compares. */
+export const CODEX_SETTINGS = ["config.toml", "hooks.json"];
+
+/** Closes what an account on Windows uses to other accounts, or throws. */
+function closeAccount(places) {
+  for (const [path, how] of places) {
+    if (!fs.existsSync(path)) continue;
+    const stands = closeToOthers(path, how);
+    if (stands === "changeable") {
+      throw new NotClosed("Other accounts on this computer may change what this account uses, so Dure didn't " +
+        `start the sign-in. ${CLOSE_TO_OTHERS}`);
+    }
+    if (stands !== "closed") {
+      throw new NotClosed(`Dure couldn't make sure that only you can open ${path}, so it didn't start the ` +
+        "sign-in. Try again. If it stays so, look under its Properties, Security.");
+    }
+  }
+}
+
 /**
  * Makes `home` when it is missing, and answers whether it did. On Windows a
- * mode closes nothing, so an account's folder in Dure's gets a closed list.
+ * mode closes nothing, so an account's folder in Dure's gets a closed list. What
+ * is there already is closed as a start on the account closes it, and refused
+ * where other accounts may change what the account uses: settings of theirs
+ * would decide where the sign-in goes.
  */
 function makeHome(home, environment, homeDirectory) {
-  const place = relative(resolve(appRootDirectory(environment, homeDirectory), "accounts"), home);
-  if (process.platform === "win32" && place && !/^\.\.(?:[\\/]|$)/u.test(place) && !isAbsolute(place) &&
-    !fs.existsSync(home)) {
+  const dure = resolve(appRootDirectory(environment, homeDirectory));
+  const accounts = join(dure, "accounts");
+  const place = relative(accounts, home);
+  if (process.platform === "win32" && place && !/^\.\.(?:[\\/]|$)/u.test(place) && !isAbsolute(place)) {
+    closeAccount([
+      [dure, { readable: true }], [join(homeDirectory, ".codex"), { readable: true }],
+      // Closing a folder ends the access a file brought along from another one,
+      // so what lies in it is judged first.
+      [accounts, { readable: true }], [home, { readable: true }],
+      ...CODEX_SETTINGS.map((name) => [join(home, name), { file: true, readable: true }]),
+      [join(home, "auth.json"), { file: true }], [home],
+    ]);
+    if (fs.existsSync(home)) return false;
     createPrivateFolder(home);
     return true;
   }
@@ -271,8 +307,9 @@ export async function loginCodex({ deviceAuth }, { environment, homeDirectory, e
     clearTimeout(timer);
     if (canceled || code !== 0) return false;
     return !folder || await publish(folder, auth, () => canceled, sleep, errorOutput);
-  } catch {
-    errorOutput(folder && child?.pid ? PUT_FAILED
+  } catch (error) {
+    errorOutput(error instanceof NotClosed ? error.message
+      : folder && child?.pid ? PUT_FAILED
       : "Could not start Codex sign-in. Check that Codex is installed and the folder is accessible.");
     return false;
   } finally {

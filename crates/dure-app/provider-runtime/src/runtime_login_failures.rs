@@ -23,8 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
+    AGENT_RUNTIME_LOGIN_CHECKS, AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1,
 };
+use dure_provider_profile::CHANGEABLE_BY_OTHERS;
 
 /// The codes a runtime gives for its own login, which the clients word
 /// (`cli/lib/contracts/agent-login-failures.mjs`): `AGENT_LOGIN_FAILURES`,
@@ -37,6 +39,7 @@ pub(crate) const PRIVATE_FOLDER_REFUSAL: &str = "credential_directory_untrusted:
 pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
     const CHECKS: &[&str] = &[
         "credential_multiple_accounts_unsupported: ",
+        "credential_changeable_by_others: ",
         "credential_overlay_wrong_type: ",
         "credential_overlay_wrong_target: ",
         "credential_overlay_source_untrusted: ",
@@ -52,15 +55,43 @@ pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
 }
 
 #[cfg_attr(not(test), cfg(feature = "test-support"))]
-pub const WINDOWS_ACCOUNT_REFUSAL: &str =
-    "credential_multiple_accounts_unsupported: Several accounts aren't available on Windows yet.";
+pub const WINDOWS_ACCOUNT_REFUSAL: &str = "credential_multiple_accounts_unsupported: Only Codex can have several accounts on Windows yet.";
 
 #[test]
 fn windows_account_refusal_is_public_without_becoming_a_journal_check() {
     let detail =
-        format!("codex account work could not be prepared for launch: {WINDOWS_ACCOUNT_REFUSAL}");
+        format!("claude account work could not be prepared for launch: {WINDOWS_ACCOUNT_REFUSAL}");
     assert_eq!(public_check_in(&detail), Some(WINDOWS_ACCOUNT_REFUSAL));
     assert_eq!(preparation_check(Some(&detail)), None);
+}
+
+/// A start's sentence says what it is and what to do.
+#[test]
+fn what_others_may_change_is_named_to_the_person() {
+    for what in [
+        "codex-work in accounts",
+        "auth.json in codex-work",
+        "config.toml in codex-work",
+        "Dure's own folder .dure",
+        "your user folder's .codex",
+    ] {
+        let refusal = format!(
+            "{CHANGEABLE_BY_OTHERS}: Other accounts on this computer may change {what}. Take \
+             their access away under its Properties, Security. Check the settings there for \
+             anything you didn't add, then try again."
+        );
+        let detail = format!("codex account work could not be prepared for launch: {refusal}");
+        assert_eq!(public_check_in(&detail), Some(refusal.as_str()));
+        assert_eq!(preparation_check(Some(&detail)), Some(CHANGEABLE_BY_OTHERS));
+    }
+}
+
+/// A journal's record with a check that its reader doesn't list is not read.
+#[test]
+fn a_journal_keeps_only_the_domain_s_checks() {
+    for check in PREPARATION_CHECKS {
+        assert!(AGENT_RUNTIME_LOGIN_CHECKS.contains(&journal_check(check)));
+    }
 }
 
 pub(crate) const OWN_LOGIN_CODES: [&str; 6] = [
@@ -104,11 +135,22 @@ pub(crate) fn own_login_words(code: &str) -> Option<&'static str> {
     })
 }
 
-// The checks of an account's folder a launch prepares it by, which a
-// refusal of that login names beside its code as `reasonCheck`, and the
-// clients word (`PREPARATION_CHECK_WORDS` in the same contract): the
-// domain's closed list, which a transition's journal also keeps (#2662).
-pub(crate) use dure_app::AGENT_RUNTIME_LOGIN_CHECKS as PREPARATION_CHECKS;
+const JOURNAL_CHECKS: usize = AGENT_RUNTIME_LOGIN_CHECKS.len();
+
+/// The checks of an account's folder a launch prepares it by, which a
+/// refusal of that login names beside its code as `reasonCheck`, and the
+/// clients word (`PREPARATION_CHECK_WORDS` in the same contract): the
+/// domain's closed list, which a transition's journal also keeps (#2662),
+/// and the one a journal keeps as another ([`journal_check`]).
+pub(crate) const PREPARATION_CHECKS: [&str; JOURNAL_CHECKS + 1] = {
+    let mut checks = [CHANGEABLE_BY_OTHERS; JOURNAL_CHECKS + 1];
+    let mut at = 0;
+    while at < JOURNAL_CHECKS {
+        checks[at] = AGENT_RUNTIME_LOGIN_CHECKS[at];
+        at += 1;
+    }
+    checks
+};
 
 /// Checks a start's message names only by their code, which its detail
 /// still names, with the endings of the messages that are read as them (any,
@@ -159,6 +201,17 @@ pub fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
         .find(|known| *known == code)
 }
 
+/// The check a transition's journal keeps for `check`: it takes only the
+/// domain's, and the closest of them for the one that isn't is that the
+/// account's folder isn't private.
+pub fn journal_check(check: &str) -> &str {
+    if check == CHANGEABLE_BY_OTHERS {
+        "credential_directory_untrusted"
+    } else {
+        check
+    }
+}
+
 /// Whether a launch preparation refusal reports conflicting own entries in an
 /// account folder where Dure links shared provider state
 /// (`credential_overlay_wrong_type` or `credential_overlay_wrong_target`).
@@ -205,6 +258,9 @@ pub fn preparation_check_words(check: &str) -> Option<&'static str> {
         }
         "credential_directory_untrusted" => {
             "its folder, or Dure's accounts folder, is a link or isn't private to the backend's user, so make it a real folder that only that user can open."
+        }
+        CHANGEABLE_BY_OTHERS => {
+            "other accounts of this computer may change its folder, its sign-in or settings, or Dure's or the provider's own folder, so take their access away under Properties, Security, and check the settings for anything you didn't add."
         }
         _ => return None,
     })

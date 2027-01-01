@@ -857,7 +857,7 @@ async fn native_before_sleep(
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn first_setup_refuses_a_terminal_switch_and_recovery_before_stopping_the_source() {
     let (root, mut state, launcher, source, _) =
         native_before_sleep("agy-move", "antigravity").await;
@@ -973,25 +973,25 @@ async fn agy_login(
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn first_setup_terminal_replay_refuses_before_stop_and_allows_repair_after_stop() {
     replay_first_setup_move(AgentInteractionProfileV1::NativeCli, true).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn first_setup_chat_to_terminal_replay_can_be_repaired_after_stop() {
     replay_first_setup_move(AgentInteractionProfileV1::StructuredProtocol, true).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn first_setup_refused_terminal_replacement_leaves_the_repair_available() {
     replay_first_setup_move(AgentInteractionProfileV1::NativeCli, false).await;
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 async fn first_setup_refused_chat_to_terminal_replacement_leaves_the_repair_available() {
     replay_first_setup_move(AgentInteractionProfileV1::StructuredProtocol, false).await;
 }

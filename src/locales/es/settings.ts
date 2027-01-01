@@ -1109,7 +1109,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.capability.group.run": "Ejecución",
 	"settings.providers.capability.group.setup": "Configuración",
 	"settings.accounts.separationUnsupported": "Este proveedor no admite la separación de cuentas; se usa el inicio de sesión del sistema de este dispositivo tal cual.",
-	"settings.accounts.oneSignInOnWindows": "En Windows, los agentes usan el inicio de sesión de este equipo. Por ahora, una segunda cuenta necesita macOS o Linux.",
+	"settings.accounts.oneSignInOnWindows": "En Windows, por ahora solo Codex puede tener más de una cuenta. Los demás agentes usan el inicio de sesión de este equipo.",
 	"settings.accounts.rename": "Cambiar nombre",
 	"settings.accounts.nameTaken": "Otra cuenta de {provider} ya se llama {name}.",
 	"settings.accounts.renameFailed": "La cuenta conserva su nombre anterior: el backend de Dure no pudo guardar el nuevo. Inténtalo de nuevo.",

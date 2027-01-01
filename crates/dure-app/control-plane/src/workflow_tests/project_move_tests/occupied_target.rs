@@ -72,7 +72,6 @@ fn working_activity() -> AgentActivityEvidence {
 /// the active files and running session intact, still returns busy for an
 /// empty or unknown target, and switches normally once idle (#3530).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn busy_chat_surfaces_occupied_target_before_busy_without_blocking_empty_or_unknown() {
     let (root, _destination, mut state, runtime) = structured::fixture("codex", false, false).await;
     make_fixture_mutation_authority(&mut state);
@@ -248,7 +247,6 @@ async fn busy_chat_surfaces_occupied_target_before_busy_without_blocking_empty_o
 /// folder conflict before asking to interrupt work, while empty and unknown
 /// targets keep the existing busy refusal (#3530).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn busy_terminal_surfaces_occupied_target_before_busy_without_blocking_empty_or_unknown() {
     let (root, _destination, mut state, launcher) = setup(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
@@ -400,7 +398,6 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Si
 /// the next usable account with room in `details.alternative` for both busy
 /// and idle sources (#3530).
 #[tokio::test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
 async fn provider_recovery_lists_blocked_profiles_and_refusal_names_alternative() {
     use dure_app::{
         ProviderCredentialProfileStore, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,

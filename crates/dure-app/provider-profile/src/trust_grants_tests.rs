@@ -93,8 +93,9 @@ impl Homes {
     }
 
     fn refuses_registered(&self, grant: &FolderTrustGrant) -> bool {
-        if cfg!(windows) && grant.account.is_some() {
-            let refused = crate::require_multiple_accounts().unwrap_err();
+        if grant.account.is_some()
+            && let Err(refused) = crate::require_multiple_accounts(&grant.provider)
+        {
             assert_eq!(self.grant(grant), Err(refused.clone()));
             assert_eq!(self.take_back(grant), Err(refused));
             assert!(self.grants().is_empty());
@@ -509,7 +510,7 @@ fn a_projects_answers_are_recorded_for_each_provider_and_taken_back() {
 
 /// With no record in the person's own login, their accounts have the answer.
 #[test]
-#[cfg_attr(windows, ignore = "only one account yet (#1954)")]
+#[cfg_attr(windows, ignore = "only Codex can have several accounts yet (#1954)")]
 fn a_project_is_trusted_in_the_accounts_where_the_own_login_has_no_record() {
     let homes = Homes::new();
     std::fs::remove_file(homes.file("", AGY)).unwrap();
