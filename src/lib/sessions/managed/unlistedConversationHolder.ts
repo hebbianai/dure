@@ -28,11 +28,12 @@ export function tellUnlistedConversationHolder(
 }
 
 /** Open the exact Agent on the backend that identified it, even if the
- * app has not listed its Run yet. */
+ * app has not listed its Run yet. Pane navigation can return false when
+ * there is no pane to reveal. In that case open the Work row. */
 export async function openConversationAgent(
 	agentId: string,
 	backendProfileId: string,
-	show: (agentId: string) => void | boolean,
+	show: (agentId: string) => unknown,
 ): Promise<void> {
 	const missing = () => !useStore.getState().agents.some(({ id }) => id === agentId);
 	if (missing()) {
