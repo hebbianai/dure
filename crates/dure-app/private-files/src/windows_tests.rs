@@ -802,8 +802,12 @@ fn closing_a_folder_leaves_what_others_may_change_in_it_as_it_is() {
             assert!(Entry::at(path).unwrap().others_may_write(), "{path:?}");
         }
     }
-    // The person takes the access away as for any other file.
+    // The person takes the access away as for any other file, and Dure then
+    // takes it as any other. A program with an administrator's rights on
+    // Windows Server makes what the Administrators group owns, as this test
+    // does when no shell made the user the owner of what it creates.
     icacls(&moved[0], &["/remove:g", EVERYONE]);
+    assert_owner_regular_file(&moved[0]).unwrap();
     assert!(Entry::at(&moved[0]).unwrap().owner_only());
 }
 
