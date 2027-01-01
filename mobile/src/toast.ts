@@ -52,7 +52,7 @@ export interface ToastModel extends Notice {
 }
 
 /** A plain sentence is a notice with one line. */
-export function asNotice(notice: string | Notice): Notice {
+function asNotice(notice: string | Notice): Notice {
   return typeof notice === "string" ? { title: notice } : notice;
 }
 
