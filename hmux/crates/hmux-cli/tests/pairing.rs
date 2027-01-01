@@ -2663,6 +2663,46 @@ fn withdrawing_rejects_unrestricted_laptop_replacements() {
 }
 
 #[test]
+fn withdrawing_by_id_removes_that_pairing_and_keeps_one_with_the_same_name() {
+    let f = Fixture::remote_only();
+    f.pair_build("first", &[]);
+    let pairing = f.start_pairing_with(&[
+        "--remote-only",
+        "--device-id",
+        "second",
+        "--host-ids",
+        "build",
+    ]);
+    let answer = pairing.request(&pairing.signed_request("first", &sample_public_key(8)));
+    assert_eq!(answer["hosts"][0]["installed"], true);
+    assert!(pairing.finish().0);
+    let devices = || {
+        serde_json::from_slice::<serde_json::Value>(&read(&f.devices())).unwrap()["devices"].take()
+    };
+    let second = devices()[1].take();
+    assert_eq!(second["device_id"], "second");
+    assert_eq!(second["device_name"], "first");
+    let result = f
+        .command()
+        .args(["pair", "revoke", "first", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["deviceId"], "first");
+    assert_eq!(report["hosts"][0]["removed"], true);
+    assert_eq!(devices(), serde_json::json!([second]));
+    assert_eq!(
+        std::fs::read_to_string(f.remote_authorized_keys()).unwrap(),
+        format!("{}\n", second["authorized_keys_entry"].as_str().unwrap())
+    );
+}
+
+#[test]
 fn withdrawing_keeps_the_connection_warning_without_claiming_removal() {
     let f = Fixture::remote_only();
     f.pair_build("watch", &[]);
