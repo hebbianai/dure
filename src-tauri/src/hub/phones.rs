@@ -46,6 +46,7 @@ pub(super) const SERVERS_LEFT_WITHIN: Duration = Duration::from_secs(20);
 
 const NO_ADDRESS: &str =
     "Could not find a network address the phone can use to reach this computer";
+const NO_CODE: &str = "This computer couldn't make a one-time code. Restart Dure and try again";
 const WAITING: &str = "The phone connection isn't ready yet. Try again in a moment";
 
 /// A hub that serves this app's phones.
@@ -114,6 +115,12 @@ pub(super) struct Granted {
 /// The SSH side of a pairing: a phone gets keys on the person's servers too,
 /// under the same device id.
 pub(super) trait SshInvites: Sync {
+    /// Whether a phone comes to this computer through the relay alone, as on
+    /// Windows (#1954). Then there is no SSH side: only one-time codes without an
+    /// invite are drawn, whatever the screen asked for, and no server ever got a
+    /// key that a removal would have to take back. Once such a phone can get keys
+    /// on servers in another way (#5608), a removal has to look for them there.
+    fn relay_only(&self) -> bool;
     /// Start the invite and return its payload for the QR.
     fn start(
         &self,
@@ -423,7 +430,9 @@ async fn offer(
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
     let address = request.advertised_address.trim();
-    let invite = request.invite_ssh || !request.one_time;
+    let relay_only = invites.relay_only();
+    let asks_for_code = request.one_time || relay_only;
+    let invite = !relay_only && (request.invite_ssh || !asks_for_code);
     if invite && address.is_empty() {
         return Err(NO_ADDRESS.into());
     }
@@ -444,7 +453,7 @@ async fn offer(
         return Err(WAITING.to_string());
     };
 
-    let drawn = if request.one_time {
+    let drawn = if asks_for_code {
         remove_abandoned(host, invites).await;
         host.draw_code(request.device_label.clone()).await?
     } else {
@@ -454,6 +463,7 @@ async fn offer(
     // invite records the same id, so one removal later reaches both.
     let granted = match drawn {
         Some(code) => code,
+        None if relay_only => return Err(NO_CODE.into()),
         None if address.is_empty() => return Err(NO_ADDRESS.into()),
         None => host.register(request.device_label).await?,
     };
@@ -740,6 +750,10 @@ impl Hubs for AppHubs<'_> {
 pub(super) struct AppInvites(pub tauri::AppHandle);
 
 impl SshInvites for AppInvites {
+    fn relay_only(&self) -> bool {
+        cfg!(windows)
+    }
+
     async fn start(
         &self,
         address: &str,

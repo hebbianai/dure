@@ -16,7 +16,6 @@ use dure_phone_hub::server::CatalogSource;
 use dure_phone_hub::test_phone;
 use serde_json::{json, Value};
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 
 struct NoSessions;
@@ -139,6 +138,8 @@ struct Keys {
     pairings: Vec<(&'static str, u64)>,
     /// Why Hmux can't list them.
     unlisted: Option<&'static str>,
+    /// This computer has no SSH side, as on Windows.
+    relay_only: bool,
     /// What each question is answered, the last first. All went where it is
     /// empty.
     left: Mutex<Vec<Result<Vec<PairingRevokeFailure>, String>>>,
@@ -170,6 +171,9 @@ impl Keys {
 }
 
 impl SshInvites for &Keys {
+    fn relay_only(&self) -> bool {
+        self.relay_only
+    }
     async fn start(&self, _: &str, _: &str, _: Vec<String>) -> Result<String, String> {
         unimplemented!("a removal starts no invite")
     }
@@ -751,6 +755,82 @@ async fn keys_that_can_t_be_looked_for_are_not_taken_for_gone() {
     assert_eq!(tried, Tried::Done);
 }
 
+/// Where phones come through the relay alone, no server ever got a key: the
+/// removal is done once the hub let the phone go, also without Hmux. A server
+/// whose own hub holds the phone is asked as everywhere.
+#[tokio::test]
+async fn a_computer_without_an_ssh_side_waits_for_no_keys() {
+    let keys = Keys {
+        unlisted: Some("Hmux did not start"),
+        relay_only: true,
+        ..Keys::default()
+    };
+    let gone = || {
+        let mut off = status(json!({ "running": false, "registered": false }));
+        off["home"] = json!("absent");
+        Ok(off)
+    };
+    for (held, answer, tried) in [
+        (vec![], None, Tried::Done),
+        (vec![build_box(true)], Some(off()), Tried::Later),
+        (vec![build_box(true)], Some(gone()), Tried::Done),
+    ] {
+        let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+        let removed = RemovedPhones::new(in_home(&home), &unwritten);
+        remove(&removed, lost(held), cut()).await.unwrap();
+        let mut script = ScriptedBackend::default();
+        if let Some(answer) = answer {
+            script = script.then("phone_hub.status", answer);
+        }
+        let answered = attempt(
+            &Servers::and(&keys, script),
+            &removed,
+            "phone-1",
+            Asks::TheApp,
+            cut(),
+            certificate(),
+        )
+        .await;
+        assert_eq!(answered, tried);
+        assert_eq!(removed.ids().is_empty(), tried == Tried::Done);
+        assert!(keys.asked().is_empty());
+    }
+
+    // What an earlier try left open is settled by the next one, and stopping
+    // asks for no keys either.
+    for stopped in [false, true] {
+        let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+        let removed = RemovedPhones::new(in_home(&home), &unwritten);
+        remove(&removed, lost(vec![]), cut()).await.unwrap();
+        let before = Keys {
+            unlisted: Some("Hmux did not start"),
+            ..Keys::default()
+        };
+        for (keys, tried) in [(&before, Tried::Later), (&keys, Tried::Done)] {
+            if stopped && tried == Tried::Done {
+                stop(&keys, &removed, "phone-1").await.unwrap();
+            } else {
+                let servers = Servers::with(keys);
+                let (app, sure) = (Asks::TheApp, certificate());
+                let answered = attempt(&servers, &removed, "phone-1", app, cut(), sure).await;
+                assert_eq!(answered, tried);
+            }
+        }
+        assert!(removed.ids().is_empty());
+        assert!(keys.asked().is_empty());
+    }
+
+    // Nor does a code nobody used leave anything, whatever its record says.
+    let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+    let removed = RemovedPhones::new(in_home(&home), &unwritten);
+    for invited in [None, Some(true), Some(false)] {
+        let left = settle_code(&&keys, &removed, "phone-1", Withdrawal::Withdrawn, invited);
+        assert!(!left);
+        assert!(removed.ids().is_empty());
+        assert_eq!(keys.asked(), ["close phone-1"]);
+    }
+}
+
 /// The record is its owner's alone, holds no credential, stays small, and keeps
 /// only the start of a long reason.
 #[tokio::test(flavor = "multi_thread")]
@@ -781,8 +861,12 @@ async fn the_record_is_private_and_small() {
     .await;
 
     let file = home.path().join(FILE);
-    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(
         !written.contains(&lost.token) && written.len() < 2_000,

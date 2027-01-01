@@ -380,8 +380,9 @@ pub(super) fn settle_code(
 ) -> bool {
     // A missing record and Gone together mean a previous call settled it.
     // A live code with a lost record may still have given a key.
-    let left =
-        outcome != Withdrawal::Redeemed && invited.unwrap_or(outcome == Withdrawal::Withdrawn);
+    let left = !invites.relay_only()
+        && outcome != Withdrawal::Redeemed
+        && invited.unwrap_or(outcome == Withdrawal::Withdrawn);
     if left {
         removed.begin(RemovedPhone::code(device_id));
         // A code is in no list, so there is nothing to save.
@@ -525,6 +526,10 @@ async fn take_keys(
     phone: &mut RemovedPhone,
 ) {
     phone.unsure = None;
+    if invites.relay_only() {
+        phone.pairings = Some(Vec::new());
+        return;
+    }
     let device_id = phone.device_id.clone();
     if phone.pairings.is_none() {
         match invites.pairings(&device_id, phone.removed_at_ms).await {
@@ -589,6 +594,9 @@ pub(super) async fn stop(
     if phone.asked && phone.is_done() {
         return Ok(());
     }
+    if invites.relay_only() {
+        return Ok(());
+    }
     let others = phone.pairings.unwrap_or_default();
     for answer in [
         invites.take_back(device_id, true).await,
@@ -635,6 +643,6 @@ pub(super) async fn until_done<A, P>(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "removed_phones_tests.rs"]
 mod tests;
