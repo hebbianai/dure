@@ -508,6 +508,7 @@ mod tests {
         let reads = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&reads);
         let load = move || {
+            assert!(!crate::keystore::prompts_allowed());
             if count.fetch_add(1, Ordering::SeqCst) == 0 {
                 Err("locked")
             } else {

@@ -36,7 +36,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.more": "ほか {count} 件",
 	"settings.issues.renewal": "更新したログイン情報を保存できませんでした。Dure を終了する前に、システムのキーストアのロックを解除して再試行してください。",
 	"settings.issues.missingSignIn": "保存したログイン情報が見つからず、{address} へのアクセスを取り消せませんでした。課題トラッカーでアクセスを取り消してください。",
-	"settings.apps.unsaved": "Dure が保存を再試行している間、アクセスは停止されます。保存前に終了するとアクセスが復活する場合があります。",
+	"settings.apps.unsaved": "Dure が保存を再試行している間、アクセスは停止されます。終了前にシステムのキーストアのロックを解除しないと、アクセスが復活する場合があります。",
 	"settings.apps.duplicate": "このアカウントはすでに接続されています。",
 	"settings.apps.unavailable": "アプリの接続を更新できませんでした。もう一度お試しください。",
 	"settings.mail.title": "メール",

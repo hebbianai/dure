@@ -70,16 +70,40 @@ pub(crate) fn start(app: &AppHandle) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             loop {
-                app.state::<Mail>().retry.notified().await;
                 let owner = app.clone();
                 // Retry only the local index. Never replay a command, token
                 // exchange or provider revocation in the background.
-                retry_store(Duration::from_secs(1), move || {
-                    with_accounts(&owner, Accounts::save_restrictions)
-                })
-                .await;
+                app.state::<Mail>()
+                    .retry_restrictions(move || with_accounts(&owner, Accounts::save_restrictions))
+                    .await;
             }
         });
+    }
+}
+
+impl Mail {
+    async fn retry_restrictions(&self, save: impl Fn() -> Result<()> + Clone + Send + 'static) {
+        self.retry.notified().await;
+        retry_store(Duration::from_secs(1), save).await;
+    }
+
+    fn track_restrictions<T, S: accounts::Vault>(
+        &self,
+        accounts: &mut Accounts<S>,
+        action: impl FnOnce(&mut Accounts<S>) -> Result<T>,
+        changed: impl FnOnce(&Accounts<S>, bool),
+    ) -> Result<T> {
+        let before = accounts.last_revision;
+        let was_pending = accounts.pending_restrictions();
+        let result = action(accounts);
+        if accounts.last_revision != before {
+            let pending = accounts.pending_restrictions();
+            if !was_pending && pending {
+                self.retry.notify_one();
+            }
+            changed(accounts, was_pending && !pending);
+        }
+        result
     }
 }
 
@@ -93,7 +117,10 @@ async fn retry_store<T: Send + 'static>(
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        if let Ok(Ok(value)) = tokio::task::spawn_blocking(operation.clone()).await {
+        let attempt = operation.clone();
+        if let Ok(Ok(value)) =
+            tokio::task::spawn_blocking(move || crate::keystore::without_prompts(attempt)).await
+        {
             return value;
         }
         delay = (delay * 2).clamp(Duration::from_secs(1), Duration::from_secs(60));
@@ -130,25 +157,17 @@ fn access<T>(
         });
     }
     let accounts = &mut guard.as_mut().ok_or(STORAGE)?.accounts;
-    let before = accounts.last_revision;
-    let was_pending = accounts.pending_restrictions();
-    let result = f(accounts);
-    if accounts.last_revision != before {
+    state.track_restrictions(accounts, f, |accounts, saved| {
         writes::revalidate(app, accounts);
         server::changed();
-        let pending = accounts.pending_restrictions();
-        if !was_pending && pending {
-            state.retry.notify_one();
-        }
-        if was_pending && !pending {
+        if saved {
             // Even an unrelated renewal can publish the restricted index.
             relay::changed();
         } else {
             notify();
         }
         let _ = app.emit("mail-connections-changed", ());
-    }
-    result
+    })
 }
 
 fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {

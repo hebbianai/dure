@@ -39,7 +39,7 @@ export const settingsEnglishTranslations = {
 	"settings.issues.more": "{count} more",
 	"settings.issues.renewal": "Dure couldn't save the renewed sign-in. Unlock the system key store and retry before quitting.",
 	"settings.issues.missingSignIn": "Dure couldn’t revoke access to {address} because the saved sign-in was missing. Revoke access in your issue tracker.",
-	"settings.apps.unsaved": "Access is paused while Dure retries saving. If you quit before it saves, access may return.",
+	"settings.apps.unsaved": "Access is paused while Dure retries saving. Unlock the system key store before quitting or access may return.",
 	"settings.apps.duplicate": "This account is already connected.",
 	"settings.apps.unavailable": "Couldn’t update app connections. Try again.",
 	"settings.mail.title": "Mail",

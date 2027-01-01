@@ -9,6 +9,7 @@ pub(in crate::mail) struct Fixture {
     locked: bool,
     refuse_remove: Cell<bool>,
     refuse_write: Cell<bool>,
+    last_write_interactive: Cell<bool>,
     refuse_clear: Cell<bool>,
 }
 
@@ -54,6 +55,8 @@ impl Vault for Fixture {
             .map(|bytes| serde_json::from_slice(bytes).unwrap()))
     }
     fn add_index(&self, slot: bool, index: &Index) -> Result<()> {
+        self.last_write_interactive
+            .set(crate::keystore::prompts_allowed());
         if self.refuse_write.get() {
             return Err(STORAGE);
         }
@@ -700,14 +703,23 @@ async fn a_delayed_retry_saves_the_latest_restrictions_without_replaying_remove(
     book.save_rule(&id, rule("other")).unwrap();
     let generation = book.current.generation;
     book.store.refuse_write.set(true);
-    book.remove_rule(&id, &rule("studio").id).unwrap();
-    assert!(book.pending_restrictions());
+    let mail = Arc::new(crate::mail::Mail::default());
+    mail.track_restrictions(
+        &mut book,
+        |book| book.remove_rule(&id, &rule("studio").id),
+        |book, saved| assert!(!saved && book.pending_restrictions()),
+    )
+    .unwrap();
+    assert!(book.store.last_write_interactive.get());
     let shared = Arc::new(Mutex::new(book));
     let owner = Arc::clone(&shared);
     let start = Instant::now();
-    let retry = crate::mail::retry_store(Duration::from_secs(1), move || {
+    let worker = Arc::clone(&mail);
+    let retry = mail.retry_restrictions(move || {
         let book = &mut *owner.lock().unwrap();
-        let result = book.save_restrictions();
+        let result = worker.track_restrictions(book, Accounts::save_restrictions, |book, saved| {
+            assert!(saved && !book.pending_restrictions());
+        });
         // The first automatic attempt also fails. Recover the store
         // without another edit or a press on Retry.
         book.store.refuse_write.set(false);
@@ -727,6 +739,7 @@ async fn a_delayed_retry_saves_the_latest_restrictions_without_replaying_remove(
     .unwrap();
     assert!(start.elapsed() >= Duration::from_secs(3));
     let mut book = Arc::into_inner(shared).unwrap().into_inner().unwrap();
+    assert!(!book.store.last_write_interactive.get());
     assert!(book.find(&id).unwrap().active());
     book.save_restrictions().unwrap();
     assert_eq!(book.current.generation, generation + 1);

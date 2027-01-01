@@ -36,7 +36,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.more": "{count} de plus",
 	"settings.issues.renewal": "Impossible d’enregistrer la session renouvelée. Déverrouillez le trousseau du système et réessayez avant de quitter Dure.",
 	"settings.issues.missingSignIn": "Les informations de connexion enregistrées sont introuvables. Révoquez l’accès à {address} dans le service de suivi des tickets.",
-	"settings.apps.unsaved": "L’accès est suspendu pendant que Dure réessaie d’enregistrer les modifications. Si vous quittez avant la fin de l’enregistrement, l’accès peut être rétabli.",
+	"settings.apps.unsaved": "L’accès est suspendu pendant que Dure réessaie d’enregistrer les modifications. Déverrouillez le trousseau du système avant de quitter pour éviter que l’accès soit rétabli.",
 	"settings.apps.duplicate": "Ce compte est déjà connecté.",
 	"settings.apps.unavailable": "Impossible de mettre à jour les connexions aux applications. Réessayez.",
 	"settings.mail.title": "Messagerie",

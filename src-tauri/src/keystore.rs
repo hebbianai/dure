@@ -155,6 +155,56 @@ impl Build {
     }
 }
 
+// The account owner and its store outlive any one attempt. Scope the
+// request to the synchronous work on this thread, including cleanup.
+tokio::task_local! {
+    static NO_PROMPTS: ();
+}
+
+pub(crate) fn without_prompts<T>(operation: impl FnOnce() -> T) -> T {
+    NO_PROMPTS.sync_scope((), operation)
+}
+
+pub(crate) fn prompts_allowed() -> bool {
+    NO_PROMPTS.try_with(|_| ()).is_err()
+}
+
+// The keychain switch is process-wide. Interactive callers (including
+// SSH) may share it. A background call yields to any dialog in progress.
+#[cfg(target_os = "macos")]
+static INTERACTION: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(target_os = "macos")]
+pub(crate) fn interactive() -> std::sync::RwLockReadGuard<'static, ()> {
+    INTERACTION
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn system_call<T>(
+    operation: impl FnOnce() -> Result<T, KeystoreError>,
+) -> Result<T, KeystoreError> {
+    if prompts_allowed() {
+        #[cfg(target_os = "macos")]
+        let _interactive = interactive();
+        return operation();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use security_framework::os::macos::keychain::SecKeychain;
+        let _exclusive = INTERACTION
+            .try_write()
+            .map_err(|_| KeystoreError::Unavailable)?;
+        let _quiet =
+            SecKeychain::disable_user_interaction().map_err(|_| KeystoreError::Unavailable)?;
+        operation()
+    }
+    // Other system stores have no quiet mode here. Apps requires an
+    // OS-bound store and doesn't start its workers on these platforms.
+    #[cfg(not(target_os = "macos"))]
+    Err(KeystoreError::Unavailable)
+}
+
 /// The keystore of one app home, as this build may use it.
 #[derive(Clone, Debug)]
 pub struct Keystore {
@@ -256,7 +306,7 @@ impl Keystore {
     pub(crate) fn add(&self, item: Item<'_>, secret: &[u8]) -> Result<(), KeystoreError> {
         let name = self.name(item);
         match &self.place {
-            Place::System(store) => store.add(&name, secret),
+            Place::System(store) => system_call(|| store.add(&name, secret)),
             Place::File(directory) => file::add(directory, &name, secret),
         }
     }
@@ -264,7 +314,7 @@ impl Keystore {
     pub(crate) fn read(&self, item: Item<'_>) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
         let name = self.name(item);
         match &self.place {
-            Place::System(store) => store.read(&name),
+            Place::System(store) => system_call(|| store.read(&name)),
             Place::File(directory) => file::read(directory, &name),
         }
         .map(Zeroizing::new)
@@ -274,7 +324,7 @@ impl Keystore {
     pub(crate) fn delete(&self, item: Item<'_>) -> Result<(), KeystoreError> {
         let name = self.name(item);
         match &self.place {
-            Place::System(store) => store.delete(&name),
+            Place::System(store) => system_call(|| store.delete(&name)),
             Place::File(directory) => file::remove(directory, &name),
         }
     }
@@ -292,7 +342,7 @@ impl Keystore {
     pub(crate) fn seals(&self) -> Result<Option<Vec<(String, u64)>>, KeystoreError> {
         let prefix = format!("{}.seal.", self.home);
         let names = match &self.place {
-            Place::System(store) => store.names(&prefix)?,
+            Place::System(store) => system_call(|| store.names(&prefix))?,
             Place::File(directory) => Some(file::names(directory, &prefix)?),
         };
         Ok(names.map(|names| {
@@ -584,6 +634,56 @@ mod platform {
                     Some(KeystoreError::Unavailable)
                 );
             }
+        }
+
+        #[test]
+        #[ignore = "creates a keychain, requires a disposable HOME"]
+        fn a_locked_keychain_refuses_background_saves_without_a_dialog() {
+            use crate::keystore::{
+                interactive, system_call, without_prompts, Build, Item, Keystore,
+            };
+            use std::time::{Duration, Instant};
+
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let account = crate::app_home::account_home().unwrap();
+            assert!(matches!(same_file::is_same_file(&home, account), Ok(false)));
+            let scratch = tempfile::tempdir_in(&home).unwrap();
+            let path = scratch.path().join("scratch.keychain-db");
+            let security = |args: &[&str]| {
+                assert!(std::process::Command::new("security")
+                    .args(args)
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success());
+            };
+            security(&["create-keychain", "-p", "scratch"]);
+            security(&["lock-keychain"]);
+            let store = Keystore::choose(
+                scratch.path(),
+                None,
+                None,
+                Build {
+                    debug: true,
+                    system: Class::OsBound,
+                    bound_keychain: Some(path.clone()),
+                },
+            )
+            .unwrap();
+            let save = || store.add(Item::MailIndex(false), b"restricted");
+            let start = Instant::now();
+            assert_eq!(without_prompts(save), Err(KeystoreError::Unavailable));
+            assert!(start.elapsed() < Duration::from_secs(1));
+            security(&["unlock-keychain", "-p", "scratch"]);
+            // A concurrent press keeps its dialog. The worker can try later.
+            let press = interactive();
+            assert!(SecKeychain::user_interaction_allowed().unwrap());
+            assert_eq!(without_prompts(save), Err(KeystoreError::Unavailable));
+            drop(press);
+            without_prompts(save).unwrap();
+            assert!(system_call(|| Ok(SecKeychain::user_interaction_allowed().unwrap())).unwrap());
+            assert_eq!(&*store.read(Item::MailIndex(false)).unwrap(), b"restricted");
+            security(&["delete-keychain"]);
         }
 
         /// The system's store, on a keychain that is not the person's. With

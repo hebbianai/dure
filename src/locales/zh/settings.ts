@@ -36,7 +36,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.more": "其他 {count} 个项目",
 	"settings.issues.renewal": "无法保存更新后的登录信息。请在退出 Dure 前解锁系统密钥库并重试。",
 	"settings.issues.missingSignIn": "找不到保存的登录信息，无法撤销对 {address} 的访问权限。请在问题跟踪器中撤销访问权限。",
-	"settings.apps.unsaved": "Dure 正在重试保存，访问已暂停。如果在保存完成前退出，访问权限可能会恢复。",
+	"settings.apps.unsaved": "Dure 正在重试保存，访问已暂停。请在退出前解锁系统密钥库，否则访问权限可能会恢复。",
 	"settings.apps.duplicate": "此账号已连接。",
 	"settings.apps.unavailable": "无法更新应用连接。请重试。",
 	"settings.mail.title": "邮件",

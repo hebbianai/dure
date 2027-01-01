@@ -307,9 +307,10 @@ pub(super) fn start(app: AppHandle) {
         let mut workers = BTreeMap::<Server, Worker>::new();
         loop {
             let owner = app.clone();
-            let next =
-                tokio::task::spawn_blocking(move || access(&owner, || {}, |book| Ok(wanted(book))))
-                    .await;
+            let next = tokio::task::spawn_blocking(move || {
+                crate::keystore::without_prompts(|| access(&owner, || {}, |book| Ok(wanted(book))))
+            })
+            .await;
             if let Ok(Ok(next)) = next {
                 workers.retain(|key, worker| {
                     next.get(key).is_some_and(|(_, v)| *v == worker.versions)
@@ -389,21 +390,24 @@ pub(super) fn start(app: AppHandle) {
 // A confirmed replacement retires a grant. Failure to reach the server
 // is not evidence of replacement.
 fn remove_stale(app: &AppHandle, server: &Server, rows: &[Grant]) {
-    let _ = access(app, relay::changed, |book| {
-        let stale = |g: &Grant| &g.server == server && !rows.iter().any(|r| r.project == g.project);
-        let ids = book
-            .rows()
-            .iter()
-            .filter(|row| row.servers.iter().any(stale))
-            .map(|r| r.id.clone())
-            .collect::<Vec<_>>();
-        if ids.is_empty() {
-            return Ok(());
-        }
-        for id in ids {
-            book.restrict(&id, |row| row.servers.retain(|g| !stale(g)))?;
-        }
-        book.save_restrictions()
+    let _ = crate::keystore::without_prompts(|| {
+        access(app, relay::changed, |book| {
+            let stale =
+                |g: &Grant| &g.server == server && !rows.iter().any(|r| r.project == g.project);
+            let ids = book
+                .rows()
+                .iter()
+                .filter(|row| row.servers.iter().any(stale))
+                .map(|r| r.id.clone())
+                .collect::<Vec<_>>();
+            if ids.is_empty() {
+                return Ok(());
+            }
+            for id in ids {
+                book.restrict(&id, |row| row.servers.retain(|g| !stale(g)))?;
+            }
+            book.save_restrictions()
+        })
     });
 }
 
