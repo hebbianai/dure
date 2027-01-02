@@ -643,6 +643,13 @@ fn server_public_key(app: AppHandle, id: String) -> Result<String, CommandError>
     Ok(device_key::imported(&pem)?.public_openssh)
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn reset_device() -> Result<(), CommandError> {
+    Ok(device_reset::android::erase()?)
+}
+
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn reset_device(app: AppHandle) -> Result<(), CommandError> {
     let config = config_root(&app)?;

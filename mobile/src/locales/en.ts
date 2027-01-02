@@ -539,6 +539,7 @@ export const en: Record<string, string> = {
   "기기를 초기화할까요?": "Reset this device?",
   "호스트 {count}개, 기기 키, 명령 기록과 설정이 삭제됩니다. 되돌릴 수 없습니다.":
     "{count} host(s), device keys, command history and settings will be deleted. This cannot be undone.",
+  "settings.reset.closesDure": "Dure closes when it's done.",
   "초기화": "Reset",
   "일반": "General",
   "언어": "Language",
