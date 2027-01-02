@@ -440,7 +440,15 @@ impl<'a> RemovedPhones<'a> {
         &self,
         device_id: &str,
     ) -> Result<Option<(RemovedPhone, Vec<String>)>, String> {
-        let phones = self.read()?;
+        let unwritten = self.lock();
+        let phones = match self.try_all(&unwritten) {
+            // This run of the app knows of it without the file.
+            Err(error) if unwritten.iter().any(|one| one.device_id == device_id) => {
+                eprintln!("[hub] {error}");
+                unwritten.to_vec()
+            }
+            phones => phones?,
+        };
         let phone = phones.iter().find(|one| one.device_id == device_id);
         Ok(phone.cloned().map(|phone| (phone, ids_of(phones))))
     }
@@ -448,11 +456,11 @@ impl<'a> RemovedPhones<'a> {
     /// As [`Self::update`], for each of them. Returns whether they could be read.
     pub(super) fn update_all(&self, mut change: impl FnMut(&mut RemovedPhone)) -> bool {
         let mut unwritten = self.lock();
-        let phones = match self.try_all(&unwritten) {
-            Ok(phones) => phones,
+        let (phones, all) = match self.try_all(&unwritten) {
+            Ok(phones) => (phones, true),
             Err(error) => {
                 eprintln!("[hub] {error}");
-                return false;
+                (unwritten.to_vec(), false)
             }
         };
         for before in phones {
@@ -462,7 +470,7 @@ impl<'a> RemovedPhones<'a> {
                 self.write(&mut unwritten, phone);
             }
         }
-        true
+        all
     }
 
     /// Held for each change, so the two places never tell two stories.

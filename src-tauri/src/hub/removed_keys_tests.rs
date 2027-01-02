@@ -117,7 +117,7 @@ impl Hmux {
     fn can_read(&self, can: bool) {
         let (file, aside) = (self.home.path().join(FILE), self.home.path().join("aside"));
         match (can, file.is_dir()) {
-            (true, true) => {
+            (true, true) if aside.exists() => {
                 std::fs::remove_dir(&file).unwrap();
                 std::fs::rename(&aside, &file).unwrap();
             }
@@ -784,6 +784,23 @@ async fn a_failed_read_in_a_try_takes_nothing_for_gone() {
         assert!(hmux(&keys).lets_in().is_empty());
         assert_eq!(hmux(&keys).on_record(REMOVED), None);
     }
+}
+
+/// The app remembers a removal that it can't write down.
+#[tokio::test]
+async fn a_removal_takes_the_keys_also_while_its_file_cannot_be_read_at_all() {
+    let keys = keys(Hmux::with(
+        &[(REMOVED, &["near"]), (IN_USE, &["near", "second"])],
+        &[],
+    ));
+    std::fs::create_dir(hmux(&keys).home.path().join(FILE)).unwrap();
+    begin(&keys, REMOVED).await;
+    let removed = hmux(&keys).removed();
+    let (servers, asks) = (Servers::with(&keys), Asks::TheApp);
+    // Nothing is saved, so it goes on. Its own steps leave the file as it is.
+    let tried = attempt(&servers, &removed, REMOVED, asks, cut(), certificate()).await;
+    assert_eq!(tried, Tried::Soon);
+    assert!(hmux(&keys).lets_in().is_empty());
 }
 
 /// The removed record says which other pairings the phone had, so it stays until
