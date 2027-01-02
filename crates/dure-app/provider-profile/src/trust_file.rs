@@ -213,6 +213,7 @@ impl TrustFile<'_> {
         let mut transaction = OverlayTransaction::default();
         atomic_replace_regular_file(
             path,
+            super::Old::GoesOn,
             &mut transaction,
             &mut FaultInjection::default(),
             |file| {

@@ -162,6 +162,18 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 			return t("work.place.why.unchecked");
 		case "default_branch":
 			return t("work.place.why.defaultBranch");
+		case "cloud_task_private":
+			if (!why.line || !Number.isSafeInteger(why.line) || why.line < 1) return undefined;
+			switch (why.kind) {
+				case "home_path":
+				case "email":
+				case "login":
+				case "private_host":
+				case "key":
+					return t(`work.place.why.${why.kind}`, { line: why.line });
+				default:
+					return undefined;
+			}
 		case "unpublished":
 			if (files && commits) return t("work.place.why.filesAndCommits");
 			if (files) return files === 1 ? t("work.place.why.file") : t("work.place.why.changedFiles", { files });

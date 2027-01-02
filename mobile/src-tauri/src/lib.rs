@@ -1477,60 +1477,8 @@ pub struct SourceControlOutcome {
     /// 화면이 문장이 아니라 상태로 갈라야 하는 거절의 코드. 특히
     /// `unsupported_protocol_version` — 그건 그 상자의 hmux를 갱신하라는 뜻이다.
     pub code: Option<String>,
-    /// 파일 목록을 실제로 물어봤나. 커밋 탭과 PR 탭의 답은 파일을 싣지
-    /// 않으므로, 그 빈 목록을 "깨끗하다" 로 읽으면 브랜치 카드가 더러운
-    /// 워크트리 위에 "0 changed" 라고 쓴다.
+    /// An empty list means clean only when the files were read.
     pub files_read: bool,
-    /// 리뷰를 부탁할 만한 사람들. 리뷰어 시트가 물었을 때만 채워진다.
-    pub reviewers: Vec<SourceControlReviewer>,
-    /// 사람 목록을 실제로 물어봤나. 빈 목록("함께 커밋한 사람이 없다")과
-    /// 못 물어본 것을 가른다.
-    pub reviewers_read: bool,
-    /// 커밋 하나의 메시지 본문. 커밋 상세가 물었을 때만, 본문이 있을 때만 온다.
-    pub commit_body: Option<String>,
-    /// 이 저장소의 브랜치들. 전환 시트가 물었을 때만 채워진다.
-    pub branches: Vec<SourceControlBranch>,
-    /// 브랜치를 실제로 물어봤나. `commits_read` 와 같은 이유로 따로 있다.
-    pub branches_read: bool,
-    /// 기준 브랜치 이후의 커밋들. 커밋 탭이 물었을 때만 채워진다.
-    pub commits: Vec<SourceControlCommit>,
-    /// 커밋을 실제로 물어봤나. `commits` 가 비어 있어도 참이면 "기준 브랜치
-    /// 이후 커밋이 없다" 는 뜻이고, 거짓이면 "못 물어봤다" 는 뜻이다.
-    ///
-    /// `review_read` 와 같은 이유로 따로 있다 — 빈 목록 하나로 두 사실을
-    /// 나르면 base 에 그대로 앉은 워크트리가 "아직 안 보냅니다" 로 보인다.
-    pub commits_read: bool,
-    /// 이 브랜치에 열린 리뷰. Pull Request 탭이 물었을 때만 본다.
-    pub review: Option<SourceControlReview>,
-    /// 리뷰를 실제로 물어봤나. `review` 가 없어도 참이면 "아직 없다" 는 뜻이고,
-    /// 거짓이면 "못 물어봤다" 는 뜻이다 — 화면이 갈라 그려야 하는 두 사실이다.
-    pub review_read: bool,
-}
-
-/// 이 브랜치에 열린 리뷰.
-#[derive(Debug, Serialize)]
-pub struct SourceControlReview {
-    pub number: u64,
-    pub title: String,
-    pub state: String,
-    pub url: String,
-    pub is_draft: bool,
-    pub base_ref: String,
-    /// 리뷰가 요청된 사람들의 로그인. 팀은 여기 없다.
-    pub requested_reviewers: Vec<String>,
-    /// 호스트의 리뷰 판정. 아무도 아직 안 봤으면 빈 문자열이다.
-    pub review_decision: String,
-    /// 호스트의 체크 요약. 못 물어봤으면 없다 — "체크가 없다" 와 다른 사실이다.
-    pub checks: Option<SourceControlChecks>,
-}
-
-/// 커밋 하나. 화면이 한 줄로 그린다.
-#[derive(Debug, Serialize)]
-pub struct SourceControlCommit {
-    pub short_sha: String,
-    pub subject: String,
-    pub author: String,
-    pub when: String,
 }
 
 /// 파일 하나의 변경. 프로토콜 타입을 그대로 내보내지 않고 여기서 한 번 옮기는
@@ -1559,20 +1507,12 @@ async fn hub_git_status(
     app: AppHandle,
     id: String,
     session_id: String,
-    want: Option<String>,
+    want: Option<dure_hub_protocol::hello::GitStatusWant>,
 ) -> Result<SourceControlOutcome, CommandError> {
     let entry = hub_target(&app, &id)?;
     let request = dure_hub_protocol::hello::HubRequest::GitStatus {
         session_id,
-        // 모르는 값은 기본(변경 파일)이다. 화면이 새 탭을 배우기 전에 노트북이
-        // 먼저 배우는 순서가 정상이라, 여기서 거절하면 그 순서가 막힌다.
-        want: match want.as_deref() {
-            Some("commits") => dure_hub_protocol::hello::GitStatusWant::Commits,
-            Some("pull_request") => dure_hub_protocol::hello::GitStatusWant::PullRequest,
-            Some("branches") => dure_hub_protocol::hello::GitStatusWant::Branches,
-            Some("reviewers") => dure_hub_protocol::hello::GitStatusWant::Reviewers,
-            _ => dure_hub_protocol::hello::GitStatusWant::Changes,
-        },
+        want: want.unwrap_or_default(),
     };
 
     // 붙는 것은 블로킹이다. 여기서 그대로 돌면 웹뷰가 그동안 멈춘다.
@@ -1596,37 +1536,7 @@ async fn hub_git_status(
     Ok(hub_outcome(result))
 }
 
-/// 리뷰를 부탁할 수 있는 사람 하나.
-#[derive(Debug, Serialize)]
-pub struct SourceControlReviewer {
-    pub login: String,
-    /// 커밋이 들고 있는 이름. 없으면 화면이 로그인만 그린다.
-    pub name: String,
-}
-
-/// 리뷰의 체크 요약. 시안의 "체크 2/2 통과".
-#[derive(Debug, Serialize)]
-pub struct SourceControlChecks {
-    pub total: u32,
-    pub passed: u32,
-    pub failed: u32,
-    pub pending: u32,
-}
-
-/// 브랜치 하나. 전환 시트가 한 줄로 그린다.
-#[derive(Debug, Serialize)]
-pub struct SourceControlBranch {
-    pub name: String,
-    pub current: bool,
-    /// 다른 워크트리가 쓰고 있으면 그 경로. git 이 두 번째 체크아웃을 거절한다.
-    pub checked_out_at: Option<String>,
-    pub when: Option<String>,
-}
-
-/// 허브가 돌려준 결과를 화면이 그리는 모양으로.
-///
-/// 읽기와 만들기가 같은 답을 받는다 — 리뷰를 연 뒤에도 화면이 알아야 하는
-/// 것은 "지금 이 브랜치의 리뷰" 하나뿐이라, 두 명령이 같은 옮김을 쓴다.
+/// Reads and writes both return the current change list.
 fn hub_outcome(result: dure_hub_protocol::HubGitStatusResult) -> SourceControlOutcome {
     SourceControlOutcome {
         read: result.read,
@@ -1651,98 +1561,10 @@ fn hub_outcome(result: dure_hub_protocol::HubGitStatusResult) -> SourceControlOu
         // 노트북은 merge-base 기준으로 목록을 만든다(`agent_diff_stat`).
         comparison: Some("merge_base".to_string()),
         root: None,
-        commits: result
-            .commits
-            .into_iter()
-            .map(|commit| SourceControlCommit {
-                short_sha: commit.short_sha,
-                subject: commit.subject,
-                author: commit.author,
-                when: commit.when,
-            })
-            .collect(),
-        commits_read: result.commits_read,
-        review: result.review.map(|review| SourceControlReview {
-            number: review.number,
-            title: review.title,
-            state: review.state,
-            url: review.url,
-            is_draft: review.is_draft,
-            base_ref: review.base_ref,
-            requested_reviewers: review.requested_reviewers,
-            review_decision: review.review_decision,
-            checks: review.checks.map(|checks| SourceControlChecks {
-                total: checks.total,
-                passed: checks.passed,
-                failed: checks.failed,
-                pending: checks.pending,
-            }),
-        }),
-        review_read: result.review_read,
-        commit_body: result.commit_body,
-        reviewers: result
-            .reviewers
-            .into_iter()
-            .map(|reviewer| SourceControlReviewer {
-                login: reviewer.login,
-                name: reviewer.name,
-            })
-            .collect(),
-        reviewers_read: result.reviewers_read,
-        branches: result
-            .branches
-            .into_iter()
-            .map(|branch| SourceControlBranch {
-                name: branch.name,
-                current: branch.current,
-                checked_out_at: branch.checked_out_at,
-                when: branch.when,
-            })
-            .collect(),
-        branches_read: result.branches_read,
         // 거절의 종류. 화면이 문장이 아니라 이 값으로 분기한다 — 특히
         // `session_elsewhere` 는 포기가 아니라 "그 상자에 직접 물어라" 다.
         code: result.code,
     }
-}
-
-/// 이 브랜치에 리뷰를 열어 달라고 노트북에 부탁한다.
-///
-/// 폰이 일으키는 유일한 **바깥으로 나가는** 일이다. 값 셋만 보내고, 저장소와
-/// 브랜치와 argv 는 전부 노트북이 정한다.
-#[tauri::command]
-async fn hub_create_pull_request(
-    app: AppHandle,
-    id: String,
-    session_id: String,
-    title: String,
-    body: String,
-    draft: bool,
-) -> Result<SourceControlOutcome, CommandError> {
-    let entry = hub_target(&app, &id)?;
-    let request = dure_hub_protocol::hello::HubRequest::CreatePullRequest {
-        session_id,
-        title,
-        body,
-        draft,
-    };
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let relay = match (&entry.relay_endpoint, &entry.server_id) {
-            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
-            _ => None,
-        };
-        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "hub_create_pull_request".to_string(),
-        message: error.to_string(),
-    })?
-    .map_err(|error| CommandError {
-        code: error.code().to_string(),
-        message: error.to_string(),
-    })?;
-    Ok(hub_outcome(result))
 }
 
 #[derive(Debug, Serialize)]
@@ -2320,19 +2142,9 @@ async fn ssh_git_status(
     server_id: String,
     session_id: String,
     workspace_id: String,
-    want: Option<String>,
 ) -> Result<SourceControlOutcome, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
     let request_id = format!("scm-{}", entry.id);
-    // 모르는 낱말은 변경 탭이다. 화면이 새 탭을 붙이고 여기를 안 고치면 그
-    // 탭은 다른 탭의 답을 그리게 되는데, 그건 빈 화면보다 나쁘다 — 하지만
-    // 여기서 거절하면 낡은 화면이 아무것도 못 읽는다. 낱말은 닫힌 집합이라
-    // 새 낱말은 이 표에 같이 들어온다.
-    let want = match want.as_deref() {
-        Some("commits") => source_control::Want::Commits,
-        Some("pull_request") => source_control::Want::PullRequest,
-        _ => source_control::Want::Changes,
-    };
     tauri::async_runtime::spawn_blocking(move || {
         let key = identity_store::load(&keys, &entry.id, KeyRole::List)?;
         let config = relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
@@ -2341,7 +2153,6 @@ async fn ssh_git_status(
             &request_id,
             &session_id,
             &workspace_id,
-            want,
             relay::DEFAULT_SOURCE_CONTROL_BUDGET,
         );
         Ok(source_control_outcome(answered))
@@ -2472,10 +2283,7 @@ impl FileDiffOutcome {
     }
 }
 
-/// 패치를 못 읽은 이유를 사람 말로.
-///
-/// 커밋·리뷰와 따로 두는 이유는 같다 — 같은 `timed_out` 이라도 사용자가 볼
-/// 곳이 다르고, `path_not_listed` 는 아예 다른 조치(목록 새로고침)다.
+/// A missing path calls for refreshing the list, while a timeout calls for retrying the read.
 fn file_diff_detail(reason: &str) -> String {
     match reason {
         "path_not_listed" => "그 파일은 이 비교에 더 이상 없습니다. 목록을 새로 고쳐 보세요",
@@ -2560,9 +2368,6 @@ fn file_diff_outcome(
 pub enum ScmWriteAction {
     Commit { paths: Vec<String>, message: String },
     Discard { paths: Vec<String> },
-    Checkout { branch: String },
-    CreateBranch { name: String },
-    Push,
 }
 
 impl ScmWriteAction {
@@ -2571,85 +2376,8 @@ impl ScmWriteAction {
         match self {
             Self::Commit { paths, message } => Wire::Commit { paths, message },
             Self::Discard { paths } => Wire::Discard { paths },
-            Self::Checkout { branch } => Wire::Checkout { branch },
-            Self::CreateBranch { name } => Wire::CreateBranch { name },
-            Self::Push => Wire::Push,
         }
     }
-}
-
-/// 이 리뷰의 리뷰어를 바꿔 달라고 노트북에 부탁한다.
-///
-/// `hub_scm_write` 와 나뉘어 있는 이유는 `hello.rs` 의 `SetReviewers` 에 있다 —
-/// 저장소를 바꾸는 것과 코드 호스트에 부탁하는 것은 성공했을 때 화면이 해야
-/// 하는 일이 다르다.
-#[tauri::command]
-async fn hub_set_reviewers(
-    app: AppHandle,
-    id: String,
-    session_id: String,
-    action_id: String,
-    number: u64,
-    add: Vec<String>,
-    remove: Vec<String>,
-) -> Result<SourceControlOutcome, CommandError> {
-    let entry = hub_target(&app, &id)?;
-    let request = dure_hub_protocol::hello::HubRequest::SetReviewers {
-        session_id,
-        action_id,
-        number,
-        add,
-        remove,
-    };
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let relay = match (&entry.relay_endpoint, &entry.server_id) {
-            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
-            _ => None,
-        };
-        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "hub_set_reviewers".to_string(),
-        message: error.to_string(),
-    })?
-    .map_err(|error| CommandError {
-        code: error.code().to_string(),
-        message: error.to_string(),
-    })?;
-    Ok(hub_outcome(result))
-}
-
-/// 커밋 하나가 무엇을 했는지 노트북에 묻는다.
-///
-/// 목록의 `want` 가 아니라 자기 요청인 이유는 `hello.rs` 의 `CommitDetail` 에
-/// 있다 — 목록 요청의 모양이 "리비전을 이름 짓지 않는다" 는 약속이다.
-#[tauri::command]
-async fn hub_commit_detail(
-    app: AppHandle,
-    id: String,
-    session_id: String,
-    commit: String,
-) -> Result<SourceControlOutcome, CommandError> {
-    let entry = hub_target(&app, &id)?;
-    let request = dure_hub_protocol::hello::HubRequest::CommitDetail { session_id, commit };
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let relay = match (&entry.relay_endpoint, &entry.server_id) {
-            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
-            _ => None,
-        };
-        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "hub_commit_detail".to_string(),
-        message: error.to_string(),
-    })?
-    .map_err(|error| CommandError {
-        code: error.code().to_string(),
-        message: error.to_string(),
-    })?;
-    Ok(hub_outcome(result))
 }
 
 /// 저장소를 바꿔 달라고 노트북에 부탁한다.
@@ -2772,37 +2500,6 @@ async fn ssh_file_diff(
     })?
 }
 
-/// 커밋을 못 읽은 이유를 사람 말로.
-///
-/// 변경 목록의 표와 따로 두는 이유는, 같은 `timed_out` 이라도 사용자가 볼 곳이
-/// 다르기 때문이다 — 파일이 너무 많은 것과 커밋이 너무 많은 것은 다른 저장소
-/// 상태다.
-fn commits_detail(reason: &str) -> String {
-    match reason {
-        "not_versioned" => "이 세션의 디렉토리는 저장소가 아닙니다",
-        "reader_missing" => "그 상자에 git 이 없습니다",
-        "timed_out" => "그 상자가 제한 시간 안에 커밋을 읽지 못했습니다",
-        "output_too_large" => "커밋이 너무 많아 그 상자가 읽기를 멈췄습니다",
-        _ => "그 상자가 커밋을 읽지 못했습니다",
-    }
-    .to_string()
-}
-
-/// 리뷰를 못 읽은 이유를 사람 말로.
-///
-/// 셋은 서로 다른 곳으로 사람을 보낸다: 설치, 로그인, 그리고 "이 저장소는
-/// 그 호스트에 없다". 하나로 접으면 로그인만 하면 되는 사람이 설치를 뒤진다.
-fn review_detail(reason: &str) -> String {
-    match reason {
-        "reader_missing" => "그 상자에 gh 가 설치되어 있지 않습니다",
-        "not_authenticated" => "그 상자의 gh 가 로그인되어 있지 않습니다",
-        "not_hosted" => "그 상자의 이 저장소에는 리뷰를 물어볼 원격이 없습니다",
-        "timed_out" => "그 상자가 제한 시간 안에 리뷰를 읽지 못했습니다",
-        _ => "그 상자가 리뷰를 읽지 못했습니다",
-    }
-    .to_string()
-}
-
 /// 한 번의 SSH 왕복을 화면이 그리는 모양으로.
 ///
 /// 실패는 던지지 않는다 — 기다리는 화면은 회색으로 남고, 사용자는 앱이 멈춘
@@ -2822,15 +2519,6 @@ fn source_control_outcome(
         root: None,
         code,
         files_read: false,
-        commit_body: None,
-        reviewers: Vec::new(),
-        reviewers_read: false,
-        branches: Vec::new(),
-        branches_read: false,
-        commits: Vec::new(),
-        commits_read: false,
-        review: None,
-        review_read: false,
     };
     let document = match answered {
         Ok(document) => document,
@@ -2840,98 +2528,31 @@ fn source_control_outcome(
         }
     };
     match document.body {
-        source_control::SourceControlBody::Read(snapshot) => {
-            // 세 상태를 두 값으로 접는다: `Some` 이면 물어봤다는 뜻이고, 그 안이
-            // 비어 있으면 "없다" 는 답이다. 못 읽은 경우는 `None` 으로 접히고
-            // 아래에서 이유가 붙은 거절이 된다.
-            let commits = match &snapshot.commits {
-                Some(source_control::SourceControlCommits::Read { commits, .. }) => Some(
-                    commits
-                        .iter()
-                        .map(|commit| SourceControlCommit {
-                            short_sha: commit.short_sha.clone(),
-                            subject: commit.subject.clone(),
-                            author: commit.author.clone(),
-                            when: commit.when.clone(),
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-                Some(source_control::SourceControlCommits::Unavailable { reason }) => {
-                    return refused(commits_detail(reason), Some(format!("commits_{reason}")));
-                }
-                None => None,
-            };
-            let review = match &snapshot.review {
-                Some(source_control::SourceControlReview::Open {
-                    number,
-                    title,
-                    state,
-                    url,
-                    is_draft,
-                    base_ref,
-                }) => Some(Some(SourceControlReview {
-                    number: *number,
-                    title: title.clone(),
-                    state: state.clone(),
-                    url: url.clone(),
-                    is_draft: *is_draft,
-                    base_ref: base_ref.clone(),
-                    // 상자의 게이트웨이는 체크도 리뷰어도 읽지 않는다.
-                    requested_reviewers: Vec::new(),
-                    review_decision: String::new(),
-                    checks: None,
-                })),
-                // 물어봤고, 아직 없다. 만들기 버튼이 존재하는 상태다.
-                Some(source_control::SourceControlReview::None) => Some(None),
-                Some(source_control::SourceControlReview::Unavailable { reason }) => {
-                    return refused(review_detail(reason), Some(format!("review_{reason}")));
-                }
-                None => None,
-            };
-            // 물어봤는가는 값이 아니라 `Option` 의 유무다. 값을 옮기기 전에 읽어
-            // 둔다 — 옮기고 나면 그 사실은 사라진다.
-            let commits_read = commits.is_some();
-            let review_read = review.is_some();
-            SourceControlOutcome {
-                read: true,
-                branch: snapshot.branch,
-                ahead: snapshot.ahead,
-                behind: snapshot.behind,
-                base_ref: snapshot.base_ref,
-                detail: None,
-                comparison: Some(snapshot.comparison),
-                root: Some(snapshot.root),
-                code: None,
-                // 상자가 무엇을 읽었는지 그대로 옮긴다. 물어보지 않은 탭은 `_read`
-                // 가 거짓이고, 화면은 "없다" 가 아니라 그 사실을 말한다.
-                files_read: snapshot.files_read,
-                // 상자는 브랜치 목록을 답하지 않는다 — 그 목록으로 할 수 있는 일(전환)이
-                // 그 경로에는 없기 때문이다. 안 물어봤다고 말하는 것이 맞다.
-                commit_body: None,
-                reviewers: Vec::new(),
-                reviewers_read: false,
-                branches: Vec::new(),
-                branches_read: false,
-                commits_read,
-                commits: commits.unwrap_or_default(),
-                review_read,
-                review: review.flatten(),
-                files: snapshot
-                    .files
-                    .into_iter()
-                    .map(|file| SourceControlOutcomeFile {
-                        path: file.path,
-                        status: file.status,
-                        old_path: file.old_path,
-                        added: file.added,
-                        deleted: file.deleted,
-                        // 상자는 HEAD 대비 비교를 하지 않는다. 모른다고 말한다 —
-                        // 어차피 쓰기는 이 경로로 갈 수 없다(페어링 키는 읽기 전용).
-                        uncommitted: None,
-                    })
-                    .collect(),
-            }
-        }
+        source_control::SourceControlBody::Read(snapshot) => SourceControlOutcome {
+            read: true,
+            branch: snapshot.branch,
+            ahead: snapshot.ahead,
+            behind: snapshot.behind,
+            base_ref: snapshot.base_ref,
+            detail: None,
+            comparison: Some(snapshot.comparison),
+            root: Some(snapshot.root),
+            code: None,
+            files_read: snapshot.files_read,
+            files: snapshot
+                .files
+                .into_iter()
+                .map(|file| SourceControlOutcomeFile {
+                    path: file.path,
+                    status: file.status,
+                    old_path: file.old_path,
+                    added: file.added,
+                    deleted: file.deleted,
+                    // The read-only SSH gateway does not compare the file against HEAD.
+                    uncommitted: None,
+                })
+                .collect(),
+        },
         // 저장소가 아닌 디렉토리는 사실이다. 빈 목록으로 그리면 "바뀐 게 없다"
         // 가 되고, 그건 다른 말이다.
         source_control::SourceControlBody::NotVersioned => refused(
@@ -4007,7 +3628,6 @@ pub fn run() {
             hub_mark_agent_read,
             hub_settle_fault,
             hub_dismiss_unfinished,
-            hub_create_pull_request,
             ssh_git_status,
             ssh_create_session,
             clipboard::read_terminal_clipboard,
@@ -4051,8 +3671,6 @@ pub fn run() {
             push::prepare_chat_alert,
             ssh_file_diff,
             hub_scm_write,
-            hub_commit_detail,
-            hub_set_reviewers,
             hub_preview,
             hub_probe,
             hub_open,

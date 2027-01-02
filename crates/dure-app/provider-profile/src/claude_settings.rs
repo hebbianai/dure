@@ -174,6 +174,7 @@ pub(crate) fn publish_private_file(path: &Path, bytes: &[u8]) -> Result<(), Stri
             let mut fault = super::FaultInjection::default();
             super::atomic_replace_regular_file(
                 path,
+                super::Old::GoesOn,
                 &mut transaction,
                 &mut fault,
                 |file| {

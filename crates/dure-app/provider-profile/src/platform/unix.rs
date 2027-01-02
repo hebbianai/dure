@@ -25,6 +25,11 @@ pub(super) fn close_directory(_path: &Path, _label: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Asked on Windows only.
+pub(super) fn counts_as_own(_entry: &Entry, _what: impl Fn() -> String) -> Result<(), String> {
+    Ok(())
+}
+
 /// Closing what another account may change is refused on Windows only.
 pub(super) fn changed_by_others(_error: &std::io::Error) -> bool {
     false

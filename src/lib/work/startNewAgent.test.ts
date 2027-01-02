@@ -21,6 +21,7 @@ import {
 const fixture = vi.hoisted(() => ({
 	request: vi.fn(),
 	lasting: vi.fn(),
+	checkTask: vi.fn(),
 	stop: vi.fn(),
 	status: vi.fn(),
 	route: vi.fn(),
@@ -60,6 +61,7 @@ vi.mock("./cloudPlace", async (original) => ({
 	// Most starts here name no place, and no repository uses the cloud by itself.
 	chooseCloudPlace: (body: { onlyIfChosen?: true }) =>
 		body.onlyIfChosen ? fixture.lasting(body) : fixture.request("agent_spawn.choose_place", body),
+	checkCloudTask: fixture.checkTask,
 	tellNoParent: async (operationId: string) => fixture.stop("quiet", operationId),
 	discardStart: async (operationId: string) => (await fixture.stop("discard", operationId)) === true,
 }));
@@ -245,6 +247,14 @@ describe("New's account preview", () => {
 		const operations = () => fixture.request.mock.calls.map(([operation]) => operation);
 		beforeEach(() => fixture.credential.mockResolvedValue(work));
 
+		it("checks a cloud pick before keeping any pending start", async () => {
+			const sent = asked({ cloud, cloudIfPossible: undefined });
+			fixture.checkTask.mockRejectedValueOnce(new Error("This task wasn't sent to Codex Cloud."));
+			await expect(startNewAgent(sent)).rejects.toThrow("This task wasn't sent to Codex Cloud.");
+			expect(fixture.request).not.toHaveBeenCalled();
+			expect(readNewAgentAttempt()).toBeNull();
+		});
+
 		it("starts once in the cloud with the login and environment that were checked", async () => {
 			const sent = asked();
 			fixture.request
@@ -273,6 +283,17 @@ describe("New's account preview", () => {
 				expect(started).toMatchObject({ cloud: true, placeNotice: { place: { setFor: "owner/name" } } });
 			});
 
+			it("asks with the note and starts here for a private task", async () => {
+				const sent = asked({ cloudSetFor: "owner/name", accountChoice: "fixed" });
+				const why = { reason: "cloud_task_private", kind: "login", line: 2 };
+				fixture.lasting.mockResolvedValue({ kind: "here", why });
+				fixture.request.mockResolvedValue(planned(sent, work));
+				const started = await startNewAgent(sent);
+				expect(fixture.lasting.mock.calls[0]?.[0]).toMatchObject({ note: sent.body });
+				expect(started.cloud).toBeUndefined();
+				expect(started.placeNotice?.place).toEqual({ kind: "here", why });
+			});
+
 			it("keeps a start that New didn't show there so that it can be read again", async () => {
 				const sent = asked({ cloudIfPossible: undefined });
 				fixture.lasting.mockResolvedValue({ ...cloud, executionProfile: home, setFor: "owner/name" });
@@ -291,7 +312,9 @@ describe("New's account preview", () => {
 				expect(started.cloud).toBeUndefined();
 				expect(started.placeNotice).toBeUndefined();
 				// Only the yes was missing, so New may ask for it.
-				expect(started.cloudOffer).toEqual({ provider: sent.provider, body: fixture.lasting.mock.calls[0]?.[0] });
+				const { note, ...question } = fixture.lasting.mock.calls[0]?.[0] ?? {};
+				expect(note).toBe(sent.body);
+				expect(started.cloudOffer).toEqual({ provider: sent.provider, body: question });
 			});
 
 			it("says why the choice left the task here, unless New never showed it", async () => {

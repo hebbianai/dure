@@ -42,6 +42,8 @@ use place::Place;
 
 pub(crate) enum Source {
     DesktopOrCli,
+    /// The app marked this request as a person's own press.
+    Person,
     Phone,
 }
 
@@ -51,6 +53,7 @@ struct Start {
     schema_version: u16,
     idempotency_key: String,
     note: String,
+    confirmed_prompt_digest: Option<String>,
     #[serde(default)]
     attachments: Vec<String>,
     place: Place,
@@ -331,6 +334,55 @@ pub(crate) async fn start(
     };
     let resolved = place::resolve(state, &incoming.place, &agent_id, &name).await?;
     let project = &resolved.project;
+    // A name and title can both come from the note. Check before even the
+    // prepare-only plan is written, and before keeping a message for New.
+    let planned_cloud = existing.as_ref().filter(|r| {
+        matches!(
+            r.plan.request.worktree,
+            dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
+        )
+    });
+    // A start sent again after its task went out must not hear that it didn't.
+    let handed_over = match planned_cloud {
+        Some(receipt) => crate::cloud_task::handed_over(state, receipt).await,
+        None => false,
+    };
+    let checked = if (cloud || planned_cloud.is_some()) && !handed_over {
+        let marked = matches!(source, Source::Person)
+            && !incoming.unattended
+            && !incoming.started_by_agent
+            && !incoming.launch.contains_key("parentClient")
+            && made_by_new(&incoming.idempotency_key);
+        let confirmed = if marked && let Some(receipt) = &existing {
+            !started_by_agent(state, receipt, Source::DesktopOrCli, &incoming.place).await?
+        } else {
+            marked
+        };
+        let confirmation = incoming
+            .confirmed_prompt_digest
+            .as_deref()
+            .filter(|_| confirmed);
+        match crate::cloud_task::before_note(
+            state,
+            project,
+            resolved.owned,
+            provider,
+            &prompt,
+            confirmation,
+        )
+        .await
+        {
+            Ok(checked) => Some(checked),
+            Err(error) => {
+                if let Some(receipt) = &existing {
+                    crate::cloud_task::discard(state, authority, receipt).await?;
+                }
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
     let mut preview = incoming.launch;
     // These are caller-facing New fields, never new fields in a persisted
     // plan. Old released readers continue reading every plan unchanged.
@@ -495,6 +547,7 @@ pub(crate) async fn start(
         } else {
             Attendance::Recorded
         },
+        checked,
     )
     .await?;
     let mut result = applied;

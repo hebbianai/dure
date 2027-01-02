@@ -2,6 +2,7 @@
 // `dure run --when-room` enqueues; `dure runs queue` inspects, starts now,
 // moves up, takes out and changes the concurrency limit.
 
+import { privateFinding } from "./contracts/start-place.mjs";
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
 import { WAKE_POLICY } from "./inbox-wake-policy.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
@@ -344,6 +345,7 @@ export function formatQueuedRun(report) {
  * line on idempotent retry). Returns `{ queued: false }` when memory is not
  * short, when the measure is unavailable, or when the backend predates the guard. */
 export async function enqueueAgentRunWhenMemoryShort({
+  why,
   explicitName,
   issue,
   unattended: nobodyThere = nobodyAtTerminal(),
@@ -493,6 +495,7 @@ export async function enqueueAgentRunWhenMemoryShort({
     const restingAgents = Array.isArray(result.restingAgents) ? result.restingAgents.slice(0, 3) : [];
     const position = result.item.position;
     const host = hostName(backend.profile);
+    const finding = why?.reason === "cloud_task_private" && privateFinding(why);
     const message = formatMemoryWaitLine(
       { title: result.item.title, queueId: result.item.queueId, position, restingAgents },
       { host, backendId: backend.profile.id },
@@ -511,7 +514,8 @@ export async function enqueueAgentRunWhenMemoryShort({
       item: result.item,
       room: result.room,
       restingAgents,
-      message,
+      ...(finding ? { placeNotice: { kind: "here", why: { reason: why.reason, kind: why.kind, line: why.line } } } : {}),
+      message: finding ? message + "\nIt stays here: " + finding + "." : message,
     };
   } catch (error) {
     const remote = error?.remoteCode ?? error?.code;
@@ -546,6 +550,7 @@ export async function maybeQueueAgentRun(opts, context) {
     runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, handOff, backend, deadlineMs,
   } = context;
   const guarded = await enqueueAgentRunWhenMemoryShort({
+    why: context.why,
     explicitName: context.suppliedName,
     issue: opts.issue,
     appSelected: opts.account === undefined,

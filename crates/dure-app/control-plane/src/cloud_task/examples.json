@@ -1,0 +1,22 @@
+[
+  ["See /Users/lunarbird/src.", [["home_path",1]]],
+  ["C:\\Users\\Moon Bird\\src, d:/Users/lunarbird/file", [["home_path",1],["home_path",1]]],
+  ["See /vol/frost/teal. /vol/frost/teal에서 작업", [["home_path",1],["home_path",1]]],
+  ["Use /vol/frost/teal/src", [["home_path",1]]],
+  ["/home/보라새/작업을 확인해요. /home/lunarbird로 이동", [["home_path",1],["home_path",1]]],
+  ["~/src /home/you /home/user/x /Users/username /home/name /home/me /home/runner/x /Users/Shared C:\\Users\\Public\\src", []],
+  ["C:\\Users\\… /Users/…/src /home/*/x /Users/$USER/src C:\\Users\\%USERNAME%\\src /Users/<name>/src", []],
+  ["a@EXAMPLE.com me@example.org z@example.net me@bird.test me@reef.invalid name@sample.example a@b.localhost", []],
+  ["git@github.com:sky/one 42+bird@users.noreply.github.com noreply@github.com NoReply@anthropic.com noreply@openai.com", []],
+  ["가나다\nTry sky+test@bird.dev. 또는 hello@moon.dev에서 확인", [["email",2],["email",2]]],
+  ["work7 moonlight Codex Claude 새로그인계정하나", [["login",1],["login",1],["login",1]]],
+  ["tiny codex tin moonlighted xmoonlight moonlight_1", []],
+  ["blue-box에서 확인, 192.168.1.9:8080, http://10.2.3.4/, 172.31.3.4", [["private_host",1],["private_host",1],["private_host",1],["private_host",1]]],
+  ["100.120.12.2 [fd7a:115c:a1e0::1] fe80::a", [["private_host",1],["private_host",1],["private_host",1]]],
+  ["moon.local, star.internal\ncheck sky.lan에서 or bird.tail.ts.net.", [["private_host",1],["private_host",1],["private_host",2],["private_host",2]]],
+  ["localhost 127.0.0.1 ::1 192.0.2.1 198.51.100.4 203.0.113.2 2001:db8::1 172.32.1.1 100.128.9.9", []],
+  ["Authorization: Bearer $TOKEN", []],
+  ["test\n-----BEGIN PRIVATE KEY-----\nabcdef\n-----END PRIVATE KEY-----", [["key",2]]],
+  ["ghp_12345678901234567890", [["key",1]]],
+  ["a.lan b.lan c.lan d.lan e.lan f.lan g.lan h.lan i.lan j.lan k.lan l.lan m.lan n.lan o.lan p.lan q.lan r.lan s.lan t.lan u.lan", 20]
+]
