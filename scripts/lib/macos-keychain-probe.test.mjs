@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	ALLOWED,
+	checkTemporaryItem,
+	hostedRunner,
 	enforcementCases,
 	KILLED,
 	probeProblem,
@@ -54,6 +56,80 @@ describe("the probe's verdicts", () => {
 		expect(probeProblem(own, { status: 1, signal: null, stdout: "", stderr: "boom" })).toBe(
 			"the probe gave no status (exit 1): boom",
 		);
+	});
+});
+
+describe("the hosted temporary item", () => {
+	test("both hosting signals are required", () => {
+		const hosted = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
+		expect(hostedRunner(hosted)).toBe(true);
+		expect(hostedRunner({ ...hosted, RUNNER_ENVIRONMENT: "self-hosted" })).toBe(false);
+		expect(hostedRunner({ ...hosted, GITHUB_ACTIONS: undefined })).toBe(false);
+		expect(hostedRunner({})).toBe(false);
+	});
+
+	const builds = { entitled: "owner", adhoc: "adhoc", unentitled: "signed" };
+	function fixture(wrong = {}) {
+		const calls = [];
+		const names = new Set();
+		const values = new Set();
+		let present = false;
+		const report = checkTemporaryItem(group, builds, (program, args, options) => {
+			if (program === "/usr/bin/security") {
+				expect(args.at(-1)).toMatch(/\/Library\/Keychains\/login.keychain-db$/);
+				names.add(args[4]);
+				return { status: wrong.login ?? 44 };
+			}
+			const [asked, action, account] = args;
+			expect(asked).toBe(group);
+			expect(options.input.length).toBe(32);
+			names.add(account);
+			values.add(options.input.toString("hex"));
+			calls.push([program, action]);
+			if (program !== "owner") return answer(wrong.other ?? "status=-34018");
+			if (action === "add") {
+				if (wrong.add) return answer(wrong.add);
+				present = true;
+			}
+			if (action === "delete") present = false;
+			if (action === "read") return answer(present ? wrong.read ?? "same\nstatus=0\n" : "status=-25300");
+			return answer("status=0");
+		});
+		expect(names.size).toBe(1);
+		expect(values.size).toBe(1);
+		const [name] = names;
+		const [value] = values;
+		expect(report.lines.join(" ")).not.toContain(value);
+		return { report, calls, name, value };
+	}
+
+	test("one fresh item survives both other programs and is gone after cleanup", () => {
+		const { report, calls, name, value } = fixture();
+		expect(report.passed).toBe(true);
+		expect(calls).toEqual([
+			["owner", "add"], ["owner", "read"],
+			["adhoc", "read"], ["adhoc", "delete"], ["adhoc", "add"],
+			["signed", "read"], ["signed", "delete"], ["signed", "add"],
+			["owner", "read"], ["owner", "delete"], ["owner", "read"],
+		]);
+		const second = fixture();
+		expect(second.name).not.toBe(name);
+		expect(second.value).not.toBe(value);
+	});
+
+	test.each([{ login: 0 }, { read: "different\nstatus=0" }, { read: "status=0" }, { other: "status=-25300" }, { other: "untrusted output" }])(
+		"reports unexpected results and still cleans up (%j)", (wrong) => {
+			const { report, calls } = fixture(wrong);
+			expect(report.passed).toBe(false);
+			expect(report.lines.join(" ")).not.toContain("untrusted output");
+			expect(calls.at(-2)).toEqual(["owner", "delete"]);
+		},
+	);
+
+	test("a duplicate is never deleted", () => {
+		const { report, calls } = fixture({ add: "status=-25299" });
+		expect(report.passed).toBe(false);
+		expect(calls).toEqual([["owner", "add"]]);
 	});
 });
 

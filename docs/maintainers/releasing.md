@@ -148,11 +148,16 @@ A release with the profile does this in its `build` job:
   profile that isn't a macOS Developer ID profile of this team for exactly that
   App ID, doesn't authorize every entitlement, doesn't list the signing
   certificate, or has less than 365 days left. It then signs a throwaway bundle
-  of `scripts/native/keychain-access-probe.c` with the same profile,
+  of `scripts/native/keychain-access-probe.m` with the same profile,
   entitlements and identity. The bundle must start and get its access group, and
   must be refused a group it doesn't hold. The same bundle without the profile
   must be stopped at launch, and an ad-hoc copy must be refused the group. The
-  probe only looks up an item that never exists.
+  launch checks look up an item that never exists. On disposable hosted
+  runners the probe also reports whether it can add, read and delete a
+  device-only item without prompts, whether the login keychain lacks it and
+  whether both an ad-hoc copy and a signed copy without entitlements are
+  refused. A failure of this extra check appears in the log and summary
+  and does not yet stop a release.
 - Tauri signs every target with one entitlements file. The Hmux sidecars it
   would reach are copied out of the bundle, where no profile vouches for them,
   and the system would stop them. So Tauri builds and signs without
