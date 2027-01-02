@@ -54,6 +54,19 @@ export function validLimit(value: unknown, sender: { name: unknown; project?: un
 	return validAccountLimit({ window, resetsAtMs, scope: scope?.name });
 }
 
+/** Where a kept agent notice stands in Work (#2651). `seq` is present on
+ *  backends that report it (`KeptAt::json`). */
+interface KeptNoticePlace extends ChatMessagePlace {
+	readonly seq?: number;
+}
+
+/** The exact turn an answer notice (`t.*`) was raised for, matching
+ *  `AgentReadMarkV1` (`terminalEpoch`, `turns`). */
+interface AnswerNoticeTurn {
+	readonly terminalEpoch: string;
+	readonly turns: number;
+}
+
 /** One notice (`dure notify`) the backend admitted, as this app is told it.
  * `subscriber` is who this app is on the feed now: its answer goes under it. */
 export interface DureAgentNoticeV1 {
@@ -62,10 +75,11 @@ export interface DureAgentNoticeV1 {
 	readonly text: string;
 	readonly summaryCount?: number;
 	readonly limit?: LimitNotice;
+	readonly turn?: AnswerNoticeTurn;
 	readonly subscriber: string;
 	readonly sender: DureAgentNoticeSenderV1 | null;
 	/** The conversation an agent's notice is kept in as its message (#2651). */
-	readonly kept: ChatMessagePlace | null;
+	readonly kept: KeptNoticePlace | null;
 }
 
 export type DureAgentNoticeEventV1 =
@@ -120,11 +134,38 @@ function sender(value: unknown): DureAgentNoticeSenderV1 | null {
 
 /** Where the backend says a notice is kept; one out of shape reads as not
  * kept, and the notice is still shown. */
-function kept(value: unknown): ChatMessagePlace | null {
-	const { organizationId: organization, conversation } = record(value) ?? {};
+function kept(value: unknown): KeptNoticePlace | null {
+	const { organizationId: organization, conversation, seq } = record(value) ?? {};
 	return isDomainId(organization) && isDomainId(conversation)
-		? { organization, conversation }
+		? {
+				organization,
+				conversation,
+				...(positiveInteger(seq) ? { seq } : {}),
+			}
 		: null;
+}
+
+/** Maximum byte length of an `AgentReadMarkV1` epoch (`MAX_AGENT_READ_MARK_EPOCH_BYTES`). */
+const MAX_ANSWER_TURN_EPOCH_BYTES = 512;
+
+/** The turn an answer notice was raised for, or undefined when absent or out
+ *  of shape (older backends omit it; the notice is still shown). */
+function answerTurn(value: unknown): AnswerNoticeTurn | undefined {
+	const candidate = record(value);
+	if (
+		!candidate ||
+		!nonBlankString(candidate.terminalEpoch) ||
+		/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(candidate.terminalEpoch) ||
+		new TextEncoder().encode(candidate.terminalEpoch).length >
+			MAX_ANSWER_TURN_EPOCH_BYTES ||
+		!positiveInteger(candidate.turns)
+	) {
+		return undefined;
+	}
+	return {
+		terminalEpoch: candidate.terminalEpoch,
+		turns: candidate.turns,
+	};
 }
 
 /** One event of the feed, or `undefined` when it breaks the feed's shape. */
@@ -147,6 +188,7 @@ function parseDureAgentNoticeEvent(
 	const from = sender(notice.sender);
 	const place = kept(notice.kept);
 	const count = notice.summaryCount;
+	const turn = isAnswerNotice({ id: notice.id }) ? answerTurn(notice.turn) : undefined;
 	return {
 		kind: "notice",
 		id: notice.id,
@@ -157,6 +199,7 @@ function parseDureAgentNoticeEvent(
 		...(place && typeof count === "number" && Number.isSafeInteger(count) && count > 0
 			? { summaryCount: count }
 			: {}),
+		...(turn ? { turn } : {}),
 		subscriber: event.subscriber,
 		sender: from,
 		kept: place,
