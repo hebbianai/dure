@@ -1056,8 +1056,8 @@ enum Observation {
     /// This stop ended a Run at rest, whose finished turns its policy holds
     /// back. The stop is held back with them.
     HeldStop,
-    /// Nothing: it is working, or has done nothing to report yet.
-    Working,
+    /// No outcome yet. A quiet interval can be reported without ending work.
+    Working(Option<String>),
     /// The Host was read and the parent already heard the loss.
     Settled,
     /// No runtime remains to answer a request.
@@ -1130,13 +1130,9 @@ async fn deliver_outcome(
             child.settled = true;
             return Ok(nothing(child));
         }
-        Observation::Working => {
+        Observation::Working(quiet) => {
             child.read = true;
-            if let Some(episode) = child
-                .terminal
-                .as_ref()
-                .and_then(|t| quiet_episode(&t.inspection))
-            {
+            if let Some(episode) = quiet {
                 if notify != ChildResultNotifyV1::None {
                     report_quiet(state, operation_id, child, episode).await?;
                 }
@@ -1680,9 +1676,20 @@ async fn report_quiet(
         }
     } else {
         let title = format!("{} {QUIET_HEADLINE}", child.name);
+        let check = if child.terminal.is_some() {
+            format!(
+                "Check its current terminal with `dure read {}`.",
+                child.agent_id
+            )
+        } else {
+            format!(
+                "Check its conversation with `dure transcript {}`.",
+                child.agent_id
+            )
+        };
         let markdown = format!(
-            "Your child Run **{}** {QUIET_DETAIL}.\n\nCheck its current terminal with `dure read {}`.\nAgent `{}` · Run `{run}`.\n",
-            child.name, child.agent_id, child.agent_id
+            "Your child Run **{}** {QUIET_DETAIL}.\n\n{check}\nAgent `{}` · Run `{run}`.\n",
+            child.name, child.agent_id
         );
         send_episode(state, run, child, episode.clone(), title, markdown).await?;
     }
@@ -1702,11 +1709,11 @@ async fn deliberate_wait(state: &ServiceState, child: &LinkedChild) -> Option<bo
     {
         return Some(true);
     }
-    let provider = child
-        .terminal
-        .as_ref()?
-        .inspection
-        .live_provider_process()?;
+    let Some(terminal) = &child.terminal else {
+        // A Chat driver already excluded deliberate waits in its own tree.
+        return Some(false);
+    };
+    let provider = terminal.inspection.live_provider_process()?;
     crate::agent_runtime_transition_apply::left_work::has_dure_wait(provider).await
 }
 
@@ -2062,7 +2069,19 @@ async fn observe_child(
     let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
         ChildRuntime::Terminal(selection, authority) => (selection, authority),
         ChildRuntime::Chat(binding) => {
-            return observe_chat_child(state, child, &binding, turns_reported).await;
+            let observed = observe_chat_child(state, child, &binding, turns_reported).await?;
+            // The conversation can be cached. Read live evidence from this
+            // exact attachment again, even if no timeline row changed.
+            if matches!(observed, Observation::Working(_))
+                && let Ok(commands) = state.agent_conversation_runtimes.for_stop(&binding)
+                && let Some(since) = commands.quiet_since_ms()
+            {
+                return Ok(Observation::Working(Some(format!(
+                    "{QUIET}chat:{}:{since}",
+                    binding.interaction_session_id
+                ))));
+            }
+            return Ok(observed);
         }
         ChildRuntime::Stopped {
             operation_id,
@@ -2267,7 +2286,7 @@ async fn observe_child(
     };
     let Some(outcome) = outcome else {
         return Ok(if inspection.agent_runtime_state.is_some() {
-            Observation::Working
+            Observation::Working(quiet_episode(inspection))
         } else {
             Observation::Unknown
         });
@@ -2368,7 +2387,7 @@ async fn observe_chat_child(
             return Ok(Observation::Outcome(lost));
         }
     }
-    let observation = outcome.map_or(Observation::Working, |mut observed| {
+    let observation = outcome.map_or(Observation::Working(None), |mut observed| {
         if !observed.outcome.ends_run() {
             observed.open_requests = open_requests;
         }
@@ -4627,7 +4646,7 @@ mod tests {
             finished: false,
             conversation: Some(ConversationReading {
                 interaction_session_id: session(id),
-                observation: Observation::Working,
+                observation: Observation::Working(None),
             }),
             repairs: false,
             terminal: None,
@@ -4693,7 +4712,7 @@ mod tests {
         for child in deliveries.children.values_mut() {
             child.conversation = Some(ConversationReading {
                 interaction_session_id: session(&child.name),
-                observation: Observation::Working,
+                observation: Observation::Working(None),
             });
         }
         for _ in 0..3 {

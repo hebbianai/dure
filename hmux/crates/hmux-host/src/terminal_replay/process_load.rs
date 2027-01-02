@@ -1,28 +1,6 @@
 use super::{AgentRuntimeAttention, ProgramStatusState, TerminalReplay, unix_ms_now};
-use crate::local_protocol::ProcessLoadProjection;
-use std::time::{Duration, Instant};
-
-/// One Host measurement of its provider's process tree. A reading is a fact
-/// about a recent window, so it stops being reported once `current_until`
-/// passes: a Host that can no longer sample reads as unknown, not as the last
-/// load it saw.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProcessLoadObservation {
-    pub load: ProcessLoadProjection,
-    /// Only equal, present keys can contribute to the same quiet hour.
-    /// The sampler withholds this during deliberate CLI waits.
-    pub quiet_key: Option<std::num::NonZeroU64>,
-    pub current_until: Instant,
-}
-
-impl ProcessLoadObservation {
-    /// Below this share of one CPU the Host can slow its inspections.
-    pub const IDLE_CPU_PERCENT: u32 = 3;
-
-    pub(crate) fn current_at(self, now: Instant) -> Option<ProcessLoadProjection> {
-        (now < self.current_until).then_some(self.load)
-    }
-}
+pub use crate::process_load::ProcessLoadObservation;
+use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub(super) struct QuietWindow {
@@ -99,32 +77,11 @@ impl TerminalReplay {
             since = since.max(output);
         }
         let elapsed = now.checked_duration_since(since)?;
-        if elapsed < Duration::from_secs(3600) {
+        if elapsed < ProcessLoadObservation::QUIET_FOR {
             return None;
         }
         self.agent_runtime_state()
             .and_then(|state| state.quiet_since_unix_ms)
             .or_else(|| unix_ms_now().checked_sub(u64::try_from(elapsed.as_millis()).ok()?))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_reading_is_reported_only_until_it_expires() {
-        let now = Instant::now();
-        let observation = ProcessLoadObservation {
-            load: ProcessLoadProjection {
-                cpu_percent: 150,
-                process_count: 4,
-                window_ms: 3_000,
-            },
-            quiet_key: std::num::NonZeroU64::new(1),
-            current_until: now + Duration::from_secs(1),
-        };
-        assert_eq!(observation.current_at(now), Some(observation.load));
-        assert_eq!(observation.current_at(now + Duration::from_secs(1)), None);
     }
 }

@@ -18,6 +18,8 @@ pub mod browser_resource;
 #[cfg(feature = "local-runtime")]
 pub mod browser_workspace;
 pub mod local_transport;
+#[cfg(feature = "local-runtime")]
+pub mod process_load;
 pub mod provider_epoch;
 // Hosting a session is a property of the process that owns the PTY. Only the
 // Hmux runtime consumes either module — the client crate touches only

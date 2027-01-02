@@ -23,6 +23,7 @@ struct FakeSession {
     /// Whether an agent run is still going, as Pi's `isStreaming` says.
     running: bool,
     compacting: bool,
+    quiet_since_ms: Option<u64>,
     /// Whether Pi refuses the next prompt, as without a key for its model.
     refuses: bool,
     /// Each prompt's status, by its client message ID.
@@ -78,7 +79,7 @@ impl FakeSession {
         Ok(match request["method"].as_str().unwrap() {
             "get_state" => json!({
                 "sessionId": SESSION, "sessionFile": transcript, "isStreaming": self.running,
-                "isCompacting": self.compacting, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": self.pending_ui,
+                "quietSinceMs": self.quiet_since_ms, "isCompacting": self.compacting, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": self.pending_ui,
                 "thinkingLevel": "off", "model": {"provider": "fixture", "id": "model"},
             }),
             "get_entries" => {
@@ -556,6 +557,27 @@ async fn a_relaunch_reads_waiting_once_pi_is_up_after_the_turn_it_closed() {
         2,
         "the same runtime starts its session once"
     );
+}
+
+#[tokio::test]
+async fn quiet_time_belongs_to_the_live_foreground_turn() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    pi.session().quiet_since_ms = Some(321);
+    sync(&bridge).await;
+    assert_eq!(bridge.quiet_since_ms(), None);
+    send(&service, &binding, &bridge, 1).await.unwrap();
+    sync(&bridge).await;
+    assert_eq!(bridge.quiet_since_ms(), Some(321));
+    pi.session().compacting = true;
+    sync(&bridge).await;
+    assert_eq!(bridge.quiet_since_ms(), None);
+    pi.session().compacting = false;
+    sync(&bridge).await;
+    assert_eq!(bridge.quiet_since_ms(), Some(321));
+    stop(&binding, &bridge, 1).await;
+    assert_eq!(bridge.quiet_since_ms(), None);
+    sync(&bridge).await;
+    assert_eq!(bridge.quiet_since_ms(), None);
 }
 
 #[tokio::test]

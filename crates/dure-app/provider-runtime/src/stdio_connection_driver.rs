@@ -50,6 +50,11 @@ pub trait Relay {
     /// An error ends the driver, and with it the agent.
     fn on_client(&mut self, message: Value) -> Result<Vec<Output>, Error>;
     fn on_agent(&mut self, message: Value) -> Result<Vec<Output>, Error>;
+    /// An update that can arrive without a line from either side. The
+    /// select loop cancels this on every read, so keep progress in the relay.
+    fn next_update(&mut self, _pid: u32) -> impl Future<Output = Output> + Send {
+        std::future::pending()
+    }
 }
 
 /// Runs `[--account <PROVIDER>] [--secret <VARIABLE>] [--agent <AGENT_ID>]
@@ -138,6 +143,7 @@ pub async fn run(
         .stdin
         .take()
         .ok_or_else(|| format!("{agent} stdin missing"))?;
+    let pid = child.id().ok_or("missing provider process ID")?;
     let mut output = child
         .stdout
         .take()
@@ -166,6 +172,9 @@ pub async fn run(
                 written = &mut writer => {
                     written??;
                     return Err(format!("{agent} input closed").into());
+                }
+                update = relay.next_update(pid) => {
+                    deliver(&queue, &mut socket, vec![update]).await?;
                 }
                 accepted = listener.accept(), if socket.is_none() => {
                     let client = accepted?;

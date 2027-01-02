@@ -487,6 +487,25 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
         rows[0]["chatRuntime"],
         chat_runtime_row(&binding, "working")
     );
+    let commands = Arc::new(super::child_result_delivery_tests::RecordingCommands::default());
+    *commands.quiet_since.lock().unwrap() = Some(123);
+    state
+        .agent_conversation_runtimes
+        .register(binding.clone(), commands)
+        .unwrap();
+    let mut quiet = chat_runtime_row(&binding, "working");
+    quiet["quietSinceMs"] = json!(123);
+    assert_eq!(listed_chat_runtime(&state, &relay).await, quiet);
+    state
+        .agent_conversation_runtimes
+        .register(binding, Arc::new(UnansweredCommands))
+        .unwrap();
+    assert!(
+        listed_chat_runtime(&state, &relay)
+            .await
+            .get("quietSinceMs")
+            .is_none()
+    );
 }
 
 /// The `chatRuntime` `attach` adds to the live row of `relay`.

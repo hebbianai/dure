@@ -12,6 +12,7 @@ use crate::stdio_connection_driver::{
 };
 
 const MAX_REQUESTS: usize = 256;
+mod quiet;
 
 struct Route {
     connection: u64,
@@ -27,6 +28,7 @@ struct State {
     routes: BTreeMap<String, Route>,
     prompts: PromptReceipts,
     pending_ui: BTreeMap<String, Value>,
+    shell: Option<quiet::Shell>,
 }
 
 impl State {
@@ -54,6 +56,14 @@ fn changed(message: Value) -> Output {
 }
 
 impl Relay for State {
+    async fn next_update(&mut self, pid: u32) -> Output {
+        let Some(shell) = &mut self.shell else {
+            return std::future::pending().await;
+        };
+        shell.changed(pid).await;
+        changed(Value::Null)
+    }
+
     fn connect(&mut self) {
         self.connection += 1;
     }
@@ -172,6 +182,8 @@ impl Relay for State {
                     json!({"jsonrpc":"2.0","id":route.id,"error":{"code":-32000,"message":message.get("error").and_then(Value::as_str).unwrap_or("Pi command failed")}})
                 };
                 if route.method == "get_state" && result.get("result").is_some() {
+                    result["result"]["quietSinceMs"] =
+                        json!(self.shell.as_ref().and_then(|shell| shell.since_ms));
                     result["result"]["pendingPrompt"] = json!(self.prompts.pending());
                     result["result"]["pendingUi"] =
                         json!(self.pending_ui.values().collect::<Vec<_>>());
@@ -189,6 +201,7 @@ impl Relay for State {
                     message.get("method").and_then(Value::as_str),
                     Some("select" | "confirm" | "input" | "editor")
                 ) {
+                    self.shell = None;
                     if self.pending_ui.len() >= MAX_REQUESTS {
                         return Err("Pi question capacity exceeded".into());
                     }
@@ -200,19 +213,33 @@ impl Relay for State {
                 }
                 Ok(vec![changed(message)])
             }
+            Some("tool_execution_start") => {
+                // A proposed call can wait for approval. Start only when Pi
+                // runs the tool and never keep its arguments.
+                self.shell = (message["toolName"] == "bash" && self.pending_ui.is_empty())
+                    .then(quiet::Shell::default);
+                Ok(vec![changed(Value::Null)])
+            }
+            Some("tool_execution_update" | "message_update") => {
+                let visible = self
+                    .shell
+                    .as_mut()
+                    .is_some_and(|shell| std::mem::take(shell).since_ms.is_some());
+                Ok(if visible {
+                    vec![changed(Value::Null)]
+                } else {
+                    Vec::new()
+                })
+            }
             Some(
-                "message_end"
-                | "agent_settled"
-                | "agent_start"
-                | "compaction_start"
-                | "compaction_end"
-                | "tool_execution_start"
-                | "tool_execution_end",
+                "message_end" | "agent_settled" | "agent_start" | "agent_end" | "compaction_start"
+                | "compaction_end" | "tool_execution_end",
             ) => {
+                self.shell = None;
                 if message.get("type").and_then(Value::as_str) == Some("agent_settled") {
                     self.pending_ui.clear();
                 }
-                Ok(vec![changed(message)])
+                Ok(vec![changed(Value::Null)])
             }
             Some(_) => Ok(Vec::new()),
             None => Err("Pi event type missing".into()),

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use dure_app::*;
@@ -59,6 +59,7 @@ struct PiTimelineBridge<S> {
     replies: crate::agent_conversation::TurnReplies,
     established: AtomicBool,
     compaction: crate::agent_conversation::CompactionClock,
+    quiet_since: AtomicU64,
     idle: AtomicBool,
     connected: AtomicBool,
     accepting: AtomicBool,
@@ -151,6 +152,7 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
         replies: Default::default(),
         established: AtomicBool::new(binding.provider_conversation_ref.is_some()),
         compaction: Default::default(),
+        quiet_since: AtomicU64::default(),
         idle: AtomicBool::new(false),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
@@ -292,15 +294,16 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                 self.journal.commit(vec![accept_input(id)?]).await?;
             }
         }
-        let compacting = state.is_compacting
-            && state.pending_ui.is_empty()
+        let foreground = state.pending_ui.is_empty()
             && projection
                 .active
                 .as_ref()
                 .is_some_and(|turn| projection.stopped.as_ref() != Some(&turn.client_message_id));
-        if self.compaction.observe(compacting) {
-            let _ = self.service.invalidate_runtime(&self.binding).await;
-        }
+        let quiet = state
+            .quiet_since_ms
+            .filter(|_| foreground && state.is_streaming && !state.is_compacting);
+        self.report_activity(foreground && state.is_compacting, quiet)
+            .await;
         let mut pending = BTreeMap::new();
         let mut requests = Vec::new();
         for request in state.pending_ui {
@@ -433,6 +436,14 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         })
     }
 
+    async fn report_activity(&self, compacting: bool, quiet: Option<u64>) {
+        let since = quiet.unwrap_or_default();
+        let previous = self.quiet_since.swap(since, Ordering::Relaxed);
+        if self.compaction.observe(compacting) || previous != since {
+            let _ = self.service.invalidate_runtime(&self.binding).await;
+        }
+    }
+
     fn spawn(self: &Arc<Self>, mut incoming: JsonRpcSocketIncoming) -> tokio::task::JoinHandle<()> {
         self.replies.attach(self.clone());
         let bridge = self.clone();
@@ -460,9 +471,7 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
             }
             rpc.disconnect();
             bridge.connected.store(false, Ordering::SeqCst);
-            if bridge.compaction.observe(false) {
-                let _ = bridge.service.invalidate_runtime(&bridge.binding).await;
-            }
+            bridge.report_activity(false, None).await;
         })
     }
 
@@ -656,6 +665,11 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
             .flatten()
     }
 
+    fn quiet_since_ms(&self) -> Option<u64> {
+        let since = self.quiet_since.load(Ordering::Relaxed);
+        (since != 0 && self.is_connected()).then_some(since)
+    }
+
     fn turn_replies(&self) -> Option<(&crate::agent_conversation::TurnReplies, Duration)> {
         Some((&self.replies, self.client.rpc.request_timeout()))
     }
@@ -774,9 +788,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .request_with_timeout("abort", json!({}), rpc.request_timeout())
                 .await
                 .map_err(store_error)?;
-            if self.compaction.observe(false) {
-                let _ = self.service.invalidate_runtime(&self.binding).await;
-            }
+            self.report_activity(false, None).await;
             projection.stopped = Some(request.client_message_id.clone());
             Ok(receipt.result)
         })
