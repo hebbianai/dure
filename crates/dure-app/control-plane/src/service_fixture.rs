@@ -751,6 +751,7 @@ fn open_service(
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        cloud_tasks: Default::default(),
         provider_suggestions: Default::default(),
         start_queue: Default::default(),
         resume_choices: Default::default(),

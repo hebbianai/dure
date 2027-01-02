@@ -367,9 +367,9 @@ async fn keep_private_here(
     let provider = body["providerId"].as_str().ok_or_else(invalid)?;
     let text = body["note"].as_str().ok_or_else(invalid)?;
     agent_start::validate_prompt(text, &[])?;
-    let findings = crate::cloud_task::check(
+    let findings = crate::cloud_task::first_check(
         state,
-        resolved.as_ref().map(|p| p.project.root()),
+        resolved.as_ref().map(|p| &p.project),
         provider,
         text,
     )

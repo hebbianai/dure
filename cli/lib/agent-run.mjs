@@ -326,8 +326,9 @@ export async function collectAgentRun(options = {}) {
     const cloud = CLOUDS[options.providerId] ?? "the cloud";
     const lines = (error.findings ?? []).map(privateFinding).join(", ");
     const why = lines ? ` ${lines}.` : "";
+    const asked = !options.placeChoice ? "--cloud" : options.placeChoice.context.onlyIfChosen ? "" : "--cloud-if-possible";
     error.message = "This task wasn't sent to " + cloud + "." + why +
-      " Change the text and run the command again, or add --here to run it on this computer." +
+      ` Change the text and run the command again, or ${asked ? `use --here instead of ${asked}` : "add --here"} to run it on this computer.` +
       (options.generatedKey ? "" : " Use a new --idempotency-key when you change the text.");
   }
   return result;

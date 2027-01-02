@@ -43,14 +43,13 @@ function whyHere({ why, account = "" }: PlaceNotice, cloud: string): string | un
 		case "default_branch":
 			return t(`talk.place.why.${why.reason}`);
 		case "cloud_task_private":
-			if (!why.line || !Number.isSafeInteger(why.line) || why.line < 1) return undefined;
 			switch (why.kind) {
 				case "home_path":
 				case "email":
 				case "login":
 				case "private_host":
 				case "key":
-					return t(`talk.place.why.${why.kind}`, { line: why.line });
+					return t(`talk.place.why.${why.kind}`);
 				default:
 					return undefined;
 			}

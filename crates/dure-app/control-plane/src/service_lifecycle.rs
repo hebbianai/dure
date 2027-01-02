@@ -957,6 +957,7 @@ async fn prepare_control_plane(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        cloud_tasks: Default::default(),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
         start_queue: Default::default(),

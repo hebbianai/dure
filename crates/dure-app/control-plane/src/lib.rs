@@ -857,6 +857,7 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    cloud_tasks: cloud_task::Clean,
     provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,

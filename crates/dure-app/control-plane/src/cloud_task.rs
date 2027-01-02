@@ -1,10 +1,11 @@
 //! Private details in a first cloud prompt. Only Finding crosses the check:
 //! never a substring, a byte position, or even the size of a match.
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use dure_app::ProviderCredentialProfileStore as _;
 use serde::Serialize;
@@ -17,6 +18,8 @@ pub(crate) const CAPABILITY: &str = "agent_spawn.cloud_task_private.v1";
 pub(crate) const CODE: &str = "cloud_task_private";
 const LIMIT: Duration = Duration::from_secs(6);
 const MAX: usize = 20;
+/// How long a start may take from the question about its place to its launch.
+const CLEAN_FOR: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -465,7 +468,7 @@ async fn against_repository(
     findings(text, facts, &published)
 }
 
-pub(crate) async fn check(
+async fn check(
     state: &ServiceState,
     root: Option<&Path>,
     provider: &str,
@@ -506,6 +509,7 @@ pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchEr
 
 /// Passed only within one start, never read from a request or a journal.
 /// Authorization has already matched the actual prompt to this plan's digest.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Checked {
     digest: dure_app::AgentSpawnPromptDigestV1,
     provider: String,
@@ -513,11 +517,81 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
+    fn new(
+        digest: dure_app::AgentSpawnPromptDigestV1,
+        provider: &str,
+        project: &crate::project_catalog::ProjectAuthority,
+    ) -> Self {
+        Self {
+            digest,
+            provider: provider.to_owned(),
+            project: project.projection().id.clone(),
+        }
+    }
+
     pub(crate) fn covers(self, request: &dure_app::AgentSpawnPreviewRequestV1) -> bool {
         request.prompt_digest.as_ref() == Some(&self.digest)
             && request.provider_id.as_str() == self.provider
             && request.project_id.as_str() == self.project
     }
+}
+
+/// What the check before a start found clean. The start itself has to decide
+/// the same: Git may answer the first time and be too slow the second, and the
+/// person would read a refusal of a task that Dure sent to the cloud itself.
+#[derive(Default)]
+pub(crate) struct Clean(Mutex<VecDeque<(Checked, Instant)>>);
+
+impl Clean {
+    fn keep(&self, checked: Checked) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|(other, at)| *other != checked && at.elapsed() < CLEAN_FOR);
+        if kept.len() == 32 {
+            kept.pop_front();
+        }
+        kept.push_back((checked, Instant::now()));
+    }
+
+    fn holds(&self, checked: &Checked) -> bool {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.iter()
+            .any(|(other, at)| other == checked && at.elapsed() < CLEAN_FOR)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
+/// The check before a start, which the start then goes by.
+pub(crate) async fn first_check(
+    state: &ServiceState,
+    project: Option<&crate::project_catalog::ProjectAuthority>,
+    provider: &str,
+    text: &str,
+) -> Vec<Finding> {
+    let found = check(state, project.map(|p| p.root()), provider, text).await;
+    if found.is_empty()
+        && let Some(project) = project
+    {
+        let digest = dure_app::AgentSpawnPromptDigestV1::sha256(text);
+        state
+            .cloud_tasks
+            .keep(Checked::new(digest, provider, project));
+    }
+    found
+}
+
+/// Whether the cloud was given this start's task already, or may have been.
+/// The conversation records that first and never sends the same message again.
+pub(crate) async fn handed_over(
+    state: &ServiceState,
+    receipt: &dure_app::AgentSpawnJournalReceiptV1,
+) -> bool {
+    crate::agent_start::structured_prompt(state, receipt)
+        .await
+        .is_some()
 }
 
 pub(crate) async fn before_note(
@@ -529,17 +603,15 @@ pub(crate) async fn before_note(
     confirmed: Option<&str>,
 ) -> Result<Checked, BackendDispatchError> {
     let digest = dure_app::AgentSpawnPromptDigestV1::sha256(text);
-    if confirmed != Some(digest.as_str()) {
+    let confirmed = confirmed == Some(digest.as_str());
+    let checked = Checked::new(digest, provider, project);
+    if !confirmed && !state.cloud_tasks.holds(&checked) {
         let found = check(state, (!owned).then(|| project.root()), provider, text).await;
         if !found.is_empty() {
             return Err(refusal(provider, &found));
         }
     }
-    Ok(Checked {
-        digest,
-        provider: provider.to_owned(),
-        project: project.projection().id.clone(),
-    })
+    Ok(checked)
 }
 
 pub(crate) async fn discard(
@@ -560,6 +632,9 @@ pub(crate) async fn guard_apply(
     receipt: &dure_app::AgentSpawnJournalReceiptV1,
     text: &str,
 ) -> Result<(), BackendDispatchError> {
+    if handed_over(state, receipt).await {
+        return Ok(());
+    }
     let project = crate::projects_catalog_before_effects(state)
         .await
         .ok()

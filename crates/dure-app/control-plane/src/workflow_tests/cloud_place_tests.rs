@@ -291,6 +291,33 @@ async fn a_start_from_the_phone_follows_the_choice() {
         (Some(json!({"kind":"here","why":why})), None)
     );
 
+    // Git knows at the first look that the repository has the path, and can't
+    // tell at the second. The start goes by the first.
+    fs::write(folder.join("paths"), "/home/lunarbird/work").unwrap();
+    git(folder, &["add", "paths"]);
+    git(folder, &["commit", "-qm", "paths"]);
+    publish_main(folder);
+    let mut known = body.clone();
+    known["idempotencyKey"] = json!("press-known");
+    known["note"] = json!("Read /home/lunarbird/work");
+    let place = crate::agent_start::follow_choice(&state, &mut known).await;
+    assert_eq!(place.unwrap()["kind"], "cloud");
+    git(folder, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let phone = crate::agent_start::Source::Phone;
+    let sent = crate::agent_start::start(&state, &authority, phone, &known).await;
+    assert_eq!(sent.unwrap()["receipt"]["state"], "succeeded");
+    let mut unseen = known.clone();
+    unseen["idempotencyKey"] = json!("press-unseen");
+    unseen["note"] = json!("List /home/lunarbird/work");
+    let phone = crate::agent_start::Source::Phone;
+    let refused = crate::agent_start::start(&state, &authority, phone, &unseen).await;
+    assert_eq!(refused.unwrap_err().code, "cloud_task_private");
+    publish_main(folder);
+
     let mut next = body.clone();
     let started = ask(Ask::Start, body).await.unwrap();
     let worktree = &started["receipt"]["plan"]["request"]["worktree"];
@@ -853,4 +880,53 @@ async fn private_cloud_choice_is_capability_gated_and_does_not_write_the_task() 
             .unwrap()
             .is_none()
     );
+}
+
+/// The task went out and its answer got lost. Sent again, the start must not
+/// say that nothing was sent; before its task went out, it is still checked.
+#[tokio::test]
+async fn a_cloud_start_sent_again_is_refused_only_before_its_task_went_out() {
+    let (root, mut state, _, _) = backend().await;
+    let repository = register_child_project(&state).await;
+    let folder = repository.path();
+    fs::write(folder.join("hosts"), "windmill.lan").unwrap();
+    git(folder, &["add", "hosts"]);
+    git(folder, &["commit", "-qm", "hosts"]);
+    publish_main(folder);
+    install_codex_chat(
+        &root,
+        &mut state,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo codex-cli 0.179.0; exit; fi\ncat > /dev/null\necho sent >> \"$0.sent\"\n",
+    );
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let body = json!({ "schemaVersion": 1, "idempotencyKey": "sent-again",
+        "note": "Connect to windmill.lan", "providerId": "codex",
+        "worktree": { "kind": "cloud", "environmentId": "default" },
+        "place": { "kind": "project", "projectId": "child-result-project" } });
+    let start = async || {
+        let source = crate::agent_start::Source::DesktopOrCli;
+        crate::agent_start::start(&state, &authority, source, &body).await
+    };
+    let first = start().await.unwrap();
+    assert_eq!(first["receipt"]["state"], "retry_required", "{first}");
+    // From now on the same text has a finding.
+    git(folder, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+    state.cloud_tasks.forget();
+    start().await.unwrap();
+    let count = root.path().canonicalize().unwrap().join("codex.sent");
+    assert_eq!(fs::read_to_string(&count).unwrap(), "sent\n");
+
+    // The launch alone sends nothing: the conversation has no such message yet.
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::query("DELETE FROM agent_turn_effects")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    assert_eq!(start().await.unwrap_err().code, "cloud_task_private");
+    assert_eq!(fs::read_to_string(&count).unwrap(), "sent\n");
 }

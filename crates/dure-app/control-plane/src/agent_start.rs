@@ -336,13 +336,18 @@ pub(crate) async fn start(
     let project = &resolved.project;
     // A name and title can both come from the note. Check before even the
     // prepare-only plan is written, and before keeping a message for New.
-    let planned_cloud = existing.as_ref().is_some_and(|r| {
+    let planned_cloud = existing.as_ref().filter(|r| {
         matches!(
             r.plan.request.worktree,
             dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
         )
     });
-    let checked = if cloud || planned_cloud {
+    // A start sent again after its task went out must not hear that it didn't.
+    let handed_over = match planned_cloud {
+        Some(receipt) => crate::cloud_task::handed_over(state, receipt).await,
+        None => false,
+    };
+    let checked = if (cloud || planned_cloud.is_some()) && !handed_over {
         let marked = matches!(source, Source::Person)
             && !incoming.unattended
             && !incoming.started_by_agent

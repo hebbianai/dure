@@ -325,7 +325,7 @@ describe("agent spawn query contract", () => {
         "--no-parent", ...flags, "Read /home/lunarbird"], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
       const first = await run();
       expect(first.status).not.toBe(0);
-      expect(first.stdout + first.stderr).toContain("This task wasn't sent to Codex Cloud. Line 12 has a home folder path. Change the text and run the command again, or add --here to run it on this computer.");
+      expect(first.stdout + first.stderr).toContain(`This task wasn't sent to Codex Cloud. Line 12 has a home folder path. Change the text and run the command again, or use --here instead of ${option} to run it on this computer.`);
       findings.push({ kind: "email", line: 30 });
       const second = await run("--idempotency-key", "supplied");
       expect(second.stdout + second.stderr).toContain("Line 12 has a home folder path, line 30 an email address.");
