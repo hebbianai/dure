@@ -171,6 +171,7 @@ impl Rest {
         shown.turn_failure = None;
         shown.at_limit = (self.after_failure && self.at_limit).then_some(true);
         shown.heavy_turn_wait = None;
+        shown.quiet_since_ms = None;
         if self.after_failure {
             shown.settled_at_ms = None;
             shown.stopped_at_ms = None;
@@ -240,17 +241,28 @@ impl Recovery {
             .then_some(true)
     }
 
-    fn heavy_turn_wait(
+    /// A newer reading can rule out the screen's quiet turn, never date one.
+    fn present_turn(
         &self,
         agent_id: &str,
         state: row_state::RowState,
-    ) -> Option<dure_hub_protocol::catalog::HeavyTurnWait> {
-        matches!(
-            state,
-            row_state::RowState::Working | row_state::RowState::Waiting
-        )
-        .then(|| self.heavy_turn_waits.get(agent_id).cloned())
-        .flatten()
+        shown: &mut SessionPresentation,
+    ) {
+        let active = shown.resting_since_ms.is_none() && shown.compacting_since_ms.is_none();
+        shown.heavy_turn_wait = if active
+            && shown.continues_at_ms.is_none()
+            && shown.recovery_fault.is_none()
+            && matches!(
+                state,
+                row_state::RowState::Working | row_state::RowState::Waiting
+            ) {
+            self.heavy_turn_waits.get(agent_id).cloned()
+        } else {
+            None
+        };
+        if !active || state != row_state::RowState::Working || shown.heavy_turn_wait.is_some() {
+            shown.quiet_since_ms = None;
+        }
     }
 }
 
@@ -766,15 +778,7 @@ impl WatchedRows {
                     None => recovery.continues_at_ms.get(&row.agent_id).copied(),
                 };
                 presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
-                presentation.heavy_turn_wait = if presentation.resting_since_ms.is_none()
-                    && presentation.compacting_since_ms.is_none()
-                    && presentation.continues_at_ms.is_none()
-                    && presentation.recovery_fault.is_none()
-                {
-                    recovery.heavy_turn_wait(&row.agent_id, shows.display_state)
-                } else {
-                    None
-                };
+                recovery.present_turn(&row.agent_id, shows.display_state, presentation);
                 if fault_wait.is_none()
                     && presentation.continues_at_ms.is_some()
                     && let Some((reason, account)) = recovery.held.get(&row.agent_id)
@@ -965,15 +969,7 @@ impl WatchedRows {
                 None => recovery.continues_at_ms.get(&watched.agent_id).copied(),
             };
             presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
-            presentation.heavy_turn_wait = if presentation.resting_since_ms.is_none()
-                && presentation.compacting_since_ms.is_none()
-                && presentation.continues_at_ms.is_none()
-                && presentation.recovery_fault.is_none()
-            {
-                recovery.heavy_turn_wait(&watched.agent_id, shows.display_state)
-            } else {
-                None
-            };
+            recovery.present_turn(&watched.agent_id, shows.display_state, presentation);
             if fault_wait.is_none()
                 && presentation.continues_at_ms.is_some()
                 && let Some((reason, account)) = recovery.held.get(&watched.agent_id)

@@ -163,6 +163,8 @@ const RETRIED = "The rebuilt image links again. The fix is on the branch.";
 export interface ChatFixtureOptions {
 	/** How long the agent takes per message. */
 	readonly stepMs?: number;
+	/** Leave the first turn working without output since this time. */
+	readonly quietSinceMs?: number;
 	/** Earlier exchanges before this turn, for a conversation long enough to scroll. */
 	readonly history?: number;
 	/** How the turn ends: done, or on an API error after its second message. */
@@ -260,6 +262,7 @@ export interface ChatFixture {
 
 export function createChatFixture({
 	stepMs = 2_500,
+	quietSinceMs,
 	history = 0,
 	end = "done",
 	held = 0,
@@ -507,6 +510,7 @@ export function createChatFixture({
 		},
 		start(observed) {
 			observe = observed;
+			if (quietSinceMs !== undefined) return observe({ ...runtime("working"), quietSinceMs });
 			observe(runtime("working"));
 			const steps = end === "failed" ? [...STEPS.slice(0, 2), API_ERROR] : STEPS;
 			const ended = () => {

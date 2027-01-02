@@ -23,7 +23,7 @@ import iconX from "./assets/icon-x.svg";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { ApprovalAnswer } from "./chat";
 import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
-import { stateWords, workingWords } from "./workingTurn";
+import { stateWords, turnStatus, workingWords } from "./workingTurn";
 import { failureRowText } from "./agentRowText";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
@@ -248,12 +248,8 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 		};
 	if (stop) return undefined;
 	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
-		if (
-			item.view.compactingSinceMs !== undefined ||
-			item.view.heavyTurnWait !== undefined ||
-			item.view.workingSinceMs !== undefined ||
-			item.view.progressUnconfirmed
-		)
+		const shown = turnStatus(item.view);
+		if (shown.kind !== "working" || shown.sinceMs !== undefined)
 			return { working: workingWords(item.view, "list"), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	}

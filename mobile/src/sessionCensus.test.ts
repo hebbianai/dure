@@ -499,6 +499,20 @@ it("records offline_since_unix_ms only on hub_computer_offline, keeps it across 
   expect(state.hubs[0].offline_since_unix_ms).toBeUndefined();
 });
 
+it("keeps an idle terminal chat's clock out of list comparisons", async () => {
+  state.hubs = [hubs[0]];
+  const chat = { ...probe, sessions: [{ ...session, conversation: true }] };
+  native.hubOpen.mockResolvedValueOnce({ ...chat, now_unix_ms: Date.now() });
+  await census.hubs();
+  const clock = state.hubSessions.fast.turnClock!;
+  expect(clock.attachedNow()).toBe(Date.now());
+  publish.mockClear();
+  native.hubOpen.mockResolvedValueOnce(chat);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(publish).not.toHaveBeenCalled();
+  expect(clock.attachedNow()).toBeUndefined();
+});
+
 it("never publishes a clock-only answer, and waits for a post-return read even if an old one lands", async () => {
   state.hubs = [hubs[0]];
   const start = Date.now();

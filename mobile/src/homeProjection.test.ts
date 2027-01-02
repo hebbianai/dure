@@ -97,6 +97,17 @@ afterEach(() => {
 	document.body.replaceChildren();
 });
 
+it("passes the quiet time only from a reachable computer reporting a working turn", () => {
+	const hub = model.hubs[0];
+	const quietSinceMs = now - 83 * 60_000;
+	const sessions = hub.sessions.map(row => ({ ...row, presentation: { ...row.presentation, quietSinceMs } }));
+	const rows = (reachable: boolean) => homeRows({ ...model, hubs: [{ ...hub, sessions, reachable }] }).rows;
+	const live = rows(true);
+	expect(live.find(view => view.row.sessionId === "one")?.quietSinceMs).toBe(quietSinceMs);
+	expect(live.find(view => view.row.sessionId === "two")?.quietSinceMs).toBeUndefined();
+	expect(rows(false).every(view => view.quietSinceMs === undefined)).toBe(true);
+});
+
 it("uses the hub presentation when the preferred attach route is direct SSH", () => {
 	const original = model.hubs[0].sessions[2];
 	model = {

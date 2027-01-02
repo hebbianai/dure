@@ -2303,6 +2303,67 @@ fn watched_turn_failures_clear_with_the_error() {
 }
 
 #[test]
+fn a_newer_reading_keeps_the_quiet_time_only_for_a_working_turn() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let quiet = || SessionPresentation {
+        display_state: Some("working".into()),
+        quiet_since_ms: Some(T0),
+        ..SessionPresentation::default()
+    };
+    let serve = |activity, recovery: &Recovery| {
+        rows.rows.chat_read("chat-a", &activity, Some(T0));
+        let mut chat = chat_session("chat-a");
+        chat.presentation = Some(quiet());
+        rows.rows.serve_chats(
+            std::slice::from_mut(&mut chat),
+            &rows.layout.get_with_screen().1,
+            true,
+            recovery,
+            None,
+        );
+        chat.presentation.unwrap().quiet_since_ms
+    };
+    let plain = Recovery::default();
+    let working = || chat_activity("working", "none");
+    assert_eq!(serve(working(), &plain), Some(T0));
+    assert_eq!(serve(chat_activity("waiting", "none"), &plain), None);
+    assert_eq!(
+        serve(chat_activity("waiting", "approval_required"), &plain),
+        None
+    );
+    let mut done = chat_activity("waiting", "none");
+    done.turn_completed_sequence = "1".into();
+    assert_eq!(serve(done, &plain), None);
+    let mut compacting = working();
+    compacting.compacting_since_ms = Some(T0 + 1);
+    assert_eq!(serve(compacting, &plain), None);
+    let wait = dure_hub_protocol::catalog::HeavyTurnWait {
+        program: None,
+        ahead: 1,
+        since_ms: T0,
+    };
+    let heavy = Recovery {
+        heavy_turn_waits: [("chat-a".to_owned(), wait)].into(),
+        ..Recovery::default()
+    };
+    assert_eq!(serve(working(), &heavy), None);
+    let mut resting = quiet();
+    Rest {
+        since_ms: T0,
+        after_failure: false,
+        at_limit: false,
+    }
+    .present(&mut resting);
+    assert!(
+        serde_json::to_value(resting)
+            .unwrap()
+            .get("quietSinceMs")
+            .is_none()
+    );
+}
+
+#[test]
 fn heavy_turn_wait_reaches_working_and_waiting_rows_but_never_hides_attention_or_rest() {
     let rows = Rows::new();
     rows.rows.chat_joins(Writer::Rows);

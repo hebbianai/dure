@@ -74,7 +74,7 @@ import {
 import type { CopyText } from "./chatCodeBlock";
 import { chatDelivery, type Flight } from "./chatDelivery";
 import { createChatFrame } from "./chatFrame";
-import { chatStatusClock, compactionCaption, workingWords } from "./workingTurn";
+import { chatStatusClock, compactionCaption, createWorkingStatus, turnStatus } from "./workingTurn";
 import type { AskImage } from "./chatImages";
 import {
   afterDelivery,
@@ -148,6 +148,7 @@ export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions, Lo
   readonly fallBack: (fallback: ChatFallback) => void;
   readonly storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   readonly now?: () => number;
+  readonly attachedNow?: () => number | undefined;
   readonly pollIntervalMs?: number;
   /**
    * Ask the computer for the agent's running background work. Given only when
@@ -421,14 +422,15 @@ export function createChatView(options: ChatViewOptions): ChatController {
   };
 
   const followStatus = chatStatusClock(status);
+  const showTurn = createWorkingStatus(status);
   const paintStatus = () => {
     const state = readiness();
     const empty = list.childElementCount === 0 && !queued && !sent && !held.texts().length;
-    const drawn = JSON.stringify([fallback, wait, transcript === undefined, state, empty, runtime?.compactingSinceMs, load.moving()]);
+    const shown = runtime && turnStatus(runtime);
+    const drawn = JSON.stringify([fallback, wait, transcript === undefined, state, empty, shown, load.moving()]);
     if (drawn === statusDrawn) return;
     statusDrawn = drawn;
     const parts: Node[] = [];
-    let compacting = false;
     const say = (text: string) => parts.push(element("span", undefined, t(text)));
     if (fallback) {
       say(FALLBACK_TEXT[fallback]);
@@ -446,9 +448,13 @@ export function createChatView(options: ChatViewOptions): ChatController {
     } else if (!transcript) {
       parts.push(loader(12));
       say("chat.loading");
-    } else if (runtime?.compactingSinceMs !== undefined) {
-      compacting = true;
-      parts.push(loader(12), workingWords({ compactingSinceMs: runtime.compactingSinceMs, turnClock: turnClock(now(), now) }));
+    } else if (shown?.kind === "compacting" || (shown?.kind === "quiet" && state === "working")) {
+      const sample = shown.kind === "quiet" ? options.attachedNow?.() : undefined;
+      showTurn(shown, turnClock(sample ?? now(), now), true);
+      load.compactingShown(shown.kind === "compacting");
+      status.hidden = false;
+      followStatus(visible && !disposed);
+      return;
     } else if (state === "working") {
       parts.push(loader(12));
       say("chat.status.working");
@@ -458,7 +464,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       say("chat.empty");
     }
     status.replaceChildren(...parts);
-    load.compactingShown(compacting);
+    load.compactingShown(false);
     status.hidden = parts.length === 0;
     followStatus(visible && !disposed);
   };

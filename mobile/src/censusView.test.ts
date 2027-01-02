@@ -819,6 +819,50 @@ describe("the Work list", () => {
     expect(rowOf(screen, "busy")?.querySelector(".work-row__words")?.textContent).toBe("Compacting · 2 min");
   });
 
+  it("times no output from the computer alone, with wrapping words and the working dot", () => {
+    vi.useFakeTimers({ now: NOW + 10 * MINUTE });
+    const presentation = { quietSinceMs: NOW - 83 * MINUTE };
+    const session = agent("tests", "working", 1, { presentation });
+    const hub = hubListing(computer, answer(NOW, [session]));
+    const draw = (reachable: boolean) => renderHomeScreen(model({ hubs: [{ ...hub, reachable }] }), noActions, NOW);
+    const screen = draw(true);
+    const stop = followWorkingMinutes(screen);
+    try {
+      const row = rowOf(screen, "tests")!;
+      const words = row.querySelector(".work-row__words--working .working-turn--quiet");
+      expect(words?.textContent).toBe("No output · 1 hr 23 min");
+      expect(row.textContent).not.toContain("processor");
+      expect(row.querySelector(".work-row__unread, [role=alert]")).toBeNull();
+      for (const [name, value] of Object.entries(agentStatusMarkData("working"))) {
+        expect(row.querySelector(".agent-status-dot")?.getAttribute(name)).toBe(value);
+      }
+      vi.advanceTimersByTime(MINUTE);
+      expect(words?.textContent).toBe("No output · 1 hr 24 min");
+      expect(draw(false).textContent).not.toContain("No output");
+      for (const next of [agent("tests", "working"), agent("tests", "waiting", 1, { presentation })]) {
+        expect(renderHomeScreen(model(onLaptop([next])), noActions, NOW).textContent).not.toContain("No output");
+      }
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows compaction then a heavy command before no output, then unconfirmed progress", () => {
+    const quiet = { quietSinceMs: NOW - 83 * MINUTE, progressUnconfirmed: true as const };
+    const heavy = { ...quiet, heavyTurnWait: { ahead: 1, sinceMs: NOW - MINUTE } };
+    const sessions = [
+      agent("compacting", "working", 1, { presentation: { ...heavy, compactingSinceMs: NOW - 2 * MINUTE } }),
+      agent("heavy", "working", 2, { presentation: heavy }),
+      agent("quiet", "working", 3, { presentation: quiet }),
+    ];
+    const screen = renderHomeScreen(model({ hubs: [hubListing(computer, answer(NOW, sessions))] }), noActions, NOW);
+    const words = (id: string) => rowOf(screen, id)?.querySelector(".working-turn")?.textContent;
+    expect(words("compacting")).toBe("Compacting · 2 min");
+    expect(words("heavy")).toBe("Waits for 1 other heavy command, 1\u00A0min so far");
+    expect(words("quiet")).toBe("No output · 1 hr 23 min");
+  });
+
   it("shows a heavy-command turn wait line with live elapsed minutes and safe program name (#4860)", () => {
     vi.useFakeTimers({ now: NOW });
     const clock = turnClock(NOW);
