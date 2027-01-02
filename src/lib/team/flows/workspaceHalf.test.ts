@@ -201,6 +201,13 @@ describe("createWorkspaceHalf", () => {
 		);
 	});
 
+	it("requires native support to found a workspace for agent questions", async () => {
+		const made = calls();
+		const half = createWorkspaceHalf(made, vi.fn());
+		await half.actions.create({ ...draft, agentQuestions: true });
+		expect(made.create).toHaveBeenCalledWith({ agentQuestions: "Harbor" }, "Ada");
+	});
+
 	it("tells why a founding was not done, and reads nothing again", async () => {
 		const made = calls({
 			create: vi.fn(async () => {

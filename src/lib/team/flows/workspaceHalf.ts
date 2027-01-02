@@ -28,7 +28,7 @@ import type {
 /** The app's native calls for hosting and membership, each as it answers. */
 export interface TeamWorkspaceCalls {
 	/** Founds a workspace this computer hosts, sealed at the person's prompt. */
-	create(name: string, displayName: string): Promise<unknown>;
+	create(name: string | { agentQuestions: string }, displayName: string): Promise<unknown>;
 	/** The workspaces this computer's hub hosts. */
 	hosted(): Promise<unknown>;
 	deleteHosted(organization: OrganizationId): Promise<unknown>;
@@ -250,9 +250,12 @@ export function createWorkspaceHalf(
 		refresh,
 		actions: {
 			create: async (draft) => {
+				// The required name changes shape so an older app or host refuses
+				// this request even if it ignores unknown optional fields.
+				const name = draft.agentQuestions ? { agentQuestions: draft.name } : draft.name;
 				const founded = await changing(
 					outcome(
-						() => calls.create(draft.name, draft.displayName),
+						() => calls.create(name, draft.displayName),
 						readFounded,
 					),
 					true,

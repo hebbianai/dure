@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::id::{
     Action, DeviceId, KeystoreClass, PrincipalId, PrincipalKind, RelationId, RoleName,
 };
+use crate::names::action;
 use crate::policy::facts::{MAX_SET_ROWS, PolicyFacts};
 use crate::policy::relation::{RelationRow, SetRef, Subject};
 use crate::policy::vocabulary::{ActionSpec, MAX_ANCESTRY, Policy};
@@ -268,6 +269,11 @@ fn evaluate(
     if spec.team_only && admitted.organization == Some(OrganizationKind::Personal) {
         return Err(DenyReason::PersonalOrganization);
     }
+    if admitted.organization == Some(OrganizationKind::AgentQuestions)
+        && matches!(action.as_str(), action::DM_OPEN | action::AGENT_REGISTER)
+    {
+        return Err(DenyReason::NoGrant);
+    }
     let mut valid_until_ms = admitted.valid_until_ms;
 
     let by = if spec.reserved {
@@ -325,7 +331,10 @@ fn evaluate(
     // What a person says in a team organization must be theirs, and not
     // that of something else on their machine.
     if (spec.needs_attestation || spec.needs_presence)
-        && admitted.organization == Some(OrganizationKind::Team)
+        && matches!(
+            admitted.organization,
+            Some(OrganizationKind::Team | OrganizationKind::AgentQuestions)
+        )
         && admitted.principal.kind.is(PrincipalKind::PERSON)
     {
         word.on(policy, admitted.keystore.as_ref())

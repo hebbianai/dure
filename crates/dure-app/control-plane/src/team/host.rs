@@ -12,7 +12,7 @@ use dure_team::host::{
 use dure_team::id::{ClientId, DeviceId, Handle, InviteId, OrgId, PrincipalId};
 use dure_team::identity::{Credential, Opener, Session};
 use dure_team::policy::{Attested, Context};
-use dure_team::principal::Standing;
+use dure_team::principal::{OrganizationKind, Standing};
 use dure_team_sqlite::{Ports, StoreError, Stored, TeamStore};
 
 use super::attested::SignedCommand;
@@ -383,14 +383,14 @@ impl TeamHost {
                 .ok()
                 .and_then(|directory| self.home.created(&directory));
             if asked.is_some_and(|asked| asked.client_id == client_id) {
-                match self.founded(organization).await {
+                match self.founded(organization, founding.name.kind()).await {
                     // Its making stopped before it held anything: nobody was
                     // answered, and it is made again.
                     Err(TeamHostError::Unfounded) => {
                         self.remove(organization).await?;
                         hosted -= 1;
                     }
-                    found => return found.map(Ok),
+                    found => return found,
                 }
             }
         }
@@ -455,20 +455,28 @@ impl TeamHost {
     }
 
     /// The organization a request already made, as its creation answered.
-    async fn founded(&self, organization: &OrgId) -> Result<Created, TeamHostError> {
+    async fn founded(
+        &self,
+        organization: &OrgId,
+        kind: OrganizationKind,
+    ) -> Result<Result<Created, Refusal>, TeamHostError> {
         let store = self.store_held(organization).await?;
         let organization = organization.clone();
         let now_ms = (self.clock)();
         let seen = look(&store, move |facts| {
-            let root = facts.charter()?.root;
+            let charter = facts.charter()?;
+            if charter.kind != kind {
+                return Some(Err(Refusal::ClientIdReused));
+            }
+            let root = charter.root;
             let handle = facts.person_record(&root)?.handle;
             let device = facts.devices_of(&root, now_ms, 1).into_iter().next()?;
-            Some(Created {
+            Some(Ok(Created {
                 organization,
                 principal: root,
                 device,
                 handle,
-            })
+            }))
         });
         seen.await?.ok_or(TeamHostError::Unavailable(
             "the organization holds no founder".to_string(),

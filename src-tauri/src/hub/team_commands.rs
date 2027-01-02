@@ -22,7 +22,7 @@ use crate::team::commands::{
 pub async fn hub_team_create(
     app: tauri::AppHandle,
     webview: tauri::Webview,
-    name: String,
+    name: dure_team::host::FoundingName,
     display_name: String,
 ) -> Result<TeamFounded, TeamError> {
     caller(&webview)?;

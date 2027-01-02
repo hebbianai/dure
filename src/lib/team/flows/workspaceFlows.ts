@@ -40,6 +40,7 @@ export function createClientId(
 ): string {
 	return last &&
 		last.name === draft.name &&
+		last.agentQuestions === draft.agentQuestions &&
 		last.displayName === draft.displayName
 		? last.clientId
 		: mint();
@@ -97,9 +98,10 @@ export function agentInviteTarget(
 	const channel = listed.length === 1 && inviteChannels(listed)[0];
 	const empty = channel && !channel.placeNotice && channel.conversation.visibility === "private" &&
 		channel.conversation.name === agentName && channel.conversation.lastSeq === 0;
-	const ready = workspace?.members.length === 1 && workspace.members[0].you && grants.createChannel &&
+	// Once the sole channel exists, the host withdraws channel creation.
+	const ready = workspace?.members.length === 1 && workspace.members[0].you &&
 		grants.invite && !flows.invites.get(organization)?.length && !flows.waiting.get(organization)?.length &&
-		(listed.length === 0 || empty);
+		(listed.length === 0 ? grants.createChannel : empty);
 	const target = ready && empty && channel.key === key ? channel.conversation.id : undefined;
 	return { ready, target };
 }

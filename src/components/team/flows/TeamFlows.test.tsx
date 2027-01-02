@@ -487,7 +487,10 @@ describe("inviting someone to ask a local agent", () => {
 		const seen = (entries: TeamListedConversation[], held = workspace) => (
 			<TeamChannelsProvider source={{ actions: team, snapshot: {
 				...channels(),
-				organizations: [{ id: "o-new", owner: true, granted: ["conversation.create", "member.invite"] }],
+				organizations: [{
+					id: "o-new", owner: true,
+					granted: entries.length ? ["member.invite"] : ["conversation.create", "member.invite"],
+				}],
 				conversations: new Map([["o-new", entries]]),
 			} }}>
 				<TeamFlowsProvider source={{ actions, snapshot: held }}>
@@ -508,7 +511,7 @@ describe("inviting someone to ask a local agent", () => {
 		const { actions, team, list } = await start();
 		expect(actions.create).toHaveBeenCalledWith({
 			name: t("team.flows.inviteAgent.workspace", { agent: "Nova", owner: "Mina" }),
-			displayName: "Mina", clientId: expect.any(String),
+			displayName: "Mina", clientId: expect.any(String), agentQuestions: true,
 		});
 		expect(team.createChannel).not.toHaveBeenCalled();
 		expect(agentChannels.agentChannel("o-new")).toBeUndefined();

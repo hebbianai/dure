@@ -162,6 +162,39 @@ pub(super) fn join(
     })
 }
 
+impl Host<'_> {
+    /// In a Work workspace at most one invitation holds the join grant.
+    /// It keeps that place even between the first and last frames of a join.
+    /// When a replacement is allowed, retire the old grant in the same write.
+    pub(super) fn replaceable_invite(
+        &self,
+        actor: &Actor,
+        now_ms: i64,
+    ) -> Result<Option<PrincipalId>, Refusal> {
+        let Some(owner) = self.questions_owner() else {
+            return Ok(None);
+        };
+        if actor.principal != owner || self.facts.head().seq != 1 {
+            return Err(DenyReason::NoGrant.into());
+        }
+        let role = role::of(role::INVITE_JOIN);
+        let held = self
+            .facts
+            .holders(&self.organization_ref(), Some(&role), None, 2);
+        let principal = match held.as_slice() {
+            [] => return Ok(None),
+            [one] => one,
+            _ => return Err(DenyReason::NoGrant.into()),
+        };
+        let id = InviteId::new(principal.as_str()).map_err(|_| Refusal::UnknownInvite)?;
+        let invite = self.facts.invite(&id).ok_or(Refusal::UnknownInvite)?;
+        if !invite.cancelled && invite.expires_at_ms() > now_ms {
+            return Err(DenyReason::NoGrant.into());
+        }
+        Ok(Some(principal.clone()))
+    }
+}
+
 impl Draft<'_> {
     pub(super) fn invite(
         &mut self,
@@ -190,6 +223,9 @@ impl Draft<'_> {
             return Err(Refusal::InvalidSignature("invite".into()));
         }
         self.check_invitation(actor, invitation)?;
+        if let Some(prior) = host.replaceable_invite(actor, self.context.now_ms)? {
+            self.revoke(&prior, &[role::INVITE_JOIN], &organization);
+        }
         self.admitted(&self.invite_gate(&ORGANIZATION_INVITES), 1)?;
 
         let invite = Invite {
@@ -227,6 +263,14 @@ impl Draft<'_> {
         // One answer for every conversation that does not qualify, whether
         // it exists or not.
         let to = &invitation.conversations;
+        if self.host.questions_owner().is_some() {
+            if invitation.role.as_str() != role::ORGANIZATION_MEMBER {
+                return invalid("role");
+            }
+            if to.len() != 1 {
+                return invalid("conversations");
+            }
+        }
         if to.len() > MAX_INVITE_CONVERSATIONS || !to.iter().all(|id| self.may_bring(actor, id)) {
             return invalid("conversations");
         }
@@ -258,12 +302,25 @@ impl Draft<'_> {
             .invite_by_key(key)
             .filter(|invite| invite.statement.statement.by == actor.principal)
             .ok_or(Refusal::UnknownInvite)?;
-        if invite.attempt.is_none() && !invite.cancelled {
-            self.changes.push(Change::PutInvite(Invite {
-                cancelled: true,
-                ..invite
-            }));
+        if invite.cancelled {
+            return Ok(Reply::Done);
         }
+        if let Some(attempt) = &invite.attempt {
+            // A Work link may be cancelled even during a handshake. Stop
+            // any join waiting under it before freeing the guest place.
+            if self.host.questions_owner().is_none() || self.host.facts.head().seq != 1 {
+                return Ok(Reply::Done);
+            }
+            if let Ok((person, ..)) = self.their_join(actor, &attempt.principal)
+                && self.still_waits(&person.id).is_ok()
+            {
+                self.turn_away(&person.id);
+            }
+        }
+        self.changes.push(Change::PutInvite(Invite {
+            cancelled: true,
+            ..invite
+        }));
         Ok(Reply::Done)
     }
 
@@ -553,9 +610,15 @@ impl Draft<'_> {
         principal: &PrincipalId,
     ) -> Result<Reply, Refusal> {
         self.allow(actor, action::MEMBER_CONFIRM, &self.host.organization_ref())?;
-        let (person, ..) = self.their_join(actor, principal)?;
+        let (person, _, invite) = self.their_join(actor, principal)?;
         if self.still_waits(&person.id).is_ok() {
             self.turn_away(&person.id);
+            if self.host.questions_owner().is_some() {
+                self.changes.push(Change::PutInvite(Invite {
+                    cancelled: true,
+                    ..invite
+                }));
+            }
         }
         Ok(Reply::Done)
     }

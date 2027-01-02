@@ -178,6 +178,8 @@ export interface TeamFlowsSnapshot {
 
 export interface TeamCreateDraft {
 	name: string;
+	/** Work founds a workspace for one guest and one private channel. */
+	agentQuestions?: true;
 	/** How the creator is shown to the people who join. */
 	displayName: string;
 	/** Kept while the form is open, so sending again names the same

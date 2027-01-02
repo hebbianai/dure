@@ -11,7 +11,7 @@
 //! the first organization makes that name.
 
 use dure_phone_hub::identity;
-use dure_team::host::{Founding, Newcomer, Route};
+use dure_team::host::{Founding, FoundingName, Newcomer, Route};
 use dure_team::id::{ClientId, DeviceKind, KeystoreClass, OrgId};
 use dure_team::identity::{Attestation, PublicKey};
 use serde::Deserialize;
@@ -209,7 +209,7 @@ fn team_error(error: TeamHostError) -> BackendDispatchError {
 struct CreateRequest {
     schema_version: u16,
     client_id: ClientId,
-    name: String,
+    name: FoundingName,
     display_name: String,
     person_key: PublicKey,
     device_key: PublicKey,
