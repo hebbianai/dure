@@ -214,6 +214,14 @@ impl AgentRuntimeTransitionRecordV1 {
         })
     }
 
+    /// Whether `close` stopped its Agent at this very step, a rest or a start
+    /// that gave up, and nothing changed the step since.
+    #[must_use]
+    pub fn is_parked_by(&self, close: &AgentRuntimeCloseIntentV1) -> bool {
+        (self.is_dormant() || self.state == AgentRuntimeTransitionStateV1::RepairRequired)
+            && close.stopped_transition == self.stopped_transition_for_close()
+    }
+
     /// The journal step committed in the same transaction as the close.
     pub fn advance_for_close(
         &self,

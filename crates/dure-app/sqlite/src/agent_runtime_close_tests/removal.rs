@@ -258,7 +258,7 @@ async fn assert_legacy_removal_transaction(failed_replacement: bool) {
     );
 }
 
-async fn park_replaced_binding(
+pub(super) async fn park_replaced_binding(
     store: &SqliteDomainStore,
 ) -> dure_app::AgentRuntimeTransitionRecordV1 {
     let mut intent = transition_intent();
@@ -304,7 +304,10 @@ async fn park_replaced_binding(
         .unwrap()
 }
 
-async fn replace_binding(store: &SqliteDomainStore, at: i64) -> AgentInteractionBindingV1 {
+pub(super) async fn replace_binding(
+    store: &SqliteDomainStore,
+    at: i64,
+) -> AgentInteractionBindingV1 {
     store
         .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
             schema_version: 1,
@@ -422,14 +425,14 @@ async fn removal_retires_only_the_exact_wake_and_rolls_back_with_its_close() {
     );
 }
 
-fn plan() -> AgentRuntimeRemovalPlanV1 {
+pub(super) fn plan() -> AgentRuntimeRemovalPlanV1 {
     AgentRuntimeRemovalPlanV1 {
         checkout: None,
         managed_roots: Vec::new(),
     }
 }
 
-async fn stop(store: &SqliteDomainStore, intent: &AgentRuntimeCloseIntentV1) {
+pub(super) async fn stop(store: &SqliteDomainStore, intent: &AgentRuntimeCloseIntentV1) {
     store
         .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
             schema_version: 1,

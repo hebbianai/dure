@@ -31,6 +31,7 @@ mod provider_move;
 mod queued_input;
 mod recorded_session_agents;
 mod request_replay;
+mod start_after_stop;
 mod target_registration_fold;
 mod waiting_messages;
 mod workspace_move;

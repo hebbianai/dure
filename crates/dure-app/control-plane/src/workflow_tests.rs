@@ -246,6 +246,9 @@ mod spawn_parent_agent_tests;
 mod spawn_parent_claim_tests;
 #[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod spawn_send_delivery_tests;
+#[cfg(unix)]
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
+mod start_after_stop_tests;
 #[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod storage_tests;
 #[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
