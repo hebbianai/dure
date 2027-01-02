@@ -2188,11 +2188,11 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
-    const computers = sheetComputers({ ...state, places: home.reach(), held: homeListing().held });
+    const listing = homeListing();
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
-        ...homeListing(),
+        ...listing,
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
         approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: asks.keys.answers(), folderAnswers: asks.folders.answersFor(folderCards(Object.values(state.hubSessions))),
@@ -2202,7 +2202,7 @@ export function startApp(root: HTMLElement): () => void {
           (state.screen.kind === "home" || state.screen.kind === "sessions" ? state.lastConversation : undefined),
         search: state.workSearch, messages: home.messages,
         // The computers sheet's rows, and how many of them answer.
-        computers: footComputers(computers),
+        computers: footComputers(sheetComputers({ ...state, places: home.reach(), held: listing.held })),
         unread,
         // The census distinguishes an empty list from an unanswered request.
         emptyMessage:
