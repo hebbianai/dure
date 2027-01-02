@@ -1,10 +1,10 @@
 //! How much the Host's provider process tree is using, measured over windows.
 //!
-//! The shared sampler answers with a tree's cumulative CPU time; a rate needs
+//! The sampler or Windows Job supplies cumulative CPU time; a rate needs
 //! two readings. The Host keeps the earlier one here and turns each pair into
 //! one reading of CPU share and process count for its snapshots.
 
-use hebbian_process_sampler::{ProcessTreeUsage, SharedProcessSampler};
+use hebbian_process_sampler::ProcessTreeUsage;
 use hmux_host::local_protocol::ProcessLoadProjection;
 use hmux_host::terminal_replay::ProcessLoadObservation;
 use std::time::{Duration, Instant};
@@ -19,21 +19,20 @@ pub struct ProcessLoadMeter {
 }
 
 impl ProcessLoadMeter {
-    /// Samples the tree under `root_pid` once a window has passed and returns
+    /// Samples the provider once a window has passed and returns
     /// the reading for the window that ended now. `interval` is the wait of
     /// the inspection's current step; the next one comes at most twice that
     /// later.
     pub fn measure(
         &mut self,
-        root_pid: u32,
-        sampler: &SharedProcessSampler,
         now: Instant,
         interval: Duration,
+        sample: impl FnOnce() -> std::io::Result<Option<ProcessTreeUsage>>,
     ) -> Option<ProcessLoadObservation> {
         if !self.due(now) {
             return None;
         }
-        match sampler.process_tree_usage(root_pid) {
+        match sample() {
             Ok(Some(usage)) => self.observe(now, usage, interval),
             Ok(None) => {
                 self.previous = None;
@@ -56,7 +55,9 @@ impl ProcessLoadMeter {
         interval: Duration,
     ) -> Option<ProcessLoadObservation> {
         let (at, earlier) = self.previous.replace((now, usage))?;
-        let window = now.checked_duration_since(at).filter(|window| !window.is_zero())?;
+        let window = now
+            .checked_duration_since(at)
+            .filter(|window| !window.is_zero())?;
         // A process that left the tree without being reaped inside it takes
         // its time along; that window reads low rather than negative.
         let used = usage.cpu_time.saturating_sub(earlier.cpu_time);
@@ -88,6 +89,55 @@ fn cpu_percent(used: Duration, window: Duration) -> u32 {
     u32::try_from((used.as_nanos() * 100 + window / 2) / window).unwrap_or(u32::MAX)
 }
 
+/// A Windows Job counts every process it has started, including replacements.
+/// A change in either count invalidates the last check for deliberate waits.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub struct JobWaitCheck {
+    members: (Option<std::num::NonZeroU64>, u32),
+    next: Option<Instant>,
+    retry: Duration,
+    quiet_key: Option<std::num::NonZeroU64>,
+}
+
+#[cfg(any(windows, test))]
+impl JobWaitCheck {
+    pub fn check(
+        &mut self,
+        now: Instant,
+        reading: &mut ProcessLoadObservation,
+        sample: impl FnOnce() -> Option<ProcessTreeUsage>,
+    ) {
+        // A Job count alone never proves that the command is quiet.
+        let count = reading.load.process_count;
+        let members = (reading.quiet_key.take(), count);
+        if count < 2 || reading.load.cpu_percent >= ProcessLoadObservation::IDLE_CPU_PERCENT {
+            return;
+        }
+        if self.members != members {
+            *self = Self {
+                members,
+                ..Self::default()
+            };
+        }
+        if self.next.is_none_or(|next| now >= next) {
+            // Recheck even a match in case a launcher's arguments were
+            // unreadable. An orphan can keep the counts different indefinitely.
+            const REFRESH: Duration = Duration::from_secs(60);
+            if let Some(tree) = sample().filter(|tree| tree.process_count == count) {
+                self.quiet_key = tree.quiet_key;
+                self.retry = Duration::ZERO;
+                self.next = Some(now + REFRESH);
+            } else {
+                self.quiet_key = None;
+                self.retry = (self.retry.max(LOAD_WINDOW) * 2).min(REFRESH);
+                self.next = Some(now + self.retry);
+            }
+        }
+        reading.quiet_key = self.quiet_key;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +150,35 @@ mod tests {
             cpu_time: Duration::from_millis(cpu_millis),
             quiet_key: std::num::NonZeroU64::new(1),
         }
+    }
+
+    #[test]
+    fn a_job_with_unconfirmed_members_backs_off_and_rechecks_replacements_immediately() {
+        let start = Instant::now();
+        let mut check = JobWaitCheck::default();
+        let mut scans = Vec::new();
+        for second in (0..=156).step_by(3) {
+            let now = start + Duration::from_secs(second);
+            let mut reading = ProcessLoadObservation {
+                load: ProcessLoadProjection {
+                    cpu_percent: 0,
+                    process_count: 2,
+                    window_ms: 3000,
+                },
+                quiet_key: std::num::NonZeroU64::new(if second < 96 { 2 } else { 3 }),
+                current_until: now + LOAD_WINDOW,
+            };
+            check.check(now, &mut reading, || {
+                scans.push(second);
+                let mut tree = usage(if second < 96 { 1 } else { 2 }, 0);
+                if second == 156 {
+                    tree.quiet_key = None;
+                }
+                Some(tree)
+            });
+            assert_eq!(reading.quiet_key.is_some(), (96..156).contains(&second));
+        }
+        assert_eq!(scans, [0, 6, 18, 42, 90, 96, 156]);
     }
 
     #[test]
@@ -122,10 +201,7 @@ mod tests {
             }
         );
         // Through one missed window and the next inspection, as before.
-        assert_eq!(
-            reading.current_until,
-            end + Duration::from_millis(6_750)
-        );
+        assert_eq!(reading.current_until, end + Duration::from_millis(6_750));
     }
 
     /// While the Host waits longer between inspections, a reading lasts

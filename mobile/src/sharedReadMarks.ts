@@ -169,6 +169,7 @@ export function createSharedSeenResults(
 	return {
 		...record,
 		readMarks() {
+			if (document.visibilityState === "hidden") return marks.sent();
 			const seen = record.current();
 			for (const view of rows()) {
 				const key = cardKey(view);

@@ -16,6 +16,7 @@ path = "src/main.rs"
 # the rules the desktop applies to local sessions (serde_json/std only).
 dure-provider-hooks = { path = "../../../crates/dure-app/provider-hooks" }
 fs2.workspace = true
+hebbian-process-sampler = { path = "../../../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux-client", features = ["terminal-state-stream"] }
 # The Host runs sessions, with their terminal core.
 hmux-host = { path = "../hmux-host", features = ["session-host"] }
@@ -29,7 +30,6 @@ terminal-state-protocol = { path = "../terminal-state-protocol" }
 uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-hebbian-process-sampler = { path = "../../../crates/hebbian-process-sampler" }
 libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

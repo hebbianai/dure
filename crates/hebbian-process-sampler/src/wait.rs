@@ -35,10 +35,10 @@ impl DureWait {
         }
     }
 
-    /// A turn runs its command as a child as soon as the queue grants it.
+    /// A turn starts its command as soon as the queue grants it.
     #[must_use]
-    pub fn waiting(self, has_child: bool) -> bool {
-        self == Self::Wait || !has_child
+    pub fn waiting(self, has_command: bool) -> bool {
+        self == Self::Wait || !has_command
     }
 }
 
@@ -50,14 +50,24 @@ fn file_name(path: &str) -> &str {
 }
 
 fn is_node(name: &str) -> bool {
-    matches!(name, "node" | "node.exe")
+    program_matches(name, &["node", "node.exe"])
 }
 
 fn is_cli(name: &str) -> bool {
-    matches!(
+    program_matches(
         name,
-        "dure" | "dure.mjs" | "dure.exe" | "hebbian-ade" | "hebbian-ide"
+        &["dure", "dure.mjs", "dure.exe", "hebbian-ade", "hebbian-ide"],
     )
+}
+
+fn program_matches(name: &str, programs: &[&str]) -> bool {
+    programs.iter().any(|program| {
+        if cfg!(windows) {
+            name.eq_ignore_ascii_case(program)
+        } else {
+            name == *program
+        }
+    })
 }
 
 #[cfg(test)]

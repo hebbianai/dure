@@ -24,6 +24,7 @@ export const app: Record<string, string> = {
 	"app.errorReport.sendDetailsNotes": "レポート本文",
 	"app.errorReport.sendDetailsSummary": "送信で追加送信される項目",
 	"app.errorReport.sent": "レポートを送信しました。参照番号: {reference}",
+	"app.errorReport.backgroundLoopNotesPlaceholder": "このメッセージが出る前に気づいたこと（任意）",
 	"app.menuBar.empty": "まだ会話はありません",
 	"app.menuBar.more": "作業にほか {count} 件…",
 	"app.menuBar.open": "Dureを開く",

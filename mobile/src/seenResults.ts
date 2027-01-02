@@ -130,6 +130,13 @@ export function createSeenResults(
 	/** When the app showed again with that screen already up, until the
 	 * screen has stayed up for `SHOWN_SETTLE_MS`. */
 	let showedAt: number | undefined;
+	/** Timer for the one look once `SHOWN_SETTLE_MS` ends while shown. */
+	let settleTimer: ReturnType<typeof setTimeout> | undefined;
+	const clearSettle = () => {
+		if (settleTimer === undefined) return;
+		clearTimeout(settleTimer);
+		settleTimer = undefined;
+	};
 	let parsed:
 		| { readonly raw: string | null; readonly seen: SeenResults }
 		| undefined;
@@ -180,15 +187,24 @@ export function createSeenResults(
 	const watch = () => {
 		if (!shown || watching === undefined) return;
 		if (showedAt !== undefined && now() - showedAt < SHOWN_SETTLE_MS) return;
+		clearSettle();
 		showedAt = undefined;
 		see(watching, now());
 	};
 	// Hidden, the app shows nothing: the agent on screen is seen up to the
 	// moment it hid, and again once it has stayed up after the app shows.
 	const visibility = () => {
+		clearSettle();
 		watch();
 		shown = page.visibilityState !== "hidden";
 		showedAt = shown ? now() : undefined;
+		if (shown && watching !== undefined) {
+			settleTimer = setTimeout(() => {
+				settleTimer = undefined;
+				showedAt = undefined;
+				watch();
+			}, SHOWN_SETTLE_MS);
+		}
 	};
 	page.addEventListener("visibilitychange", visibility);
 	return {
@@ -199,6 +215,7 @@ export function createSeenResults(
 					? agentOnScreen(screen, heldAgent)
 					: undefined;
 			if (next !== watching) {
+				clearSettle();
 				watch();
 				showedAt = undefined;
 			}
@@ -206,6 +223,7 @@ export function createSeenResults(
 			watch();
 		},
 		dispose() {
+			clearSettle();
 			page.removeEventListener("visibilitychange", visibility);
 		},
 	};

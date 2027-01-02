@@ -49,6 +49,7 @@ function whyHere({ why, account = "" }: PlaceNotice, cloud: string): string | un
 				case "login":
 				case "private_host":
 				case "key":
+				case "project_rule":
 					return t(`talk.place.why.${why.kind}`);
 				default:
 					return undefined;
