@@ -78,9 +78,16 @@ it("leaves a waiting join that could belong to another invite to the workspace",
 	expect(screen.queryByRole("button")).toBeNull();
 });
 
+it("offers to resume the same workspace after an invite cancellation", () => {
+	setup([], []);
+	fireEvent.click(screen.getByRole("button", { name: t("team.flows.invite.make") }));
+	expect(useTeamFlowsView.getState().dialog).toEqual({ kind: "resumeAgent", setup: channel });
+});
+
 it("hides the question while removing a member and keeps access if the owner cancels", async () => {
-	const { remove, followWaiting } = setup([other], [join], member);
+	const { remove, followWaiting } = setup([other], [{ ...join, principal: "someone-else" }], member);
 	expect(followWaiting).not.toHaveBeenCalled();
+	expect(screen.getByText(t("team.flows.inviteAgent.active", { name: "Guest", agent: "Index" }))).toBeTruthy();
 	expect(screen.getByText("Question")).toBeTruthy();
 	remove.mockResolvedValueOnce({ taken: false, notice: { reason: "presence.cancelled" } });
 	fireEvent.click(stop());
