@@ -25,7 +25,7 @@ const join: TeamWaitingJoin = { ...member, stage: "ready", looksLike: [], expire
 const other = { ...link, key: "other", conversations: ["another"] };
 const stop = () => screen.getByRole("button", { name: t("team.flows.inviteAgent.stop", { name: "Guest" }) });
 
-function setup(invites: TeamOpenInvite[], waiting: TeamWaitingJoin[], guest?: TeamMember) {
+function setup(invites: TeamOpenInvite[], waiting: TeamWaitingJoin[], guest?: TeamMember, resume = false) {
 	const fake = createFakeTeamFlows("start", { onWorkspace() {}, onGone() {} });
 	const actions = fake.actions;
 	const cancel = vi.spyOn(actions, "cancelInvite").mockResolvedValue({ taken: true });
@@ -41,7 +41,7 @@ function setup(invites: TeamOpenInvite[], waiting: TeamWaitingJoin[], guest?: Te
 	const followWaiting = vi.fn(() => release);
 	const view = render(
 		<TeamFlowsProvider source={{ snapshot, actions, followWaiting }}>
-			<WorkTeammateAccess channel={channel} guest={guest}>Question</WorkTeammateAccess>
+			<WorkTeammateAccess channel={channel} guest={guest} resume={resume}>Question</WorkTeammateAccess>
 		</TeamFlowsProvider>,
 	);
 	return { cancel, refuse, remove, followWaiting, release, view };
@@ -78,8 +78,13 @@ it("leaves a waiting join that could belong to another invite to the workspace",
 	expect(screen.queryByRole("button")).toBeNull();
 });
 
-it("offers to resume the same workspace after an invite cancellation", () => {
+it("never offers an old channel with previous messages to another guest", () => {
 	setup([], []);
+	expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("offers to resume the same workspace after an invite cancellation", () => {
+	setup([], [], undefined, true);
 	fireEvent.click(screen.getByRole("button", { name: t("team.flows.invite.make") }));
 	expect(useTeamFlowsView.getState().dialog).toEqual({ kind: "resumeAgent", setup: channel });
 });

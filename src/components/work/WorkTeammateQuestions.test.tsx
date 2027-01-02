@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { WorkTeammateQuestions } from "@/components/work/WorkTeammateQuestions";
 import { t } from "@/lib/i18n";
+import * as links from "@/lib/team/agentChannels";
 import { agentChannel, forgetAgentChannel } from "@/lib/team/agentChannels";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
@@ -20,6 +21,7 @@ const stop: (() => void)[] = [];
 afterEach(() => {
 	cleanup();
 	for (const end of stop.splice(0)) end();
+	vi.restoreAllMocks();
 	forgetAgentChannel("org-questions");
 });
 
@@ -56,7 +58,7 @@ async function setup() {
 	const { rerender } = render(view());
 	await ask();
 	await letItStand();
-	return { personal, shared, host, channel, mine, show: (id?: string) => rerender(view(id)) };
+	return { personal, shared, host, channel, mine, openWindow: () => render(view()), show: (id?: string) => rerender(view(id)) };
 }
 
 it("keeps a signed question in Work until Ask, then signs only the edited text for that thread", async () => {
@@ -83,7 +85,7 @@ it("keeps a signed question in Work until Ask, then signs only the edited text f
 		clientId: "reply-question-org-questions-1-0", body: `${t("work.teammate.source", { agent: "Index" })}\nThe index moved.`,
 		mentions: [],
 	});
-	expect(agentChannel(channel.organization)?.through).toBe(1);
+	await waitFor(() => expect(agentChannel(channel.organization)?.through).toBe(2));
 	expect(screen.queryByRole("textbox")).toBeNull();
 });
 
@@ -139,11 +141,11 @@ it("shows a follow-up with its original question and replies in the same thread"
 		do: "post", body: "All done", thread: 1, clientId: "reply-question-org-questions-2-0",
 		target: { author: "guest", clientId: "first-question" },
 	}));
-	await waitFor(() => expect(agentChannel(channel.organization)?.through).toBe(2));
+	await waitFor(() => expect(agentChannel(channel.organization)?.through).toBe(3));
 });
 
 it.each([false, true])("shows the first text the host kept after a lost reply and a changed retry (new window %s)", async (other) => {
-	const { host, shared, channel, show } = await setup();
+	const { host, shared, channel, show, openWindow } = await setup();
 	const read = host.client.query.bind(host.client);
 	const query = vi.spyOn(host.client, "query");
 	let kept = "";
@@ -174,7 +176,7 @@ it.each([false, true])("shows the first text the host kept after a lost reply an
 	await send("First text");
 	if (other) {
 		show("other");
-		show();
+		openWindow();
 		await ask();
 		await letItStand();
 		mine();
@@ -186,4 +188,32 @@ it.each([false, true])("shows the first text the host kept after a lost reply an
 	expect(screen.queryByRole("textbox")).toBeNull();
 	expect(shared.mock.calls.filter(([, command]) => command.do === "post")).toHaveLength(2);
 	expect(agentChannel(channel.organization)?.through).toBeUndefined();
+});
+
+it("retries a failed decision save without posting or losing the next question", async () => {
+	const { personal, shared, channel } = await setup();
+	vi.spyOn(links, "rememberAgentChannel").mockResolvedValueOnce(false);
+	await act(async () => fireEvent.click(screen.getByRole("button", { name: t("work.teammate.dismiss") })));
+	expect(await screen.findByText(t("team.notice.hostingStorage"))).toBeTruthy();
+	await act(async () => fireEvent.click(screen.getByRole("button", { name: t("common.retry") })));
+	expect(agentChannel(channel.organization)?.through).toBe(1);
+	expect(shared.mock.calls.filter(([, command]) => command.do === "post")).toHaveLength(0);
+	expect(personal).not.toHaveBeenCalled();
+});
+
+it("keeps the owner's draft across a failed channel refresh", async () => {
+	const { host, channel } = await setup();
+	fireEvent.click(screen.getByRole("button", { name: t("work.teammate.myself") }));
+	fireEvent.change(screen.getByRole("textbox"), { target: { value: "Still reviewing" } });
+	const normal = host.client.query.bind(host.client);
+	const read = vi.spyOn(host.client, "query").mockImplementation((org, request) => request.read === "messages"
+		? Promise.resolve({ refused: { reason: "unavailable" } }) : normal(org, request));
+	await act(async () => {
+		host.act(channel.organization, "guest", { do: "post", conversation: channel.conversation,
+			clientId: "second", mentions: [], body: "Next" });
+	});
+	const retry = await screen.findByRole("button", { name: t("common.retry") });
+	read.mockRestore();
+	await act(async () => fireEvent.click(retry));
+	expect(await screen.findByRole("textbox")).toHaveProperty("value", "Still reviewing");
 });

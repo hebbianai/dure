@@ -1,16 +1,20 @@
-import { type ContextType, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ContextType, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { Button } from "@/components/ui/button";
+import { t } from "@/lib/i18n";
 import { JoinedChannels } from "@/components/team/TeamClientSource";
 import { useOptionalTeamFlows, useTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { WorkTeammateAccess } from "@/components/work/WorkTeammateAccess";
 import { WorkTeammateQuestion } from "@/components/work/WorkTeammateQuestion";
 import { WorkTeammateReply } from "@/components/work/WorkTeammateReply";
 import { type AgentChannel, rememberAgentChannel, useAgentChannelSetup } from "@/lib/team/agentChannels";
+import { agentInviteTarget } from "@/lib/team/flows/workspaceFlows";
 import { questionPostId } from "@/lib/team/client/questionPost";
 import { conversationKey, conversationOf, dmPartner, type ConversationKey, type TeamMessage } from "@/lib/team/teamModel";
 import { openQuestions } from "@/lib/work/openQuestions";
 import {
-	confirmTeammateQuestion, type IncomingQuestion, nextTeammateQuestion, proposedAnswer, questionPair, readPostedAnswer, stillLinked,
+	confirmTeammateQuestion, type IncomingQuestion, type QuestionPair, nextTeammateQuestion, proposedAnswer, questionPair, readPostedAnswer, stillLinked,
 } from "@/lib/work/teammateQuestions";
 
 interface Destination {
@@ -55,12 +59,13 @@ function HostedQuestions({ organization, agentId, ...props }: Destination & {
 	const { show } = props.team.actions;
 	useEffect(() => key && show(key), [key, show]);
 	if (!channel) return null;
-	if (!("conversation" in channel)) return <WorkTeammateAccess channel={channel} />;
+	if (!("conversation" in channel)) return <WorkTeammateAccess channel={channel} resume />;
 	const pair = questionPair(channel, flows.snapshot, props.team.snapshot);
+	const resume = !pair && !!agentInviteTarget(flows.snapshot, props.team.snapshot, organization, key, channel.agentName).target;
 	return (
-		<WorkTeammateAccess channel={channel} guest={pair?.guest}>
-			{pair && <Review key={JSON.stringify([pair.guest.principal, channel.through])}
-				channel={channel} pair={pair} {...props} />}
+		<WorkTeammateAccess channel={channel} guest={pair?.guest} resume={resume}>
+			{pair?.ready && <Review key={JSON.stringify([pair.guest.principal, channel.through])}
+				channel={channel} pair={pair.ready} {...props} />}
 		</WorkTeammateAccess>
 	);
 }
@@ -71,28 +76,40 @@ function Review({ conversation, asking, agent, team, channel, pair }: {
 	agent: string;
 	team: Joined;
 	channel: AgentChannel;
-	pair: NonNullable<ReturnType<typeof questionPair>>;
+	pair: QuestionPair;
 }) {
 	const personal = useTeamChannels();
 	const { key, owner, guest, lastSeq, unread } = pair;
 	const { client, actions } = team;
 	const { snapshot } = personal;
 	const [seen, setSeen] = useState<IncomingQuestion>();
+	const [readFailed, setReadFailed] = useState(false);
+	const [retry, setRetry] = useState(0);
+	const [unsaved, setUnsaved] = useState<number>();
 	const [asked, setAsked] = useState<string>();
 	const [sending, setSending] = useState<{ clientId: string; expected: string; received?: TeamMessage }>();
-	const { organization, agentId, agentName, conversation: room, through } = channel;
+	const { through } = channel;
+	const save = useCallback(async (seq: number) => {
+		if (!stillLinked(channel, seq)) return;
+		const saved = await rememberAgentChannel({ ...channel, through: seq });
+		if (saved) void actions.markRead(key, seq);
+		else setUnsaved(seq);
+	}, [channel, actions, key]);
 	const changes = team.snapshot.messages.get(key);
 	useEffect(() => {
 		let current = true;
-		const link = { organization, agentId, agentName, conversation: room, through };
-		void nextTeammateQuestion(client, link, guest.principal, lastSeq).then((next) => {
+		void nextTeammateQuestion(client, channel, guest.principal, lastSeq).then((next) => {
 			if (!current) return;
+			setReadFailed(next === undefined);
+			if (next === undefined) return;
 			setSeen(next ?? undefined);
-			// A reply posted while the root was unread is itself counted.
-			if (next === null && unread && lastSeq) void actions.markRead(key, lastSeq);
-		}, () => { if (current) setSeen(undefined); });
+			// A reply sent while a question waited is itself counted.
+			// Advance over it only once the signed page holds no question.
+			if (next === null && lastSeq > (through ?? 0)) void save(lastSeq);
+			else if (next === null && unread && lastSeq) void actions.markRead(key, lastSeq);
+		}, () => { if (current) setReadFailed(true); });
 		return () => { current = false; };
-	}, [client, organization, agentId, agentName, room, through, guest.principal, lastSeq, changes, unread, key, actions]);
+	}, [client, channel, through, guest.principal, lastSeq, changes, unread, key, actions, retry, save]);
 	const question = seen?.question;
 	const id = question && questionPostId(channel, question);
 	const messages = snapshot.messages.get(conversation) ?? [];
@@ -108,18 +125,22 @@ function Review({ conversation, asking, agent, team, channel, pair }: {
 	// The press belongs to this exact review, including the person named
 	// above it. Removing access unmounts this component before the request.
 	const current = useRef<symbol | undefined>(undefined);
-	const revision = JSON.stringify([id, question?.body, seen?.root.body, guest.displayName, reply, blocked]);
+	const revision = JSON.stringify([id, question?.body, seen?.root.body, guest.displayName, reply, blocked, readFailed]);
 	useLayoutEffect(() => {
 		current.current = Symbol();
 		return () => { current.current = undefined; };
 	}, [revision]);
-	if (!seen || !question || !id || !reply || earlier) return null;
-	const done = () => {
-		if (!stillLinked(channel, question.seq)) return;
-		void rememberAgentChannel({ ...channel, through: question.seq }).then((saved) => {
-			if (saved) void actions.markRead(key, question.seq);
-		});
-	};
+	const problem = (readFailed || unsaved !== undefined) && (
+		<div className="flex items-center gap-2">
+			<TeamInlineNotice notice={{ reason: unsaved !== undefined ? "hosting.storage" : "unavailable" }} />
+			<Button type="button" size="xs" variant="outline"
+				onClick={() => unsaved !== undefined ? void save(unsaved) : setRetry(retry + 1)}>
+				{t("common.retry")}
+			</Button>
+		</div>
+	);
+	if (!seen || !question || !id || !reply || earlier || unsaved !== undefined) return problem;
+	const done = () => void save(question.seq);
 	const post = async (body: string, toAgent: boolean) => {
 		const stale = { taken: false, notice: { reason: "unknown_message" } } as const;
 		const press = current.current;
@@ -132,6 +153,7 @@ function Review({ conversation, asking, agent, team, channel, pair }: {
 			if (result.taken) setAsked(id);
 			return result;
 		}
+		setSending({ clientId: draft.clientId, expected: body });
 		const outcome = await actions.post(key, draft, seen.root).catch(() => ({
 			taken: false, notice: { reason: "unavailable" },
 		} as const));
@@ -142,23 +164,28 @@ function Review({ conversation, asking, agent, team, channel, pair }: {
 		return { taken: false, notice: { reason: "not_confirmed" } } as const;
 	};
 	return (
-		<WorkTeammateReply team={team} conversation={key} question={question} owner={owner.principal}
-			clientId={`reply-${id}`} sent={sending} onSent={done}>
-			<WorkTeammateQuestion
-				key={JSON.stringify([id, question.author, question.clientId, question.body])}
-				agentName={channel.agentName}
-				teammate={guest.displayName}
-				question={question.body}
-				follows={question.threadRoot !== undefined ? seen.root.body : undefined}
-				blocked={blocked}
-				asked={asked === id || reply.asked}
-				answer={reply.answer}
-				combined={reply.combined}
-				posts={reply.posts}
-				onAsk={(body) => post(body, true)}
-				onSend={(body) => post(body, false)}
-				onDismiss={done}
-			/>
-		</WorkTeammateReply>
+		<>
+			{problem}
+			<div hidden={readFailed}>
+				<WorkTeammateReply team={team} conversation={key} question={question} owner={owner.principal}
+					clientId={`reply-${id}`} sent={sending} onSent={done}>
+					<WorkTeammateQuestion
+						key={JSON.stringify([id, question.author, question.clientId, question.body])}
+						agentName={channel.agentName}
+						teammate={guest.displayName}
+						question={question.body}
+						follows={question.threadRoot !== undefined ? seen.root.body : undefined}
+						blocked={blocked}
+						asked={asked === id || reply.asked}
+						answer={reply.answer}
+						combined={reply.combined}
+						posts={reply.posts}
+						onAsk={(body) => post(body, true)}
+						onSend={(body) => post(body, false)}
+						onDismiss={done}
+					/>
+				</WorkTeammateReply>
+			</div>
+		</>
 	);
 }

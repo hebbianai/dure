@@ -12,6 +12,7 @@ import { teammateName } from "@/lib/work/teammateText";
 export function WorkTeammateAccess({ channel, guest, children }: {
 	channel: AgentChannel | PendingAgentChannel;
 	guest?: { principal: string; displayName: string };
+	resume?: boolean;
 	children?: ReactNode;
 }) {
 	const { snapshot, actions } = useTeamFlows();
@@ -38,7 +39,7 @@ export function WorkTeammateAccess({ channel, guest, children }: {
 	const waiting = joins[0];
 	const person = guest ?? waiting;
 	const name = person && teammateName(person.displayName);
-	if (!person && alone && !invites.length && !pending.length) return (
+	if (resume && !person && alone && !invites.length && !pending.length) return (
 		<div className="flex shrink-0 items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
 			<span className="min-w-0 flex-1 wrap-anywhere">{workspace.name}</span>
 			<Button type="button" size="xs" variant="outline"
@@ -56,7 +57,7 @@ export function WorkTeammateAccess({ channel, guest, children }: {
 		<div className="grid min-w-0 gap-2 border-b px-4 py-2 text-xs leading-[18px] wrap-anywhere">
 			<div className="flex min-w-0 items-center gap-2 text-muted-foreground">
 				{!waiting && <span className="min-w-0 flex-1">
-					{guest && name ? t("team.flows.inviteAgent.active", { name, agent }) : workspace?.name}
+					{guest && name && children ? t("team.flows.inviteAgent.active", { name, agent }) : workspace?.name}
 				</span>}
 				{waiting && (
 					<Button type="button" variant="outline" size="xs" disabled={busy}

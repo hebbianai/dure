@@ -203,9 +203,9 @@ export const TeamMessageContent = memo(function TeamMessageContent({
 }) {
 	const tree = useMemo(() => {
 		if (literalQuote) {
-			const at = body.startsWith("> ") ? 0 : body.indexOf("\n\n> ") + 2;
+			const at = body.search(/^> /m);
 			const quote = body.slice(at);
-			if (quote.split("\n").every((line) => line.startsWith("> "))) return (
+			if ((at === 0 || body.slice(0, at).endsWith("\n\n")) && quote.split("\n").every((line) => line.startsWith("> "))) return (
 				<>
 					{at > 0 && <p>{body.slice(0, at - 2)}</p>}
 					<blockquote className="whitespace-pre-wrap">{quote.replace(/^> /gm, "")}</blockquote>

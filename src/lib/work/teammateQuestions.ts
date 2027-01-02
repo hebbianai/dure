@@ -18,12 +18,17 @@ export function questionPair(
 	const key = conversationKey(organization, conversation);
 	const listed = team.conversations.get(organization)?.find((entry) => entry.key === key);
 	const members = team.members.get(key);
-	if (!owner || !guest || !listed || listed.conversation.kind !== "channel" ||
+	if (!owner || !guest) return;
+	// An admission may succeed even when the channel grant failed. The
+	// owner can still revoke that membership, but cannot exchange messages.
+	if (!listed || listed.conversation.kind !== "channel" ||
 		listed.conversation.visibility !== "private" || listed.placeNotice ||
 		listed.conversation.name !== channel.agentName || !listed.granted.includes("thread.reply") || team.moreMembers?.has(key) ||
-		members?.length !== 2 || !members.includes(owner.principal) || !members.includes(guest.principal)) return;
-	return { key, owner, guest, lastSeq: listed.conversation.lastSeq, unread: listed.unread };
+		members?.length !== 2 || !members.includes(owner.principal) || !members.includes(guest.principal)) return { guest };
+	return { guest, ready: { key, owner, guest, lastSeq: listed.conversation.lastSeq, unread: listed.unread } };
 }
+
+export type QuestionPair = NonNullable<NonNullable<ReturnType<typeof questionPair>>["ready"]>;
 
 type Reader = Pick<TeamClient, "query">;
 export interface IncomingQuestion {
@@ -48,15 +53,18 @@ export async function nextTeammateQuestion(
 	let after = channel.through ?? 0;
 	while (after < lastSeq) {
 		const page = await readFrom(client, channel, after, 50);
-		if (!page) return;
-		const question = page.messages.find((message) => message.seq > after && message.author === guest &&
-			message.shownAs === "signed" && message.deletedAtMs === undefined && !!message.body.trim());
-		if (question) {
+		if (!page || page.missing !== undefined || page.checked?.dropped) return;
+		for (const question of page.messages) {
+			if (question.seq <= after || question.author !== guest || question.shownAs !== "signed" ||
+				question.deletedAtMs !== undefined || !question.body.trim()) continue;
 			if (question.threadRoot === undefined) return { question, root: question };
 			const root = (await readFrom(client, channel, question.threadRoot - 1, 1))?.messages[0];
-			if (root?.seq === question.threadRoot && root.shownAs === "signed" && root.threadRoot === undefined &&
-				root.conversation === channel.conversation) return { question, root };
-			return;
+			if (!root || root.seq !== question.threadRoot || root.threadRoot !== undefined ||
+				root.conversation !== channel.conversation) return;
+			// A reply to a withdrawn root can no longer be answered there.
+			if (root.shownAs === "removed" || root.deletedAtMs !== undefined) continue;
+			if (root.shownAs !== "signed") return;
+			return { question, root };
 		}
 		const end = page.messages[page.messages.length - 1]?.seq;
 		if (!page.more) return null;
@@ -73,7 +81,7 @@ function answeredThrough(message: TeamMessage) {
 	return seq && Number(seq) < message.seq ? Number(seq) : undefined;
 }
 
-export interface AnswerReview {
+interface AnswerReview {
 	asked: boolean;
 	answer?: string;
 	combined?: boolean;
@@ -93,16 +101,24 @@ export function proposedAnswer(
 	for (const message of messages) {
 		if (message.author !== agent || message.shownAs !== "agent" || message.threadRoot !== undefined) continue;
 		const through = answeredThrough(message);
-		if (through !== undefined && through < prompt.seq) previous = Math.max(previous, through);
-		if (message.seq <= prompt.seq || message.ask || message.answers?.value || isSentSecret(message) ||
-			message.deletedAtMs !== undefined || message.replacedBy !== undefined || !message.body.trim()) continue;
-		if (through === undefined) {
-			if (!message.clientId.startsWith("reply-") && !/^n-[0-9a-f]{32}$/.test(message.clientId)) posts.push(message);
-		} else if (through >= prompt.seq) {
-			const combined = messages.some((entry) => entry.author === viewer && entry.seq !== prompt.seq &&
-				entry.seq > previous && entry.seq <= through);
-			return { asked: true, combined, answer: message.body };
+		if (message.seq <= prompt.seq || (through !== undefined && through < prompt.seq)) {
+			previous = Math.max(previous, through ?? message.seq - 1);
+			continue;
 		}
+		// Like the host, stop at the first turn that could have answered
+		// this input. A notice can itself complete a turn. Don't move on
+		// to an unrelated turn even if the first answer can't be shared.
+		if (message.ask || message.answers?.value || isSentSecret(message) || message.deletedAtMs !== undefined ||
+			message.replacedBy !== undefined || !message.body.trim()) break;
+		if (through === undefined) {
+			if (message.clientId.startsWith("reply-")) break;
+			posts.push(message);
+			continue;
+		}
+		if (posts.length) break;
+		const combined = messages.some((entry) => entry.author === viewer && entry.seq !== prompt.seq &&
+			entry.seq > previous && entry.seq <= through);
+		return { asked: true, combined, answer: message.body };
 	}
 	return { asked: true, posts };
 }

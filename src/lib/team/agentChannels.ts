@@ -1,7 +1,7 @@
 // An owner-side shortcut from Work to a private channel this app created.
 // It grants nothing. The device's membership log and the host's current
 // channel membership decide whether there is still a pair.
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { clientStorage, flushClientStorage } from "@/lib/persistence/clientStorage";
 import { frontendAppChannel } from "@/lib/platform/appChannel";
 import { count, record, text } from "@/lib/team/client/wireReaders";
@@ -72,7 +72,8 @@ export function agentChannel(organization: OrganizationId) {
 }
 
 export function useAgentChannelSetup(organization: OrganizationId) {
-	return parse(organization, useSyncExternalStore(subscribeAgentChannels, () => read(organization)));
+	const raw = useSyncExternalStore(subscribeAgentChannels, () => read(organization));
+	return useMemo(() => parse(organization, raw), [organization, raw]);
 }
 
 export async function rememberAgentChannel(channel: AgentChannel | PendingAgentChannel): Promise<boolean> {
