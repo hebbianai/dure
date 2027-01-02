@@ -2758,6 +2758,23 @@ CREATE TABLE IF NOT EXISTS resource_precedence (
 );
 
 -- step 134 -> 135 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_scope_revisions (
+    agent_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (agent_id, revision)
+);
+CREATE TABLE IF NOT EXISTS agent_scope_mutations (
+    agent_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    PRIMARY KEY (agent_id, idempotency_key),
+    FOREIGN KEY (agent_id, revision)
+        REFERENCES agent_scope_revisions(agent_id, revision) ON DELETE CASCADE
+);
+
+-- step 135 -> 136 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_cloud_inputs (
     interaction_session_id TEXT NOT NULL
         REFERENCES agent_interaction_sessions(interaction_session_id) ON DELETE CASCADE,

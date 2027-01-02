@@ -72,6 +72,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 use super::held_pushes::{DesktopReads, PHONE_WAIT, unread_after};
 use super::notice_record::NoticeRecord;
 use super::personal_direct::{Keeping, KeptAt, keep_notice};
+use super::reconcile_wakes::OpenAlert;
 use super::{Alerting, PhoneHubService};
 use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
 use crate::backend_log;
@@ -1681,7 +1682,39 @@ async fn alert_within_answer(
         Some(answer) => (answer.reply, answer.turn),
         None => (None, None),
     };
-    let phone = state.phone_hub.send_notice(notice, reply, turn);
+    let matter = if relayed.is_some() {
+        None
+    } else if let Some(limit) = &event.limit {
+        sender
+            .filter(|_| limit.group_count().is_none())
+            .map(|s| OpenAlert::Limit {
+                key: s.key.clone(),
+                waiting: limit
+                    .phone_facts()
+                    .is_some_and(|facts| facts.waiting.is_some_and(|n| n > 0)),
+            })
+    } else if let (Some(sender), Some(turn)) = (sender, &turn) {
+        Some(OpenAlert::Answer {
+            agent_id: sender.agent_id.as_str().to_owned(),
+            terminal_epoch: turn.terminal_epoch.clone(),
+            turns: turn.turns,
+        })
+    } else if let Some(kept) = &event.kept {
+        if event.summary_count.is_some_and(|n| n > 1) {
+            Some(OpenAlert::Summary {
+                conversation: kept.conversation.as_str().to_owned(),
+                seq: kept.seq,
+            })
+        } else {
+            Some(OpenAlert::Kept {
+                conversation: kept.conversation.as_str().to_owned(),
+                seq: kept.seq,
+            })
+        }
+    } else {
+        None
+    };
+    let phone = state.phone_hub.send_notice(notice, reply, turn, matter);
     let desktop = match (relayed, answered) {
         (Some(_), _) => DesktopReceipt::not_sent("relayed"),
         (None, Some(desktop)) => desktop,
@@ -1748,7 +1781,7 @@ pub(crate) struct PhoneNotice<'a> {
 impl PhoneHubService {
     #[cfg(test)]
     pub(crate) fn notice_to_phones(&self, notice: PhoneNotice<'_>) -> PhonePart {
-        self.send_notice(notice, None, None)
+        self.send_notice(notice, None, None, None)
     }
 
     /// Hand the notice to the phones that can be sent it, from its own task,
@@ -1761,6 +1794,7 @@ impl PhoneHubService {
         notice: PhoneNotice<'_>,
         reply: Option<NoticeReply>,
         turn: Option<NoticeTurn>,
+        matter: Option<OpenAlert>,
     ) -> PhonePart {
         let agent_id = notice.sender.map(|sender| sender.agent_id.as_str());
         let route = self.notice_route(notice.key, agent_id, notice.told_by_host);
@@ -1857,7 +1891,7 @@ impl PhoneHubService {
                 }
                 told_by_host.extend(store.activity().quiet_devices(&agent_key, finished_at_ms));
             }
-            raise(alerting, alert, told_by_host).await;
+            raise(alerting, alert, told_by_host, matter).await;
         });
         PhonePart::Queued
     }
@@ -1957,7 +1991,12 @@ struct NoticeRoute {
     registered: Vec<String>,
 }
 
-async fn raise(alerting: Alerting, alert: Alert, told_by_host: Vec<String>) {
+async fn raise(
+    alerting: Alerting,
+    alert: Alert,
+    told_by_host: Vec<String>,
+    matter: Option<OpenAlert>,
+) {
     let raised = alerting
         .owner
         .raise_notice(
@@ -1966,6 +2005,7 @@ async fn raise(alerting: Alerting, alert: Alert, told_by_host: Vec<String>) {
             alert,
             AgentFacts::default(),
             &told_by_host,
+            matter,
         )
         .await;
     if let dure_phone_hub::alerts::Raised::Failed(_) = raised {

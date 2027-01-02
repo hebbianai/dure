@@ -1,6 +1,7 @@
 import type { Provider } from "@/types";
 import { type DeferredText, DeferredTextError } from "@/lib/i18n";
 import { createBroadcast } from "@/lib/state/broadcast";
+import type { WhatsNewEntry } from "@/lib/updates/whatsNew";
 
 interface UpdateNoticeAction {
 	label: DeferredText;
@@ -15,6 +16,8 @@ interface AppRelease {
 	installed: boolean;
 	/** Nothing is left to download: the press restarts Dure, as the card says. */
 	restarts: boolean;
+	/** What it changes since the running version, when its feed says so. */
+	whatsNew?: { since: string; entries: readonly WhatsNewEntry[] };
 }
 
 export function appReleaseMessageKey(release: AppRelease) {

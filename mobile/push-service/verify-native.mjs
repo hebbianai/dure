@@ -26,14 +26,28 @@ const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const apns = createHttp2Server();
 const sessions = [];
 let deliveries = 0;
+let wakes = 0;
+const unpadded = fingerprint.replace(/=+$/, "");
 apns.on("session", (session) => sessions.push(session));
 apns.on("stream", (stream, headers) => {
   let body = "";
   stream.setEncoding("utf8");
   stream.on("data", (chunk) => { body += chunk; });
   stream.on("end", () => {
-    assert.equal(headers["apns-push-type"], "alert");
     const payload = JSON.parse(body);
+    if (headers["apns-push-type"] === "background") {
+      assert.equal(headers["apns-priority"], "5");
+      assert.equal(headers["apns-collapse-id"], createHash("sha256").update(`${unpadded}\0reconcile`).digest("hex"));
+      assert.deepEqual(payload, {
+        aps: { "content-available": 1 },
+        dure: { hub: unpadded, kind: "reconcile" },
+      });
+      wakes++;
+      stream.respond({ ":status": 200 });
+      stream.end();
+      return;
+    }
+    assert.equal(headers["apns-push-type"], "alert");
     assert.equal(payload.aps.alert.body, ko["notifications.push.approvalBody"]);
     // The Rust Hub's identifiers reach the phone, and nothing else beside `aps`:
     // the agent, what happened, its approval and this computer as the phone's
@@ -41,7 +55,7 @@ apns.on("stream", (stream, headers) => {
     assert.deepEqual(Object.keys(payload).sort(), ["aps", "dure"]);
     assert.equal(payload.aps.category, "dure.request");
     assert.equal(payload.aps["mutable-content"], 1);
-    assert.deepEqual(payload.dure, { session: event.sessionId, kind: "approval", hub: fingerprint.replace(/=+$/, ""), approval: event.approval });
+    assert.deepEqual(payload.dure, { session: event.sessionId, kind: "approval", hub: unpadded, approval: event.approval });
     assert.equal(payload.dure.hub.length, "SHA256:".length + 43);
     deliveries++;
     stream.respond({ ":status": 200 });
@@ -75,6 +89,11 @@ try {
     assert.equal((await post("v2", "register", v2.wrongAudience)).status, 403);
     assert.equal((await post("v2", "send", notification)).status, 202);
     assert.equal(deliveries, 1);
+    if (v2.reconcile) {
+      assert.equal((await post("v2", "send", v2.reconcile)).status, 202);
+      assert.equal((await post("v2", "send", v2.reconcile)).status, 200);
+      assert.equal(wakes, 1);
+    }
     process.stdout.write("Rust Hub v2 grant -> gateway -> HTTP/2 APNs alert: passed\n");
   } else {
     assert.equal((await post("v1", "register", registration)).status, 200);

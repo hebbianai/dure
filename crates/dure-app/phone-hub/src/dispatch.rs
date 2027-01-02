@@ -119,6 +119,7 @@ pub(super) fn serve(
         }
 
         HubRequest::Catalog => {
+            let asked_at = std::time::Instant::now();
             let mut catalog = hub.source.catalog();
             if let Some(key_asks) = hub.key_asks {
                 key_asks.serve(&mut catalog);
@@ -209,7 +210,11 @@ pub(super) fn serve(
                     )
                 });
             let framed = changes.map_or_else(|| whole_catalog(catalog), Ok);
-            write_frame(&mut tls, framed, "session_list");
+            if try_write_frame(&mut tls, framed, "session_list")
+                && let Some(wakes) = hub.alert_wakes
+            {
+                wakes.phone_read_catalog(&device.device_id, asked_at);
+            }
         }
 
         // A server key that waits on the person. A hub where no desktop app
@@ -529,17 +534,20 @@ pub(super) fn serve(
             agent_id,
             terminal_epoch,
             read_through,
-        } => write_frame(
-            &mut tls,
-            dure_hub_protocol::agent_read::encode(&agent_read::answer(
-                hub.agent_reads,
-                &agent_id,
-                &terminal_epoch,
-                read_through,
-                &hub.permission,
-            )),
-            "read_mark_answer",
-        ),
+        } => {
+            write_frame(
+                &mut tls,
+                dure_hub_protocol::agent_read::encode(&agent_read::answer_for(
+                    hub.agent_reads,
+                    &device.device_id,
+                    &agent_id,
+                    &terminal_epoch,
+                    read_through,
+                    &hub.permission,
+                )),
+                "read_mark_answer",
+            );
+        }
         HubRequest::AgentContextV1 {
             box_id,
             agent_id,
@@ -849,9 +857,24 @@ pub(super) fn serve(
             choice,
             shown,
         } => {
+            let route = hub.box_route(&box_id);
+            let mut answer_guard = (route == conversation::BoxRoute::Local
+                && !device.device_id.is_empty())
+            .then(|| {
+                hub.alert_wakes.map(|wakes| {
+                    TerminalAnswerGuard::begin(
+                        wakes,
+                        &device.device_id,
+                        &session_id,
+                        &attention_id,
+                        true,
+                    )
+                })
+            })
+            .flatten();
             let result = conversation::answer_approval(
                 hub.conversations,
-                hub.box_route(&box_id),
+                route,
                 conversation::ApprovalAnswerRequest {
                     workspace_id,
                     session_id: session_id.clone(),
@@ -862,6 +885,11 @@ pub(super) fn serve(
                 },
                 &hub.permission,
             );
+            if let Some(guard) = answer_guard.take() {
+                guard.finish(
+                    result.state == dure_hub_protocol::conversation::AgentPromptState::WrittenToPty,
+                );
+            }
             let answered = conversation::PhoneAnswered {
                 device_id: &device.device_id,
                 session_id: &session_id,
@@ -880,9 +908,24 @@ pub(super) fn serve(
             question,
             option,
         } => {
+            let route = hub.box_route(&box_id);
+            let mut answer_guard = (route == conversation::BoxRoute::Local
+                && !device.device_id.is_empty())
+            .then(|| {
+                hub.alert_wakes.map(|wakes| {
+                    TerminalAnswerGuard::begin(
+                        wakes,
+                        &device.device_id,
+                        &session_id,
+                        &attention_id,
+                        false,
+                    )
+                })
+            })
+            .flatten();
             let result = conversation::answer_question(
                 hub.conversations,
-                hub.box_route(&box_id),
+                route,
                 conversation::QuestionAnswerRequest {
                     workspace_id,
                     session_id: session_id.clone(),
@@ -893,6 +936,11 @@ pub(super) fn serve(
                 },
                 &hub.permission,
             );
+            if let Some(guard) = answer_guard.take() {
+                guard.finish(
+                    result.state == dure_hub_protocol::conversation::AgentPromptState::WrittenToPty,
+                );
+            }
             let answered = conversation::PhoneAnswered {
                 device_id: &device.device_id,
                 session_id: &session_id,
@@ -941,6 +989,7 @@ pub(super) fn serve(
                 takes,
                 &device.device_id,
                 hub.notices.map(|notices| notices.as_ref()),
+                hub.alert_wakes,
             ) {
                 write_frame(&mut tls, framed, "chat_answer");
             }
@@ -961,9 +1010,30 @@ pub(super) fn serve(
         HubRequest::PersonalQueryV1 { box_id } => {
             if let Some(own) = hub.personal {
                 let query = personal_wire::read_query(&mut tls);
+                let asks_own_recent_dms = hub.box_route(&box_id) == conversation::BoxRoute::Local
+                    && matches!(
+                        &query,
+                        Ok(dure_hub_protocol::personal::PersonalQuery::Recent {
+                            kinds,
+                            after: None,
+                            ..
+                        }) if kinds.contains(&dure_hub_protocol::personal::PersonalKind::Dm)
+                    );
+                let asked_at = std::time::Instant::now();
                 let keeper = hub.messages_of(own, &box_id, None);
                 let answer = personal::answer_query(keeper.as_deref().map_err(|why| *why), query);
-                write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
+                let has_result = matches!(
+                    &answer.outcome,
+                    dure_hub_protocol::personal::PersonalOutcome::Result(doc)
+                        if doc.get("answer").is_some()
+                );
+                if try_write_frame(&mut tls, personal_wire::encode_answer(&answer), "message")
+                    && asks_own_recent_dms
+                    && has_result
+                    && let Some(wakes) = hub.alert_wakes
+                {
+                    wakes.phone_read_personal(&device.device_id, asked_at);
+                }
             }
         }
         HubRequest::PersonalCommandV1 { box_id } => {
@@ -973,8 +1043,9 @@ pub(super) fn serve(
                     HubPersonalAnswer::failed(PersonalFailure::PhoneNotAllowed)
                 } else {
                     let keeper = hub.messages_of(own, &box_id, command.as_ref().ok());
-                    personal::answer_command(
+                    personal::answer_command_for(
                         keeper.as_deref().map_err(|why| *why),
+                        &device.device_id,
                         command,
                         &hub.permission,
                     )
@@ -1048,11 +1119,20 @@ pub(super) fn serve(
 /// connection as a refusal, and without the line neither side says why.
 /// A failed write needs no line, since the phone that would read it is gone.
 fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: &'static str) {
+    let _ = try_write_frame(out, framed, what);
+}
+
+fn try_write_frame(
+    out: &mut impl Write,
+    framed: Result<Vec<u8>, FrameError>,
+    what: &'static str,
+) -> bool {
     match framed {
-        Ok(framed) => {
-            let _ = out.write_all(&framed).and_then(|()| out.flush());
+        Ok(framed) => out.write_all(&framed).and_then(|()| out.flush()).is_ok(),
+        Err(error) => {
+            report(HubTrouble::FrameNotSent(what), None, &error);
+            false
         }
-        Err(error) => report(HubTrouble::FrameNotSent(what), None, &error),
     }
 }
 
@@ -1146,6 +1226,61 @@ fn write_launch(out: &mut impl Write, result: &HubStartAgentResult) {
         dure_hub_protocol::start_agent::encode(result),
         "launch_result",
     );
+}
+
+/// Releases terminal answer wake suppression even if `answer_*` unwinds.
+struct TerminalAnswerGuard<'a> {
+    wakes: &'a dyn crate::alerts::AlertWakeObserver,
+    device_id: &'a str,
+    session_id: &'a str,
+    attention_id: &'a str,
+    is_approval: bool,
+    finished: bool,
+}
+
+impl<'a> TerminalAnswerGuard<'a> {
+    fn begin(
+        wakes: &'a dyn crate::alerts::AlertWakeObserver,
+        device_id: &'a str,
+        session_id: &'a str,
+        attention_id: &'a str,
+        is_approval: bool,
+    ) -> Self {
+        wakes.begin_terminal_answer(device_id, session_id, attention_id, is_approval);
+        Self {
+            wakes,
+            device_id,
+            session_id,
+            attention_id,
+            is_approval,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self, applied: bool) {
+        self.finished = true;
+        self.wakes.finish_terminal_answer(
+            self.device_id,
+            self.session_id,
+            self.attention_id,
+            self.is_approval,
+            applied,
+        );
+    }
+}
+
+impl Drop for TerminalAnswerGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.wakes.finish_terminal_answer(
+                self.device_id,
+                self.session_id,
+                self.attention_id,
+                self.is_approval,
+                false,
+            );
+        }
+    }
 }
 
 #[cfg(test)]

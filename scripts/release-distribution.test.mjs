@@ -106,6 +106,34 @@ test.each([
   expect(() => planBetaMetadataUpdate({ tag: "v0.2.63", bytes: Buffer.from(JSON.stringify(value)), signature: "signed-fixture", previous: null })).toThrow("beta_manifest_invalid");
 });
 
+describe("what changed, in the feed (#5714)", () => {
+  const entry = { version: "0.2.63", pr: 1, area: "work", text: "A change" };
+  const feed = (whats_new) => Buffer.from(JSON.stringify({ ...linuxRelease("0.2.63"), whats_new }));
+  const plan = (bytes) => planBetaMetadataUpdate({ tag: "v0.2.63", bytes, signature: "signed-fixture", previous: null });
+
+  test("stays in the Linux and the Stable feed", () => {
+    const merged = withLinuxPlatforms(feed([entry]), (file) => `signature of ${file}`);
+    expect(JSON.parse(merged).whats_new).toEqual([entry]);
+    expect(JSON.parse(stableManifest(merged)).whats_new).toEqual([entry]);
+    expect(plan(merged).content).toBe(merged.toString("base64"));
+  });
+
+  test.each([
+    ["another shape", "A change"],
+    ["an entry that is none", [entry, null]],
+    ["no pull request", [{ ...entry, pr: "1" }]],
+    // JSON.stringify writes it as an escape that the app's parser refuses.
+    ["half a character", [{ ...entry, text: "A change \ud83d" }]],
+  ])("refuses %s", (_name, value) => {
+    expect(() => plan(feed(value))).toThrow("beta_manifest_invalid");
+  });
+
+  test("may come from a release that knows other areas and fields", () => {
+    const other = feed([{ ...entry, area: "watch", since: "0.2.60", text: "x".repeat(300) }]);
+    expect(plan(other).content).toBe(other.toString("base64"));
+  });
+});
+
 describe("the Stable feed (#2865)", () => {
   const release = linuxRelease("0.2.63");
   const bytes = Buffer.from(`${JSON.stringify(release, null, 2)}\n`);

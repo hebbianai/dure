@@ -317,10 +317,34 @@ async fn child_move_serializes_with_delivery_and_removal_restores_the_starting_p
 }
 
 #[tokio::test]
-async fn quiet_child_waits_for_a_durable_inbox_during_a_transfer() {
+async fn quiet_child_transfer_survives_a_crash_after_chat_took_it() {
+    transfer_quiet_notice(Recipient::Chat).await;
+}
+
+#[tokio::test]
+async fn quiet_child_transfer_survives_a_crash_after_a_plain_terminal_took_it() {
+    transfer_quiet_notice(Recipient::Plain).await;
+}
+
+#[tokio::test]
+async fn quiet_child_transfer_survives_a_crash_after_an_inbox_read() {
+    transfer_quiet_notice(Recipient::Inbox).await;
+}
+
+enum Recipient {
+    Plain,
+    Chat,
+    Inbox,
+}
+
+async fn transfer_quiet_notice(recipient: Recipient) {
     let (_root, state, _, wakes) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed; 2],
-        vec![DeliveryOutcome::Succeed; 2],
+        vec![
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Fail("hmux_input_draft_pending", false),
+            DeliveryOutcome::Succeed,
+        ],
     )
     .await;
     let (context, _) = prepare_exact_session_run(&state).await;
@@ -328,30 +352,49 @@ async fn quiet_child_waits_for_a_durable_inbox_during_a_transfer() {
     let busy = BusyLead::start(&state, &["worker", "plain"]).await;
     let worker = &busy.runs[0].plan.agent_id;
     let mut deliveries = ChildResultDeliveries::new(&state);
-    busy.report(&state, 1, "working", ("none", None), "0");
+    super::terminal_inbox_tests::report(&state, &busy.children[1], "working", ("none", None));
     report_quiet_child(&state, &busy.children[0], now_ms().unwrap() - 4_000_000);
     change(&state, worker, json!({"agentId":terminal}), Value::Null)
         .await
         .unwrap();
     quiet_pass(&state, &mut deliveries).await;
     assert_eq!(wakes.requests().len(), 1);
-    change(
-        &state,
-        worker,
-        json!({"agentId":busy.runs[1].plan.agent_id}),
-        Value::Null,
-    )
-    .await
-    .unwrap();
-    quiet_pass(&state, &mut deliveries).await;
-    assert_eq!(wakes.requests().len(), 1);
-    assert_eq!(state.store.waiting_child_results().await.unwrap().len(), 1);
-    change(&state, worker, json!({"runParent":true}), Value::Null)
+    let plain = &busy.runs[1].plan.agent_id;
+    change(&state, worker, json!({"agentId":plain}), Value::Null)
         .await
         .unwrap();
     quiet_pass(&state, &mut deliveries).await;
-    assert_eq!(busy.provider.steered().len(), 1);
-    // Chat took the transfer, but the backend stopped before clearing it.
+    assert_eq!(wakes.requests().len(), 2, "the draft held the transfer");
+    assert_eq!(state.store.waiting_child_results().await.unwrap().len(), 1);
+    let next = match recipient {
+        Recipient::Plain => {
+            quiet_pass(&state, &mut deliveries).await;
+            assert_eq!(wakes.requests().len(), 3);
+            assert!(
+                wakes.requests()[2]
+                    .handoff
+                    .contains("worker has had no output")
+            );
+            &terminal
+        }
+        Recipient::Chat => {
+            change(&state, worker, json!({"runParent":true}), Value::Null)
+                .await
+                .unwrap();
+            quiet_pass(&state, &mut deliveries).await;
+            assert_eq!(busy.provider.steered().len(), 1);
+            &terminal
+        }
+        Recipient::Inbox => {
+            change(&state, worker, json!({"agentId":terminal}), Value::Null)
+                .await
+                .unwrap();
+            quiet_pass(&state, &mut deliveries).await;
+            assert_eq!(messages(&state, &context, "read-transfer").await.len(), 1);
+            plain
+        }
+    };
+    // The recipient took the transfer, but the backend stopped before clearing it.
     let pending = sqlx::query(
         "UPDATE child_result_terminal_deliveries SET waiting=1 WHERE operation_id=?1 AND waiting=0",
     )
@@ -360,15 +403,19 @@ async fn quiet_child_waits_for_a_durable_inbox_during_a_transfer() {
     .await
     .unwrap();
     assert_eq!(pending.rows_affected(), 1);
-    change(&state, worker, json!({"agentId":terminal}), Value::Null)
+    let attempts = wakes.requests().len();
+    change(&state, worker, json!({"agentId":next}), Value::Null)
         .await
         .unwrap();
     quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
-    assert!(
-        messages(&state, &context, "after-quiet-chat")
-            .await
-            .is_empty()
-    );
+    assert_eq!(wakes.requests().len(), attempts);
+    if next == &terminal {
+        assert!(
+            messages(&state, &context, "after-transfer")
+                .await
+                .is_empty()
+        );
+    }
     assert!(
         state
             .store

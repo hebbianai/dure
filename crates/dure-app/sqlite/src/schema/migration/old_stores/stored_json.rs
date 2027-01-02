@@ -21,18 +21,19 @@ use dure_app::{
     AgentPendingAnswerIntentV1, AgentPendingRequestV1, AgentQueuedTurnRecordV1,
     AgentRecoveryAttemptV1, AgentRuntimeAtRestMoveV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeCloseRecordV1, AgentRuntimeRemovalV1, AgentRuntimeRequestOutcomeV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1, AgentSpawnJournalEventBodyV1,
-    AgentSpawnJournalReceiptV1, AgentStartTurnIntentV1, AgentTimelineCommitReceiptV1,
-    AgentTimelineItemBodyV1, BrowserProfileSpecV1, ChildResultNoticeV1, ChildResultPolicyV1,
-    ClientLinkConsentV1, ClientLinkDestinationV1, ClientLinkRelayConsentV1, ClientOutboxEntryV1,
-    ClientViewPresentationV1, GitCheckoutRemovalReceiptV1, OperationEventBodyV1,
-    PluginApplyJournalEventBodyV2, PluginApplyJournalReceiptV2,
-    PluginNativeOwnershipLedgerEventBodyV2, PluginNativeOwnershipReceiptV2, ProviderIdV1,
-    ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutReceiptV1,
-    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchFeatureIdV1, ProviderRecoveryPolicyV1,
-    PullRequestEventV1, QueuedStartRequestV1, QueuedStartWaitReasonV1, ScheduleRecordV1,
-    SessionCheckoutBindingV1, SessionCheckoutIdentityV1, WorkClaimRecordV1,
-    WorkflowPromptDeliveryEvidenceV1, WorkflowSessionGenerationV1, WorkflowSessionLaunchRequestV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1, AgentScopeCardV1,
+    AgentSpawnJournalEventBodyV1, AgentSpawnJournalReceiptV1, AgentStartTurnIntentV1,
+    AgentTimelineCommitReceiptV1, AgentTimelineItemBodyV1, BrowserProfileSpecV1,
+    ChildResultNoticeV1, ChildResultPolicyV1, ClientLinkConsentV1, ClientLinkDestinationV1,
+    ClientLinkRelayConsentV1, ClientOutboxEntryV1, ClientViewPresentationV1,
+    GitCheckoutRemovalReceiptV1, OperationEventBodyV1, PluginApplyJournalEventBodyV2,
+    PluginApplyJournalReceiptV2, PluginNativeOwnershipLedgerEventBodyV2,
+    PluginNativeOwnershipReceiptV2, ProviderIdV1, ProviderLaunchDefaultV1,
+    ProviderLaunchDefaultsPutReceiptV1, ProviderLaunchDefaultsPutRequestV1,
+    ProviderLaunchFeatureIdV1, ProviderRecoveryPolicyV1, PullRequestEventV1, QueuedStartRequestV1,
+    QueuedStartWaitReasonV1, ScheduleRecordV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1,
+    WorkClaimRecordV1, WorkflowPromptDeliveryEvidenceV1, WorkflowSessionGenerationV1,
+    WorkflowSessionLaunchRequestV1,
 };
 use serde_json::Value;
 
@@ -101,6 +102,10 @@ const READS: &[(&str, Read)] = &[
         read::<AgentGoalRecordV1>,
     ),
     ("agent_goals.record_json", read::<AgentGoalRecordV1>),
+    (
+        "agent_scope_revisions.record_json",
+        read::<AgentScopeCardV1>,
+    ),
     (
         "agent_interaction_sessions.execution_profile_json",
         read::<AgentExecutionProfileV1>,
@@ -379,5 +384,6 @@ const READS: &[(&str, Read)] = &[
 /// sent, which a retry is compared with as text.
 const KEPT_AS_TEXT: &[&str] = &[
     "agent_goal_mutations.request_json",
+    "agent_scope_mutations.request_json",
     "provider_recovery_mutations.request_json",
 ];

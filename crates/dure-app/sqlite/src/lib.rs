@@ -66,6 +66,7 @@ mod agent_runtime_dispatch;
 mod agent_runtime_rehost;
 mod agent_runtime_removal;
 mod agent_runtime_transition;
+mod agent_scopes;
 mod agent_sent_inputs;
 mod agent_spawn;
 mod agent_spawn_lookup;
@@ -153,7 +154,7 @@ pub use orchestration::{
     message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity,
     wake_messages::{WokenInteractionV1, owner_work_message},
-    wake_retries::{QueuedOrchestrationWakeV1, WakeDigest},
+    wake_retries::{QueuedOrchestrationWakeV1, UnreadAgentDeliveryV1, WakeDigest},
 };
 
 /// A bounded SQLite pool implementing the durable domain-store port.

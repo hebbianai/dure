@@ -1,5 +1,6 @@
 import { Channel, invoke, Resource } from "@tauri-apps/api/core";
 import type { UiPrefs } from "@/lib/settings/uiPrefs";
+import { readWhatsNewEntries, type WhatsNewEntry, whatsNewSince } from "@/lib/updates/whatsNew";
 
 /** Whether this app takes every version from the Beta feed rather than only
  * those promoted to Stable (#2865). Unset is Beta: until the first Stable
@@ -21,6 +22,7 @@ interface AppUpdateOffer {
 	currentVersion: string;
 	version: string;
 	body?: string | null;
+	whatsNew?: unknown;
 }
 
 /** One offered release. The Tauri adapter holds it and its package, which
@@ -30,12 +32,17 @@ export class AppUpdate {
 	readonly currentVersion: string;
 	readonly version: string;
 	readonly body?: string;
+	/** What it changes for this app, newest first. Undefined when the feed
+	 * doesn't say. */
+	readonly whatsNew?: readonly WhatsNewEntry[];
 
 	constructor(offer: AppUpdateOffer) {
 		this.rid = offer.rid;
 		this.currentVersion = offer.currentVersion;
 		this.version = offer.version;
 		this.body = offer.body ?? undefined;
+		const listed = readWhatsNewEntries(offer.whatsNew);
+		this.whatsNew = listed && whatsNewSince(listed, offer.version, offer.currentVersion);
 	}
 
 	/** Resolves once the package is here and its signature is checked. */

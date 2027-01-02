@@ -58,6 +58,19 @@ pub trait PersonalBackend: Send + Sync {
         asks: Asks<'_>,
     ) -> Result<Value, BackendFailure>;
 
+    /// Like [`Self::request`], naming the paired phone `device_id` that sent
+    /// the command so the backend can exclude it from background wakes (#5689).
+    fn request_for(
+        &self,
+        _device_id: &str,
+        operation: &str,
+        body: Value,
+        within: Duration,
+        asks: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        self.request(operation, body, within, asks)
+    }
+
     /// Be told when the list or a conversation reads differently: something was
     /// said, read, or an answer reached its agent.
     fn changes(&self, within: Duration) -> Result<ChatChanges, BackendFailure>;
@@ -192,12 +205,21 @@ pub fn answer_command(
     command: Result<PersonalCommand, FrameError>,
     permission: &PhonePermission,
 ) -> HubPersonalAnswer {
+    answer_command_for(backend, "", command, permission)
+}
+
+pub(crate) fn answer_command_for(
+    backend: Result<&dyn PersonalBackend, PersonalFailure>,
+    device_id: &str,
+    command: Result<PersonalCommand, FrameError>,
+    permission: &PhonePermission,
+) -> HubPersonalAnswer {
     let until = Instant::now() + ROUND_TRIP_DEADLINE;
     answer(backend, command, |backend, command| {
         let (operation, body) = done(command);
         let ask = |body| {
             let within = until.saturating_duration_since(Instant::now());
-            backend.request(operation, body, within, Asks::Writes(permission))
+            backend.request_for(device_id, operation, body, within, Asks::Writes(permission))
         };
         match command {
             PersonalCommand::UploadPart { offset, data, .. } => {
