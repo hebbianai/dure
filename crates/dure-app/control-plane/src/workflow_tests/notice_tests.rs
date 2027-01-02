@@ -373,10 +373,8 @@ async fn an_own_notice_handed_back_before_its_receipt_reaches_no_phone() {
 
 /// A push service that takes every request, and keeps each alert it is sent.
 #[derive(Default)]
-#[cfg(unix)]
 struct TakingPush(std::sync::Mutex<Vec<Value>>);
 
-#[cfg(unix)]
 impl dure_phone_hub::push::PushHttp for TakingPush {
     fn post(
         &self,
@@ -398,16 +396,14 @@ impl dure_phone_hub::push::PushHttp for TakingPush {
 }
 
 /// An app's screen that answers nothing: it only says the person's choices.
-#[cfg(unix)]
 pub(super) struct QuietScreen;
 
-#[cfg(unix)]
 impl dure_phone_hub::screen_link::screen::Answers for QuietScreen {
     fn serves(&self) -> Vec<String> {
         Vec::new()
     }
 
-    fn answer(&self, _: &str, _: std::os::unix::net::UnixStream) {}
+    fn answer(&self, _: &str, _: dure_phone_hub::screen_link::LinkStream) {}
 
     fn remote_rows(&self, _: &str, _: Duration) -> Result<dure_phone_hub::host::ListedBox, String> {
         Err("it reaches nothing".into())
@@ -420,7 +416,6 @@ impl dure_phone_hub::screen_link::screen::Answers for QuietScreen {
 /// `phone_hub.notify` and the route every notice takes, with no test's word
 /// for it: its push names the notice and no agent, and the phone that asks
 /// its computer by that id reads the words under the server's name (#1297).
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commands_relayed_notice_reaches_a_registered_phone() {
     use crate::phone_hub::test_support::{Phone, attach_as, relay, turn_on};

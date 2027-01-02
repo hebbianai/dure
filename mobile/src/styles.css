@@ -836,10 +836,11 @@ body {
 }
 
 /* A name is never cut: it breaks inside itself only when it is longer than
-   the whole line. */
+   the whole line, and stays beside its dot (7px and the 10px gap). */
 .computers-sheet__label {
   flex: 1 1 auto;
   min-width: 0;
+  max-width: calc(100% - 17px);
   color: var(--foreground);
   font-size: calc(14 * var(--type));
   font-weight: 500;

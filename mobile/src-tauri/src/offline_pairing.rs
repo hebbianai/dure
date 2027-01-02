@@ -140,6 +140,7 @@ fn refusal_for(host: &OfflineHost) -> Option<String> {
 fn to_entry(host: &OfflineHost) -> ServerEntry {
     ServerEntry {
         id: host.id.clone(),
+        computer_id: None,
         label: display_label(host),
         host: host.host.trim().to_string(),
         port: host.port,
@@ -216,7 +217,7 @@ pub fn complete(
     store_path: &std::path::Path,
 ) -> Result<(OfflinePlan, [u8; 32]), CompleteError> {
     let contents = offline_pairing::open(payload, typed_code)?;
-    let plan = plan(&contents);
+    let mut plan = plan(&contents);
     let seed = contents.private_key_seed;
 
     // 서버가 하나도 없으면 저장하지 않는다. 키만 남기고 서버는 없는 상태는
@@ -227,12 +228,16 @@ pub fn complete(
 
     let pem = device_key::openssh_private_key_from_seed(&seed)
         .map_err(|_| OfflinePairingError::MalformedContents("QR 안의 키를 쓸 수 없습니다"))?;
+    let mut document = server_store::load(store_path)?;
+    let changes =
+        server_store::adopt_into(&mut document, plan.adopt, server_store::Source::Invitation)?;
+    plan.adopt = changes.incoming;
     for entry in &plan.adopt {
         // 서버별로 쓴다. 한 파일을 공유하면 서버 하나를 지울 때 나머지 접근이
         // 함께 사라진다 — v1이 같은 이유로 같게 한다.
         identity_store::store(key_root, &entry.id, KeyRole::Attach, &pem)?;
     }
-    server_store::adopt(store_path, plan.adopt.clone())?;
+    server_store::save(store_path, &document)?;
     Ok((plan, seed))
 }
 

@@ -8,6 +8,7 @@ use crate::local_protocol::{
 pub(super) struct ProgressTracker {
     projection: Option<AgentProgressProjection>,
     changed_at: Option<Instant>,
+    pub(super) quiet: Option<process_load::QuietWindow>,
 }
 
 impl ProgressTracker {
@@ -24,6 +25,9 @@ impl ProgressTracker {
             progress_unconfirmed: false,
         });
         self.changed_at = Some(now);
+        if let Some(window) = self.quiet.as_mut() {
+            window.since = now;
+        }
     }
 
     pub(super) fn projection(

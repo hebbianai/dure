@@ -236,6 +236,10 @@ pub struct ServerListing {
 pub struct ServerRow {
     #[serde(flatten)]
     pub entry: ServerEntry,
+    /// Only for display. The edit form reads the stored label.
+    pub display_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_hub_id: Option<String>,
     pub has_attach_key: bool,
     pub has_list_key: bool,
 }
@@ -251,7 +255,7 @@ fn config_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
 }
 
 fn store_path(app: &AppHandle) -> Result<PathBuf, CommandError> {
-    Ok(config_root(app)?.join("servers.json"))
+    Ok(config_root(app)?.join(server_store::STORE_FILE))
 }
 
 /// This install's push key folder ([`push_key::root_for`]): in the app's own
@@ -339,20 +343,32 @@ impl From<layout_store::LayoutStoreError> for CommandError {
 }
 
 fn listing(app: &AppHandle) -> Result<ServerListing, CommandError> {
-    let document = server_store::load(&store_path(app)?)?;
+    let path = store_path(app)?;
+    let document = server_store::load(&path)?;
     let keys = key_root(app)?;
     Ok(ServerListing {
         version: document.version,
-        servers: document
-            .servers
-            .into_iter()
-            .map(|entry| ServerRow {
-                has_attach_key: identity_store::has_key(&keys, &entry.id, KeyRole::Attach),
-                has_list_key: identity_store::has_key(&keys, &entry.id, KeyRole::List),
-                entry,
-            })
-            .collect(),
+        servers: server_rows(&path, &keys, &document),
     })
+}
+
+fn server_rows(path: &Path, keys: &Path, document: &ServerDocument) -> Vec<ServerRow> {
+    let hubs =
+        hub_store::read_file(&path.with_file_name(hub_store::HUB_STORE_FILE)).unwrap_or_default();
+    document
+        .servers
+        .iter()
+        .map(|entry| {
+            let label = document.display_label(entry, &hubs.hubs);
+            ServerRow {
+                has_attach_key: identity_store::has_key(keys, &entry.id, KeyRole::Attach),
+                has_list_key: identity_store::has_key(keys, &entry.id, KeyRole::List),
+                display_label: label.text,
+                display_hub_id: label.hub_id,
+                entry: entry.clone(),
+            }
+        })
+        .collect()
 }
 
 fn target_for(app: &AppHandle, server_id: &str) -> Result<(ServerEntry, PathBuf), CommandError> {
@@ -554,6 +570,7 @@ async fn add_ssh_host(app: AppHandle, draft: SshHostDraft) -> Result<SshHostAdde
 
     let entry = ServerEntry {
         id: draft.id,
+        computer_id: None,
         label: draft.label.trim().to_string(),
         host,
         port,
@@ -893,22 +910,22 @@ async fn resolve_hub_session_successor(
 async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, CommandError> {
     // A server a paired computer is already listing for this phone comes from
     // that computer; the census does not dial it too.
-    let servers: Vec<ServerEntry> = {
+    let servers = server_store::load(&store_path(&app)?)?;
+    let hubs = hub_store::read_file(&hub_store_path(&app)?).unwrap_or_default();
+    let targets: Vec<CensusTarget> = {
         let coverage = app.state::<census::HubCoverage>();
-        server_store::load(&store_path(&app)?)?
+        servers
             .servers
-            .into_iter()
+            .iter()
             .filter(|entry| !coverage.covers(entry))
+            .map(|entry| CensusTarget {
+                server_id: entry.id.clone(),
+                server_label: servers.display_label(entry, &hubs.hubs).text,
+            })
             .collect()
     };
     let keys = key_root(&app)?;
-    let targets: Vec<CensusTarget> = servers
-        .iter()
-        .map(|entry| CensusTarget {
-            server_id: entry.id.clone(),
-            server_label: entry.label.clone(),
-        })
-        .collect();
+    let servers = servers.servers;
 
     tauri::async_runtime::spawn_blocking(move || {
         let memory = app.state::<census::CensusMemory>();
@@ -1226,10 +1243,7 @@ async fn hub_probe(
             generation,
         };
         match pair_from_scan_attempt(app.clone(), attempt).await {
-            Ok(outcome) => match forget_server(&app, "this-laptop", generation) {
-                Ok(()) => probe.direct_pairing = Some(outcome),
-                Err(error) => probe.direct_pairing_error = Some(error),
-            },
+            Ok(outcome) => probe.direct_pairing = Some(outcome),
             Err(error) => probe.direct_pairing_error = Some(error),
         }
     }
@@ -3705,21 +3719,17 @@ async fn pair_from_scan_attempt(
         .map(|host| pairing::to_entry(host, granted_by.as_deref()))
         .collect();
     let guard = device_reset::mutation_guard(generation)?;
-    store_attach_keys(&keys, &entries, &device)?;
-    server_store::adopt(&store_path(&app)?, entries)?;
+    let adopted = adopt_pairing(
+        &store_path(&app)?,
+        &keys,
+        entries,
+        &device,
+        granted_by.as_deref(),
+    )?;
     drop(guard);
 
-    let listing = listing(&app)?;
-    let adopted_ids: Vec<&str> = answer
-        .adopted(through_computer)
-        .map(|host| host.id.as_str())
-        .collect();
     Ok(PairingOutcome {
-        adopted: listing
-            .servers
-            .into_iter()
-            .filter(|row| adopted_ids.contains(&row.entry.id.as_str()))
-            .collect(),
+        adopted,
         refused: answer
             .hosts
             .iter()
@@ -3735,6 +3745,45 @@ async fn pair_from_scan_attempt(
         device_id: answer.device_id,
         key_algorithm: device_key::DEVICE_KEY_ALGORITHM,
     })
+}
+
+fn adopt_pairing(
+    path: &Path,
+    keys: &Path,
+    mut entries: Vec<ServerEntry>,
+    device: &device_key::DeviceKeypair,
+    computer: Option<&str>,
+) -> Result<Vec<ServerRow>, CommandError> {
+    let mut document = server_store::load(path)?;
+    if computer.is_some() {
+        entries.retain(|row| row.computer_id() != hub_personal::OWN_BOX);
+    }
+    let mut changes =
+        server_store::adopt_into(&mut document, entries, server_store::Source::Invitation)?;
+    if let Some(computer) = computer {
+        // Older pairings also kept the computer's own box before grants
+        // were recorded. Keep any box another computer still grants.
+        changes.gone.extend(server_store::take_back_where(
+            &mut document,
+            computer,
+            true,
+            |row| row.computer_id() == hub_personal::OWN_BOX,
+        ));
+    }
+    store_attach_keys(keys, &changes.incoming, device)?;
+    for id in changes.gone {
+        identity_store::forget(keys, &id)?;
+    }
+    server_store::save(path, &document)?;
+    Ok(server_rows(path, keys, &document)
+        .into_iter()
+        .filter(|row| {
+            changes
+                .incoming
+                .iter()
+                .any(|added| added.id == row.entry.id)
+        })
+        .collect())
 }
 
 /// Each entry has its own copy so forgetting one server leaves the others usable.
@@ -4072,6 +4121,76 @@ mod tests {
                 change_id: "change-1".into(),
             }
         );
+    }
+
+    #[test]
+    fn pairing_cleans_up_only_its_own_legacy_local_box() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("servers.json");
+        let keys = directory.path().join("keys");
+        let device = pairing_identity(&keys).unwrap();
+        let entry: ServerEntry = serde_json::from_value(serde_json::json!({
+            "id":"this-laptop", "label":"Laptop", "host":"localhost", "port":22,
+            "username":"dev", "paired":true, "granted_by":["one"]
+        }))
+        .unwrap();
+        let unknown = ServerEntry {
+            username: "old".into(),
+            granted_by: vec![],
+            ..entry.clone()
+        };
+        let saved = server_store::adopt(&path, vec![entry.clone(), unknown]).unwrap();
+        assert_eq!(saved.servers.len(), 2);
+        store_attach_keys(&keys, &saved.servers, &device).unwrap();
+        let other = ServerEntry {
+            label: "Desktop".into(),
+            host: "desktop.example".into(),
+            granted_by: vec!["two".into()],
+            ..entry.clone()
+        };
+        adopt_pairing(&path, &keys, vec![other], &device, Some("two")).unwrap();
+        assert_eq!(server_store::load(&path).unwrap().servers, [entry]);
+        assert!(identity_store::has_key(
+            &keys,
+            &saved.servers[0].id,
+            KeyRole::Attach
+        ));
+        assert!(!identity_store::has_key(
+            &keys,
+            &saved.servers[1].id,
+            KeyRole::Attach
+        ));
+        adopt_pairing(&path, &keys, vec![], &device, Some("one")).unwrap();
+        assert!(server_store::load(&path).unwrap().servers.is_empty());
+        assert!(!identity_store::has_key(
+            &keys,
+            &saved.servers[0].id,
+            KeyRole::Attach
+        ));
+    }
+
+    #[test]
+    fn pairing_reports_the_row_that_received_the_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("servers.json");
+        let keys = directory.path().join("keys");
+        let device = pairing_identity(&keys).unwrap();
+        let mut entry: ServerEntry = serde_json::from_value(serde_json::json!({
+            "id":"build", "label":"Build", "host":"example", "port":22,
+            "username":"alice", "paired":true, "granted_by":["one"]
+        }))
+        .unwrap();
+        server_store::adopt(&path, vec![entry.clone()]).unwrap();
+        entry.username = "bob".into();
+        entry.granted_by = vec!["two".into()];
+        let adopted = adopt_pairing(&path, &keys, vec![entry], &device, Some("two")).unwrap();
+        assert_eq!(adopted.len(), 1);
+        assert_ne!(adopted[0].entry.id, "build");
+        assert!(adopted[0].has_attach_key);
+        assert!(!identity_store::has_key(&keys, "build", KeyRole::Attach));
+        let saved = server_store::load(&path).unwrap().servers;
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[1], adopted[0].entry);
     }
 
     /// A key the phone's secure store does not keep reaches the screen the

@@ -10,7 +10,6 @@ use super::*;
 use crate::host_pass::HostPass;
 use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING, probed};
 use crate::phone_hub::local_box::NudgedConversations;
-#[cfg(unix)]
 use crate::phone_hub::test_support::attach_as;
 use crate::phone_hub::test_support::{operation, relay, turn_on};
 use crate::phone_hub::{ALERT, ALERT_TOLD, DISABLE, PhoneHubService};
@@ -42,16 +41,13 @@ use dure_phone_hub::conversation::{
     Refusal, SessionRequest, TranscriptRequest,
 };
 use dure_phone_hub::devices::DeviceRegistry;
-#[cfg(unix)]
 use dure_phone_hub::host::ListedBox;
 use dure_phone_hub::host::{LocalBox, NoAgentRecovery, NoUnplacedAgents};
 use dure_phone_hub::identity::DeviceToken;
 use dure_phone_hub::layout::SessionPlacement;
 use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreachable};
-#[cfg(unix)]
 use dure_phone_hub::screen_link::screen::{Answers, Attachment};
 use dure_phone_hub::server::CatalogSource as _;
-#[cfg(unix)]
 use dure_phone_hub::terminal_width::Snapshot;
 use hmux_client::{
     ClientError, EndpointDescriptor, EndpointKind, LocalSessionCatalog, ProcessDescriptor,
@@ -369,7 +365,6 @@ impl Watched {
     }
 
     /// The desktop app attaches as the hub's screen.
-    #[cfg(unix)]
     async fn attach_screen(&self) -> Attachment {
         attach_as(&self.hosts.state.phone_hub, "stable", Arc::new(Quiet))
             .await
@@ -431,7 +426,6 @@ impl Watched {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn answer_reply_names_the_observed_terminal_only_in_the_notice() {
     use crate::phone_hub::notices::{self, Notices};
     let mut watched = Watched::hosting().await;
@@ -550,16 +544,14 @@ fn listed(name: &str) -> SessionDescriptor {
 }
 
 /// A screen that answers nothing.
-#[cfg(unix)]
 struct Quiet;
 
-#[cfg(unix)]
 impl Answers for Quiet {
     fn serves(&self) -> Vec<String> {
         Vec::new()
     }
 
-    fn answer(&self, _: &str, _: std::os::unix::net::UnixStream) {}
+    fn answer(&self, _: &str, _: dure_phone_hub::screen_link::LinkStream) {}
 
     fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
         Err("it reaches nothing".into())
@@ -664,10 +656,6 @@ fn alert(kind: &str, agent: &str, episode: &str) -> (String, String, String) {
 /// each episode the rule tells reaches the phone once, as its push kind. A
 /// case of what recovery does pins only what a row shows.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_shared_table_through_the_watch() {
     let vectors: Value = serde_json::from_str(include_str!(
         "../../../phone-hub/testdata/host-readings-v1.json"
@@ -716,10 +704,6 @@ async fn the_shared_table_through_the_watch() {
 /// silent in it keeps that look, and what comes after is told. An agent new
 /// after that pass is told its first wait (design 7.2).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_first_start_records_what_it_reads_and_tells_what_comes_after() {
     let mut watched = Watched::hosting().await;
     watched.phone("aa", PushPreference::All);
@@ -754,10 +738,6 @@ async fn the_first_start_records_what_it_reads_and_tells_what_comes_after() {
 /// happened between the two is told once, and nothing told before is told
 /// again (design 7.2).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_replacement_tells_what_happened_between_once() {
     let mut watched = Watched::new().await;
     for name in ["a", "b", "c"] {
@@ -786,10 +766,6 @@ async fn a_replacement_tells_what_happened_between_once() {
 /// is not. Once looked at, the agent is followed as before (design 7.2,
 /// change 5). A finished turn alerts nothing by itself (#3124).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn after_a_crash_a_standing_wait_is_told_and_old_waits_are_not() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -831,10 +807,6 @@ async fn after_a_crash_a_standing_wait_is_told_and_old_waits_are_not() {
 /// read. Once the watch stopped, every alert of the screen goes out at once
 /// (design 4.1, 4.3).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_watch_tells_first_and_the_screen_tells_the_rest() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -892,10 +864,6 @@ async fn the_watch_tells_first_and_the_screen_tells_the_rest() {
 
 /// What the screen told first, the watch does not tell again.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn what_the_screen_told_first_is_not_told_again() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -917,10 +885,6 @@ async fn what_the_screen_told_first_is_not_told_again() {
 /// again when it answers. An agent bound to another session since is heard
 /// of under that one alone.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_host_that_does_not_answer_removes_nothing() {
     let mut watched = Watched::new().await;
     let agent_id = watched.hosts.add("a", OTHER).await;
@@ -960,10 +924,6 @@ async fn a_host_that_does_not_answer_removes_nothing() {
 /// not read in its first complete pass keeps its first look. Once they can be
 /// read again, nothing old is told late (change 5).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn an_agent_whose_binding_cannot_be_read_keeps_what_was_heard() {
     let mut watched = Watched::hosting().await;
     watched.phone("aa", PushPreference::All);
@@ -1004,10 +964,6 @@ async fn an_agent_whose_binding_cannot_be_read_keeps_what_was_heard() {
 /// alerts for a moment, and in the backend that replaces this one. What it
 /// showed then is not told as new (design 7.2).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_silent_agent_keeps_its_first_look_when_the_watch_starts_again() {
     let mut watched = Watched::hosting().await;
     let registry = watched.alerting().registry;
@@ -1049,10 +1005,6 @@ async fn a_silent_agent_keeps_its_first_look_when_the_watch_starts_again() {
 /// pass out: what it is handed never piles up behind a slow push service.
 /// The pass is still read, for the hub's rows alone.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_watch_sits_a_pass_out_while_it_still_raises_the_last() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -1082,10 +1034,6 @@ async fn the_watch_sits_a_pass_out_while_it_still_raises_the_last() {
 /// A wait the agent was answered on between two passes was never read, and
 /// alerts nobody, then or later.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_wait_answered_between_two_passes_alerts_nobody() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -1250,10 +1198,6 @@ impl Watched {
 /// Ten requests of a worker, each answered after two seconds, alert nobody:
 /// its lead answers them (#4149).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn requests_a_lead_answers_alert_nobody() {
     let mut watched = Watched::with_a_worker().await;
     for number in 0..10 {
@@ -1271,10 +1215,6 @@ async fn requests_a_lead_answers_alert_nobody() {
 /// One left open alerts the person once, a minute after it began. The next
 /// request has a minute of its own.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_request_a_lead_leaves_open_alerts_once_after_a_minute() {
     let mut watched = Watched::with_a_worker().await;
     watched.asks("approval_required", "attention-1");
@@ -1301,10 +1241,6 @@ async fn a_request_a_lead_leaves_open_alerts_once_after_a_minute() {
 
 /// The minute's end is no pass's business: the watch has the Host read then.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_end_of_a_leads_minute_reads_the_worker_between_two_passes() {
     let mut watched = Watched::with_a_worker().await;
     watched.asks("approval_required", "attention-1");
@@ -1324,10 +1260,6 @@ async fn the_end_of_a_leads_minute_reads_the_worker_between_two_passes() {
 /// A backend that starts again 40 s into a request counts on from when it
 /// began on the Host.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_restart_does_not_begin_a_leads_minute_again() {
     let mut watched = Watched::with_a_worker().await;
     watched.asks("approval_required", "attention-1");
@@ -1347,10 +1279,6 @@ async fn a_restart_does_not_begin_a_leads_minute_again() {
 /// A lead that ended, stands at its sign-in or failed answers nothing: the
 /// person is told as soon as the watch reads it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_lead_that_can_not_answer_leaves_the_request_to_the_person() {
     let mut at_sign_in = state("e1", 0, Some(("input_required", "lead-attention")));
     at_sign_in["startup_gate"] = "login".into();
@@ -1378,10 +1306,6 @@ async fn a_lead_that_can_not_answer_leaves_the_request_to_the_person() {
 /// once: a sign-in, a dialog in the terminal, an error, and any request of a
 /// Run started with `--notify none`.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn what_is_not_the_leads_alerts_at_once() {
     let mut watched = Watched::with_a_worker().await;
     let wait = |id: &str, attention: &str, field: Option<(&str, &str)>| {
@@ -1438,10 +1362,6 @@ async fn what_is_not_the_leads_alerts_at_once() {
 /// its questions, so the person is, at once (#4149). A finished turn alerts nothing by itself, of any agent (#3124). A held
 /// episode is heard: unmuting does not tell it later (design 3.2, 7.3).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_persons_rules_hold_back_what_the_desktop_holds_back() {
     let mut watched = Watched::new().await;
     for name in ["muted", "worker", "plain"] {
@@ -1518,10 +1438,6 @@ async fn the_persons_rules_hold_back_what_the_desktop_holds_back() {
 /// What the person's rules held back is kept as heard at once: a crash before
 /// the pass ends, and an unmute after it, do not announce it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn what_the_rules_held_back_is_not_announced_after_a_crash() {
     let mut watched = Watched::new().await;
     for name in ["loud", "quiet"] {
@@ -1591,10 +1507,6 @@ async fn what_the_rules_held_back_is_not_announced_after_a_crash() {
 /// answer it takes. No alert offers a reply: a finished turn alerts nothing
 /// by itself (#3124).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn an_approvals_ids_go_only_with_its_request() {
     let mut watched = Watched::new().await;
     let request = |choices: &[&str]| {
@@ -1652,10 +1564,6 @@ async fn an_approvals_ids_go_only_with_its_request() {
 /// The watch reads, and widens the pass, only while it is on and a paired
 /// phone takes alerts.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_watch_runs_only_while_on_and_a_phone_takes_alerts() {
     let mut watched = Watched::hosting().await;
     watched.hosts.add("a", OTHER).await;
@@ -1692,10 +1600,6 @@ async fn the_watch_runs_only_while_on_and_a_phone_takes_alerts() {
 /// front. The hub decides by what the device list keeps, so a backend that
 /// just started holds to it too (#660 S3).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_hub_never_asks_about_a_phone_that_spoke_v2() {
     let mut watched = Watched::hosting().await;
     watched.hosts.add("a", OTHER).await;
@@ -1739,10 +1643,6 @@ async fn the_hub_never_asks_about_a_phone_that_spoke_v2() {
 /// answer, and an hour later once it refused. What it took, the watch serves
 /// from the next pass.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_watch_runs_once_the_push_service_took_a_phone() {
     let mut watched = Watched::hosting().await;
     watched.hosts.add("a", OTHER).await;
@@ -1819,10 +1719,6 @@ async fn the_watch_runs_once_the_push_service_took_a_phone() {
 /// though no service took it, starts no watch: nothing it raised would go
 /// out.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn without_a_push_service_the_watch_does_not_run() {
     let mut watched = Watched::hosting_through(None).await;
     watched.hosts.add("a", OTHER).await;
@@ -1836,10 +1732,6 @@ async fn without_a_push_service_the_watch_does_not_run() {
 /// taken waits 45 s from the readers' first sight, and one it stopped on is a
 /// wait at once (design 5.4).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
     let mut watched = Watched::new().await;
     let agent_id = watched.hosts.add("r", RECOVERING).await;
@@ -1893,10 +1785,6 @@ async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
 /// Recovery never takes a sign-in on an account its list leaves out, so the
 /// person hears of it without the 45 s.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_sign_in_on_an_unlisted_account_is_a_wait_at_once() {
     let mut watched = Watched::new().await;
     let store = &watched.hosts.state.store;
@@ -1938,10 +1826,6 @@ async fn a_sign_in_on_an_unlisted_account_is_a_wait_at_once() {
 /// An agent still at its first sign-in has no conversation recovery could
 /// move, so the person hears of it without the 45 s (#4102).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_sign_in_before_any_conversation_is_a_wait_at_once() {
     let mut watched = Watched::new().await;
     watched.hosts.add("r", RECOVERING).await;
@@ -1956,10 +1840,6 @@ async fn a_sign_in_before_any_conversation_is_a_wait_at_once() {
 /// phone alone. A phone that takes approvals only hears no finished turn,
 /// and a removed phone hears nothing (design 3.2, 7.3).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn what_did_not_reach_a_phone_is_raised_again() {
     let mut watched = Watched::hosting().await;
     let first = watched.phone("aa", PushPreference::All);
@@ -2003,10 +1883,6 @@ async fn what_did_not_reach_a_phone_is_raised_again() {
 /// no `hmux`, and with a screen attached it keeps the resting pace (design
 /// 6.3, question 2).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_watch_reads_working_agents_quickly_while_no_screen_is_attached() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -2027,7 +1903,6 @@ async fn the_watch_reads_working_agents_quickly_while_no_screen_is_attached() {
 
     watched.hosts.show("a", working("e1", 0));
     assert_eq!(watched.pass().await, []);
-    #[cfg(unix)]
     {
         let _screen = watched.attach_screen().await;
         let _ = watched.hosts.probes();
@@ -2041,10 +1916,6 @@ async fn the_watch_reads_working_agents_quickly_while_no_screen_is_attached() {
 /// agents it did not read is kept, the screen's alerts about them are still
 /// the watch's, and an agent owed its first look keeps it (design 7.2).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_quick_read_drops_nothing_and_ends_no_first_look() {
     let mut watched = Watched::hosting().await;
     watched.phone("aa", PushPreference::All);
@@ -2083,10 +1954,6 @@ async fn a_quick_read_drops_nothing_and_ends_no_first_look() {
 /// reads that agent at once: its alert comes within one probe of it, not
 /// with the next pass (design 4.1).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_screens_alert_about_a_watched_agent_makes_the_watch_read_it_now() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -2112,10 +1979,6 @@ async fn the_screens_alert_about_a_watched_agent_makes_the_watch_read_it_now() {
 /// backend, so the watch tells it first, as its own alert, and the screen's
 /// is not sent again (design 4.1).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_screens_alert_about_a_new_agent_here_waits_for_the_watch() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -2136,10 +1999,6 @@ async fn the_screens_alert_about_a_new_agent_here_waits_for_the_watch() {
 /// the hub answers for an alert it was about to send, and only for the phones
 /// the push service took it for (#2247).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_computer_hears_which_phones_this_hub_told() {
     let mut watched = Watched::new().await;
     let approvals = watched.phone("bb", PushPreference::Approvals);
@@ -2200,10 +2059,6 @@ async fn a_computer_hears_which_phones_this_hub_told() {
 /// what it reads without telling it, the screen's alert about that agent goes
 /// out: held, it would be lost.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_screens_alert_goes_out_while_the_watch_owes_its_agent_a_first_look() {
     let mut watched = Watched::hosting().await;
     watched.phone("aa", PushPreference::All);
@@ -2225,10 +2080,6 @@ async fn the_screens_alert_goes_out_while_the_watch_owes_its_agent_a_first_look(
 /// out: one that exited since the pass last read it, and one whose Host
 /// reports a state the watch cannot read. Held, either would be lost.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_screens_alert_goes_out_when_the_watch_would_tell_nothing() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -2268,10 +2119,6 @@ async fn the_screens_alert_goes_out_when_the_watch_would_tell_nothing() {
 /// The screen's alert about a wait the watch took in without telling it, on
 /// its first look at a new home, goes out: the watch finds nothing new.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_screens_alert_about_a_wait_the_watch_recorded_goes_out() {
     let mut watched = Watched::hosting().await;
     watched.phone("aa", PushPreference::All);
@@ -2289,10 +2136,6 @@ async fn the_screens_alert_about_a_wait_the_watch_recorded_goes_out() {
 /// applied the person's rules itself, though the hub's own watch tells
 /// nothing of a finished turn (#3124). The watch does not tell it again.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn an_older_screens_alert_about_a_finished_turn_goes_out() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -2314,10 +2157,6 @@ async fn an_older_screens_alert_about_a_finished_turn_goes_out() {
 /// while the watch's own grace for it runs, and the watch does not tell it
 /// again when its grace ends.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_screens_sign_in_alert_goes_out_while_the_watch_still_waits() {
     let mut watched = Watched::new().await;
     watched.hosts.add("r", RECOVERING).await;
@@ -2409,10 +2248,6 @@ impl HostReader for Observed<'_> {
 /// read waits, and the loop reads it as soon as the watch caught up, not with
 /// the next pass.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_nudge_that_waited_for_the_watch_is_read_once_it_caught_up() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -2465,10 +2300,6 @@ async fn a_nudge_that_waited_for_the_watch_is_read_once_it_caught_up() {
 /// here" is remembered: the next alert about that session within 30 s is
 /// sent without a read.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_screens_alert_about_an_agent_not_here_is_sent_and_not_read_again_soon() {
     let mut watched = Watched::new().await;
     watched.hosts.add("z", OTHER).await;
@@ -2544,10 +2375,6 @@ impl ConversationSink for Writes {
 /// that agent soon, so one it set working goes on at the quick pace. One
 /// the Host refused wrote nothing, and reads nothing (design 6.3).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -2593,10 +2420,6 @@ async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
 /// What a phone answered, an approval or a question, is in the backend's log
 /// by IDs alone, whatever became of it (#2011).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_phones_answers_are_on_record() {
     use dure_phone_hub::conversation::{AnsweredKind, PhoneAnswered};
     let watched = Watched::new().await;
@@ -2647,10 +2470,6 @@ async fn a_phones_answers_are_on_record() {
 /// Many nudges for one agent before the pass takes them are one read, and
 /// nothing waits after it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn many_nudges_for_one_agent_are_one_probe() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -2674,10 +2493,6 @@ async fn many_nudges_for_one_agent_are_one_probe() {
 /// quick reads and the nudges too. A nudge waits for it, and is read once
 /// the task caught up.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_watch_sits_out_quick_reads_and_nudges_while_it_still_raises() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -2723,10 +2538,6 @@ async fn the_watch_sits_out_quick_reads_and_nudges_while_it_still_raises() {
 /// state the watch cannot read, takes it away: only the attention id the
 /// reading holds is shown (question 3).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_catalog_shows_the_approval_the_watch_last_read() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -2786,10 +2597,6 @@ async fn the_catalog_shows_the_approval_the_watch_last_read() {
 /// carries no answer: one without Deny, one with a choice this build does
 /// not know, a failed turn, and a wait whose Host carries no request.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_request_without_both_answers_is_never_shown() {
     let mut watched = Watched::new().await;
     let mut failed = asking("e1", "attention-1", "Bash", &BOTH);
@@ -2819,10 +2626,6 @@ async fn a_request_without_both_answers_is_never_shown() {
 /// what it heard does. Once a complete pass lists no agent bound to that
 /// session, it is gone.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn an_agent_no_pass_lists_any_more_shows_no_approval() {
     let mut watched = Watched::new().await;
     let agent_id = watched.hosts.add("a", OTHER).await;
@@ -2854,10 +2657,6 @@ async fn an_agent_no_pass_lists_any_more_shows_no_approval() {
 /// A pass that cannot read an agent's binding does not know which session it
 /// is bound to: the approval read of it stands through that pass.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn an_approval_stands_while_its_agents_binding_cannot_be_read() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -2874,7 +2673,6 @@ async fn an_approval_stands_while_its_agents_binding_cannot_be_read() {
 /// as the rest of the row (#1246 S4): until it publishes, and on a row it
 /// does not seat, the approval the watch read is shown. The watch still
 /// reads: once the screen left, its latest reading is shown.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screens_layout_takes_an_approval_with_its_row() {
     let mut watched = Watched::new().await;
@@ -2943,10 +2741,6 @@ async fn the_screens_layout_takes_an_approval_with_its_row() {
 /// written as the pass reads it, so an agent whose alert waits behind
 /// another's is served too.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn an_approval_is_in_the_rows_before_its_alert_goes() {
     let mut watched = Watched::new().await;
     for name in ["a", "b"] {
@@ -2987,10 +2781,6 @@ async fn an_approval_is_in_the_rows_before_its_alert_goes() {
 /// catalog serves still follow the Hosts: each pass is read for them, so
 /// none goes stale behind the push service.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn approvals_follow_the_hosts_while_the_watch_is_behind() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -3025,10 +2815,6 @@ async fn approvals_follow_the_hosts_while_the_watch_is_behind() {
 /// hub no longer lets it reach a phone, it writes the rows no more, though
 /// its task is told nothing.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_watch_behind_stops_writing_once_it_reaches_no_phone() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -3050,10 +2836,6 @@ async fn a_watch_behind_stops_writing_once_it_reaches_no_phone() {
 
 /// With the watch off nothing is shown: what it read before goes with it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn with_the_watch_off_no_approval_is_shown() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -3076,10 +2858,6 @@ async fn with_the_watch_off_no_approval_is_shown() {
 /// layout the hub keeps, nor in `screen-layout.json` or the alert record.
 /// After a restart nothing is shown until the watch reads again (question 3).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_approval_the_watch_read_is_never_kept() {
     let mut watched = Watched::new().await;
     let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
@@ -3276,10 +3054,6 @@ impl LimitWatch {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
     use crate::agent_recovery::{LimitDecisionV1 as D, ReachedRefreshV1::UntilEpisodeEnds};
 
@@ -3462,10 +3236,6 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_subscribed_approval_reaches_the_phone_before_the_next_pass() {
     let mut watched = Watched::new().await;
     let agent = watched.hosts.add("a", OTHER).await;
@@ -3561,10 +3331,6 @@ async fn streaming_minute(phone: bool, subscribe: bool) -> (usize, usize) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn progress_only_frames_never_start_a_probe() {
     let mut counts = Vec::new();
     for phone in [false, true] {
@@ -3576,10 +3342,6 @@ async fn progress_only_frames_never_start_a_probe() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_busy_watch_sitting_out_a_pass_leaves_here_for_its_own_read() {
     use crate::host_pass::Due;
     let mut watched = Watched::new().await;
@@ -3648,10 +3410,6 @@ async fn a_busy_watch_sitting_out_a_pass_leaves_here_for_its_own_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_read_without_the_watch_cannot_answer_here_or_cache_a_miss() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
@@ -3679,9 +3437,6 @@ async fn a_read_without_the_watch_cannot_answer_here_or_cache_a_miss() {
     assert_eq!(again.await, Some(true));
 }
 
-// It needs a phone's screen, and the phone hub can't be turned on on Windows
-// yet (#1954).
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_screen_does_not_hide_an_alert_when_another_reader_retries_a_change() {
     let mut watched = Watched::new().await;

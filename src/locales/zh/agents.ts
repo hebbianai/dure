@@ -71,6 +71,8 @@ export const agents: Record<string, string> = {
 	"agents.compaction.cancel": "不压缩",
 	"agents.compaction.waiting": "智能体完成当前轮次后开始。",
 	"agents.clearName.backendOutdated": "请更新运行此智能体的电脑上的 Dure，以清除其名称。",
+	"agents.progress.noOutput": "无输出",
+	"agents.progress.noOutputDescription": "这段时间内，智能体的本轮任务没有任何输出，几乎没有占用处理器时间。某条命令可能一直在等待输入、锁释放或网络响应。请打开智能体的终端查看。",
 	"agents.progress.unconfirmed": "进度未确认",
 	"agents.progress.unconfirmedDescription": "已连续5分钟未收到新的活动信号。智能体可能仍在思考或生成较长的工具调用，这不代表它已停滞。请先检查输出再决定是否中断。",
 	"agents.programStatus.permission": "需要权限",

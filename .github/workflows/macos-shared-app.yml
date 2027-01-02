@@ -1,0 +1,120 @@
+name: macOS shared executable check
+
+# Builds Dure.app with the shared main executable (`hmux-session-starter`) and
+# `Contents/Frameworks/libdure_app.dylib`, opens it in a disposable home,
+# measures startup time against the monolithic bundle, and verifies the
+# damaged-app path (#4060). Releases stay on the monolithic layout until the
+# shared executable is signed and switched on in a follow-up change.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    # Closing also starts a run: in the pull request's concurrency group below,
+    # it cancels the run still going, and skips every job (#2866).
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - .github/workflows/macos-shared-app.yml
+      - crates/dure-app/code-signature/**
+      - hmux/crates/hmux-session-starter/**
+      - scripts/assemble-macos-shared-app.mjs
+      - scripts/lib/macos-distribution-verification.mjs
+      - scripts/lib/macos-executable-signing.mjs
+      - scripts/lib/macos-session-starter.mjs
+      - scripts/qa/macos-shared-app-smoke.mjs
+      - scripts/sign-session-starter.mjs
+      - src-tauri/tauri.macos.conf.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-shared-app-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos-turn:
+    name: Hosted macOS turn
+    if: ${{ github.event.action != 'closed' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read # the switch label
+    uses: ./.github/workflows/hosted-macos-turn.yml
+
+  build:
+    name: Build and open shared-executable Dure.app
+    needs: macos-turn
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
+        with:
+          workspaces: |
+            hmux -> target
+            crates/dure-app -> target
+            src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install pinned dependencies
+        run: corepack pnpm install --frozen-lockfile
+      - name: Prepare the pinned Ghostty VT proof
+        env:
+          DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-apple-darwin)"
+          test -d "$proof"
+          printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
+      - name: Stage macOS runtime inputs and build frontend
+        run: |
+          test "$(uname -m)" = arm64
+          node scripts/stage-mobile-runtime.mjs
+          pnpm hmux:runtime:stage:release
+          node scripts/stage-dure-cli.mjs
+          mkdir -p src-tauri/resources/hmux-remote src-tauri/resources/remote-git-checkout-helper src-tauri/resources/dictation
+          pnpm build:frontend
+      - name: Build baseline monolithic Dure.app
+        run: |
+          corepack pnpm tauri build --ci --no-sign --bundles app \
+            --config src-tauri/tauri.macos-package.conf.json \
+            --config '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}' \
+            -- --locked
+          mkdir -p "$RUNNER_TEMP/monolithic" "$RUNNER_TEMP/shared"
+          ditto src-tauri/target/release/bundle/macos/Dure.app "$RUNNER_TEMP/monolithic/Dure.app"
+          ditto src-tauri/target/release/bundle/macos/Dure.app "$RUNNER_TEMP/shared/Dure.app"
+      - name: Build shared executable and app library, then assemble
+        run: |
+          node scripts/assemble-macos-shared-app.mjs build-starter "$RUNNER_TEMP/shared-starter"
+          node scripts/assemble-macos-shared-app.mjs build-library \
+            --config src-tauri/tauri.macos-package.conf.json \
+            --config '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}' \
+            "$RUNNER_TEMP/libdure_app.dylib"
+          node scripts/assemble-macos-shared-app.mjs assemble \
+            --app "$RUNNER_TEMP/shared/Dure.app" \
+            --starter "$RUNNER_TEMP/shared-starter" \
+            --library "$RUNNER_TEMP/libdure_app.dylib" \
+            --sign -
+      - name: Open shared-executable Dure.app and compare startup time
+        run: |
+          node scripts/qa/macos-shared-app-smoke.mjs \
+            --monolithic "$RUNNER_TEMP/monolithic/Dure.app" \
+            --shared "$RUNNER_TEMP/shared/Dure.app" \
+            --starter "$RUNNER_TEMP/shared-starter"

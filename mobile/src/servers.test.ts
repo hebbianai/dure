@@ -9,6 +9,8 @@ import {
   draftToEntry,
   entryToDraft,
   formatEndpoint,
+  serverForBox,
+  serverToAsk,
   serverLabelEdit,
   sortServers,
 } from "./servers";
@@ -241,7 +243,43 @@ describe("confinementNote — 관측이 의도를 이긴다", () => {
   });
 });
 
+it("resolves either computer's box to the right SSH row and never borrows another computer's grant", () => {
+  const first = entry({ id: "build", paired: true, granted_by: ["studio"] });
+  const second = entry({ id: "second", computer_id: "build", paired: true, granted_by: ["laptop", "third"] });
+  const rows = [first, second];
+  expect(serverForBox(rows, "studio", "build")).toBe(first);
+  expect(serverForBox(rows, "laptop", "build")).toBe(second);
+  expect(serverForBox(rows, "third", "build")).toBe(second);
+  expect(serverForBox(rows, "other", "build")).toBeUndefined();
+  expect(serverForBox(rows, "studio", "second")).toBeUndefined();
+});
+
+it("asks a pairing with no computer on record only where no row is the computer's own, and never names the box by it", () => {
+  const unrecorded = entry({ id: "build", paired: true });
+  const own = entry({ id: "second", computer_id: "build", paired: true, granted_by: ["laptop"] });
+  expect(serverToAsk([unrecorded, own], "laptop", "build")).toBe(own);
+  expect(serverToAsk([unrecorded, own], "studio", "build")).toBe(unrecorded);
+  expect(serverToAsk([entry({ id: "build", paired: false })], "studio", "build")).toBeUndefined();
+  expect(serverForBox([unrecorded, own], "studio", "build")).toBeUndefined();
+});
+
 describe("serverLabelEdit and host detail form label intent (#2690)", () => {
+  it("opens and saves the bare name of a second server", () => {
+    const row = { ...entry({ id: "second", label: "build", paired: true }), display_label: "build · Studio Mac" };
+    const save = vi.fn();
+    const screen = renderHostDetailScreen(
+      { draft: entryToDraft(row), status: "connected" },
+      { back: vi.fn(), save, remove: vi.fn(), retry: vi.fn(), startSession: vi.fn(), openKeys: vi.fn() },
+    );
+    expect(screen.querySelector<HTMLInputElement>('[name="label"]')?.value).toBe("build");
+    const port = screen.querySelector<HTMLInputElement>('[name="port"]')!;
+    port.value = "2222";
+    port.dispatchEvent(new Event("input", { bubbles: true }));
+    screen.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    const result = draftToEntry(save.mock.calls[0][0], id);
+    expect(result).toMatchObject({ ok: true, entry: { id: "second", label: "build" } });
+    expect(result.ok && result.entry).not.toHaveProperty("display_label");
+  });
   it("distinguishes untouched, edited, and emptied name fields", () => {
     expect(serverLabelEdit(draft({ label: "Renamed", labelTouched: false }))).toBe("keep");
     expect(serverLabelEdit(draft({ label: "Renamed" }))).toBe("keep");

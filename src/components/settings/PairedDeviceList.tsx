@@ -1,7 +1,6 @@
 /**
- * Settings → Mobile: the phones paired with this computer, each with what
- * becomes of its alerts (#660). The rule for that line is
- * `deviceAlertLine`; this file only draws it.
+ * Settings → Mobile: the phones paired with this computer.
+ * deviceAlertLine and deviceAccessLine choose each phone's advice.
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -15,12 +14,13 @@ import {
 	type AccessOutcome,
 	type PairedDevice,
 	type PhoneAccess,
+	type PhoneAccessList,
 	mobilePairingAccess,
 	mobilePairingSetAccess,
 	onMobilePairingAccess,
 } from "@/lib/ipc";
 import type { SshHostConfig } from "@/types";
-import { deviceAlertLine, pairingNeedsUpdate, pairingServerLabels } from "@/lib/settings/mobilePairing";
+import { deviceAccessLine, deviceAlertLine, pairingNeedsUpdate, pairingServerLabels } from "@/lib/settings/mobilePairing";
 import { askAboutPhone, type PhoneToAllow } from "@/lib/settings/settingsBus";
 import { formatMoment } from "@/lib/ui/moment";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -135,30 +135,37 @@ export function DeviceRow({
 	);
 }
 
-type Listing = PhoneAccess[] | "update" | "failed";
+type Listing = PhoneAccessList | "update" | "failed";
 
 /** Read all phone records together. A late read cannot undo a newer one. */
-function useAccess(hosts: readonly SshHostConfig[] | undefined, devices: readonly PairedDevice[]) {
+function useAccess(
+	hosts: readonly SshHostConfig[] | undefined,
+	devices: readonly PairedDevice[],
+	reload?: () => void,
+) {
 	const [listing, setListing] = useState<Listing>();
 	const latest = useRef(0);
 	const read = useCallback(async () => {
 		const question = ++latest.current;
 		try {
 			const records = await mobilePairingAccess();
-			if (question === latest.current) setListing(records);
+			if (question === latest.current) setListing(Array.isArray(records) ? { devices: records } : records);
 		} catch (cause) {
 			if (question === latest.current) setListing(pairingNeedsUpdate(String(cause)) ? "update" : "failed");
 		}
 	}, []);
 	useEffect(() => {
 		if (!hosts?.length) return;
-		const unlisten = onMobilePairingAccess(read);
+		const unlisten = onMobilePairingAccess((phonesChanged) => {
+			if (phonesChanged && reload) return reload();
+			return read();
+		});
 		void read();
 		return () => {
 			latest.current++;
 			void unlisten.then((stop) => stop());
 		};
-	}, [read, hosts, devices]);
+	}, [read, hosts, devices, reload]);
 	return { listing, read };
 }
 
@@ -166,12 +173,16 @@ function AccessRow({
 	deviceId,
 	server,
 	access,
+	conflict,
+	keyRecorded,
 	disabled,
 	read,
 }: {
 	deviceId: string;
 	server: ReturnType<typeof pairingServerLabels>[number];
 	access: PhoneAccess["hosts"][number];
+	conflict: boolean;
+	keyRecorded: boolean;
 	disabled: boolean;
 	read: () => Promise<void>;
 }) {
@@ -182,9 +193,9 @@ function AccessRow({
 		enabled: boolean;
 		outcome: AccessOutcome | "failed" | "update";
 	}>();
-	const running = pending !== undefined;
+	const running = pending !== undefined || access.grant === "adding";
 	const change = async (enabled: boolean) => {
-		if (disabled || running) return;
+		if (disabled || running || (conflict && enabled)) return;
 		// The action links disappear during the request. Keep keyboard
 		// focus on the persistent control without stealing it on completion.
 		toggle.current?.focus({ preventScroll: true });
@@ -203,11 +214,14 @@ function AccessRow({
 	const { installed, unmanaged, unconfirmed } = access;
 	// Another window can finish a failed request. A retry must never
 	// become the opposite change when the registry refreshes.
-	const outcome = unconfirmed || reply?.enabled !== installed || reply?.outcome === "connectionsPending"
-		? reply?.outcome : undefined;
+	const grant = access.grant;
+	const settled = reply?.outcome === "keyPending" && keyRecorded;
+	const changeResult = (settled ? undefined : reply) ?? (grant && grant !== "adding" ? { enabled: true, outcome: grant } : undefined);
+	const outcome = unconfirmed || changeResult?.enabled !== installed || changeResult?.outcome === "connectionsPending"
+		? changeResult?.outcome : undefined;
 	const uncertain = outcome === "unreachable" || outcome === "failed";
 	// A key that may be on the server counts as one that is: the phone may get in.
-	const doubt = unconfirmed || (uncertain && reply?.enabled === true);
+	const doubt = unconfirmed || (uncertain && changeResult?.enabled === true);
 	const on = installed || doubt;
 	const byHand = on && (unmanaged || outcome === "unmanaged");
 	const outdated = outcome === "updateRequired";
@@ -216,25 +230,28 @@ function AccessRow({
 	const stuck = byHand || outdated;
 	// The server would refuse every further try: only a new pairing helps.
 	const refused = outcome === "identityChanged";
-	const again = reply?.enabled ?? !installed;
+	const again = changeResult?.enabled ?? !installed;
 	// Remove already tries a removal again; only an unfinished On needs both.
 	const removable = doubt && !stuck && !refused;
-	const retry = !refused
-		&& (stuck || ((unconfirmed || uncertain || outcome === "notSent") && !(removable && !again)));
+	const retry = !refused && !(conflict && again)
+		&& (stuck || ((unconfirmed || uncertain || outcome === "notSent" || outcome === "keyPending") && !(removable && !again)));
 	let message: string | undefined;
 	if (running) message = undefined;
+	else if (outcome === "removing") message = t("settings.mobile.devices.revoking");
+	else if (outcome === "keyPending") message = t("settings.mobile.access.keyPending");
+	else if (outcome === "keyConflict" && !conflict) message = t("settings.mobile.access.keyConflict");
 	else if (outcome === "update") message = t("settings.mobile.pair.updateRuntime");
 	else if (outdated) message = t("settings.mobile.access.updateServer");
 	else if (outcome === "failed") message = t("settings.mobile.access.failed");
 	else if (outcome === "identityChanged") message = t("settings.mobile.access.identityChanged");
 	else if (outcome === "notSent") message = t("settings.mobile.access.notSent");
-	else if (outcome === "unreachable" && reply?.enabled) message = t("settings.mobile.access.unconfirmed");
+	else if (outcome === "unreachable" && changeResult?.enabled) message = t("settings.mobile.access.unconfirmed");
 	else if (unconfirmed) message = t("settings.mobile.access.mayRemain");
 	else if (outcome === "unreachable") message = t("settings.mobile.access.unreachable");
 	else {
 		const said = [
 			byHand && "settings.mobile.access.unmanaged",
-			outcome === "connectionsPending" && reply?.enabled === installed && (installed
+			outcome === "connectionsPending" && changeResult?.enabled === installed && (installed
 				? "settings.mobile.access.earlierRights"
 				: "settings.mobile.access.connections"),
 		] as const;
@@ -269,7 +286,7 @@ function AccessRow({
 			</div>
 			{running && (
 				<span role="status" id={status} className="shrink-0 text-xs leading-5 text-muted-foreground">
-					{t(pending ? "settings.mobile.access.adding" : "settings.mobile.access.removing")}
+					{t(pending === false ? "settings.mobile.access.removing" : "settings.mobile.access.adding")}
 				</span>
 			)}
 			<Switch
@@ -279,7 +296,7 @@ function AccessRow({
 				aria-label={server.label}
 				aria-describedby={message || running ? status : undefined}
 				disabled={disabled}
-				aria-disabled={disabled || running || stuck}
+				aria-disabled={disabled || running || stuck || (conflict && !on)}
 				aria-busy={running}
 				onCheckedChange={(enabled) => {
 					if (!stuck) void change(enabled);
@@ -293,6 +310,7 @@ function AccessRow({
 export function DeviceList({
 	devices,
 	hosts,
+	reload,
 	onShowUpdates,
 	onAdd,
 	adding,
@@ -301,13 +319,14 @@ export function DeviceList({
 }: {
 	devices: readonly PairedDevice[];
 	hosts?: readonly SshHostConfig[];
+	reload?: () => void;
 	onShowUpdates?: () => void;
 	onAdd: () => void;
 	adding?: boolean;
 	onRevoke: (device: PairedDevice) => void;
 	revoking: string | undefined;
 }) {
-	const { listing, read } = useAccess(hosts, devices);
+	const { listing, read } = useAccess(hosts, devices, reload);
 	const servers = pairingServerLabels(hosts ?? []);
 	return (
 		<>
@@ -338,33 +357,39 @@ export function DeviceList({
 			)}
 			<ul className="flex list-none flex-col rounded-xl border border-border">
 				{devices.map((device) => {
-					const records = Array.isArray(listing)
-						? listing.find((phone) => phone.deviceId === device.device_id)?.hosts
-						: undefined;
+					const report = typeof listing === "object" ? listing : undefined;
+					const phone = report?.devices.find(({ deviceId }) => deviceId === device.device_id);
+					const records = phone?.hosts;
+					const serverKeys = report?.serverKeys === undefined ? false : report.serverKeys;
+					const line = deviceAccessLine(device, !!records, serverKeys, report?.inviting === device.device_id);
 					return (
 						<li key={device.device_id} className="border-b border-border px-4 py-3.5 last:border-b-0">
 							<div className="flex items-center gap-3">
 								<DeviceRow device={device} remove={{ run: () => onRevoke(device) }} removing={revoking} />
 							</div>
+							{report && servers.length > 0 && line && (
+								<p className="mt-2 pl-7 text-xs text-muted-foreground">{t(line)}</p>
+							)}
 							{records && servers.length > 0 && (
 								<p className="mt-2 pl-7 text-xs text-muted-foreground">{t("settings.mobile.pair.servers")}</p>
 							)}
-							{servers.length > 0 && Array.isArray(listing) && (
-								<ul className={cn("pl-7", !records && "mt-2")} aria-label={device.label}>
+							{servers.length > 0 && records && (
+								<ul className="pl-7" aria-label={device.label}>
 									{servers.map((server) => {
-										const access = records?.find(({ id }) => id === server.id);
+										const access = records.find(({ id }) => id === server.id);
 										return access && (
 											<AccessRow
 												key={server.id}
 												deviceId={device.device_id}
 												server={server}
 												access={access}
+												conflict={line === "settings.mobile.access.keyConflict"}
+												keyRecorded={serverKeys === true && !phone?.keyPending}
 												disabled={revoking !== undefined}
 												read={read}
 											/>
 										);
 									})}
-									{!records && <li className="text-xs text-muted-foreground">{t("settings.mobile.access.noKey")}</li>}
 								</ul>
 							)}
 						</li>

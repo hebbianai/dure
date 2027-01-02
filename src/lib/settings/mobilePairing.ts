@@ -40,12 +40,6 @@ export const MOBILE_INSTALL_URL: Record<MobilePlatform, string> = {
 	android: "https://github.com/hebbianai/hebbian-releases/releases/latest",
 };
 
-/**
- * Whether a Windows computer's backend turns its phone hub on (#1954). Until
- * it does, the page says so there and offers nothing.
- */
-export const PHONES_ON_WINDOWS: boolean = false;
-
 /** A moment on both of the page's clocks: the wall clock can be set back,
  *  and the monotonic one may stand still while the computer sleeps. */
 export interface Moment {
@@ -367,4 +361,27 @@ export function deviceAlertLine(
 		default:
 			return undefined;
 	}
+}
+
+/** Only this computer's hub and a recording Hmux can act on a phone's submission.
+ * `serverKeys` is null while the backend doesn't answer: a phone that
+ * redeemed a code then gets no advice, least of all to pair again. Nor does
+ * one whose invitation still runs, since that may be giving it a key. */
+export function deviceAccessLine(
+	device: PairedDevice,
+	recorded: boolean,
+	serverKeys: boolean | null,
+	inviting = false,
+) {
+	const { redeemed, servers } = device;
+	const supported = serverKeys && !device.known_as;
+	if (supported && servers?.refused) return "settings.mobile.access.keyConflict";
+	if (recorded || inviting) return undefined;
+	if (serverKeys === null && redeemed && !device.known_as) return undefined;
+	if (!supported || !redeemed) return "settings.mobile.access.noKey";
+	if (servers?.source) return undefined;
+	if (!redeemed.connected || servers?.needs_server_key || servers?.sends_server_key) {
+		return "settings.mobile.access.openPhone";
+	}
+	return "settings.mobile.access.updatePhone";
 }

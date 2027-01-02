@@ -18,6 +18,7 @@ import type {
 	TeamListedConversation,
 	TeamPrincipal,
 } from "@/lib/team/teamModel";
+import { validateAgentRuntimeState } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { compactDuration, momentLabel } from "@/lib/ui/moment";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -169,6 +170,20 @@ describe("TeamAgentNow", () => {
 		runsHere("working");
 		shows();
 		expect(line()).toBe(t("common.working"));
+	});
+
+	it("keeps a long silence in place of a stale program message or progress estimate", () => {
+		runsHere("working");
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-helper": validateAgentRuntimeState({
+				...runtime({ state: "working", message: "Reading files" }, false),
+				quietSinceUnixMs: Date.now() - 3 * 3_600_000 - 5_000,
+			}),
+		} });
+		shows();
+		expect(line()).toBe(`${t("agents.progress.noOutput")} · ${compactDuration([[3, "hour"]])}`);
+		const warning = screen.getByTitle(t("agents.progress.noOutputDescription"));
+		expect(warning.classList.contains("text-status-warn")).toBe(true);
 	});
 
 	it("says its Host has had no sign of activity for long, in the pane's own words, and stops moving", () => {

@@ -10,7 +10,8 @@ import { folderCardKey } from "../src/homeFolderQuestion";
 import { keyAskKey } from "../src/homeKeyAsk";
 import { unreadHubs } from "../src/hubs";
 import { needsYouKey } from "../src/workWaits";
-import { quietHubs } from "./quietHubs";
+import { quietHubs, twinServers } from "./quietHubs";
+import { renderComputersSheet, sheetComputers } from "../src/computersSheetView";
 import type { HubKeyAsk } from "../src/keyAskWire";
 import { homeRows, markedAgentId } from "../src/homeProjection";
 import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
@@ -364,6 +365,11 @@ const actions: CensusActions = {
 	},
 };
 draw();
+// &computers=twins opens the same two build servers as Settings.
+if (query.get("computers") === "twins") {
+	const nothing = () => {};
+	root.append(renderComputersSheet(sheetComputers(twinServers()), { dismiss: nothing, pair: nothing, addHost: nothing }));
+}
 const at = query.get("at");
 if (at)
 	root

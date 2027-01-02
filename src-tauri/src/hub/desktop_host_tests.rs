@@ -11,9 +11,8 @@ use hmux_session_protocol::ErrorCode;
 #[test]
 fn the_open_app_never_asks_to_open_the_app_for_a_key_or_an_address() {
     use dure_hub_protocol::frame;
-    use dure_phone_hub::screen_link::{remote_boxes, wire};
+    use dure_phone_hub::screen_link::{remote_boxes, test_link, wire};
     use std::io::Write;
-    use std::os::unix::net::UnixStream;
 
     let without_address = RemoteHost {
         id: "gate".into(),
@@ -28,7 +27,7 @@ fn the_open_app_never_asks_to_open_the_app_for_a_key_or_an_address() {
         (desktop_refusal(Unreached::LoginRefused), "login_refused"),
         (no_address.into(), "route"),
     ] {
-        let (mut hub, app) = UnixStream::pair().unwrap();
+        let (mut hub, app) = test_link::pair();
         let request = wire::RemoteAttachRequest {
             host_id: "gate".into(),
             writable: true,

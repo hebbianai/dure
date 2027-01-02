@@ -704,11 +704,8 @@ pub(super) struct AppInvites(pub tauri::AppHandle);
 
 impl SshInvites for AppInvites {
     fn recording(&self) -> bool {
-        use tauri::Manager as _;
-        self.0
-            .state::<super::commands::HubState>()
-            .servers
-            .enabled()
+        // A previous run could have installed keys even if Hmux is unavailable now.
+        super::phone_servers::RECORDS_HERE
     }
     async fn reserve(&self, id: &str, ids: &[String], until: std::time::Instant) -> bool {
         super::phone_servers::reserve(self.0.clone(), id.to_string(), ids.to_vec(), until).await
@@ -785,11 +782,6 @@ impl SshInvites for AppInvites {
     }
 
     fn close_code(&self, device_id: &str) -> Result<(), String> {
-        use tauri::Manager as _;
-        self.0
-            .state::<super::commands::HubState>()
-            .servers
-            .cancel(Some(device_id));
         open_codes(&self.0)?.remove(device_id)
     }
 

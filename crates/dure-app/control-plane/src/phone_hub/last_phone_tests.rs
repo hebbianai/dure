@@ -16,10 +16,6 @@ async fn revoke(hub: &PhoneHubService, phone: &Phone) {
 /// for the one that is left and ends after the last, also for the next backend.
 /// The relay stays on record, so pairing again works here and now.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn removing_the_last_phone_ends_the_connection() {
     let dure_home = tempfile::tempdir().unwrap();
     let relay = relay();
@@ -62,10 +58,6 @@ async fn removing_the_last_phone_ends_the_connection() {
 /// link stays, and hears that it was removed. A phone this computer never knew
 /// is not let in, and hears nothing that it could take for that.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_last_phone_hears_that_it_was_removed() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
@@ -92,10 +84,6 @@ async fn the_last_phone_hears_that_it_was_removed() {
 /// link waits that long for the code or the phone, and no longer: neither keeps
 /// the other's time.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_hub_turned_on_waits_for_its_phone_and_no_longer() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
@@ -118,10 +106,6 @@ async fn a_hub_turned_on_waits_for_its_phone_and_no_longer() {
 /// An app that hands its paired phones over turns the hub on for no pairing.
 /// Removing the last of them right after ends that wait too.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn removing_the_last_phone_ends_the_wait_for_another() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
@@ -141,10 +125,6 @@ async fn removing_the_last_phone_ends_the_wait_for_another() {
 /// A phone list that can't be read counts as one with a phone: a read error
 /// never cuts anybody off.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_phone_list_that_cannot_be_read_keeps_the_link() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
@@ -181,10 +161,6 @@ async fn a_phone_list_that_cannot_be_read_keeps_the_link() {
 /// Team chat has a link and a switch of its own: members still reach this
 /// computer when its last phone goes.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn team_chat_stays_when_the_last_phone_goes() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_teams(dure_home.path()).await;
@@ -210,7 +186,6 @@ async fn team_chat_stays_when_the_last_phone_goes() {
 /// What was saved for phones goes with the last one, and the hub goes by none of
 /// it when the next backend starts. The open app's sidebar and choices are not
 /// asked for again: the next phone gets them.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_saved_for_phones_goes_with_the_last_one() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -263,10 +238,6 @@ async fn what_was_saved_for_phones_goes_with_the_last_one() {
 /// nothing that was saved for them is deleted, but how servers are reached is
 /// the first computer's.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_copied_home_keeps_what_was_saved_for_its_phones() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
@@ -293,10 +264,6 @@ async fn a_copied_home_keeps_what_was_saved_for_its_phones() {
 
 /// A request that is refused begins nothing.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_hub_that_may_not_be_turned_on_waits_for_no_phone() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
@@ -311,10 +278,6 @@ async fn a_hub_that_may_not_be_turned_on_waits_for_no_phone() {
 /// What was turned off with the last phone stays off when the phone list is then
 /// lost or damaged, for the next host too. Pairing turns it on again.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_list_lost_after_the_last_phone_turns_nothing_on() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = dure_home.path().join("phone-hub");
@@ -324,6 +287,8 @@ async fn a_list_lost_after_the_last_phone_turns_nothing_on() {
     );
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
     let phone = Phone::pair(&service).await;
+    // A phone that came by a code is found at the next step.
+    paced(&service).await;
     assert!(!note.exists());
     service.kept_layout().await.unwrap().publish(work_sidebar());
     revoke(&service, &phone).await;
@@ -371,6 +336,7 @@ async fn a_list_lost_after_the_last_phone_turns_nothing_on() {
     let service = hosting(dure_home.path()).await;
     turn_on(&service, &relay()).await;
     Phone::pair(&service).await;
+    paced(&service).await;
     assert!(!note.exists(), "a phone is paired");
     std::fs::remove_file(&list).unwrap();
     turned_on_long_ago(&service).await;
@@ -382,10 +348,6 @@ async fn a_list_lost_after_the_last_phone_turns_nothing_on() {
 /// The list may also be lost while the last phone still hears of its removal. A
 /// request then finds the home broken, which keeps no link up for nobody.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_home_that_breaks_after_the_last_phone_still_ends_its_link() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
@@ -403,10 +365,6 @@ async fn a_home_that_breaks_after_the_last_phone_still_ends_its_link() {
 
 /// A phone that an older backend paired left its note. The list says it better.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_note_that_a_phone_outdates_goes() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
@@ -420,19 +378,33 @@ async fn a_note_that_a_phone_outdates_goes() {
     service.shutdown().await;
 }
 
-/// A home whose folder others may read is broken until that is put right. A
-/// phone that pairs meanwhile, over the link its code keeps up, is not cut off.
-#[cfg(unix)]
+/// A home whose folder others may read, or whose key is gone, is broken until
+/// that is put right. A phone that pairs meanwhile, over the link its code keeps
+/// up, is not cut off.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_that_pairs_while_the_home_is_broken_stays() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dure_home = tempfile::tempdir().unwrap();
     let home = dure_home.path().join("phone-hub");
-    let mode = |mode| std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode));
+    #[cfg(unix)]
+    let broken = |broken| {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if broken { 0o755 } else { 0o700 };
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // A folder of Dure's own that is only too open is closed there.
+    #[cfg(windows)]
+    let broken = |broken| {
+        let (key, aside) = (
+            home.join("hub-certificate-key.der"),
+            dure_home.path().join("aside"),
+        );
+        let (from, to) = if broken { (key, aside) } else { (aside, key) };
+        std::fs::rename(from, to).unwrap();
+    };
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
     let label = json!({ "schemaVersion": 1, "label": "My phone" });
     let code = operation(&service, DRAW_CODE, label).await;
-    mode(0o755).unwrap();
+    broken(true);
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(status["home"], "broken");
     let phone = Phone::redeeming(&code, "My phone").await.unwrap();
@@ -447,7 +419,7 @@ async fn a_phone_that_pairs_while_the_home_is_broken_stays() {
         .codes = Arc::default();
     paced(&service).await;
     assert!(link_runs(&service).await);
-    mode(0o700).unwrap();
+    broken(false);
     phone.catalog().await;
     service.shutdown().await;
 }
@@ -455,10 +427,6 @@ async fn a_phone_that_pairs_while_the_home_is_broken_stays() {
 /// A home that lost its record says nothing of its relay. That ends nothing for
 /// a paired phone, and keeps nothing for nobody.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_record_that_is_lost_cuts_nobody_off() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = dure_home.path().join("phone-hub");
@@ -497,10 +465,6 @@ async fn under_way(hub: &PhoneHubService) -> (UnderWay, Arc<AtomicBool>) {
 /// What is under way with a server ends when the last phone goes, not before, and
 /// when the connection is turned off or the backend stops.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn what_is_under_way_with_a_server_ends_with_the_last_phone() {
     let is = |ended: &Arc<AtomicBool>| ended.load(Ordering::SeqCst);
     let dure_home = tempfile::tempdir().unwrap();
@@ -553,7 +517,7 @@ async fn what_is_under_way_with_a_server_ends_with_the_last_phone() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn turning_a_hosts_own_hub_off_removes_every_phone() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -617,15 +581,19 @@ async fn turning_a_hosts_own_hub_off_removes_every_phone() {
 /// backend would let them in again, so the answer is an error until that is
 /// saved, for one phone and for all of them.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_removal_that_is_not_saved_holds_and_is_an_error() {
     for everyone in [false, true] {
         let dure_home = tempfile::tempdir().unwrap();
         let service = hosting(dure_home.path()).await;
-        turn_on_host(&service, &relay()).await;
+        // Windows has no computer's own hub yet, whose phones all go at once.
+        if cfg!(windows) {
+            if everyone {
+                continue;
+            }
+            turn_on(&service, &relay()).await;
+        } else {
+            turn_on_host(&service, &relay()).await;
+        }
         let body = json!({ "schemaVersion": 1, "label": "Pixel" });
         let code = operation(&service, DRAW_CODE, body).await;
         let phone = Phone::redeeming(&code, "Pixel").await.unwrap();
@@ -669,7 +637,7 @@ async fn a_removal_that_is_not_saved_holds_and_is_an_error() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn turning_a_hosts_own_hub_off_ends_the_wait_for_a_code() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -687,10 +655,6 @@ async fn turning_a_hosts_own_hub_off_ends_the_wait_for_a_code() {
 /// A hub says that its phones are gone only where it could look. Each request
 /// names whose hub it means, so an app's switch never gives up a server's phones.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn phones_are_given_up_only_where_they_are_known() {
     let give_up = json!({ "schemaVersion": 1, "host": true });
     let switch = json!({ "schemaVersion": 1 });
@@ -705,6 +669,10 @@ async fn phones_are_given_up_only_where_they_are_known() {
     assert_eq!(refused(&service, DISABLE, give_up.clone()).await, APP_HOME);
     assert_eq!(status_of(&service).await["devices"], 1);
     service.shutdown().await;
+    // Windows has no computer's own hub yet.
+    if cfg!(windows) {
+        return;
+    }
 
     let server = tempfile::tempdir().unwrap();
     let service = hosting(server.path()).await;

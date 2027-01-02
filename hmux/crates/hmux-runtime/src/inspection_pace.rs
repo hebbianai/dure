@@ -11,6 +11,7 @@
 //! before, and never inspected more often. What a steady Host shows changes at
 //! most one step late.
 
+use hmux_host::terminal_replay::ProcessLoadObservation;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -26,8 +27,6 @@ pub(crate) const INTERVALS: [Duration; 4] = [
 pub(crate) const TICK: Duration = INTERVALS[0];
 /// Input this recent means a person is at one of the Host's panes.
 pub(crate) const FOCUS_WINDOW: Duration = Duration::from_secs(10);
-/// A provider tree using less than this share of one CPU, in percent, is idle.
-pub(crate) const IDLE_CPU_PERCENT: u32 = 3;
 
 pub(crate) struct InspectionPace {
     state: Mutex<PaceState>,
@@ -142,7 +141,7 @@ impl InspectionPace {
             .is_some_and(|at| now.saturating_duration_since(at) < FOCUS_WINDOW);
         let idle = inspection
             .cpu_percent
-            .is_some_and(|percent| percent < IDLE_CPU_PERCENT);
+            .is_some_and(|percent| percent < ProcessLoadObservation::IDLE_CPU_PERCENT);
         state.step = if inspection.changed || focused || output || !idle {
             0
         } else {

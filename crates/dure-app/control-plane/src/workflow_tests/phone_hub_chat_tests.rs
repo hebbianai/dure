@@ -68,7 +68,6 @@ pub(super) async fn send_to(
 /// A phone that has a chat open is cut off at once when it is removed, alone or
 /// with all of a server's phones, and whoever does it waits no longer.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_removed_phones_open_watch_ends_at_once() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     let (_conversation, _provider) = chat_coordinator(&state).await;
@@ -76,7 +75,13 @@ async fn a_removed_phones_open_watch_ends_at_once() {
     let state = Arc::new(state);
     state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
     let hub = async |name: &str, body: Value| operation(&state.phone_hub, name, body).await;
-    let on = json!({ "schemaVersion": 1, "relayEndpoint": relay(), "host": true });
+    // Windows has no computer's own hub yet: each phone is removed from the app's.
+    let mut on = json!({ "schemaVersion": 1, "relayEndpoint": relay() });
+    if cfg!(windows) {
+        on["ownerChannel"] = json!("stable");
+    } else {
+        on["host"] = json!(true);
+    }
     hub("phone_hub.enable", on).await;
     let mut watches = Vec::new();
     for name in ["Pixel", "iPhone"] {
@@ -101,7 +106,7 @@ async fn a_removed_phones_open_watch_ends_at_once() {
         assert_eq!(open.await.unwrap(), WatchSignal::Watching);
         watches.push((device_id, watch));
     }
-    let (last, (one, watch)) = (watches.pop().unwrap().1, watches.pop().unwrap());
+    let ((other, last), (one, watch)) = (watches.pop().unwrap(), watches.pop().unwrap());
     let soon = Duration::from_secs(5);
     hub(
         "phone_hub.revoke",
@@ -113,10 +118,14 @@ async fn a_removed_phones_open_watch_ends_at_once() {
         .expect("cut off")
         .unwrap();
     assert!(!last.is_finished(), "the other one goes on");
-    let off = hub(
-        "phone_hub.disable",
-        json!({ "schemaVersion": 1, "host": true }),
-    );
+    let (remove, body) = if cfg!(windows) {
+        ("phone_hub.revoke", json!({ "deviceId": other }))
+    } else {
+        ("phone_hub.disable", json!({ "host": true }))
+    };
+    let mut body = body;
+    body["schemaVersion"] = json!(1);
+    let off = hub(remove, body);
     tokio::time::timeout(soon, off)
         .await
         .expect("it doesn't wait for a quiet watch");
@@ -128,7 +137,6 @@ async fn a_removed_phones_open_watch_ends_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_lists_reads_watches_and_messages_a_chat_agent_with_no_app() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (mut conversation, provider) = chat_coordinator(&state).await;
@@ -199,7 +207,6 @@ async fn a_phone_lists_reads_watches_and_messages_a_chat_agent_with_no_app() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn one_chat_alert_press_reaches_the_provider_once_even_when_the_answers_race() {
     use crate::phone_hub::test_support::phone_registry;
     use dure_hub_protocol::{
@@ -281,7 +288,6 @@ async fn one_chat_alert_press_reaches_the_provider_once_even_when_the_answers_ra
 /// it. An agent's or a scheduled run's message, which the backend's inbox
 /// gives the agent, does not.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn the_persons_message_from_their_phone_lifts_their_pause_and_an_inbox_one_does_not() {
     use super::agent_goal_tests::{agent_puts, person_answers_no, put};
     for cause in ["decline", "pause"] {
@@ -336,7 +342,6 @@ async fn the_persons_message_from_their_phone_lifts_their_pause_and_an_inbox_one
 /// An agent whose provider ended keeps its place: the message waits in its
 /// conversation, which is what makes the backend start the provider again.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_chat_agent_whose_provider_ended_is_still_listed_and_keeps_the_message() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (conversation, provider) = chat_coordinator(&state).await;
@@ -445,7 +450,6 @@ async fn a_busy_agent_queues_the_message(no_steer: NoSteer) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_message_to_a_busy_agent_without_a_mid_turn_channel_waits_in_its_queue() {
     a_busy_agent_queues_the_message(NoSteer::Channel).await;
 }
@@ -453,13 +457,11 @@ async fn a_message_to_a_busy_agent_without_a_mid_turn_channel_waits_in_its_queue
 /// The issue's case: the conversation keeps the refused steer, and the queue
 /// takes no ID that already has a turn effect.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_message_whose_steer_was_refused_as_unsupported_waits_in_its_queue() {
     a_busy_agent_queues_the_message(NoSteer::Refused("steer_unsupported")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_message_whose_steer_came_as_the_turn_ended_waits_in_its_queue() {
     a_busy_agent_queues_the_message(NoSteer::Refused("turn_not_running")).await;
 }
@@ -538,7 +540,6 @@ async fn an_agent_whose_runtime_is_changing_may_be_on_chat() {
 /// While it changes from one terminal to another (it hibernates, or takes
 /// another model) no chat runtime comes: a message would wait forever.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_terminal_agent_with_an_old_conversation_is_never_on_chat_while_it_changes() {
     let (_root, state, _, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
@@ -669,7 +670,6 @@ impl AgentProviderCommands for StalledCommands {
 /// phone is told that the message is not confirmed, a second press does not
 /// send it again, and the hub still turns off.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_provider_that_never_answers_holds_neither_the_phone_nor_the_hub() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     let (conversation, _) = chat_coordinator(&state).await;
@@ -697,7 +697,6 @@ async fn a_provider_that_never_answers_holds_neither_the_phone_nor_the_hub() {
 /// changes no agent: the desktop's same request is refused too. The same press
 /// works once a backend may write again.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_backend_that_is_being_replaced_takes_no_message_from_a_phone() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (_conversation, provider) = chat_coordinator(&state).await;
@@ -725,7 +724,6 @@ async fn a_backend_that_is_being_replaced_takes_no_message_from_a_phone() {
 /// An agent whose records do not agree is not read as one that is not there:
 /// the phone is told the list may be short, and still gets the others.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn an_agent_that_cannot_be_read_is_reported_beside_the_others() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (conversation, _) = chat_coordinator(&state).await;
@@ -959,7 +957,6 @@ async fn the_same_press_sent_again_before_the_first_reaches_the_backend_is_heard
 /// An approval that waits is the person's to answer: a message from their
 /// phone goes into the running turn, and the approval still waits (#2133).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_message_from_the_phone_leaves_a_waiting_approval_alone() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (mut conversation, provider) = chat_coordinator(&state).await;
@@ -1012,7 +1009,6 @@ async fn recorded_removal(state: &ServiceState) -> dure_app::AgentRuntimeRemoval
 /// The list offers it, the press removes it once however often it is sent, and
 /// the record names the phone (#3587).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_paired_phone_removes_an_agent_once_and_the_record_names_it() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     let (conversation, _provider) = chat_coordinator(&state).await;
@@ -1065,7 +1061,6 @@ async fn a_paired_phone_removes_an_agent_once_and_the_record_names_it() {
 /// desktop removed the agent, a phone's old row removes nothing, and the
 /// record names no phone.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_cannot_remove_what_the_desktop_removed() {
     use dure_hub_protocol::agent_remove::AgentRemoveRefusal;
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1093,7 +1088,6 @@ async fn a_phone_cannot_remove_what_the_desktop_removed() {
 /// A provider that keeps its process keeps the agent. The same press hears
 /// that again without another stop, and a new press may try once more.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn an_agent_that_does_not_stop_stays_and_can_be_removed_later() {
     use dure_hub_protocol::agent_remove::AgentRemoveRefusal;
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -1119,7 +1113,6 @@ async fn an_agent_that_does_not_stop_stays_and_can_be_removed_later() {
 /// rests (#3928). One that a schedule started is left out, so sleeping runs
 /// never flood the mobile Work list (#3595). The phone reads both.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_resting_chat_agent_is_listed_unless_a_schedule_started_it() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (conversation, _provider) = chat_coordinator(&state).await;

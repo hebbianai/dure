@@ -117,17 +117,23 @@ impl Answers for ScreenAnswers {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use dure_phone_hub::agent_chat::{BackendFailure, ChatChanges};
+    #[cfg(unix)]
     use dure_phone_hub::layout::SidebarLayout;
-    use serde_json::{json, Value};
+    #[cfg(unix)]
+    use serde_json::json;
+    use serde_json::Value;
+    #[cfg(unix)]
     use std::net::TcpListener;
-    use std::os::unix::net::UnixStream;
+    #[cfg(unix)]
     use std::process::Command;
+    #[cfg(unix)]
     use std::time::Instant;
 
+    #[cfg(unix)]
     const PORT: &str = "DURE_TEST_SILENT_SSH_PORT";
 
     struct NoKeyAnswers;
@@ -226,7 +232,7 @@ mod tests {
             },
             within_ms: 5_000,
         };
-        let (mut hub_end, screen_end) = UnixStream::pair().unwrap();
+        let (mut hub_end, screen_end) = dure_phone_hub::screen_link::test_link::pair();
         hub_end
             .write_all(&frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap())
             .unwrap();
@@ -243,6 +249,8 @@ mod tests {
 
     /// A server that takes the connection and never speaks holds the hub for as
     /// long as the hub said, not for the app's own 15 s.
+    // Windows names an account's home itself, whatever HOME says.
+    #[cfg(unix)]
     #[test]
     fn a_silent_server_is_given_up_in_the_time_the_hub_gives() {
         let home = tempfile::tempdir().unwrap();
@@ -284,6 +292,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     #[ignore = "run by a_silent_server_is_given_up_in_the_time_the_hub_gives"]
     fn silent_server_child() {
@@ -330,7 +339,7 @@ mod tests {
             ssh.auth = auth.into();
             ssh.key_path = None;
             screen.layout.set(changed);
-            let (mut backend, app) = UnixStream::pair().unwrap();
+            let (mut backend, app) = dure_phone_hub::screen_link::test_link::pair();
             backend.write_all(&question).unwrap();
             screen.answer(wire::REMOTE_ATTACH, app);
             let bytes = frame::read_bytes(&mut backend, wire::MAX_REQUEST_BYTES).unwrap();
@@ -343,7 +352,7 @@ mod tests {
 
         // A terminal that the hub no longer asks for, as its phone was removed, is
         // given up at once.
-        let (mut hub_end, screen_end) = UnixStream::pair().unwrap();
+        let (mut hub_end, screen_end) = dure_phone_hub::screen_link::test_link::pair();
         hub_end.write_all(&question).unwrap();
         let asked = Instant::now();
         std::thread::scope(|scope| {

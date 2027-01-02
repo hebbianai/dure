@@ -665,6 +665,10 @@ export function validateAgentRuntimeState(
 		...(value.lifecycle === "running" && Number.isSafeInteger(value.compactingSinceUnixMs)
 			? { compactingSinceUnixMs: value.compactingSinceUnixMs as number }
 			: {}),
+		...(value.lifecycle === "running" && value.activity === "working" && value.backgroundWork !== true &&
+			typeof value.quietSinceUnixMs === "number" && Number.isSafeInteger(value.quietSinceUnixMs) && value.quietSinceUnixMs > 0
+			? { quietSinceUnixMs: value.quietSinceUnixMs }
+			: {}),
 		source: value.source,
 		...(progress ? { progress } : {}),
 		...(programStatus ? { programStatus } : {}),

@@ -2194,6 +2194,14 @@ fn listen_for_reopen(app: &tauri::AppHandle, name: &str) {
     });
 }
 
+/// Entry point loaded from `Contents/Frameworks/libdure_app.dylib` by the
+/// shared macOS executable (#4060). A panic crossing `extern "C"` aborts.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+pub extern "C" fn dure_app_run() {
+    run();
+}
+
 pub fn run() {
     #[cfg(target_os = "macos")]
     dure_backend_client::standard_streams::drop_sockets();

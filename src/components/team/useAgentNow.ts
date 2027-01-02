@@ -19,6 +19,7 @@ import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { t } from "@/lib/i18n";
 import { type AgentNow, agentNow, type AgentStop, hostCompactingSince, reportedError, unlistedChatAgentNow, workedFor } from "@/lib/work/agentNow";
+import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -254,6 +255,25 @@ export function useVerifiedAgentActivityAt(
 export function useWorkedFor(sinceMs: number | undefined): string {
 	const visible = useWorkspaceVisible();
 	return useClockValue((nowMs) => workedFor(sinceMs, nowMs), sinceMs !== undefined && visible);
+}
+
+/** One clock and one description for the Work row and the conversation. */
+export function useResponseTiming(now: Extract<AgentNow, { kind: "responding" }> | undefined) {
+	const time = useWorkedFor(now && !now.switchingAccount
+		? now.compactingSinceMs ?? now.heavyTurnWait?.sinceMs ?? now.quietSinceMs ?? now.sinceMs
+		: undefined);
+	if (now?.heavyTurnWait) {
+		return { time, wait: formatHeavyTurnWait(now.heavyTurnWait, time, {
+			one: () => t("work.conversations.heavyTurnWaitOne"),
+			other: (count) => t("work.conversations.heavyTurnWaitOther", { count }),
+			elapsed: (elapsed) => t("work.conversations.heavyTurnWaitElapsed", { time: elapsed }),
+		}) };
+	}
+	if (now?.quietSinceMs !== undefined) {
+		const label = t("agents.progress.noOutput");
+		return { time, wait: time ? `${label} · ${time}` : label, warning: t("agents.progress.noOutputDescription") };
+	}
+	return { time };
 }
 
 /** What a list says of an agent that rests (`restingText`), off the same

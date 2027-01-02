@@ -11,7 +11,7 @@ import {
 	useAppAgentNow,
 	useRestingText,
 	useUnlistedChatActivity,
-	useWorkedFor,
+	useResponseTiming,
 } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
@@ -49,7 +49,6 @@ import { cn } from "@/lib/utils";
 import { unlistedChatAgentNow } from "@/lib/work/agentNow";
 import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
-import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import {
@@ -111,7 +110,8 @@ function useAgentWords(
 	resumable?: true;
 	mark?: "waiting" | "working" | "error" | "limit";
 	stopped?: true;
-	heavyTurnWait?: true;
+	timedWait?: true;
+	warning?: string;
 	/** Row is quiet/ended/resting with no active work, failure, or wait, so an
 	 * unfinished-work summary can take the secondary line (#4859). */
 	quietForUnfinished?: true;
@@ -155,12 +155,7 @@ function useAgentWords(
 	})
 		? (true as const)
 		: undefined;
-	const time = useWorkedFor(
-		now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined,
-	);
-	const heavyTurnTime = useWorkedFor(
-		now?.kind === "responding" ? now.heavyTurnWait?.sinceMs : undefined,
-	);
+	const { time, wait, warning } = useResponseTiming(now?.kind === "responding" ? now : undefined);
 	const resting = useRestingText(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
 	);
@@ -225,17 +220,7 @@ function useAgentWords(
 		};
 	}
 	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
-	if (now.compactingSinceMs === undefined && now.heavyTurnWait) {
-		return {
-			words: formatHeavyTurnWait(now.heavyTurnWait, heavyTurnTime, {
-				one: () => t("work.conversations.heavyTurnWaitOne"),
-				other: (count) => t("work.conversations.heavyTurnWaitOther", { count }),
-				elapsed: (time) => t("work.conversations.heavyTurnWaitElapsed", { time }),
-			}),
-			mark: "working",
-			heavyTurnWait: true,
-		};
-	}
+	if (wait) return { words: wait, mark: "working", timedWait: true, warning };
 	const word = t(
 		now.compactingSinceMs !== undefined ? "common.compacting" : now.unconfirmed
 			? "agents.progress.unconfirmed"
@@ -373,6 +358,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	const files = row.direct?.newest.files ?? 0;
 	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
 	const waits = row.waits || markedUnread;
+	const warning = words === said.words ? said.warning : undefined;
 	const paddingLeft = indented
 		? under
 			? "pl-8"
@@ -437,7 +423,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && !unfinishedWords && <span className="sr-only">, {said.state}</span>}
-								{((compact && (said.stopped || said.unreachable || said.heavyTurnWait)) || unconfirmed) && said.words && !unfinishedWords && <span className="sr-only">, {said.words}</span>}
+								{((compact && (said.stopped || said.unreachable || said.timedWait)) || unconfirmed) && said.words && !unfinishedWords && <span className="sr-only">, {said.words}</span>}
 								{compact && unfinishedWords && <span className="sr-only">, {unfinishedWords}</span>}
 								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
 								{compact && unconfirmed && <span className="sr-only">, {unconfirmed}</span>}
@@ -476,21 +462,22 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							{!compact && (words || unread > 0) && (
 								<span className="flex min-w-0 items-start gap-2">
 									<span
+										title={warning}
 										className={cn(
 											"min-w-0 flex-1 text-meta",
 											unfinishedWords ? "break-words" : "[overflow-wrap:anywhere]",
-											waits ? "text-foreground/90" : "text-muted-foreground",
+											warning ? "text-status-warn" : waits ? "text-foreground/90" : "text-muted-foreground",
 											// An unfinished-work line is a state, so it wraps whole
 											// (even onto a third line) and is never cut (#4859).
 											// Why it stopped or didn't start, that delivery was not
-											// confirmed, and a heavy-command turn wait are read on up
+											// confirmed, and a timed wait are read on up
 											// to two lines.
 											unfinishedWords
 												? undefined
-												: waits || said.stopped || failedStart?.folderDeclined || unconfirmed || said.heavyTurnWait
+												: waits || said.stopped || failedStart?.folderDeclined || unconfirmed || said.timedWait
 													? "line-clamp-2"
 													: "truncate",
-											said.heavyTurnWait && "tabular-nums",
+											said.timedWait && "tabular-nums",
 										)}
 									>
 										{unfinishedWords ? (

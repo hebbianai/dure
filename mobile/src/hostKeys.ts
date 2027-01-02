@@ -14,6 +14,7 @@
  */
 
 import type { KeyRole } from "./ipc";
+import { serverName } from "./servers";
 
 export interface HostKeysDraft {
   readonly attach: string;
@@ -64,6 +65,7 @@ export interface HostKeysModel {
 export function keysScreenModel(
   server: {
     readonly label: string;
+    readonly display_label?: string;
     readonly paired: boolean;
     readonly has_attach_key: boolean;
     readonly has_list_key: boolean;
@@ -71,7 +73,7 @@ export function keysScreenModel(
   screen: HostKeysScreenState,
 ): HostKeysModel {
   return {
-    label: server.label,
+    label: serverName(server),
     paired: server.paired,
     publicKey: screen.publicKey,
     publicKeyFailure: screen.publicKeyFailure,

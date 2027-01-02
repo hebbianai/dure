@@ -3,7 +3,8 @@ import { type HubSessions, type UnifiedRow, flattenRows } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import type { CensusRow } from "./census";
 import { t } from "./i18n";
-import type { HubProbeSession } from "./ipc";
+import { createHomeListing } from "./homeListing";
+import type { HubProbeSession, ServerRow } from "./ipc";
 import {
   type SessionInfoFact,
   sessionInfoFacts,
@@ -59,6 +60,82 @@ const byId = (facts: readonly SessionInfoFact[]) =>
   Object.fromEntries(facts.map((fact) => [fact.id, fact.value]));
 
 describe("sessionInfoFacts", () => {
+  describe("a computer that granted no row for its build server", () => {
+    /** An older pairing with the same ID, and a row that this computer did grant. */
+    const named = (asked: Partial<HubSessions>) => {
+      const listed = { ...laptop([hubSession("through", { box_id: "build", box_label: "build" })]), ...asked };
+      const old: ServerRow = {
+        id: "build", paired: true, label: "Old production", display_label: "Old production", host: "example", port: 22,
+        username: "dev", host_key_fingerprint: "", attach_key_confinement: "", has_list_key: false, has_attach_key: true,
+      };
+      const home = createHomeListing(() => ({
+        hubs: [], hubSessions: { [listed.hubId]: listed }, hubLayouts: {}, hubErrors: {},
+        servers: [old, { ...old, id: "other", label: "Other", display_label: "Other", granted_by: [listed.hubId] }],
+        reports: [], serverListings: {},
+      }), () => {});
+      try {
+        return home.current().hubs[0];
+      } finally {
+        home.dispose();
+      }
+    };
+
+    it("asks for a key with the computer's own word", () => {
+      const ask = { host_id: "build", host_label: "build", name: "example", key_type: "ssh", fingerprint: "", since: "", plain: false, asked_by: null };
+      expect(named({ keyAsks: [ask] }).keyAsks).toEqual([ask]);
+    });
+
+    it("asks about a folder with the computer's own word", () => {
+      const question = { operation_id: "op", agent_name: "Dev", provider_id: "p", folder: "/project", server: { id: "build", name: "build" } };
+      expect(named({ folderQuestions: [question] }).folderQuestions).toEqual([question]);
+    });
+
+    it("names its agents' server with the computer's own word", () => {
+      expect(named({}).sessions[0].box_label).toBe("build");
+    });
+  });
+
+  it("names the same build server through its computer and a cached direct listing", () => {
+    const listed = {
+      ...laptop([hubSession("through", { box_id: "build", box_label: "build" })]),
+      keyAsks: [{ host_id: "build", host_label: "build", name: "example", key_type: "ssh", fingerprint: "", since: "", plain: false, asked_by: null }],
+      folderQuestions: [{ operation_id: "op", agent_name: "Dev", provider_id: "p", folder: "/project", server: { id: "build", name: "build" } }],
+    };
+    const row: ServerRow = {
+      id: "second", computer_id: "build", granted_by: [listed.hubId, "studio"], paired: true,
+      display_hub_id: listed.hubId,
+      label: "build", display_label: "build · 맥북", host: "example", port: 22, username: "dev",
+      host_key_fingerprint: "", attach_key_confinement: "", has_list_key: false, has_attach_key: true,
+    };
+    const home = createHomeListing(() => ({
+      hubs: [], hubSessions: { [listed.hubId]: listed }, hubLayouts: {}, hubErrors: {}, servers: [row],
+      reports: [{ server_id: row.id, server_label: "build", outcome: { state: "listed", sessions: [remote("direct")] } }],
+      serverListings: {},
+    }), () => {});
+    try {
+      const where = (id: string) => byId(sessionInfoFacts({ row: rowOf(home.current(), id), now: NOW })).computer;
+      expect(where("through")).toBe(row.display_label);
+      const [hub] = home.current().hubs;
+      expect(hub.keyAsks?.[0]).toMatchObject({ host_id: "build", host_label: row.display_label });
+      expect(hub.folderQuestions?.[0].server).toEqual({ id: "build", name: row.display_label });
+      expect(where("direct")).toBe(t("sessionInfo.computerSsh", { computer: "build · 맥북" }));
+      row.display_hub_id = "studio";
+      row.display_label = "build · Studio";
+      expect(where("through")).toBe(t("sessionInfo.computerVia", { computer: row.display_label, hub: listed.hubLabel }));
+      delete row.display_hub_id;
+      row.label = "Mine";
+      row.display_label = "Mine";
+      expect(where("through")).toContain("Mine");
+      expect(where("direct")).toBe(t("sessionInfo.computerSsh", { computer: "Mine" }));
+      // A person's own label can end with the same words as a computer name.
+      row.label = "Mine · 맥북";
+      row.display_label = row.label;
+      expect(where("through")).toBe(t("sessionInfo.computerVia", { computer: row.label, hub: listed.hubLabel }));
+    } finally {
+      home.dispose();
+    }
+  });
+
   /**
    * The case #227 reported: the sidebar title is the only name on the row, and
    * another agent carries the same one. The hmux name, project and id are what

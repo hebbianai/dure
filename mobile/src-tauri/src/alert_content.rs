@@ -108,31 +108,42 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
     if !actions.details() {
         return None;
     }
-    let entry = hub_store::load(&root.join(hub_store::HUB_STORE_FILE))
-        .ok()?
-        .hubs
-        .into_iter()
-        .find(|entry| entry.id == hub)?;
+    let hubs = hub_store::load(&root.join(hub_store::HUB_STORE_FILE)).ok()?;
+    let entry = hubs.hubs.iter().find(|entry| entry.id == hub)?;
+    let notice_from_computer = |notice: &str| {
+        let mut answer = ask_notice(entry, notice, deadline)?;
+        if let NoticeStatus::Found {
+            server: Some(name), ..
+        } = &mut answer.status
+        {
+            if let Ok(servers) =
+                crate::server_store::load(&root.join(crate::server_store::STORE_FILE))
+            {
+                if let Some(row) = notice_server(&servers, entry, name) {
+                    *name = servers.display_label(row, &hubs.hubs).text;
+                }
+            }
+        }
+        Some(answer)
+    };
     if let Some((_, notice)) = command {
-        let answer = ask_notice(&entry, notice.as_str(), deadline)?;
+        let answer = notice_from_computer(notice.as_str())?;
         return command_alert(answer, &actions);
     }
     let (_, session, kind) = context.subject()?;
-    let probe = crate::connect_to(&entry).ok()?;
+    let probe = crate::connect_to(entry).ok()?;
     let row = probe
         .sessions
         .iter()
         .find(|row| row.session.session_id == session.as_str())?;
     if kind == PushKind::Message {
-        let said = message_said(&context, &actions, |notice| {
-            ask_notice(&entry, notice, deadline)
-        });
+        let said = message_said(&context, &actions, notice_from_computer);
         return message_alert(&probe, row, &context, generic, said);
     }
     if let Some(alerted) = &context.chat_approval {
         let page = row
             .agent_chat
-            .then(|| chat_page(&entry, row, deadline))
+            .then(|| chat_page(entry, row, deadline))
             .flatten();
         let permission = page
             .as_ref()
@@ -157,11 +168,11 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
         PushKind::Approval | PushKind::Input | PushKind::Done
             if row.agent_chat && context.approval.is_none() && context.reply.is_none() =>
         {
-            chat_page(&entry, row, deadline).and_then(|page| chat_detail(row, kind, &page))
+            chat_page(entry, row, deadline).and_then(|page| chat_detail(row, kind, &page))
         }
         PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
         PushKind::Done if row.conversation && Instant::now() < deadline => {
-            final_response(&entry, row).as_deref().and_then(answer_line)
+            final_response(entry, row).as_deref().and_then(answer_line)
         }
         PushKind::Failure => {
             let turn_failed = first_line(&actions.turn_failed)?;
@@ -170,7 +181,7 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
                     row.agent_chat
                         && context.approval.is_none()
                         && context.reply.is_none()
-                        && chat_delivery_unconfirmed(&entry, row, deadline)
+                        && chat_delivery_unconfirmed(entry, row, deadline)
                 })
                 .unwrap_or(turn_failed);
             return alert_saying(&probe, row, None, None, body);
@@ -405,6 +416,30 @@ fn is_dure_unconfirmed_row(item: &AgentChatItem, prompt: &str) -> bool {
         } => client_message_id == prompt,
         _ => false,
     }
+}
+
+/// Notices carry a name alone. Only a unique match within the sender's
+/// grants can identify the row, whose name may have changed on this phone.
+fn notice_server<'a>(
+    servers: &'a crate::server_store::ServerDocument,
+    sender: &hub_store::HubEntry,
+    name: &str,
+) -> Option<&'a crate::server_store::ServerEntry> {
+    let mut matches = servers.servers.iter().filter(|row| {
+        row.granted_by.contains(&sender.id)
+            && (row.label == name
+                || sender
+                    .boxes
+                    .iter()
+                    .any(|b| b.box_id == row.computer_id() && b.box_label.as_deref() == Some(name))
+                || sender
+                    .direct_hosts
+                    .iter()
+                    .flatten()
+                    .any(|host| host.id == row.computer_id() && host.name == name))
+    });
+    let row = matches.next()?;
+    matches.next().is_none().then_some(row)
 }
 
 /// The notice `notice` as the computer that keeps it answers, asked by its
@@ -2646,6 +2681,61 @@ pub(super) mod tests {
             };
             assert!(!is_provider_failure_cause(&row, "m-1"), "{code:?}");
         }
+    }
+
+    #[test]
+    fn an_alert_finds_a_phone_rename_by_the_computers_name_for_the_box() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("servers.json");
+        let mut hub: hub_store::HubEntry = serde_json::from_value(json!({
+            "id":"one", "box_label":"Laptop", "endpoint":"example:1", "fingerprint":"one"
+        }))
+        .unwrap();
+        let entry = serde_json::from_value(json!({
+            "id":"build", "label":"Mine", "label_given":true, "host":"example", "port":22,
+            "username":"dev", "paired":true, "granted_by":["one"]
+        }))
+        .unwrap();
+        let servers = crate::server_store::adopt(&path, vec![entry]).unwrap();
+        let boxed = dure_hub_protocol::catalog::HubBox {
+            box_id: "build".into(),
+            box_label: Some("Build box".into()),
+            account: dure_hub_protocol::offer::HostMachine {
+                user: "dev".into(),
+                host_key_fingerprints: vec![],
+            },
+        };
+        hub.boxes.push(boxed);
+        assert_eq!(
+            notice_server(&servers, &hub, "Build box").unwrap().label,
+            "Mine"
+        );
+        assert!(notice_server(&servers, &hub, "Unknown").is_none());
+    }
+
+    #[test]
+    fn a_relayed_command_names_the_computer_that_granted_this_build() {
+        let answer = HubNoticeAnswer::from_server_command("Ready".into(), "build".into());
+        let (endpoint, hub, served) = computer_behind_a_relay(serde_json::Value::Null, answer, 1);
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &endpoint, &hub, true);
+        for computer in ["other", &hub] {
+            let row = serde_json::from_value(json!({
+                "id":"build","label":"build","host":"example","port":22,
+                "username":computer,"paired":true,"granted_by":[computer]
+            }))
+            .unwrap();
+            crate::server_store::adopt(&root.path().join("servers.json"), vec![row]).unwrap();
+        }
+        let payload = serde_json::to_vec(&json!({
+            "aps":{"alert":{"title":"Dure","body":"A command sent you a message."},"mutable-content":1},
+            "dure":{"kind":"message","hub":hub,"notice":"n.7f3a"}
+        })).unwrap();
+        assert_eq!(
+            read(&payload, root.path()).unwrap().title,
+            "Command on build · Laptop"
+        );
+        assert_eq!(served.join().unwrap(), ["notice n.7f3a"]);
     }
 
     /// The alert of a message from a command on a server asks its computer

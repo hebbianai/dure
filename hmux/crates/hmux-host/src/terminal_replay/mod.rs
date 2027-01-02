@@ -1325,6 +1325,9 @@ impl TerminalReplay {
             || line_changed
             || self.offered_dialog_appears(received_at)
             || self.limit_menu_changed()
+            || self
+                .agent_runtime_state()
+                .is_some_and(|state| state.quiet_since_unix_ms.is_some())
         {
             self.republish_presentation(received_at)?
         } else {
@@ -1445,13 +1448,6 @@ impl TerminalReplay {
         });
         self.execution_location = Some(projection);
         Ok(changed)
-    }
-
-    /// Keeps the latest load reading. Load is pulled with snapshots, never
-    /// broadcast, so a reading changing every window costs no subscriber
-    /// traffic.
-    pub fn observe_process_load(&mut self, observation: ProcessLoadObservation) {
-        self.process_load = Some(observation);
     }
 
     pub fn observe_agent_identity(
@@ -2174,6 +2170,13 @@ impl TerminalReplay {
         let report_only_names_a_gate = report.startup_gate.is_some() && !reports_turn;
         let previous_progress = self.agent_progress.clone();
         self.observe_progress(report.progress.as_ref(), now)?;
+        // A new work id can replace a turn without a completion or a change
+        // of activity. A retry in the same turn keeps the elapsed time.
+        let reset_quiet =
+            delivered && self.agent_progress.quiet.is_some() && self.begins_turn(&report);
+        if reset_quiet {
+            self.agent_progress.quiet = None;
+        }
         // A sign-in leaves its confirmation on screen. Set before the fold
         // publishes, so the wait the person has left reads as that dialog at
         // once and no sender writes into it. Background work says nothing of
@@ -2263,12 +2266,15 @@ impl TerminalReplay {
             && self.acknowledge_provider_report(reports_turn, !report_only_names_a_gate);
         // Only now does the Host follow the prompt the report shows, so only
         // now can it say whether its dialog takes an answer.
-        let projection =
-            if released || self.compaction_changed() || self.offered_dialog_changes(now) {
-                self.republish_presentation(now)?.or(projection)
-            } else {
-                projection
-            };
+        let projection = if reset_quiet
+            || released
+            || self.compaction_changed()
+            || self.offered_dialog_changes(now)
+        {
+            self.republish_presentation(now)?.or(projection)
+        } else {
+            projection
+        };
         if projection.is_some() {
             if let Some(completion_id) = completion_id {
                 self.accepted_turn_completions.remember(&completion_id);
@@ -2858,6 +2864,7 @@ impl TerminalReplay {
             attention: observation.attention,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id,
             source: observation.source,
             turn_completed_count,

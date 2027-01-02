@@ -115,3 +115,165 @@ fn agent_progress_invalid_report_does_not_mutate_projection() {
     );
     assert_eq!(replay.agent_runtime_state.as_ref(), Some(&before));
 }
+
+pub(super) fn sample(
+    replay: &mut TerminalReplay,
+    at: Instant,
+    cpu_percent: u32,
+    process_count: u32,
+) {
+    replay.observe_process_load_at(
+        ProcessLoadObservation {
+            load: crate::local_protocol::ProcessLoadProjection {
+                cpu_percent,
+                process_count,
+                window_ms: 4_000,
+            },
+            current_until: at + Duration::from_secs(12),
+        },
+        at,
+    );
+}
+
+#[test]
+fn quiet_foreground_turn_without_provider_progress_publishes_once_and_resumes() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let start = Instant::now();
+    let working = state_report(
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    let first = applied(replay.apply_agent_state_report_at(working, start).unwrap());
+    assert!(first.progress.is_none());
+    for seconds in (0..3600).step_by(4) {
+        let now = start + Duration::from_secs(seconds);
+        sample(&mut replay, now, 0, 3);
+        assert!(replay.expire_agent_runtime_state(now).unwrap().is_none());
+    }
+    let due = start + Duration::from_secs(3600);
+    sample(&mut replay, due, 0, 3);
+    let quiet = replay
+        .expire_agent_runtime_state(due)
+        .unwrap()
+        .expect("one hour with no output or CPU should be visible");
+    assert_eq!(quiet.revision, first.revision + 1);
+    assert_eq!(quiet.activity, AgentRuntimeActivity::Working);
+    assert_eq!(quiet.turn_completed_count, 0);
+    assert!(quiet.progress.is_none());
+    assert!(quiet.quiet_since_unix_ms.is_some());
+    assert!(!quiet.is_semantically_quiescent());
+    assert!(replay.expire_agent_runtime_state(due).unwrap().is_none());
+    let resumed = replay
+        .ingest_output_at(b"result", due)
+        .unwrap()
+        .agent_runtime_state
+        .unwrap();
+    assert_eq!(resumed.quiet_since_unix_ms, None);
+    assert_eq!(resumed.revision, quiet.revision + 1);
+    assert_eq!(resumed.activity, AgentRuntimeActivity::Working);
+}
+
+#[test]
+fn only_continuous_quiet_during_a_foreground_turn_counts() {
+    for (cpu, count, background) in [(100, 4, false), (0, 1, false), (0, 3, true)] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        let start = Instant::now();
+        let mut report = state_report(
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            false,
+        );
+        if background {
+            // A foreground stop that leaves a watcher behind.
+            report.activity = AgentRuntimeActivity::Waiting;
+            report.background_work = true;
+        }
+        replay.apply_agent_state_report_at(report, start).unwrap();
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().background_work,
+            background
+        );
+        for seconds in (0..=5400).step_by(4) {
+            let now = start + Duration::from_secs(seconds);
+            sample(&mut replay, now, cpu, count);
+            replay.expire_agent_runtime_state(now).unwrap();
+            assert!(
+                replay
+                    .agent_runtime_state()
+                    .unwrap()
+                    .quiet_since_unix_ms
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn tool_progress_and_process_activity_each_restart_the_quiet_interval() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let start = Instant::now();
+    let tool = |sequence| progress(sequence, AgentProgressPhase::ToolRunning);
+    replay.apply_agent_state_report_at(tool(1), start).unwrap();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    for seconds in (0..=7200).step_by(4) {
+        let now = at(seconds);
+        sample(&mut replay, now, 1, 3);
+        replay.expire_agent_runtime_state(now).unwrap();
+        if seconds == 3600 {
+            assert!(
+                replay
+                    .agent_runtime_state()
+                    .unwrap()
+                    .quiet_since_unix_ms
+                    .is_some()
+            );
+            replay.apply_agent_state_report_at(tool(2), now).unwrap();
+        }
+        assert_eq!(
+            replay
+                .agent_runtime_state()
+                .unwrap()
+                .quiet_since_unix_ms
+                .is_some(),
+            seconds == 7200
+        );
+    }
+    for (seconds, cpu, count) in [(7204, 3, 3), (7208, 0, 3), (7212, 0, 4), (7232, 0, 4)] {
+        sample(&mut replay, at(seconds), cpu, count);
+        replay.expire_agent_runtime_state(at(seconds)).unwrap();
+        assert!(
+            replay
+                .agent_runtime_state()
+                .unwrap()
+                .quiet_since_unix_ms
+                .is_none()
+        );
+        assert_eq!(
+            replay.agent_progress.quiet.map(|window| window.since),
+            (cpu == 0).then_some(at(seconds))
+        );
+    }
+}
+
+#[test]
+fn quiet_hour_includes_the_automatic_progress_notice() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let start = Instant::now();
+    replay
+        .apply_agent_state_report_at(progress(1, AgentProgressPhase::Thinking), start)
+        .unwrap();
+    for seconds in (0..=3600).step_by(4) {
+        let now = start + Duration::from_secs(seconds);
+        sample(&mut replay, now, 0, 3);
+        replay.expire_agent_runtime_state(now).unwrap();
+    }
+    let state = replay.agent_runtime_state().unwrap();
+    assert!(state.progress.as_ref().unwrap().progress_unconfirmed);
+    assert!(state.quiet_since_unix_ms.is_some());
+    let expired = replay
+        .expire_agent_runtime_state(start + Duration::from_secs(3612))
+        .unwrap()
+        .unwrap();
+    assert_eq!(expired.quiet_since_unix_ms, None);
+}
