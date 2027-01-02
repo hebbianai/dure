@@ -51,13 +51,29 @@ pub(super) async fn dispatch(
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    if operation == PROTECT {
+        return protect(hosting, trial, parse(body)?).await;
+    }
     // What gives waits for the switch; what takes away never does (D0 6).
     if [CREATE, SEAL, UNFREEZE].contains(&operation) && !hosting.switch.on() {
         return Err(BackendDispatchError::from("team_link_off"));
     }
+    // The backend can change between the desktop's status and its next
+    // call. Check which host it meant here, under the same lock. Older
+    // callers may manage either host, but can only found in the trial.
+    let mut request = body.clone();
+    let required = match request.as_object_mut().and_then(|o| o.remove("protected")) {
+        Some(Value::Bool(protected)) => Some(protected),
+        Some(_) => return Err(BackendDispatchError::from("phone_hub_request_invalid")),
+        None if operation == CREATE => Some(false),
+        None => None,
+    };
+    if required.is_some_and(|protected| protected != hosting.team.protected()) {
+        return Err(BackendDispatchError::from("team_protection_mismatch"));
+    }
+    let body = &request;
     match operation {
         CREATE => create(hosting, parse(body)?).await,
-        PROTECT => protect(hosting, trial, parse(body)?).await,
         SEAL => {
             let (organization, signed) = signed(parse(body)?)?;
             let sealed = hosting.team.seal(&organization, signed).await;
@@ -106,13 +122,10 @@ async fn protect(
     if hosting.switch.offered.is_none() {
         return Err(BackendDispatchError::from("team_link_not_offered"));
     }
-    let switching = !hosting.team.protected();
-    if switching {
+    if hosting.team.needs_protection() {
         hosting.stop_team_link().await;
         hosting.team.close().await;
-    }
-    let home = trial.protect().map_err(storage_failure)?;
-    if switching {
+        let home = trial.protect().map_err(storage_failure)?;
         let host = TeamHost::open(home, &hosting.lock, team::system_clock());
         hosting.team = std::sync::Arc::new(host);
     }
@@ -137,9 +150,6 @@ async fn create(
     hosting: &mut Hosting,
     request: CreateRequest,
 ) -> Result<Value, BackendDispatchError> {
-    if request.protected != hosting.team.protected() {
-        return Err(BackendDispatchError::from("team_protection_mismatch"));
-    }
     let identity = hosted(hosting)?;
     if identity.copied {
         return Err(BackendDispatchError::from("phone_hub_home_copied"));
@@ -251,9 +261,6 @@ fn team_error(error: TeamHostError) -> BackendDispatchError {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateRequest {
     schema_version: u16,
-    /// Omitted by apps that only know the trial store.
-    #[serde(default)]
-    protected: bool,
     client_id: ClientId,
     name: String,
     display_name: String,

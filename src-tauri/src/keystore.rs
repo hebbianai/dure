@@ -654,11 +654,15 @@ mod platform {
     }
 
     pub(super) fn class() -> Class {
-        if satisfies(RELEASE) {
-            Class::OsBound
-        } else {
-            Class::OsUnbound
-        }
+        // The hub and every keystore must agree for the process lifetime.
+        static CLASS: std::sync::LazyLock<Class> = std::sync::LazyLock::new(|| {
+            if satisfies(RELEASE) {
+                Class::OsBound
+            } else {
+                Class::OsUnbound
+            }
+        });
+        *CLASS
     }
 
     fn satisfies(requirement: &str) -> bool {

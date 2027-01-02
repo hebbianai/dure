@@ -1,6 +1,7 @@
 //! The file an organization is in: whose it is, which form it has, and that
 //! only one process has it.
 
+use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -124,13 +125,11 @@ pub fn sealed_name(directory: &Path, organization: &OrgId) -> Result<Option<Stri
     if path.with_extension("sqlite3-wal").try_exists()? {
         return Err(StoreError::InUse);
     }
-    let encoded: String = path
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .map(|byte| format!("%{byte:02X}"))
-        .collect();
-    let uri = format!("file:{encoded}?immutable=1");
+    let mut uri = String::from("file:");
+    for byte in path.as_os_str().as_encoded_bytes() {
+        write!(uri, "%{byte:02X}").expect("writing to a string");
+    }
+    uri.push_str("?immutable=1");
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NOFOLLOW
         | OpenFlags::SQLITE_OPEN_URI;

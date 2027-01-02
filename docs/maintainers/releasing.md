@@ -174,6 +174,21 @@ the variable, or set it to `on`, to use the profile again. Any other value
 stops the build. An installed app that still starts updates to the unentitled
 build as usual. An app that can't start has to be replaced from the DMG by hand.
 
+**Cost of going back.** A signed build without the access group uses the login
+keychain and its original team records. It cannot use protected team keys,
+seals or records until an entitled build returns. Neither build imports,
+moves or deletes the other store. App sign-ins, the app's signing key,
+project secrets and the mail index keep their existing storage throughout.
+
+On the first switch to protected hosting the backend closes the trial link,
+including current member connections. It keeps trial workspaces on disk and
+lists their names once in Settings → Workspaces so the owner can create them
+again. The new hosting directory keeps the backend from serving the old
+workspaces after a restart. Turning off the entitlement doesn't undo this
+switch. An unentitled app cannot found a workspace on a host that has
+switched. If a rollback leaves owners unable to manage membership, turn off
+team chat on that computer until the entitlement is restored.
+
 ### Dictation helper
 
 macOS counts every program in Dure's terminals as Dure, so the app itself never

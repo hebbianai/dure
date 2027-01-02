@@ -198,7 +198,7 @@ impl TeamHome {
     /// The directory that holds every organization, once each directory on
     /// the way is known to be its owner's alone and no link. `None` when
     /// none was made yet.
-    fn parent(&self) -> Result<Option<PathBuf>, ControlPlaneError> {
+    pub(super) fn parent(&self) -> Result<Option<PathBuf>, ControlPlaneError> {
         let mut directory = self.dure_home.clone();
         for name in self.place {
             directory.push(name);
