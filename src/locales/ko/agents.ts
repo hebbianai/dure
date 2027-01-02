@@ -71,6 +71,8 @@ export const agents: Record<string, string> = {
 	"agents.compaction.cancel": "압축 안 함",
 	"agents.compaction.waiting": "에이전트가 현재 작업을 마치면 시작합니다.",
 	"agents.clearName.backendOutdated": "이 에이전트의 이름을 지우려면 에이전트가 실행 중인 컴퓨터의 Dure를 업데이트하세요.",
+	"agents.progress.noOutput": "출력 없음",
+	"agents.progress.noOutputDescription": "이 시간 동안 에이전트의 작업에 출력이 없고 프로세서도 거의 쓰지 않았습니다. 명령 하나가 오지 않을 입력이나 잠금, 네트워크 응답을 기다리고 있을 수 있습니다. 터미널을 열어 확인하세요.",
 	"agents.progress.unconfirmed": "진행 상태 미확인",
 	"agents.progress.unconfirmedDescription": "5분 동안 새 활동 신호를 받지 못했습니다. 에이전트가 계속 생각하거나 긴 도구 호출을 생성 중일 수 있으며, 멈췄다는 뜻은 아닙니다. 중단을 결정하기 전에 출력을 확인하세요.",
 	"agents.programStatus.permission": "권한 필요",

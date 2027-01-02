@@ -123,7 +123,7 @@ impl TerminalReplay {
     /// Whether a foreground turn is currently running in the Host's single
     /// authoritative state (and has neither been interrupted by Escape nor
     /// entered a successor-settle hold).
-    fn foreground_turn_active(&self) -> bool {
+    pub(super) fn foreground_turn_active(&self) -> bool {
         !self.interrupt_requested
             && is_foreground_working(self.agent_runtime_state.as_ref())
             && self

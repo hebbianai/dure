@@ -398,6 +398,19 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("wrote")).toBe(`${t("common.working")} · ${compactDuration([[34, "minute"]])}`);
 	});
 
+	it("dates a silent foreground turn from the Host's quiet interval without provider progress", () => {
+		runsHere(["busy"], 90 * MINUTE);
+		const runtime = useStore.getState().sessionAgentRuntimeState["session-busy"]!;
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-busy": { ...runtime, quietSinceUnixMs: Date.now() - 65 * MINUTE - 5_000 },
+		} });
+		listed.rows = [agentRow("busy", 0, "working")];
+		render(<WorkConversationList />);
+		expect(words("busy")).toBe(`${t("agents.progress.noOutput")} · ${compactDuration([[1, "hour"], [5, "minute"]])}`);
+		const warning = screen.getByTitle(t("agents.progress.noOutputDescription"));
+		expect(warning.classList.contains("text-status-warn")).toBe(true);
+	});
+
 	it("says its Host has had no sign of activity for long, in the pane's own words", () => {
 		runsHere(["wrote"], 34 * MINUTE, true);
 		listed.rows = [agentRow("wrote", 0, "working")];

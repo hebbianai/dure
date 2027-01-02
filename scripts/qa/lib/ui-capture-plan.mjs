@@ -641,6 +641,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-wait", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
     about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work, or waits for its end, or leaves the project's accounts",
   },
+  "work-quiet": {
+    page: "scripts/qa/work-heavy-turn.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["quiet"],
+    about: "A foreground turn with no terminal output and little CPU use for over an hour",
+  },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",
     viewport: { width: 900, height: 520 },

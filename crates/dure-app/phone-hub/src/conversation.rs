@@ -2189,6 +2189,7 @@ mod tests {
             attention,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: None,
             source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "3".into(),

@@ -686,6 +686,11 @@ fn validate_agent_runtime_state_projection(
     {
         return Err(inconsistent("agent_runtime_state.compacting_since_unix_ms"));
     }
+    if projection.quiet_since_unix_ms.is_some()
+        && projection.lifecycle != AgentRuntimeLifecycle::Running
+    {
+        return Err(inconsistent("agent_runtime_state.quiet_since_unix_ms"));
+    }
     if projection.attention_since_unix_ms.is_some() && projection.attention_id.is_none() {
         return Err(inconsistent("agent_runtime_state.attention_since_unix_ms"));
     }
@@ -2201,6 +2206,7 @@ mod tests {
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2308,6 +2314,7 @@ mod tests {
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2406,6 +2413,7 @@ mod tests {
             attention: AgentRuntimeAttention::ApprovalRequired,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2428,7 +2436,15 @@ mod tests {
             compacting_since_unix_ms: Some(42),
             ..valid.clone()
         };
+        let quiet = AgentRuntimeStateProjection {
+            activity: AgentRuntimeActivity::Working,
+            attention: AgentRuntimeAttention::None,
+            attention_id: None,
+            quiet_since_unix_ms: Some(1_700_000_000_000),
+            ..valid.clone()
+        };
         for projection in [
+            quiet.clone(),
             compacting.clone(),
             AgentRuntimeStateProjection {
                 activity: AgentRuntimeActivity::Working,
@@ -2479,6 +2495,13 @@ mod tests {
         );
 
         for (projection, field) in [
+            (
+                AgentRuntimeStateProjection {
+                    lifecycle: AgentRuntimeLifecycle::Exited,
+                    ..quiet
+                },
+                "agent_runtime_state.quiet_since_unix_ms",
+            ),
             (
                 AgentRuntimeStateProjection {
                     lifecycle: AgentRuntimeLifecycle::Exited,
@@ -2620,6 +2643,7 @@ mod tests {
                 attention: AgentRuntimeAttention::None,
                 attention_since_unix_ms: None,
                 compacting_since_unix_ms: None,
+                quiet_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 1,
@@ -2841,6 +2865,7 @@ mod tests {
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -3085,6 +3110,7 @@ mod tests {
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -3237,6 +3263,7 @@ mod tests {
             attention: AgentRuntimeAttention::Error,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -3411,6 +3438,7 @@ mod tests {
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: Some("attention-3".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 4,
@@ -3534,6 +3562,7 @@ mod tests {
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3746,6 +3775,7 @@ mod tests {
             attention: AgentRuntimeAttention::Error,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3809,6 +3839,7 @@ mod tests {
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
