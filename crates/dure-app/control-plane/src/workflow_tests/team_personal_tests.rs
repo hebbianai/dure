@@ -935,7 +935,7 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
     });
     let phones_for_post = Arc::clone(&phones);
     let phone_posted = tokio::task::spawn_blocking(move || {
-        let permission = PhonePermission::new(true);
+        let permission = PhonePermission::always();
         phones_for_post
             .request(
                 "team.personal_command",
