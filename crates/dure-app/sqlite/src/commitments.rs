@@ -431,16 +431,6 @@ impl SqliteDomainStore {
                 .map(ToOwned::to_owned)
                 .or_else(|| existing.note.clone());
             if due_changed {
-                if load_by_id(&mut connection, &new.commitment_id)
-                    .await?
-                    .is_some()
-                {
-                    return Err(DomainStoreErrorV1::IdentityConflict {
-                        entity: "commitment_id",
-                        id: new.commitment_id.clone(),
-                        reason: "commitment id already exists".to_owned(),
-                    });
-                }
                 sqlx::query(
                     "UPDATE commitments
                      SET due_at_ms = ?2,
@@ -463,16 +453,6 @@ impl SqliteDomainStore {
                 existing.woken_at_ms = None;
                 existing.wake_outcome = None;
             } else {
-                if load_by_id(&mut connection, &new.commitment_id)
-                    .await?
-                    .is_some()
-                {
-                    return Err(DomainStoreErrorV1::IdentityConflict {
-                        entity: "commitment_id",
-                        id: new.commitment_id.clone(),
-                        reason: "commitment id already exists".to_owned(),
-                    });
-                }
                 sqlx::query(
                     "UPDATE commitments SET note = ?2, updated_at_ms = ?3 WHERE commitment_id = ?1",
                 )
@@ -530,16 +510,6 @@ impl SqliteDomainStore {
                     });
                 }
                 let updated_at_ms = now_ms.max(existing.updated_at_ms);
-                if load_by_id(&mut connection, &new.commitment_id)
-                    .await?
-                    .is_some()
-                {
-                    return Err(DomainStoreErrorV1::IdentityConflict {
-                        entity: "commitment_id",
-                        id: new.commitment_id.clone(),
-                        reason: "commitment id already exists".to_owned(),
-                    });
-                }
                 sqlx::query(
                     "UPDATE commitments SET note = ?2, updated_at_ms = ?3 WHERE commitment_id = ?1",
                 )
@@ -568,16 +538,6 @@ impl SqliteDomainStore {
             let next_note = note
                 .map(ToOwned::to_owned)
                 .or_else(|| existing.note.clone());
-            if load_by_id(&mut connection, &new.commitment_id)
-                .await?
-                .is_some()
-            {
-                return Err(DomainStoreErrorV1::IdentityConflict {
-                    entity: "commitment_id",
-                    id: new.commitment_id.clone(),
-                    reason: "commitment id already exists".to_owned(),
-                });
-            }
             sqlx::query(
                 "UPDATE commitments
                  SET status = ?2,
