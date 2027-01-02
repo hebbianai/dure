@@ -4,6 +4,9 @@ use crate::workflow_tests::child_result_delivery_tests::{
 };
 use dure_app::AgentSpawnJournalStore as _;
 
+#[path = "kept_place_tests.rs"]
+mod kept;
+
 const CODEX: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then echo codex-cli 0.179.0; exit; fi
 cat > /dev/null
@@ -501,8 +504,11 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
         Path::new(own),
         &["commit", "-q", "--allow-empty", "-m", "own"],
     );
+    // A worktree for the task then starts from that commit.
+    let own_commit = kept::head(Path::new(own));
     let here = |files: usize, commits: usize| {
-        let why = json!({ "reason": "unpublished", "files": files, "commits": commits });
+        let why = json!({ "reason": "unpublished", "files": files, "commits": commits,
+            "baseCommitSha": own_commit });
         json!({ "kind": "here", "why": why })
     };
     assert_eq!(from(own).await, here(0, 1));

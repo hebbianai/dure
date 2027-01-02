@@ -286,6 +286,27 @@ pub async fn resolve_base_commit(
     Ok(resolved.into())
 }
 
+/// Whether HEAD is a branch that has no commit yet, so that no worktree can
+/// start from it. A HEAD that Git can't read isn't one.
+pub async fn has_no_commit(project_root: &Path) -> bool {
+    let Ok(head) = git_output(project_root, ["symbolic-ref", "--quiet", "HEAD"], None).await else {
+        return false;
+    };
+    let Some(branch) = single_line(&head.stdout).filter(|_| head.status.success()) else {
+        return false;
+    };
+    let Ok(found) = git_output(
+        project_root,
+        ["for-each-ref", "--count=1", "--format=%(refname)", branch],
+        None,
+    )
+    .await
+    else {
+        return false;
+    };
+    found.status.success() && found.stdout.is_empty() && found.stderr.is_empty()
+}
+
 pub async fn resolve_branch_base(project_root: &Path, branch: &str) -> Result<String, String> {
     let commit = read_ref(project_root, &format!("refs/heads/{branch}"))
         .await

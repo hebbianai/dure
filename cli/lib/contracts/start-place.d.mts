@@ -9,6 +9,8 @@ export interface StartPlaceWhy {
   line?: number;
   files?: number;
   commits?: number;
+  /** The commit of the folder the start was asked from, where that keeps it here. */
+  baseCommitSha?: string;
   name?: string;
   id?: string;
   code?: string;
@@ -25,7 +27,7 @@ export interface RefusedStart {
   operationId: string;
 }
 export type ChosenPlace =
-  | { kind: "cloud"; environmentId?: string; executionProfile?: unknown; leftPercent?: number; resetsAtMs?: number; setFor?: string; refused?: RefusedStart }
+  | { kind: "cloud"; environmentId?: string; executionProfile?: unknown; leftPercent?: number; resetsAtMs?: number; setFor?: string; refused?: RefusedStart; unsent?: { files: number; commits: number } }
   | { kind: "here"; why: StartPlaceWhy };
 export function chosenPlace(result: unknown): ChosenPlace | undefined;
 export const UNSAID: ReadonlySet<string>;

@@ -63,6 +63,10 @@ enum Destination {
         /// its task may go on here. An older client starts it again as it was.
         #[serde(skip_serializing_if = "Option::is_none")]
         refused: Option<Box<Refused>>,
+        /// What the cloud doesn't get of the folder the start was asked from,
+        /// where that is another checkout than the project's.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unsent: Option<Unsent>,
     },
     Here {
         why: Why,
@@ -85,7 +89,17 @@ struct Refused {
 }
 
 #[derive(Debug, PartialEq, Serialize)]
-#[serde(tag = "reason", rename_all = "snake_case")]
+struct Unsent {
+    files: usize,
+    commits: usize,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(
+    tag = "reason",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 enum Why {
     CloudTaskPrivate {
         #[serde(flatten)]
@@ -97,8 +111,12 @@ enum Why {
     /// Dure can't tell what the login's plan has left, so a start that nobody
     /// sent to the cloud might use paid usage there.
     Unmeasured,
-    /// The same start was planned here before.
-    Planned,
+    /// The same start was planned here before, or waits in line here. That
+    /// one's own base then, for the repeat to be the same request.
+    Planned {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        base_commit_sha: Option<String>,
+    },
     /// Dure starts nothing in a cloud of this provider.
     Provider,
     /// The project has no repository on GitHub, where the cloud takes it from.
@@ -106,7 +124,15 @@ enum Why {
     /// Git couldn't say what the cloud would see, or the checks took too long.
     Unreadable,
     /// The cloud wouldn't see these.
-    Unpublished { files: usize, commits: usize },
+    Unpublished {
+        files: usize,
+        commits: usize,
+        /// They are in the folder the start was asked from, another checkout
+        /// than the project's, which is at this commit: a worktree for the
+        /// task starts there.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        base_commit_sha: Option<String>,
+    },
     /// Git doesn't know which branch GitHub starts from.
     DefaultBranch,
     /// Pushed, but this checkout isn't at the branch the cloud starts from:
@@ -196,6 +222,8 @@ async fn choose(
     request: &Request,
 ) -> Result<Result<Destination, Why>, BackendDispatchError> {
     let provider = &request.provider_id;
+    // Read before the plan: a start leaves the line only once it has one.
+    let waiting = waiting(state, &request.idempotency_key).await?;
     // A repeated start keeps its place, whatever changed since.
     if let Some(planned) = state
         .store
@@ -226,6 +254,7 @@ async fn choose(
             agent_id: planned.plan.agent_id.clone(),
             operation_id: planned.operation_id.clone(),
         });
+        let made_by_dure = has_own_worktree(&planned);
         return Ok(match planned.plan.request.worktree {
             AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Ok(Destination::Cloud {
                 environment_id,
@@ -237,10 +266,23 @@ async fn choose(
                 resets_at_ms: None,
                 set_for: None,
                 refused: refused.map(Box::new),
+                unsent: None,
             }),
-            _ if request.only_if_chosen => Err(Why::NotChosen),
-            _ => Err(Why::Planned),
+            // An ordinary start, which names its checkout itself.
+            _ if request.only_if_chosen && !made_by_dure => Err(Why::NotChosen),
+            _ => Err(Why::Planned {
+                base_commit_sha: waiting.and_then(|start| start.base_commit_sha),
+            }),
         });
+    }
+    if let Some(start) = waiting {
+        return Ok(Err(if request.only_if_chosen && start.worktree.is_some() {
+            Why::NotChosen
+        } else {
+            Why::Planned {
+                base_commit_sha: start.base_commit_sha,
+            }
+        }));
     }
     let set_for = if request.only_if_chosen {
         match cloud_choice::chosen_for(state, &request.place, provider).await? {
@@ -254,6 +296,31 @@ async fn choose(
         return Ok(Err(why));
     }
     check(state, request, request.only_if_chosen, set_for).await
+}
+
+/// What a start that waits in line says of its checkout.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Waiting {
+    worktree: Option<Value>,
+    base_commit_sha: Option<String>,
+}
+
+async fn waiting(
+    state: &ServiceState,
+    idempotency_key: &str,
+) -> Result<Option<Waiting>, BackendDispatchError> {
+    let Ok(id) = dure_app::queue_id_for_key(&state.descriptor.backend_id, idempotency_key) else {
+        return Ok(None);
+    };
+    let entry = (state.store.queued_agent_start(&id).await)
+        .map_err(crate::agent_spawn_support::store_error)?;
+    Ok(match entry {
+        Some(dure_app::QueuedStartEntryV1::Ready(entry)) => {
+            serde_json::from_value(entry.request.start_body).ok()
+        }
+        _ => None,
+    })
 }
 
 /// The usage reading knows the login, but only this start knows which
@@ -318,23 +385,17 @@ async fn check(
     let root = resolved.project.root().to_path_buf();
     // Claude's own check compares the checkout with GitHub itself.
     let starts_from_default = provider.as_str() == "codex";
-    // Nobody named the cloud, so what the caller has only here must not be
-    // missed: an agent often works in a worktree of its own in the project.
-    let asked_from = unasked
-        .then(|| request.place.path().map(PathBuf::from))
-        .flatten();
+    let asked_from = request.place.path().map(PathBuf::from);
     let seen = tokio::task::spawn_blocking({
         let root = root.clone();
-        move || {
-            published(&root, starts_from_default)?;
-            asked_from.map_or(Ok(()), |folder| published_beside(&root, &folder))
-        }
+        move || seen(&root, asked_from.as_deref(), starts_from_default, unasked)
     })
     .await
     .unwrap_or(Err(Why::Unreadable));
-    if let Err(why) = seen {
-        return Ok(Err(why));
-    }
+    let unsent = match seen {
+        Ok(unsent) => unsent,
+        Err(why) => return Ok(Err(why)),
+    };
     let setup = |code: String| Ok(Err(Why::Setup { code }));
     let Some(runtime) = state.structured_runtimes.resolve(provider) else {
         return setup("cloud_runtime_unsupported".into());
@@ -460,6 +521,7 @@ async fn check(
         resets_at_ms: resets_at_ms.flatten(),
         set_for,
         refused: None,
+        unsent,
     }))
 }
 
@@ -599,9 +661,8 @@ fn count(git: &GitReader, arguments: &[&str]) -> Result<usize, Why> {
         .ok_or(Why::Unreadable)
 }
 
-/// Nothing in this checkout is only here.
-fn pushed(git: &GitReader) -> Result<(), Why> {
-    let files = git
+fn changed_files(git: &GitReader) -> Result<usize, Why> {
+    Ok(git
         .read(&[
             "status",
             "--porcelain",
@@ -610,31 +671,112 @@ fn pushed(git: &GitReader) -> Result<(), Why> {
         ])
         .map_err(|_| Why::Unreadable)?
         .lines()
-        .count();
+        .count())
+}
+
+/// Nothing in this checkout is only here.
+fn pushed(git: &GitReader) -> Result<(), Why> {
+    let files = changed_files(git)?;
     let commits = count(
         git,
         &["rev-list", "--count", "HEAD", "--not", "--remotes=origin"],
     )?;
     if files > 0 || commits > 0 {
-        return Err(Why::Unpublished { files, commits });
+        return Err(Why::Unpublished {
+            files,
+            commits,
+            base_commit_sha: None,
+        });
     }
     Ok(())
 }
 
-/// The same for the folder a start was asked from, where that is another
-/// checkout than the project's.
-fn published_beside(root: &Path, folder: &Path) -> Result<(), Why> {
-    let checkout = |git: &GitReader| {
-        git.read(&["rev-parse", "--show-toplevel"])
-            .ok()
-            .and_then(|top| dunce::canonicalize(top.trim_end_matches(['\r', '\n'])).ok())
-            .ok_or(Why::Unreadable)
+/// Whether the cloud would see the task's work, and what it wouldn't get of
+/// the folder where somebody asked for the cloud.
+fn seen(
+    root: &Path,
+    folder: Option<&Path>,
+    starts_from_default: bool,
+    unasked: bool,
+) -> Result<Option<Unsent>, Why> {
+    let project = published(root, starts_from_default);
+    let Some(folder) = folder else {
+        return project.map(|()| None);
     };
-    let git = reader(folder);
-    if checkout(&git)? == checkout(&reader(root))? {
-        return Ok(());
+    if !unasked {
+        project?;
+        return Ok(unsent(root, folder, starts_from_default));
     }
-    pushed(&git)
+    // Nobody named the cloud, so what the caller has only here must not be
+    // missed: an agent often works in a worktree of its own in the project.
+    // It also goes before what is only in the project's folder, because the
+    // task is about the caller's work.
+    match project {
+        Ok(()) => published_beside(root, folder)?,
+        Err(why @ (Why::Unpublished { .. } | Why::Branch { .. })) => {
+            return Err(match published_beside(root, folder) {
+                Err(beside @ Why::Unpublished { .. }) => beside,
+                _ => why,
+            });
+        }
+        Err(why) => return Err(why),
+    }
+    Ok(None)
+}
+
+/// What `name` prints for this checkout when it is a folder.
+fn folder_of(git: &GitReader, name: &str) -> Result<PathBuf, Why> {
+    git.read(&["rev-parse", "--path-format=absolute", name])
+        .ok()
+        .and_then(|path| dunce::canonicalize(path.trim_end_matches(['\r', '\n'])).ok())
+        .ok_or(Why::Unreadable)
+}
+
+/// The folder a start was asked from, where that is another checkout than the
+/// project's.
+fn beside(root: &Path, folder: &Path) -> Result<Option<GitReader>, Why> {
+    let git = reader(folder);
+    let same = folder_of(&git, "--show-toplevel")? == folder_of(&reader(root), "--show-toplevel")?;
+    Ok((!same).then_some(git))
+}
+
+/// A worktree of the project can start from `git`'s commits.
+fn same_repository(root: &Path, git: &GitReader) -> bool {
+    let common = |git: &GitReader| folder_of(git, "--git-common-dir").ok();
+    common(git).is_some_and(|folder| common(&reader(root)) == Some(folder))
+}
+
+/// The same as [`pushed`] for that folder, with the commit it is at.
+fn published_beside(root: &Path, folder: &Path) -> Result<(), Why> {
+    let Some(git) = beside(root, folder)? else {
+        return Ok(());
+    };
+    // Read first, so that a commit made meanwhile is missed and not its files.
+    let head = git.read(&["rev-parse", "--verify", "HEAD^{commit}"]);
+    pushed(&git).map_err(|why| match why {
+        Why::Unpublished { files, commits, .. } => Why::Unpublished {
+            files,
+            commits,
+            base_commit_sha: head
+                .ok()
+                .map(|head| head.trim().to_owned())
+                .filter(|_| same_repository(root, &git)),
+        },
+        why => why,
+    })
+}
+
+/// What the cloud wouldn't get of that folder. It is no reason to stay, so
+/// one that Git can't read is left out.
+fn unsent(root: &Path, folder: &Path, starts_from_default: bool) -> Option<Unsent> {
+    let git = beside(root, folder).ok()??;
+    let files = changed_files(&git).ok()?;
+    let sent = match starts_from_default {
+        true => "refs/remotes/origin/HEAD",
+        false => "--remotes=origin",
+    };
+    let commits = count(&git, &["rev-list", "--count", "HEAD", "--not", sent]).ok()?;
+    (files > 0 || commits > 0).then_some(Unsent { files, commits })
 }
 
 /// Whether the cloud would see the project as it is here, or a newer state of
@@ -734,7 +876,13 @@ mod tests {
                 "https://github.com/owner/name",
             ],
         );
-        let unpublished = |files, commits| Err(Why::Unpublished { files, commits });
+        let unpublished = |files, commits| {
+            Err(Why::Unpublished {
+                files,
+                commits,
+                base_commit_sha: None,
+            })
+        };
         assert_eq!(published(root, true), unpublished(0, 1));
         let target = format!("refs/remotes/origin/{name}");
         git(root, &["update-ref", &target, "HEAD"]);
