@@ -89,9 +89,8 @@ describe("a provider refusing a start before a step is recorded", () => {
 describe("what a person reads about a start that failed", () => {
 	it.each(["workspace_git_unavailable", "worktree_git_unavailable"])("says that Git can't be run, before a step is recorded (%s)", (code) => {
 		const cause = Object.assign(new Error(code), { code });
-		for (const host of [null, "build-box"]) {
-			expect(quickDispatchFailureMessage(cause, host)).toBe(t("agents.startFailure.gitUnavailable"));
-		}
+		expect(quickDispatchFailureMessage(cause, null)).toBe(t("agents.startFailure.gitUnavailableHere"));
+		expect(quickDispatchFailureMessage(cause, "build-box")).toBe(t("agents.startFailure.gitUnavailableThere", { host: "build-box" }));
 		expect(quickDispatchFailureCode(cause)).toBe(code);
 		expect(startFailureDetails(cause)).toBe(code);
 	});

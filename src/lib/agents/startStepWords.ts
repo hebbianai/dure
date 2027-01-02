@@ -230,7 +230,11 @@ export function startStepSentence(step: StartStepFailure, hostName: string | nul
 		return t(step.sameAccount ? "agents.startFailure.signInSameAccount" : "agents.startFailure.signIn");
 	}
 	if (errorCode === FOLDER_GONE) return t("agents.startFailure.folderGone");
-	if (GIT_UNAVAILABLE.has(errorCode)) return t("agents.startFailure.gitUnavailable");
+	if (GIT_UNAVAILABLE.has(errorCode)) {
+		return hostName === null
+			? t("agents.startFailure.gitUnavailableHere")
+			: t("agents.startFailure.gitUnavailableThere", { host: hostName });
+	}
 	if (errorCode === FOLDER_WAITING) return t("agents.startFailure.folderWaiting");
 	if (stage === "worktree") return worktreeSentence(step, t);
 	if (stage === "prompt_delivery" || stage === "structured_prompt_delivery") {
