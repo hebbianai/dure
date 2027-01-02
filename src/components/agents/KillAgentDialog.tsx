@@ -108,7 +108,7 @@ function useRemovalChats(agents: readonly Agent[]) {
 		agents: readonly Agent[];
 		chats: (AgentRemovalChat | undefined)[];
 	}>();
-	const hasChats = agents.some((candidate) => candidate.interactionProfile);
+	const hasChats = useStore((state) => agents.some(({ id, interactionProfile }) => interactionProfile || state.chatDrafts[id]));
 	useEffect(() => {
 		if (!hasChats) return;
 		let cancelled = false;
@@ -130,9 +130,12 @@ function useRemovalChats(agents: readonly Agent[]) {
 			const text = chat && agentRemovalChatWarning(chat);
 			return text ? [{ agent: agents[index], text }] : [];
 		}),
-		async stillCurrent(deletingWorktree: boolean) {
+		async stillCurrent(deletingWorktree: boolean, steps: readonly RemovalStep[]) {
 			if (!chats) return !hasChats;
-			const current = await Promise.all(agents.map(readAgentRemovalChat));
+			const current = await Promise.all(agents.map((candidate) =>
+				steps.some((step) => step.kind === "agent" && step.agent.id === candidate.id && step.status === "completed")
+					? undefined : readAgentRemovalChat(candidate),
+			));
 			if (current.every((chat, index) =>
 				chat?.queued === chats[index]?.queued && chat?.draft === chats[index]?.draft &&
 				!(deletingWorktree && chat?.keepWorktree),
@@ -237,11 +240,11 @@ export function KillAgentDialog({
 					}
 				}
 			}
+			if (!(await stillCurrent(Boolean(operation.preview.worktree), steps))) {
+				setError(t("agents.remove.confirmationUpdated"));
+				return;
+			}
 			if (steps.length === 0) {
-				if (!(await stillCurrent(Boolean(operation.preview.worktree)))) {
-					setError(t("agents.remove.confirmationUpdated"));
-					return;
-				}
 				if (operation.preview.worktreeAlreadyAbsent) setConfirmationPreview(operation.preview);
 				setSteps(removalSteps(operation.preview));
 			}
@@ -311,17 +314,17 @@ export function KillAgentDialog({
       >
         <DialogHeader>
           <DialogTitle>{t("common.removeAgent")}</DialogTitle>
+					{!completed && warnings?.map(({ agent: candidate, text }) => (
+						<p key={candidate.id} role="alert" className="text-sm text-foreground">
+							{affected.length > 1 && <strong className="block">{agentDisplayName(candidate)}</strong>}
+							{text}
+						</p>
+					))}
           <DialogDescription>
             {t("agents.remove.confirmDescription", {
               name: agentDisplayName(confirmedAgent),
             })}
           </DialogDescription>
-					{!completed && warnings?.map(({ agent: candidate, text }) => (
-						<p key={candidate.id} role="alert" className="text-sm text-destructive">
-							{affected.length > 1 && <strong className="block">{agentDisplayName(candidate)}</strong>}
-							{text}
-						</p>
-					))}
         </DialogHeader>
         {keptFolder && <p className="text-xs break-all text-muted-foreground">{t("agents.remove.keptFolder", { path: keptFolder })}</p>}
         {worktree && (
@@ -341,7 +344,7 @@ export function KillAgentDialog({
                 checked={deleteWorktree}
 								onCheckedChange={(checked) => {
 									setDeleteWorktree(checked);
-									if (!checked && steps.length === 0) {
+									if (steps.length === 0) {
 										operationRef.current = null;
 										setConfirmationPreview(null);
 										setError(null);

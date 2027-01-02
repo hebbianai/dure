@@ -171,6 +171,31 @@ describe("KillAgentDialog", () => {
 			expect(chat.open).not.toHaveBeenCalled();
 		});
 
+		it("checks for new unsent work before retrying a failed stop", async () => {
+			vi.mocked(executeAgentRemoval).mockRejectedValueOnce(new Error("Stop failed"));
+			render(<KillAgentDialog agent={target} onClose={vi.fn()} />);
+			await screen.findByRole("switch");
+			const press = () => fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+			press();
+			await screen.findByText("Stop failed");
+			chat.readQueue.mockResolvedValue({ ...emptyPage, inputs: [{ sequence: 1 }] });
+			press();
+			await screen.findByText(/1 unsent message/);
+			expect(executeAgentRemoval).toHaveBeenCalledOnce();
+			await waitFor(() => expect(screen.getByRole("button", { name: "Remove" }).hasAttribute("disabled")).toBe(false));
+			press();
+			await waitFor(() => expect(executeAgentRemoval).toHaveBeenCalledTimes(2));
+			expect(prepareAgentRemoval).toHaveBeenCalledOnce();
+		});
+
+		it("warns for a Work draft on a terminal Agent without querying a Chat queue", async () => {
+			useStore.setState({ agents: [dedicatedAgent] });
+			useStore.getState().updateChatDraft({ ...profile, agentId: dedicatedAgent.id }, () => ({ text: "Private", attachments: [] }));
+			render(<KillAgentDialog agent={dedicatedAgent} onClose={vi.fn()} />);
+			await screen.findByText("You’ll lose your draft. Copy anything you need first.");
+			expect(chat.readQueue).not.toHaveBeenCalled();
+		});
+
 		it("asks again when a message arrived while the confirmation was open", async () => {
 			render(<KillAgentDialog agent={target} onClose={vi.fn()} />);
 			await screen.findByRole("switch");
@@ -182,9 +207,9 @@ describe("KillAgentDialog", () => {
 			await waitFor(() => expect(executeAgentRemoval).toHaveBeenCalledOnce());
 		});
 
-		it("offers to remove just the waiting Chat when its holder works in the same folder", async () => {
+		it.each([true, false])("keeps a waiting Chat’s folder when its holder is known or still being identified (known: %s)", async (known) => {
 			useStore.setState({ agents: [target, sharedAgent] });
-			chat.inspect.mockResolvedValue({ state: "transitioning", conversationHolderSessionId: sharedAgent.sessionId, routeAuthority });
+			chat.inspect.mockResolvedValue({ state: "transitioning", stage: "source_stopped", targetInteractionProfile: "structured_protocol", ...(known && { conversationHolderSessionId: sharedAgent.sessionId }), routeAuthority });
 			chat.readQueue.mockResolvedValue({ ...emptyPage, inputs: [{ sequence: 1 }] });
 			render(<KillAgentDialog agent={target} onClose={vi.fn()} />);
 			await screen.findByText("You’ll lose 1 unsent message. Copy anything you need first.");

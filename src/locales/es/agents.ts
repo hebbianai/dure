@@ -1078,7 +1078,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.targetChanged": "El servidor al que se envió ha cambiado en Dure. Antes de iniciarlo de nuevo, comprueba si el agente ya se ejecuta allí.",
 	"agents.remove.alsoDeleteWorktree": "Eliminar también el worktree dedicado del disco",
 	"agents.remove.cleanupUnsafe": "No se pudo limpiar la sesión de forma segura. Actualiza el estado e intenta eliminar de nuevo.",
-	"agents.remove.confirmDescription": "Quita el agente '{name}' y termina su sesión en ejecución. Esta acción no se puede deshacer.",
+	"agents.remove.confirmDescription": "Quita el agente '{name}'. Se conserva el historial de la conversación. Esta acción no se puede deshacer.",
 	"agents.remove.unsent": "Perderás {items}. Copia antes lo que necesites.",
 	"agents.remove.unsentOne": "1 mensaje sin enviar",
 	"agents.remove.unsentMany": "{n} mensajes sin enviar",

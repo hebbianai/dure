@@ -1,13 +1,13 @@
 import { countQueuedMessages } from "../../../cli/lib/contracts/agent-removal.mjs";
 import type { AgentRemovalPlan } from "@/lib/agents/agentRemovalRuntime";
-import { chatDraftHasContent } from "@/lib/agents/chat/workMessageDraft";
+import { isTauri } from "@/lib/ipc/core";
+import { hasAgentDraftInWindows, hasLocalAgentDraft } from "@/lib/workspace/window/mountedPaneWindow";
 import { listOf, t } from "@/lib/i18n";
 import { createDureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import {
 	createDureAgentRuntimeClient,
 	type DureAgentRuntimeInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
-import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 export interface AgentRemovalChat {
@@ -16,8 +16,13 @@ export interface AgentRemovalChat {
 	readonly keepWorktree: boolean;
 }
 
-function conversationHeld(runtime: DureAgentRuntimeInspectResultV1): boolean {
-	return runtime.state === "transitioning" && !!runtime.conversationHolderSessionId;
+function keepChatWorktree(runtime: DureAgentRuntimeInspectResultV1): boolean {
+	// The holder is only named after a refusal. Recovery can still be
+	// waiting for the first one after a restart.
+	return runtime.state === "transitioning" && (
+		!!runtime.conversationHolderSessionId ||
+		(runtime.stage === "source_stopped" && runtime.targetInteractionProfile === "structured_protocol")
+	);
 }
 
 /** Worktree removal stops other Agents first. Check the remaining Chats on
@@ -26,7 +31,7 @@ export async function worktreeHasConversationHolder(plans: readonly AgentRemoval
 	for (const { agent, stopAuthority } of plans) {
 		if (!agent.interactionProfile || stopAuthority.kind !== "backend") continue;
 		const { client, routeAuthority } = stopAuthority.target;
-		if (conversationHeld(await client.inspectExact(agent.id, routeAuthority))) return true;
+		if (keepChatWorktree(await client.inspectExact(agent.id, routeAuthority))) return true;
 	}
 	return false;
 }
@@ -34,7 +39,10 @@ export async function worktreeHasConversationHolder(plans: readonly AgentRemoval
 /** Read without opening a Chat or waking its session. The backend owns the
  * queue, while this device can also have a draft for the Agent. */
 export async function readAgentRemovalChat(agent: Agent): Promise<AgentRemovalChat | undefined> {
-	if (!agent.interactionProfile) return undefined;
+	if (!agent.interactionProfile) {
+		// A terminal Agent can still have a draft in its Work composer.
+		return hasLocalAgentDraft(agent.id) ? { queued: 0, draft: true, keepWorktree: false } : undefined;
+	}
 	const { backendProfileId: profileId, interactionSessionId } = agent.interactionProfile;
 	const runtime = await createDureAgentRuntimeClient({ profileId })
 		.inspect(agent.id)
@@ -46,11 +54,13 @@ export async function readAgentRemovalChat(agent: Agent): Promise<AgentRemovalCh
 		),
 		interactionSessionId,
 	);
-	const drafts = useStore.getState().chatDrafts[agent.id];
+	const draft = hasLocalAgentDraft(agent.id) || (isTauri()
+		? await hasAgentDraftInWindows(agent.id).catch(() => null)
+		: false);
 	return {
-		queued,
-		draft: Object.values(drafts ?? {}).some(chatDraftHasContent),
-		keepWorktree: !runtime || conversationHeld(runtime),
+		queued: draft === null && queued === 0 ? null : queued,
+		draft: draft === true,
+		keepWorktree: !runtime || keepChatWorktree(runtime),
 	};
 }
 

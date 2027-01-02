@@ -1106,7 +1106,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.quickDispatch.startUnconfirmed": "The backend didn't answer in time. Trying again continues the same start.",
 	"agents.remove.alsoDeleteWorktree": "Also delete the dedicated worktree from disk",
 	"agents.remove.cleanupUnsafe": "The session could not be cleaned up safely. Refresh its state, then remove the agent again.",
-	"agents.remove.confirmDescription": "Removes agent '{name}' and kills its running session. This cannot be undone.",
+	"agents.remove.confirmDescription": "Removes agent '{name}'. Its conversation history stays. This cannot be undone.",
 	"agents.remove.unsent": "You’ll lose {items}. Copy anything you need first.",
 	"agents.remove.unsentOne": "1 unsent message",
 	"agents.remove.unsentMany": "{n} unsent messages",

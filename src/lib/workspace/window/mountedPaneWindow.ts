@@ -3,6 +3,7 @@ import {
 	getAllWebviewWindows,
 	getCurrentWebviewWindow,
 } from "@tauri-apps/api/webviewWindow";
+import { chatDraftHasContent } from "@/lib/agents/chat/workMessageDraft";
 import { isRecord } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
@@ -40,6 +41,7 @@ type PaneWindowObservation = PaneWindowQuery & {
 	windowLabel: string;
 	windowGeneration: string;
 	moving: boolean;
+	hasDraft?: boolean;
 	mounts: Array<{
 		paneId: string;
 		desktopId: string;
@@ -68,6 +70,12 @@ export function parseMountedPaneWindow(
 	return workspace && isRecord(value) && identifier(value.paneId)
 		? { ...workspace, paneId: value.paneId }
 		: undefined;
+}
+
+export function hasLocalAgentDraft(agentId: string): boolean {
+	const { chatDrafts, chatDraftMoves } = useStore.getState();
+	return Object.values(chatDrafts[agentId] ?? {}).some(chatDraftHasContent) ||
+		Object.values(chatDraftMoves[agentId]?.drafts ?? {}).some(chatDraftHasContent);
 }
 
 function localObservation(target: PaneWindowTarget): PaneWindowObservation {
@@ -99,6 +107,7 @@ function localObservation(target: PaneWindowTarget): PaneWindowObservation {
 	});
 	return {
 		...query,
+		...("agentId" in query && { hasDraft: hasLocalAgentDraft(query.agentId) }),
 		windowLabel: getCurrentWebviewWindow().label,
 		windowGeneration,
 		moving:
@@ -150,6 +159,7 @@ function parseObservation(value: unknown): PaneWindowObservation | undefined {
 		windowLabel: value.windowLabel,
 		windowGeneration: value.windowGeneration,
 		moving: value.moving,
+		...(typeof value.hasDraft === "boolean" && { hasDraft: value.hasDraft }),
 		mounts,
 	};
 }
@@ -186,28 +196,13 @@ const collector: PaneWindowCollector = {
 		),
 };
 
-/** Observe the mounted Dockviews afresh; this retains no pane/window registry.
- * Explicit window selection disambiguates presentations, never their identity. */
-export async function resolveMountedPaneWindow(
-	target: PaneWindowTarget,
-	selectedWindowLabel?: string,
-	transport: PaneWindowCollector = collector,
-	timeoutMs = 500,
-): Promise<MountedPaneWindow> {
-	const query = parseQuery(
-		typeof target === "string" ? { paneId: target } : target,
-	);
-	if (
-		!query ||
-		(selectedWindowLabel !== undefined &&
-			!isDesktopWorkspaceWindowLabel(selectedWindowLabel))
-	) {
-		throw new PaneCommandError(
-			"invalid_request",
-			"The pane or workspace window is invalid.",
-		);
-	}
-	const { samples, expectedWindowLabels } = await collectWindowSamples(
+function samplePanes(
+	query: PaneWindowQuery,
+	selectedWindowLabel: string | undefined,
+	transport: PaneWindowCollector,
+	timeoutMs: number,
+) {
+	return collectWindowSamples(
 		{
 			currentWindowLabel: transport.currentWindowLabel,
 			listWindowLabels: async () => {
@@ -239,6 +234,41 @@ export async function resolveMountedPaneWindow(
 			...query,
 		}),
 	);
+}
+
+/** A pane can take its draft into a different window. Ask about presence
+ * only, including when a window has a draft but no mounted pane. */
+export async function hasAgentDraftInWindows(
+	agentId: string,
+	transport: PaneWindowCollector = collector,
+): Promise<boolean | null> {
+	const { samples, expectedWindowLabels } = await samplePanes({ agentId }, undefined, transport, 500);
+	if ([...samples.values()].some((sample) => sample.hasDraft)) return true;
+	return expectedWindowLabels.every((label) => samples.get(label)?.hasDraft === false) ? false : null;
+}
+
+/** Observe the mounted Dockviews afresh; this retains no pane/window registry.
+ * Explicit window selection disambiguates presentations, never their identity. */
+export async function resolveMountedPaneWindow(
+	target: PaneWindowTarget,
+	selectedWindowLabel?: string,
+	transport: PaneWindowCollector = collector,
+	timeoutMs = 500,
+): Promise<MountedPaneWindow> {
+	const query = parseQuery(
+		typeof target === "string" ? { paneId: target } : target,
+	);
+	if (
+		!query ||
+		(selectedWindowLabel !== undefined &&
+			!isDesktopWorkspaceWindowLabel(selectedWindowLabel))
+	) {
+		throw new PaneCommandError(
+			"invalid_request",
+			"The pane or workspace window is invalid.",
+		);
+	}
+	const { samples, expectedWindowLabels } = await samplePanes(query, selectedWindowLabel, transport, timeoutMs);
 	if (expectedWindowLabels.some((label) => !samples.has(label))) {
 		throw new PaneCommandError(
 			"pane_not_found",

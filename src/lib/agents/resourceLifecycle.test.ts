@@ -943,7 +943,7 @@ describe("resource lifecycle for managed Hmux agents", () => {
 		expect(mocks.removeGitCheckoutInstance).not.toHaveBeenCalled();
 	});
 
-	it("does not stop a shared worktree's holder when it took the conversation after the preview", async () => {
+	it.each([true, false])("rechecks a waiting Chat before stopping other worktree users (known holder: %s)", async (known) => {
 		const waiting = structuredAgent();
 		const holder = colocatedManagedAgent("holder", "other-session");
 		useStore.setState({ agents: [waiting, holder] });
@@ -954,7 +954,7 @@ describe("resource lifecycle for managed Hmux agents", () => {
 			id === waiting.id ? observation : { state: "unmanaged" });
 		const operation = await prepareAgentRemoval(waiting.id, { deleteWorktree: true });
 		expect(operation.preview.agents.map(({ id }) => id)).toEqual([holder.id, waiting.id]);
-		inspectExact.mockResolvedValue({ ...observation, state: "transitioning", conversationHolderSessionId: holder.sessionId });
+		inspectExact.mockResolvedValue({ ...observation, state: "transitioning", stage: "source_stopped", targetInteractionProfile: "structured_protocol", ...(known && { conversationHolderSessionId: holder.sessionId }) });
 		await expect(executeAgentRemoval(operation)).rejects.toThrow(AgentRemovalScopeChangedError);
 		expect(mocks.stopManaged).not.toHaveBeenCalled();
 		expect(mocks.stopStructured).not.toHaveBeenCalled();

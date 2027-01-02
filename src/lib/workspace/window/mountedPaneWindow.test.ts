@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
 import {
 	type PaneWindowCollector,
+	hasAgentDraftInWindows,
 	resolveMountedPaneWindow,
 	revalidateMountedPaneWindow,
 } from "./mountedPaneWindow";
@@ -31,7 +32,7 @@ function sample(windowLabel: string, active = true) {
 	};
 }
 function collector(
-	observations: ReturnType<typeof sample>[],
+	observations: ReturnType<PaneWindowCollector["readLocal"]>[],
 	missing = false,
 ): PaneWindowCollector {
 	let listener: ((payload: unknown) => void) | undefined;
@@ -65,6 +66,17 @@ beforeEach(() => {
 });
 afterEach(() => {
 	vi.useRealTimers();
+});
+
+it("checks the other window for unsent work even when its Chat is not mounted", async () => {
+	const main = { ...sample("main"), hasDraft: false };
+	const remote = { ...sample("win-100-2"), paneId: undefined, agentId: "chat", mounts: [] };
+	const read = (hasDraft?: boolean) => hasAgentDraftInWindows("chat", collector([
+		main, { ...remote, hasDraft },
+	]));
+	await expect(read(true)).resolves.toBe(true);
+	await expect(read(false)).resolves.toBe(false);
+	await expect(read()).resolves.toBeNull();
 });
 
 it("resolves the active mounted pane in another window without assuming main owns it", async () => {

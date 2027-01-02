@@ -1084,7 +1084,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.targetChanged": "이 요청을 보낸 서버가 Dure에서 변경되었습니다. 다시 시작하기 전에 에이전트가 그 서버에서 이미 실행 중인지 확인하세요.",
 	"agents.remove.alsoDeleteWorktree": "전용 워크트리도 디스크에서 삭제",
 	"agents.remove.cleanupUnsafe": "세션을 안전하게 정리하지 못했습니다. 상태를 새로고침한 뒤 다시 제거하세요.",
-	"agents.remove.confirmDescription": "'{name}' 에이전트와 실행 세션을 종료합니다. 되돌릴 수 없습니다.",
+	"agents.remove.confirmDescription": "'{name}' 에이전트를 제거합니다. 대화 기록은 남습니다. 되돌릴 수 없습니다.",
 	"agents.remove.unsent": "{items}가 사라집니다. 필요한 내용은 먼저 복사하세요.",
 	"agents.remove.unsentOne": "보내지 않은 메시지 1개",
 	"agents.remove.unsentMany": "보내지 않은 메시지 {n}개",

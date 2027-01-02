@@ -1079,7 +1079,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.targetChanged": "このリクエストの送信先サーバーが Dure で変更されました。もう一度開始する前に、エージェントがそのサーバーですでに動いていないか確認してください。",
 	"agents.remove.alsoDeleteWorktree": "専用ワークツリーもディスクから削除",
 	"agents.remove.cleanupUnsafe": "セッションを安全にクリーンアップできませんでした。状態を更新してからもう一度削除してください。",
-	"agents.remove.confirmDescription": "エージェント '{name}' と実行中のセッションを終了します。元に戻せません。",
+	"agents.remove.confirmDescription": "エージェント「{name}」を削除します。会話履歴は残ります。この操作は元に戻せません。",
 	"agents.remove.unsent": "{items}は失われます。必要なものは先にコピーしてください。",
 	"agents.remove.unsentOne": "未送信のメッセージ1件",
 	"agents.remove.unsentMany": "未送信のメッセージ{n}件",
