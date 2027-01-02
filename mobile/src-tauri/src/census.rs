@@ -488,7 +488,7 @@ impl HubCoverage {
     /// leaves the server to this phone.
     pub fn covers(&self, server: &ServerEntry) -> bool {
         let now = Instant::now();
-        self.covers_at(&server.id, &server.granted_by, now)
+        self.covers_at(server.computer_id(), &server.granted_by, now)
             || self.holds_at(&server.username, &server.host_key_fingerprint, now)
     }
 
@@ -919,6 +919,33 @@ mod tests {
 
         assert!(outcome.sessions().is_empty());
         assert!(!outcome.answered());
+    }
+
+    #[test]
+    fn each_build_is_listed_once_and_dialed_only_while_its_computer_is_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("servers.json");
+        let coverage = HubCoverage::default();
+        for (computer, user) in [("studio", "alice"), ("laptop", "bob")] {
+            let entry = serde_json::from_value(serde_json::json!({
+                "id":"build", "label":"Build", "host":"example", "port":22,
+                "username": user, "paired":true, "granted_by":[computer]
+            }))
+            .unwrap();
+            crate::server_store::adopt(&path, vec![entry]).unwrap();
+        }
+        let rows = crate::server_store::load(&path).unwrap().servers;
+        assert_eq!(rows.len(), 2);
+        for (index, away) in ["studio", "laptop"].iter().enumerate() {
+            let now = Instant::now();
+            for computer in ["studio", "laptop"] {
+                coverage.answered(computer, now, vec!["build".into()], None);
+            }
+            assert!(rows.iter().all(|row| coverage.covers(row)));
+            coverage.failed(away, now);
+            let dial: Vec<_> = rows.iter().filter(|row| !coverage.covers(row)).collect();
+            assert_eq!(dial, [&rows[index]]);
+        }
     }
 
     fn granted(computers: &[&str]) -> Vec<String> {

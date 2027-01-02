@@ -4,18 +4,20 @@
  * `&biometry=unavailable` for a device with no Face ID or Touch ID,
  * `&store=<version>|none` for what the App Store last listed (`store.ts`),
  * so "Update available" shows for a later version, and `&at=<row id>` to
- * scroll that row's section to the top. `&computers=quiet|long` is Settings ›
+ * scroll that row's section to the top. `&computers=twins` shows two build servers.
+ * `&computers=quiet|long` is Settings ›
  * Computers instead: a working computer beside a server that has not answered
  * for days, or beside such a computer with a long name (#2537).
  */
 import "../src/styles.css";
+import { hostItems } from "../src/computersSheetView";
 import { renderComputerListScreen } from "../src/hostSettingsView";
 import { computerListItems } from "../src/hubs";
 import { DEFAULT_SETTINGS_PREFERENCES } from "../src/settingsPreferences";
 import { renderSettingsScreen } from "../src/settingsView";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
-import { quietHubs } from "./quietHubs";
+import { quietHubs, twinServers } from "./quietHubs";
 import { applyQaStore } from "./store";
 
 const query = new URLSearchParams(location.search);
@@ -25,12 +27,13 @@ watchTextSize();
 
 const nothing = () => {};
 const computers = query.get("computers");
+const twins = computers === "twins" ? twinServers() : undefined;
 const { hubs, errors } = quietHubs(["working", computers === "long" ? "long" : "server"]);
 document.querySelector("#root")?.replaceChildren(
 	computers !== null
 		? renderComputerListScreen(
-				{ computers: computerListItems(hubs, errors) },
-				{ back: nothing, forget: nothing, pair: nothing },
+				{ computers: computerListItems(twins?.hubs ?? hubs, errors), hosts: twins && hostItems(twins, true) },
+				{ back: nothing, forget: nothing, pair: nothing, open: nothing },
 			)
 		: renderSettingsScreen(
 		{

@@ -846,6 +846,14 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* At the narrowest phone width, let the two names share two lines. */
+@media (max-width: 320px) {
+  .server-name--qualified {
+    max-inline-size: 13ch;
+    text-wrap: balance;
+  }
+}
+
 .computers-sheet__state {
   flex: none;
   margin-inline-start: auto;

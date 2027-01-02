@@ -1,12 +1,10 @@
 /** 서버 목록의 순수 로직. Tauri/DOM 없이 테스트된다. */
 
-/**
- * Rust `server_store::ServerEntry`와 같은 모양. `granted_by` is left out: who
- * granted a paired server is the native store's to keep, and an edit here does
- * not change it.
- */
+/** The native store keeps both grant fields across edits. */
 export interface ServerEntry {
   id: string;
+  computer_id?: string;
+  granted_by?: readonly string[];
   label: string;
   host: string;
   port: number;
@@ -24,6 +22,16 @@ export interface ServerEntry {
    * `forced_command` | `account_wide` | 빈 문자열(모름).
    */
   attach_key_confinement: string;
+}
+
+/** The native display name is shared with alerts. It never enters a draft. */
+export function serverName(row: { label: string; display_label?: string }): string {
+  return row.display_label ?? row.label;
+}
+
+/** A box ID only has meaning within the computer that supplied it. */
+export function serverForBox<T extends ServerEntry>(servers: readonly T[], hub: string, box: string): T | undefined {
+  return servers.find(row => (row.computer_id ?? row.id) === box && row.granted_by?.includes(hub));
 }
 
 /** What a computer's answer says about the servers it gives this phone. */

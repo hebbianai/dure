@@ -29,6 +29,7 @@ export interface CommandError {
 
 /** Rust `ServerRow` — 항목 + 키가 있는지 여부. 키 자체는 절대 넘어오지 않는다. */
 export interface ServerRow extends ServerEntry {
+  display_label?: string;
   has_attach_key: boolean;
   has_list_key: boolean;
 }

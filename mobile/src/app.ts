@@ -75,7 +75,7 @@ import {
   type ServerDraft,
   confinementNote,
   draftToEntry,
-  entryToDraft, serverLabelEdit,
+  entryToDraft, serverForBox, serverLabelEdit, serverName,
   formatEndpoint,
   sortServers,
 } from "./servers";
@@ -132,7 +132,7 @@ import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionStop } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
-import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
+import { footComputers, hostItems, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
 import { createTerminalPicture } from "./terminalPicture";
 import { behindKey, conversationBehind, createDrawerSlide, createListingRedraw, createWorkspace, mountComposer, waitingElsewhere, wideWorkspace } from "./workDrawer";
@@ -1397,10 +1397,11 @@ export function startApp(root: HTMLElement): () => void {
         const computers = state.screen;
         view.append(
           renderComputerListScreen(
-            { computers: computerListItems(state.hubs, state.hubErrors) },
+            { computers: computerListItems(state.hubs, state.hubErrors), hosts: hostItems(state, true) },
             {
               back: nativeBack.bind(() => setState({ screen: { kind: "settings" } })),
               forget: (id) => setState({ screen: { kind: "computers", forget: { id, busy: false } } }),
+              open: (id) => openHostDetail(id, { kind: "computers" }),
               pair: () => void startScan(),
             },
           ),
@@ -2842,7 +2843,7 @@ export function startApp(root: HTMLElement): () => void {
     for (const server of outcome.adopted) {
       const item = element("li", "list__item");
       const summary = element("div", "list__open");
-      summary.append(element("span", "list__label", server.label));
+      summary.append(element("span", "list__label", serverName(server)));
       summary.append(element("span", "list__endpoint", formatEndpoint(server)));
       const note = confinementNote(server);
       if (note) summary.append(element("span", "list__note", t(note)));
@@ -3142,7 +3143,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function renderSettings(): HTMLElement {
-    const hosts = state.servers.map((server) => server.label);
+    const hosts = state.servers.map(serverName);
     return renderSettingsScreen(
       {
         computers: sortHubs(state.hubs).map(hubTitle),
@@ -3319,11 +3320,7 @@ export function startApp(root: HTMLElement): () => void {
 
   function renderServers(): HTMLElement {
     return renderHostListScreen(
-      {
-        hosts: state.servers.map((server) => ({
-          id: server.id, label: server.label, endpoint: formatEndpoint(server), disconnected: hostDown(state, server.id),
-        })),
-      },
+      { hosts: hostItems(state) },
       {
         back: nativeBack.bind(() => setState({ screen: { kind: "settings" } })),
         open: openHostDetail,
@@ -3493,7 +3490,7 @@ export function startApp(root: HTMLElement): () => void {
       await ipc.hubForget(id);
       const { [id]: _forgotten, ...hubSessions } = state.hubSessions;
       setState({ hubSessions });
-      await refreshHubs();
+      await Promise.all([refreshHubs(), refresh()]);
       if (here()) setState({ screen: { kind: "computers" }, banner: undefined });
     } catch (error) {
       setState({ screen: here() ? { kind: "computers" } : state.screen, banner: describeError(error) });
@@ -3610,7 +3607,8 @@ export function startApp(root: HTMLElement): () => void {
       setState({ startingServer: undefined });
       if (!here()) return;
       // The new session stands on the Work list, and back goes there, as from every terminal (#3089).
-      await openSession({ kind: "ssh", id: serverId, label: draft.label || draft.host }, outcome.session, { kind: "sessions" });
+      const row = state.servers.find(server => server.id === serverId);
+      await openSession({ kind: "ssh", id: serverId, label: row ? serverName(row) : draft.label || draft.host }, outcome.session, { kind: "sessions" });
     } catch (error) {
       setState({ startingServer: undefined, banner: describeError(error) });
     }
@@ -3809,26 +3807,14 @@ export function startApp(root: HTMLElement): () => void {
           const latest = routesForRow(current, currentRowKey(current, source, session.session_id), source);
           const hubId = hubKnowing(latest) ??
             (source.kind === "hub" && latest.some(({ hub, unique }) => hub.hubId === source.id && unique) ? source.id : undefined);
-          // 이 줄이 아는 상자를 그대로 들고 간다.
-          //
-          // 허브 줄도 어느 상자인지 이미 안다 — `box_id` 는 노트북이 그 호스트에
-          // 붙인 id 이고, 페어링이 폰의 `ServerEntry.id` 로 **같은 값**을 넣어
-          // 준다(`inventory.rs` → `pairing.rs`). 그래서 노트북이 "그 세션은 다른
-          // 컴퓨터에서 돈다" 고 답할 때 물어볼 상자는 이미 이 줄에 있다. 이걸
-          // 화면에서 버리면 그 폴백은 영영 걸리지 않는다.
-          //
-          // 조사 목록을 뒤지지 않는 이유: 이 값은 줄을 만들 때 확정됐고,
-          // 목록은 낡을 수 있다. 워크스페이스 id 는 그 목록이 준 값을 쓴다.
-          const ask = {
-            serverId: source.kind === "ssh" ? source.id : source.boxId,
-            workspaceId: session.workspace_id,
-            label: source.label,
-          };
+          // Status and file diffs must use this computer's grant for the SSH fallback.
+          const serverId = source.kind === "ssh" ? source.id : serverForBox(state.servers, source.id, source.boxId)?.id;
+          const ask = serverId && { serverId, workspaceId: session.workspace_id, label: source.label };
           const screen: Extract<Screen, { kind: "source-control" }> = {
             kind: "source-control",
             title: sessionTitle(session),
             ...(hubId === undefined ? {} : { hubId }),
-            ask,
+            ...(ask ? { ask } : {}),
             sessionId: session.session_id,
             source,
             changes: { kind: "loading" },

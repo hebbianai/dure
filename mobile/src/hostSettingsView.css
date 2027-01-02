@@ -35,10 +35,10 @@
 .host-settings__list-row {
   display: flex;
   width: 100%;
-  height: var(--settings-detail-row-height);
+  min-height: var(--settings-detail-row-height);
   align-items: center;
   gap: var(--settings-inline-gap);
-  padding: 0 var(--settings-gutter);
+  padding: 6px var(--settings-gutter);
   border: 0;
   background: none;
   color: var(--foreground);
@@ -62,10 +62,10 @@
 }
 
 .host-settings__row-name {
-  overflow: hidden;
+  min-width: 0;
   font: var(--settings-row-font);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .host-settings__offline {
@@ -305,12 +305,6 @@
   align-items: center;
   gap: var(--settings-inline-gap);
   padding: 8px var(--settings-inline-gap) 8px var(--settings-gutter);
-}
-
-/* A long name wraps, so the computer beside 잊기 is never a guess. */
-.host-settings__item--computer .host-settings__row-name {
-  overflow-wrap: anywhere;
-  white-space: normal;
 }
 
 /* `.host-settings__remove` sized as an inline trailing control. */

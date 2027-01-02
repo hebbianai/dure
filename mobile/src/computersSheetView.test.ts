@@ -1,6 +1,7 @@
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { describe, expect, it } from "vitest";
-import { type ComputersState, footComputers, renderComputersSheet, sheetComputers } from "./computersSheetView";
+import { type ComputersState, footComputers, hostItems, renderComputersSheet, sheetComputers } from "./computersSheetView";
+import { renderComputerListScreen } from "./hostSettingsView";
 import { currentLanguage, t } from "./i18n";
 import type { HubRow, ServerRow } from "./ipc";
 import type { PlaceReach } from "./personalInbox";
@@ -38,6 +39,33 @@ const rows = (computers: ReturnType<typeof sheetComputers>) =>
 	computers.map(({ label, connected, via, asOfMs }) => [label, connected, via, asOfMs]);
 
 describe("the computers sheet", () => {
+	it("opens the second server from Settings with its phone ID", () => {
+		const row = { ...host("second", "build"), paired: true, granted_by: ["h1"], display_label: "build · Studio Mac" };
+		let opened: string | undefined;
+		const screen = renderComputerListScreen(
+			{ computers: [], hosts: hostItems(state({ servers: [row] }), true) },
+			{ back() {}, forget() {}, pair() {}, open(id) { opened = id; } },
+		);
+		const button = screen.querySelector<HTMLButtonElement>(".host-settings__list-row")!;
+		expect(button.textContent).toContain("build · Studio Mac");
+		button.click();
+		expect(opened).toBe(row.id);
+	});
+
+	it("shows both build names, including a shared server, but keeps a phone rename and a lone name bare", () => {
+		const hubs = [hub("one", "Studio Mac"), hub("two", "MacBook Pro"), hub("three", "Travel")];
+		const first = { ...host("build", "build"), paired: true, granted_by: ["one"] };
+		const second = { ...first, id: "second", computer_id: "build", granted_by: ["three", "two"] };
+		const names = (servers: ServerRow[]) => sheetComputers(state({ hubs, servers })).slice(hubs.length).map(row => row.label);
+		expect(names([first])).toEqual(["build"]);
+		expect(names([
+			{ ...first, display_label: "build · Studio Mac" },
+			{ ...second, display_label: "build · MacBook Pro" },
+			host("mine", "build"),
+		])).toEqual(["build · Studio Mac", "build · MacBook Pro", "build"]);
+		expect(names([first, { ...second, label: "My server" }])).toEqual(["build", "My server"]);
+	});
+
 	it("lists the servers whose agents a computer brings under it, each answering while its computer does", () => {
 		const places = [
 			place(placeId("h1", "gpu"), "gpu-01", false),

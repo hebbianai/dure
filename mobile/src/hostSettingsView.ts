@@ -13,6 +13,7 @@ import "./hostSettingsView.css";
 interface HostSettingsItem {
 	readonly id: string;
 	readonly label: string;
+	readonly qualified?: boolean;
 	readonly endpoint: string;
 	readonly disconnected: boolean;
 }
@@ -78,11 +79,13 @@ interface ComputerListItem {
 
 export interface ComputerListModel {
 	readonly computers: readonly ComputerListItem[];
+	readonly hosts?: readonly HostSettingsItem[];
 }
 
 export interface ComputerListActions {
 	readonly back: () => void;
 	readonly forget: (id: string) => void;
+	readonly open?: (id: string) => void;
 	/** 컴퓨터 연결 — the scanner. */
 	readonly pair: () => void;
 }
@@ -193,6 +196,9 @@ export function renderComputerListScreen(
 	add.append(glyph(iconPlus, 16), element("span", undefined, t("컴퓨터 연결")));
 	add.addEventListener("click", actions.pair);
 	body.append(add);
+	if (model.hosts?.length && actions.open) {
+		body.append(hostList(model.hosts, actions.open));
+	}
 	screen.append(body);
 	return screen;
 }
@@ -206,38 +212,7 @@ export function renderHostListScreen(
 
 	const body = element("div", "host-settings__body host-settings__body--list");
 	fadeWhileScrollable(body, { start: "scroll-fade--start", end: "scroll-fade--end" }, "y");
-	if (model.hosts.length > 0) {
-		const list = element("ul", "host-settings__list");
-		for (const host of model.hosts) {
-			const item = element("li", "host-settings__item");
-			const open = element("button", "host-settings__list-row");
-			open.type = "button";
-			open.setAttribute(
-				"aria-label",
-				host.disconnected
-					? `${host.label}, ${host.endpoint}, ${t("연결 안 됨")}`
-					: `${host.label}, ${host.endpoint}`,
-			);
-
-			const text = element("span", "host-settings__row-text");
-			const title = element("span", "host-settings__row-title");
-			title.append(element("span", "host-settings__row-name", host.label));
-			if (host.disconnected) {
-				title.append(
-					element("span", "host-settings__offline", t("연결 안 됨")),
-				);
-			}
-			text.append(
-				title,
-				element("span", "host-settings__endpoint", host.endpoint),
-			);
-			open.append(text, glyph(iconChevronRight, 16, "host-settings__chevron"));
-			open.addEventListener("click", () => actions.open(host.id));
-			item.append(open);
-			list.append(item);
-		}
-		body.append(list);
-	}
+	if (model.hosts.length > 0) body.append(hostList(model.hosts, actions.open));
 
 	const add = element("button", "host-settings__add");
 	add.type = "button";
@@ -249,6 +224,41 @@ export function renderHostListScreen(
 	body.append(add);
 	screen.append(body);
 	return screen;
+}
+
+function hostList(hosts: readonly HostSettingsItem[], openHost: (id: string) => void): HTMLElement {
+	const list = element("ul", "host-settings__list");
+	for (const host of hosts) {
+		const item = element("li", "host-settings__item");
+		const open = element("button", "host-settings__list-row");
+		open.type = "button";
+		open.setAttribute(
+			"aria-label",
+			host.disconnected
+				? `${host.label}, ${host.endpoint}, ${t("연결 안 됨")}`
+				: `${host.label}, ${host.endpoint}`,
+		);
+
+		const text = element("span", "host-settings__row-text");
+		const title = element("span", "host-settings__row-title");
+		const name = element("span", "host-settings__row-name", host.label);
+		if (host.qualified) name.classList.add("server-name--qualified");
+		title.append(name);
+		if (host.disconnected) {
+			title.append(
+				element("span", "host-settings__offline", t("연결 안 됨")),
+			);
+		}
+		text.append(
+			title,
+			element("span", "host-settings__endpoint", host.endpoint),
+		);
+		open.append(text, glyph(iconChevronRight, 16, "host-settings__chevron"));
+		open.addEventListener("click", () => openHost(host.id));
+		item.append(open);
+		list.append(item);
+	}
+	return list;
 }
 
 function inputField(

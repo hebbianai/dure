@@ -6,11 +6,9 @@
 
 .host-keys__host {
   margin: 0;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--muted-foreground);
   font: var(--settings-detail-font);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .host-keys__section {
