@@ -655,6 +655,8 @@ export interface TeamDraftFile {
 /** A post as the composer hands it over: the text, the principals chosen in
  * the composer as mentions, and the files. */
 interface TeamDraft {
+	/** When two windows can answer the same question, both name the same post. */
+	clientId?: string;
 	body: string;
 	mentions: readonly PrincipalId[];
 	files: readonly TeamDraftFile[];

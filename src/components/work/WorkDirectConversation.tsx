@@ -1,3 +1,4 @@
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { AgentLoadInMainConversation } from "@/components/agents/chat/AgentLoadLine";
 import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { undelivered } from "@/lib/work/failedStart";
@@ -49,6 +50,7 @@ import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationHead } from "@/components/work/WorkConversationHead";
 import { WorkFirstBox, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { WorkTeammateQuestions } from "@/components/work/WorkTeammateQuestions";
 import { WorkOpenQuestions } from "@/components/work/WorkOpenQuestions";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { useWorkAnswerAsked } from "@/components/work/useWorkAnswerAsked";
@@ -694,6 +696,9 @@ function DirectTimeline({
 	// A file dropped anywhere on the conversation goes to its box.
 	return (
 		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
+			{messages && row.direct && liveRecipient && profile === LOCAL_BACKEND_PROFILE && (
+				<WorkTeammateQuestions key={String(key)} agentId={liveRecipient} conversation={key} />
+			)}
 			{messages && row.direct?.asking ? (
 				<WorkOpenQuestions key={String(key)} conversation={key} messages={messages} count={row.direct.asking} />
 			) : null}

@@ -197,6 +197,8 @@ export function TeamFlowsDialogs() {
 	switch (dialog?.kind) {
 		case "create":
 			return <TeamCreateDialog />;
+		case "inviteAgent":
+			return <TeamCreateDialog key={dialog.agentId} agent={dialog} />;
 		case "join":
 			// A new key per join, so a form left half-filled never carries
 			// over to the progress of another.

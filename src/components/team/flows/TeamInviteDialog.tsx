@@ -6,9 +6,11 @@ import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamChoiceRow } from "@/components/team/TeamChoiceRow";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { TeamAgentInvite } from "@/components/team/flows/TeamAgentInvite";
 import { TeamFlowDialog } from "@/components/team/flows/TeamFlowDialog";
 import {
 	useFlowRequest,
+	useFollowWaiting,
 	useTeamFlows,
 } from "@/components/team/flows/TeamFlowsContext";
 import { Button, ConfirmationButton } from "@/components/ui/button";
@@ -230,11 +232,14 @@ function InviteForm({
 function InviteLink({
 	link,
 	expiresAtMs,
+	agentWorkspace,
 }: {
 	link: string;
 	expiresAtMs: number;
+	agentWorkspace?: OrganizationId;
 }) {
-	const close = useTeamFlowsView((view) => view.close);
+	const { open, close } = useTeamFlowsView();
+	useFollowWaiting(agentWorkspace);
 	const { status, copy } = useCopyFeedback();
 	return (
 		<>
@@ -244,6 +249,7 @@ function InviteLink({
 					{t("team.flows.link.description", {
 						time: momentLabel(expiresAtMs, Date.now()),
 					})}
+					{agentWorkspace && ` ${t("team.flows.inviteAgent.mac")}`}
 				</DialogDescription>
 			</DialogHeader>
 			<div className="grid gap-2">
@@ -283,7 +289,7 @@ function InviteLink({
 				{t("team.flows.link.next")}
 			</p>
 			<DialogFooter>
-				<ConfirmationButton onClick={close}>
+				<ConfirmationButton onClick={() => agentWorkspace ? open({ kind: "waiting", organization: agentWorkspace }) : close()}>
 					{t("common.done")}
 				</ConfirmationButton>
 			</DialogFooter>
@@ -295,21 +301,26 @@ function InviteLink({
 export function TeamInviteDialog({
 	organization,
 	role = "member",
+	agent,
 }: {
 	organization: OrganizationId;
 	role?: TeamInviteRole;
+	agent?: { agentId: string; agentName: string };
 }) {
 	const [made, setMade] = useState<{ link: string; expiresAtMs: number }>();
+	const onMade = (link: string, expiresAtMs: number) => setMade({ link, expiresAtMs });
 	return (
 		// Closing a shown link loses it, so only its own Done closes it.
 		<TeamFlowDialog closable={!made}>
 			{made ? (
-				<InviteLink link={made.link} expiresAtMs={made.expiresAtMs} />
+				<InviteLink {...made} agentWorkspace={agent ? organization : undefined} />
+			) : agent ? (
+				<TeamAgentInvite organization={organization} {...agent} onMade={onMade} />
 			) : (
 				<InviteForm
 					organization={organization}
 					initialRole={role}
-					onMade={(link, expiresAtMs) => setMade({ link, expiresAtMs })}
+					onMade={onMade}
 				/>
 			)}
 		</TeamFlowDialog>

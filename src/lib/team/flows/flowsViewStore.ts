@@ -7,6 +7,7 @@ import type { OrganizationId } from "@/lib/team/teamModel";
 
 export type TeamFlowDialog =
 	| { kind: "create" }
+	| { kind: "inviteAgent"; agentId: string; agentName: string }
 	/** A join this app runs, or a new one from a link. */
 	| { kind: "join"; join?: string }
 	| { kind: "invite"; organization: OrganizationId; role?: TeamInviteRole }

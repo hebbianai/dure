@@ -279,7 +279,7 @@ export function channelsActions(
 				// A reply answers the root the view shows.
 				const root = threadRoot === undefined ? undefined : shownMessage(organization, conversation, threadRoot);
 				if (threadRoot !== undefined && !root) return unknownMessage;
-				const clientId = crypto.randomUUID();
+				const clientId = draft.clientId ?? crypto.randomUUID();
 				const attachments = await sendPostFiles(files?.files, conversation, draft.files, clientId);
 				if ("refused" in attachments) return { taken: false, notice: attachments.refused };
 				const outcome = await store.send(organization, {
