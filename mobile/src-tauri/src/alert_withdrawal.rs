@@ -186,7 +186,7 @@ impl ProbeSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonalRow {
     pub conversation: String,
-    pub newest_seq: u64,
+    pub newest_seq: Option<u64>,
     pub last_read_seq: u64,
     pub unread: u64,
     pub asking: u64,
@@ -199,6 +199,13 @@ pub struct PersonalSnapshot {
     /// True when the response carried no `next` cursor, so `rows` covers every
     /// direct conversation on that computer.
     pub complete: bool,
+}
+
+fn optional_u64(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<u64> {
+    match obj.get(key) {
+        None | Some(serde_json::Value::Null) => Some(0),
+        Some(value) => value.as_u64(),
+    }
 }
 
 /// Parses a `PersonalOutcome::Result(document)` returned by
@@ -223,10 +230,14 @@ pub fn parse_personal_recent(
             continue;
         }
         let conversation = obj.get("conversation")?.as_str()?;
-        let newest_seq = obj.get("newest")?.as_object()?.get("seq")?.as_u64()?;
-        let last_read_seq = obj.get("lastReadSeq").and_then(|v| v.as_u64()).unwrap_or(0);
-        let unread = obj.get("unread").and_then(|v| v.as_u64()).unwrap_or(0);
-        let asking = obj.get("asking").and_then(|v| v.as_u64()).unwrap_or(0);
+        let newest_seq = match obj.get("newest") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(newest) => Some(newest.as_object()?.get("seq")?.as_u64()?),
+        };
+        // `unread` is always serialized on `Recent` rows; fail closed if absent or malformed.
+        let unread = obj.get("unread")?.as_u64()?;
+        let last_read_seq = optional_u64(obj, "lastReadSeq")?;
+        let asking = optional_u64(obj, "asking")?;
         rows.push(PersonalRow {
             conversation: conversation.to_owned(),
             newest_seq,
@@ -245,7 +256,8 @@ pub struct LocalSettlement {
     pub read_mark: Option<LocalReadMark>,
     pub terminal_approval: Option<LocalTerminalRequest>,
     pub terminal_question: Option<LocalTerminalRequest>,
-    pub chat_answer: Option<LocalChatAnswer>,
+    pub chat_approval: Option<LocalChatAnswer>,
+    pub chat_question: Option<LocalChatAnswer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,6 +302,9 @@ pub fn read_alert_matter(payload: &[u8]) -> Option<AlertMatter> {
 pub fn hubs_with_delivered(delivered: &[DeliveredAlert]) -> Vec<String> {
     let mut hubs = BTreeSet::new();
     for item in delivered {
+        if item.identifier.starts_with("dure.notice.") {
+            continue;
+        }
         let context = PushAlertContext::from_payload(&item.payload);
         if let Some(hub) = context.hub {
             hubs.insert(hub);
@@ -302,6 +317,9 @@ pub fn hubs_with_delivered(delivered: &[DeliveredAlert]) -> Vec<String> {
 /// personal workspace (`Kept`, `Summary`, or an unrewritten `<conv>:<seq>`).
 pub fn needs_personal_for_hub(delivered: &[DeliveredAlert], hub_id: &str) -> bool {
     delivered.iter().any(|item| {
+        if item.identifier.starts_with("dure.notice.") {
+            return false;
+        }
         let context = PushAlertContext::from_payload(&item.payload);
         if context.hub.as_deref() != Some(hub_id) {
             return false;
@@ -324,6 +342,9 @@ pub fn chat_approval_sessions_for_hub(
 ) -> Vec<(String, String)> {
     let mut needed = BTreeSet::new();
     for item in delivered {
+        if item.identifier.starts_with("dure.notice.") {
+            continue;
+        }
         let context = PushAlertContext::from_payload(&item.payload);
         if context.hub.as_deref() != Some(hub_id) || context.chat_approval.is_none() {
             continue;
@@ -434,7 +455,9 @@ fn is_terminal_approval_settled(
     let Some(state) = known_state(row) else {
         return false;
     };
-    if row.terminal_epoch != alerted.terminal_epoch.as_str() {
+    if row.agent_chat
+        || (!row.terminal_epoch.is_empty() && row.terminal_epoch != alerted.terminal_epoch.as_str())
+    {
         return true;
     }
     if state != "blocked" {
@@ -452,7 +475,7 @@ fn is_chat_approval_settled(
     alerted: &PushChatApproval,
     facts: &HubSettlementFacts<'_>,
 ) -> bool {
-    if let Some(done) = &facts.local.chat_answer {
+    if let Some(done) = &facts.local.chat_approval {
         let same_interaction = done
             .interaction_session_id
             .as_deref()
@@ -516,7 +539,9 @@ fn is_kept_settled(conversation: &str, seq: u64, personal: Option<&PersonalSnaps
     }) else {
         return false;
     };
-    row.newest_seq >= seq && row.last_read_seq >= seq && row.asking == 0
+    row.newest_seq.is_some_and(|newest| newest >= seq)
+        && row.last_read_seq >= seq
+        && row.asking == 0
 }
 
 fn is_summary_settled(conversation: &str, seq: u64, personal: Option<&PersonalSnapshot>) -> bool {
@@ -530,7 +555,10 @@ fn is_summary_settled(conversation: &str, seq: u64, personal: Option<&PersonalSn
     else {
         return false;
     };
-    if anchor.newest_seq < seq || anchor.last_read_seq < seq || anchor.asking > 0 {
+    if anchor.newest_seq.is_none_or(|newest| newest < seq)
+        || anchor.last_read_seq < seq
+        || anchor.asking > 0
+    {
         return false;
     }
     snap.rows
@@ -564,14 +592,15 @@ fn is_wait_settled(
     };
     if wait == WaitKind::Input {
         if let Some(done) = &facts.local.terminal_question {
-            let epoch_ok = terminal_epoch.is_none_or(|epoch| epoch == done.terminal_epoch.as_str());
-            let id_ok = attention_id.is_none_or(|id| id == done.attention_id.as_str());
+            let epoch_ok =
+                terminal_epoch.is_some_and(|epoch| epoch == done.terminal_epoch.as_str());
+            let id_ok = attention_id.is_some_and(|id| id == done.attention_id.as_str());
             if done.session_id == session_id && epoch_ok && id_ok {
                 return true;
             }
         }
-        if let Some(done) = &facts.local.chat_answer {
-            let id_ok = attention_id.is_none_or(|id| id == done.request_id.as_str());
+        if let Some(done) = &facts.local.chat_question {
+            let id_ok = attention_id.is_some_and(|id| id == done.request_id.as_str());
             if done.agent_id == session_id && id_ok {
                 return true;
             }
@@ -780,42 +809,68 @@ pub(crate) fn reconcile_from_personal(
 
 /// Fetches the computer's personal workspace `recent` list only if `hub_id`
 /// currently has delivered message alerts on this phone, then removes settled
-/// ones (used after in-app `mark_read` / `post` / alert reply).
+/// ones, awaiting completion within `deadline` (used by background alert
+/// replies before invoking iOS's completion handler).
+pub(crate) async fn reconcile_personal_hub_within(
+    app: &tauri::AppHandle,
+    hub_id: &str,
+    deadline: std::time::Instant,
+) {
+    #[cfg(target_os = "ios")]
+    {
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        let delivered =
+            tokio::time::timeout_at(deadline.into(), crate::push_ios::delivered_remote_alerts())
+                .await
+                .unwrap_or_default();
+        if !needs_personal_for_hub(&delivered, hub_id) {
+            return;
+        }
+        let Ok(entry) = crate::hub_target(app, hub_id) else {
+            return;
+        };
+        let personal = tokio::time::timeout_at(
+            deadline.into(),
+            tauri::async_runtime::spawn_blocking(move || {
+                fetch_personal_recent_within(&entry, deadline)
+            }),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+        let Some(personal) = personal else {
+            return;
+        };
+        let chat_pages = HashMap::new();
+        let local = LocalSettlement::default();
+        let facts = HubSettlementFacts {
+            hub_id,
+            probe: None,
+            personal: Some(&personal),
+            chat_pages: &chat_pages,
+            local: &local,
+        };
+        let settled = settled_identifiers(&delivered, &facts);
+        if !settled.is_empty() {
+            crate::push_ios::remove_delivered_alerts(&settled);
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = (app, hub_id, deadline);
+}
+
+/// Fire-and-forget variant of [`reconcile_personal_hub_within`] for in-app
+/// commands (`MarkRead` / `Post`).
 pub(crate) fn reconcile_personal_hub(app: &tauri::AppHandle, hub_id: String) {
     #[cfg(target_os = "ios")]
     {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            let delivered = crate::push_ios::delivered_remote_alerts().await;
-            if !needs_personal_for_hub(&delivered, &hub_id) {
-                return;
-            }
-            let Ok(entry) = crate::hub_target(&app, &hub_id) else {
-                return;
-            };
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            let personal = tauri::async_runtime::spawn_blocking(move || {
-                fetch_personal_recent_within(&entry, deadline)
-            })
-            .await
-            .ok()
-            .flatten();
-            let Some(personal) = personal else {
-                return;
-            };
-            let chat_pages = HashMap::new();
-            let local = LocalSettlement::default();
-            let facts = HubSettlementFacts {
-                hub_id: &hub_id,
-                probe: None,
-                personal: Some(&personal),
-                chat_pages: &chat_pages,
-                local: &local,
-            };
-            let settled = settled_identifiers(&delivered, &facts);
-            if !settled.is_empty() {
-                crate::push_ios::remove_delivered_alerts(&settled);
-            }
+            reconcile_personal_hub_within(&app, &hub_id, deadline).await;
         });
     }
     #[cfg(not(target_os = "ios"))]
@@ -823,27 +878,39 @@ pub(crate) fn reconcile_personal_hub(app: &tauri::AppHandle, hub_id: String) {
 }
 
 /// Immediately withdraws delivered alerts for `hub_id` matched by one local
-/// in-app read mark or answered request (zero network I/O).
+/// read mark or answered request (zero network I/O), awaiting completion so
+/// background alert actions finish removing the alert before invoking iOS's
+/// completion handler.
+pub(crate) async fn withdraw_local_now(hub_id: &str, local: LocalSettlement) {
+    #[cfg(target_os = "ios")]
+    {
+        let delivered = crate::push_ios::delivered_remote_alerts().await;
+        if delivered.is_empty() {
+            return;
+        }
+        let chat_pages = HashMap::new();
+        let facts = HubSettlementFacts {
+            hub_id,
+            probe: None,
+            personal: None,
+            chat_pages: &chat_pages,
+            local: &local,
+        };
+        let settled = settled_identifiers(&delivered, &facts);
+        if !settled.is_empty() {
+            crate::push_ios::remove_delivered_alerts(&settled);
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = (hub_id, local);
+}
+
+/// Fire-and-forget variant of [`withdraw_local_now`] for in-app commands.
 pub(crate) fn withdraw_local(hub_id: String, local: LocalSettlement) {
     #[cfg(target_os = "ios")]
     {
         tauri::async_runtime::spawn(async move {
-            let delivered = crate::push_ios::delivered_remote_alerts().await;
-            if delivered.is_empty() {
-                return;
-            }
-            let chat_pages = HashMap::new();
-            let facts = HubSettlementFacts {
-                hub_id: &hub_id,
-                probe: None,
-                personal: None,
-                chat_pages: &chat_pages,
-                local: &local,
-            };
-            let settled = settled_identifiers(&delivered, &facts);
-            if !settled.is_empty() {
-                crate::push_ios::remove_delivered_alerts(&settled);
-            }
+            withdraw_local_now(&hub_id, local).await;
         });
     }
     #[cfg(not(target_os = "ios"))]
@@ -852,7 +919,9 @@ pub(crate) fn withdraw_local(hub_id: String, local: LocalSettlement) {
 
 /// Reconciles every paired computer that currently has at least one delivered
 /// remote notification on this phone (called when the app launches or comes to
-/// the front). Makes zero network calls when no alerts are delivered.
+/// the front). Each computer runs concurrently with its own deadline so one
+/// offline computer cannot starve another, and zero network calls run when no
+/// alerts are delivered.
 pub(crate) async fn reconcile_all_delivered(app: &tauri::AppHandle) {
     #[cfg(target_os = "ios")]
     {
@@ -861,21 +930,27 @@ pub(crate) async fn reconcile_all_delivered(app: &tauri::AppHandle) {
         if hubs.is_empty() {
             return;
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut tasks = Vec::with_capacity(hubs.len());
         for hub_id in hubs {
             let Ok(entry) = crate::hub_target(app, &hub_id) else {
                 continue;
             };
             let delivered_for_hub = delivered.clone();
-            let settled = tauri::async_runtime::spawn_blocking(move || {
-                reconcile_hub_blocking(&entry, &delivered_for_hub, deadline)
-            })
-            .await
-            .ok()
-            .unwrap_or_default();
-            if !settled.is_empty() {
-                crate::push_ios::remove_delivered_alerts(&settled);
-            }
+            tasks.push(tauri::async_runtime::spawn(async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                let settled = tauri::async_runtime::spawn_blocking(move || {
+                    reconcile_hub_blocking(&entry, &delivered_for_hub, deadline)
+                })
+                .await
+                .ok()
+                .unwrap_or_default();
+                if !settled.is_empty() {
+                    crate::push_ios::remove_delivered_alerts(&settled);
+                }
+            }));
+        }
+        for task in tasks {
+            let _ = task.await;
         }
     }
     #[cfg(not(target_os = "ios"))]
@@ -883,8 +958,8 @@ pub(crate) async fn reconcile_all_delivered(app: &tauri::AppHandle) {
 }
 
 /// Blocking reconciliation for ONE paired computer, used by foreground
-/// reconciliation (and reused by the notification service extension and Slice 3).
-#[cfg(any(target_os = "ios", test))]
+/// reconciliation (and reused by Slice 3 background wakes).
+#[cfg(target_os = "ios")]
 pub(crate) fn reconcile_hub_blocking(
     entry: &crate::hub_store::HubEntry,
     delivered: &[DeliveredAlert],
@@ -1333,7 +1408,7 @@ mod tests {
         let partial = PersonalSnapshot {
             rows: vec![PersonalRow {
                 conversation: "cnv-1".into(),
-                newest_seq: 2,
+                newest_seq: Some(2),
                 last_read_seq: 1,
                 unread: 1,
                 asking: 0,
@@ -1349,7 +1424,7 @@ mod tests {
         let asking = PersonalSnapshot {
             rows: vec![PersonalRow {
                 conversation: "cnv-1".into(),
-                newest_seq: 2,
+                newest_seq: Some(2),
                 last_read_seq: 2,
                 unread: 0,
                 asking: 1,
@@ -1362,7 +1437,7 @@ mod tests {
         let paginated = PersonalSnapshot {
             rows: vec![PersonalRow {
                 conversation: "cnv-1".into(),
-                newest_seq: 2,
+                newest_seq: Some(2),
                 last_read_seq: 2,
                 unread: 0,
                 asking: 0,
@@ -1476,12 +1551,56 @@ mod tests {
             snap.rows,
             vec![PersonalRow {
                 conversation: "cnv-1".into(),
-                newest_seq: 4,
+                newest_seq: Some(4),
                 last_read_seq: 4,
                 unread: 0,
                 asking: 0,
             }]
         );
+
+        // A DM row without `newest` does not abort the snapshot for other DMs.
+        let mixed_doc = json!({
+            "answer": {
+                "answer": "recent",
+                "with": {
+                    "items": [
+                        { "conversation": "cnv-empty", "kind": "dm", "unread": 0 },
+                        {
+                            "conversation": "cnv-live",
+                            "kind": "dm",
+                            "newest": { "seq": 3 },
+                            "unread": 0,
+                            "lastReadSeq": 3,
+                            "asking": 0
+                        }
+                    ]
+                }
+            }
+        });
+        let mixed = parse_personal_recent(&mixed_doc, true).unwrap();
+        assert_eq!(mixed.rows.len(), 2);
+        assert_eq!(mixed.rows[0].newest_seq, None);
+        assert_eq!(mixed.rows[1].newest_seq, Some(3));
+
+        // Missing `unread` or malformed `asking` fails closed (returns None).
+        let missing_unread = json!({
+            "answer": {
+                "answer": "recent",
+                "with": {
+                    "items": [{ "conversation": "cnv-1", "kind": "dm", "newest": { "seq": 1 } }]
+                }
+            }
+        });
+        assert!(parse_personal_recent(&missing_unread, true).is_none());
+        let bad_asking = json!({
+            "answer": {
+                "answer": "recent",
+                "with": {
+                    "items": [{ "conversation": "cnv-1", "kind": "dm", "unread": 0, "asking": "yes" }]
+                }
+            }
+        });
+        assert!(parse_personal_recent(&bad_asking, true).is_none());
 
         let paged_doc = json!({
             "answer": {
@@ -1498,5 +1617,85 @@ mod tests {
             true
         )
         .is_none());
+    }
+
+    #[test]
+    fn local_chat_permission_never_withdraws_an_unanswered_input_wait() {
+        let items = vec![
+            delivered(
+                "chat-input-unid",
+                json!({
+                    "dure": { "hub": HUB_A, "session": "agent-c", "kind": "input" },
+                    "alertMatter": { "kind": "wait", "wait": "input" }
+                }),
+            ),
+            delivered(
+                "chat-input-id",
+                json!({
+                    "dure": { "hub": HUB_A, "session": "agent-c", "kind": "input" },
+                    "alertMatter": { "kind": "wait", "wait": "input", "attentionId": "q-1" }
+                }),
+            ),
+            delivered(
+                "chat-appr-1",
+                json!({
+                    "dure": {
+                        "hub": HUB_A, "session": "agent-c", "kind": "approval",
+                        "chatApproval": { "interactionSessionId": "c-chat", "requestId": "perm-1" }
+                    }
+                }),
+            ),
+        ];
+        let pages = HashMap::new();
+
+        // Answering a Chat permission settles only chat-appr-1, never either Wait::Input.
+        let perm_done = LocalSettlement {
+            chat_approval: Some(LocalChatAnswer {
+                agent_id: "agent-c".into(),
+                interaction_session_id: Some("c-chat".into()),
+                request_id: "perm-1".into(),
+            }),
+            ..LocalSettlement::default()
+        };
+        assert_eq!(
+            check(&items, HUB_A, None, None, &pages, &perm_done),
+            vec!["chat-appr-1"]
+        );
+
+        // Answering question q-1 settles only chat-input-id (exact ID), keeping un-ID'd wait.
+        let q_done = LocalSettlement {
+            chat_question: Some(LocalChatAnswer {
+                agent_id: "agent-c".into(),
+                interaction_session_id: Some("c-chat".into()),
+                request_id: "q-1".into(),
+            }),
+            ..LocalSettlement::default()
+        };
+        assert_eq!(
+            check(&items, HUB_A, None, None, &pages, &q_done),
+            vec!["chat-input-id"]
+        );
+
+        // Empty terminal_epoch on a non-chat row fails closed on terminal approval.
+        let term_items = vec![delivered(
+            "term-appr",
+            json!({
+                "dure": {
+                    "hub": HUB_A, "session": "s-1", "kind": "approval",
+                    "approval": { "attentionId": "att-1", "terminalEpoch": "epoch-1" }
+                }
+            }),
+        )];
+        let mut empty_epoch = session("s-1", Some("blocked"));
+        empty_epoch.terminal_epoch = String::new();
+        assert!(check(
+            &term_items,
+            HUB_A,
+            Some(&probe(HUB_A, vec![empty_epoch])),
+            None,
+            &pages,
+            &LocalSettlement::default()
+        )
+        .is_empty());
     }
 }

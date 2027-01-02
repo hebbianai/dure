@@ -724,6 +724,17 @@ mod tests {
             })),
             relayed
         );
+
+        // When adding `turn` would exceed MAX_NOTICE_ANSWER_BYTES, only `turn` is dropped.
+        let largest = HubNoticeAnswer::found("한".repeat(280), None, "k".repeat(64));
+        assert!(encode(&largest).is_ok());
+        let overflow = largest.clone().with_turn(Some(NoticeTurn {
+            terminal_epoch: "e".repeat(MAX_TURN_EPOCH_BYTES),
+            turns: 1,
+        }));
+        assert_eq!(overflow.turn, None);
+        assert_eq!(overflow, largest);
+        assert!(encode(&overflow).is_ok());
     }
 
     /// The answers a computer sends, as stored JSON, and what a phone reads:

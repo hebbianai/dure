@@ -33,13 +33,25 @@ export function createPhoneAlerts(options: {
   let reconcileAgain = false;
 
   function reconcile(): void {
-    if (disposed || document.visibilityState !== "visible") return;
+    if (
+      disposed ||
+      document.visibilityState !== "visible" ||
+      typeof reconcileDelivered !== "function"
+    ) {
+      return;
+    }
     if (reconciling) {
       reconcileAgain = true;
       return;
     }
     reconciling = true;
-    void reconcileDelivered()
+    let pending: Promise<void>;
+    try {
+      pending = Promise.resolve(reconcileDelivered());
+    } catch {
+      pending = Promise.reject(undefined);
+    }
+    void pending
       .catch(() => undefined)
       .finally(() => {
         reconciling = false;

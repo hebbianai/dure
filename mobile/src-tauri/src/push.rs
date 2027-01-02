@@ -600,17 +600,18 @@ pub fn answer_from_alert(
                 let result =
                     background_chat(deadline, check, || crate::hub_target(&app, &hub).ok()).await;
                 if result.is_ok() {
-                    crate::alert_withdrawal::withdraw_local(
-                        hub.clone(),
+                    crate::alert_withdrawal::withdraw_local_now(
+                        &hub,
                         crate::alert_withdrawal::LocalSettlement {
-                            chat_answer: Some(crate::alert_withdrawal::LocalChatAnswer {
+                            chat_approval: Some(crate::alert_withdrawal::LocalChatAnswer {
                                 agent_id: settled_agent_id,
                                 interaction_session_id: Some(settled_interaction),
                                 request_id: settled_request,
                             }),
                             ..crate::alert_withdrawal::LocalSettlement::default()
                         },
-                    );
+                    )
+                    .await;
                 }
                 done(result.err().and_then(|why| {
                     let body = match why {
@@ -867,7 +868,23 @@ async fn answer_here(
     let Some(input) = approval_target(&probe, session, approval, choice, shown) else {
         return false;
     };
-    written(crate::hub_conversation::answer_approval(app, &hub, input).await)
+    let settled = crate::alert_withdrawal::LocalTerminalRequest {
+        session_id: input.session_id.clone(),
+        terminal_epoch: input.expected_terminal_epoch.clone(),
+        attention_id: input.attention_id.clone(),
+    };
+    let landed = written(crate::hub_conversation::answer_approval(app, &hub, input).await);
+    if landed {
+        crate::alert_withdrawal::withdraw_local_now(
+            &hub,
+            crate::alert_withdrawal::LocalSettlement {
+                terminal_approval: Some(settled),
+                ..crate::alert_withdrawal::LocalSettlement::default()
+            },
+        )
+        .await;
+    }
+    landed
 }
 
 /// The prompt the chat's composer would send to this agent: the catalog
@@ -1065,6 +1082,9 @@ pub fn reply_from_alert(
             };
             let answered =
                 hub_personal::answer_message(&app, &hub, place, agent, &text, &client_id).await;
+            if answered == Answered::Kept {
+                crate::alert_withdrawal::reconcile_personal_hub_within(&app, &hub, deadline).await;
+            }
             done(failed.and_then(|notice| unsent_notice(notice, answered, text, client_id)));
         });
         return;

@@ -948,17 +948,35 @@ pub async fn hub_agent_chat_action(
     id: String,
     input: AgentChatActionInput,
 ) -> Result<HubAgentChatActionResult, CommandError> {
-    let settled_answer = match &input {
+    let settled = match &input {
         AgentChatActionInput::Answer {
             target,
             expected_interaction_session_id,
             request_id,
+            answer,
             ..
-        } => Some(crate::alert_withdrawal::LocalChatAnswer {
-            agent_id: target.agent_id.clone(),
-            interaction_session_id: expected_interaction_session_id.clone(),
-            request_id: request_id.clone(),
-        }),
+        } => {
+            let answered = crate::alert_withdrawal::LocalChatAnswer {
+                agent_id: target.agent_id.clone(),
+                interaction_session_id: expected_interaction_session_id.clone(),
+                request_id: request_id.clone(),
+            };
+            match answer {
+                AgentChatAnswer::Permission { .. } => {
+                    Some(crate::alert_withdrawal::LocalSettlement {
+                        chat_approval: Some(answered),
+                        ..crate::alert_withdrawal::LocalSettlement::default()
+                    })
+                }
+                AgentChatAnswer::Question { .. } => {
+                    Some(crate::alert_withdrawal::LocalSettlement {
+                        chat_question: Some(answered),
+                        ..crate::alert_withdrawal::LocalSettlement::default()
+                    })
+                }
+                AgentChatAnswer::Reconnect { .. } => None,
+            }
+        }
         AgentChatActionInput::Send { .. } | AgentChatActionInput::Interrupt { .. } => None,
     };
     let request = match agent_chat_action_request(input) {
@@ -969,15 +987,9 @@ pub async fn hub_agent_chat_action(
         agent_chat_action_on_stream(stream, token, request)
     })
     .await;
-    if let (Ok(ref outcome), Some(chat_answer)) = (&result, settled_answer) {
+    if let (Ok(ref outcome), Some(local)) = (&result, settled) {
         if outcome.state == agent_chat::AgentChatActionState::Done {
-            crate::alert_withdrawal::withdraw_local(
-                id,
-                crate::alert_withdrawal::LocalSettlement {
-                    chat_answer: Some(chat_answer),
-                    ..crate::alert_withdrawal::LocalSettlement::default()
-                },
-            );
+            crate::alert_withdrawal::withdraw_local(id, local);
         }
     }
     result
@@ -1019,7 +1031,24 @@ pub async fn hub_agent_approval_answer(
     id: String,
     input: ApprovalAnswerInput,
 ) -> Result<HubAgentPromptResult, CommandError> {
-    answer_approval(&app, &id, input).await
+    let settled = crate::alert_withdrawal::LocalTerminalRequest {
+        session_id: input.session_id.clone(),
+        terminal_epoch: input.expected_terminal_epoch.clone(),
+        attention_id: input.attention_id.clone(),
+    };
+    let result = answer_approval(&app, &id, input).await;
+    if let Ok(ref outcome) = result {
+        if outcome.state == conversation::AgentPromptState::WrittenToPty {
+            crate::alert_withdrawal::withdraw_local(
+                id,
+                crate::alert_withdrawal::LocalSettlement {
+                    terminal_approval: Some(settled),
+                    ..crate::alert_withdrawal::LocalSettlement::default()
+                },
+            );
+        }
+    }
+    result
 }
 
 /// The one way this phone answers an approval on a paired computer: the
@@ -1030,28 +1059,11 @@ pub(crate) async fn answer_approval(
     id: &str,
     input: ApprovalAnswerInput,
 ) -> Result<HubAgentPromptResult, CommandError> {
-    let settled = crate::alert_withdrawal::LocalTerminalRequest {
-        session_id: input.session_id.clone(),
-        terminal_epoch: input.expected_terminal_epoch.clone(),
-        attention_id: input.attention_id.clone(),
-    };
     let request = approval_answer_request(input);
-    let result = exchange(app, id, move |stream, token| {
+    exchange(app, id, move |stream, token| {
         prompt_on_stream(stream, token, request)
     })
-    .await;
-    if let Ok(ref outcome) = result {
-        if outcome.state == conversation::AgentPromptState::WrittenToPty {
-            crate::alert_withdrawal::withdraw_local(
-                id.to_owned(),
-                crate::alert_withdrawal::LocalSettlement {
-                    terminal_approval: Some(settled),
-                    ..crate::alert_withdrawal::LocalSettlement::default()
-                },
-            );
-        }
-    }
-    result
+    .await
 }
 
 /// One option picked for the agent's pending question, as its chat card shows

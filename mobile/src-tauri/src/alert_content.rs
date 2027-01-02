@@ -4,7 +4,7 @@
 //! The relay carries identifiers only: the agent, what happened and the
 //! computer that raised it (`PushAlertContext`). The notification service
 //! extension (`NotificationService.m`) hands each delivered alert to
-//! [`dure_alert_text`], which asks that computer over the same pinned
+//! [`dure_alert_content`], which asks that computer over the same pinned
 //! channel the screen uses. Its catalog names the agent, its project and its
 //! pending approval or question, and its transcript carries a finished turn's answer.
 //! For an agent in a Chat, both come from the newest page of its timeline.
@@ -35,7 +35,6 @@ use crate::{
 use dure_hub_protocol::{
     agent_chat::{
         AgentChatItem, AgentChatPendingKind, AgentChatRole, AgentChatStatus, AgentChatTimeline,
-        AgentChatTimelineOutcome,
     },
     hello::HubRequest,
     notice::{is_answer_notice, HubNoticeAnswer, NoticeReply, NoticeStatus},
@@ -99,6 +98,7 @@ const DELIVERY_UNCONFIRMED_WORDS: &str =
 /// with the device configuration in `root`. None keeps the alert as it is:
 /// an older relay, alerts kept generic, an unknown computer or agent, or a
 /// computer that did not answer.
+#[cfg(test)]
 pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
     read_with_delivered_before(payload, &[], root, Instant::now() + ANSWER_BUDGET)
 }
@@ -310,26 +310,12 @@ fn chat_page(
     row: &HubProbeSession,
     deadline: Instant,
 ) -> Option<AgentChatTimeline> {
-    let relay = entry
-        .relay_endpoint
-        .as_deref()
-        .zip(entry.server_id.as_deref());
-    let left = deadline.checked_duration_since(Instant::now())?;
-    let mut stream = crate::hub_client::dial_within(relay, &entry.fingerprint, left).ok()?;
-    let request = HubRequest::AgentChatTimelineV1 {
-        box_id: row.box_id.clone(),
-        agent_id: row.session.session_id.clone(),
-        before: None,
-        limit: Some(8),
-        person_views: Some(false),
-    };
-    let answer =
-        crate::hub_conversation::agent_chat_timeline_on_stream(&mut stream, &entry.token, request)
-            .ok()?;
-    if answer.outcome != AgentChatTimelineOutcome::Timeline || Instant::now() >= deadline {
-        return None;
-    }
-    answer.timeline
+    crate::alert_withdrawal::fetch_chat_page_within(
+        entry,
+        &row.box_id,
+        &row.session.session_id,
+        deadline,
+    )
 }
 
 fn chat_detail(row: &HubProbeSession, kind: PushKind, page: &AgentChatTimeline) -> Option<String> {
@@ -1028,15 +1014,16 @@ pub unsafe extern "C" fn dure_alert_text(
     unsafe { dure_alert_content(payload, length, std::ptr::null(), 0) }
 }
 
-/// Releases a text [`dure_alert_text`] returned.
+/// Releases a text [`dure_alert_content`] or [`dure_alert_text`] returned.
 ///
 /// # Safety
-/// `text` is null or a pointer [`dure_alert_text`] returned, released once.
+/// `text` is null or a pointer [`dure_alert_content`] or [`dure_alert_text`]
+/// returned, released once.
 #[cfg(target_os = "ios")]
 #[no_mangle]
 pub unsafe extern "C" fn dure_alert_text_free(text: *mut std::ffi::c_char) {
     if !text.is_null() {
-        // SAFETY: `text` came from `CString::into_raw` in `dure_alert_text`.
+        // SAFETY: `text` came from `CString::into_raw` in `dure_alert_content`.
         drop(unsafe { std::ffi::CString::from_raw(text) });
     }
 }
@@ -3745,6 +3732,37 @@ pub(super) mod tests {
         assert_eq!(
             served.join().unwrap(),
             ["catalog".to_owned(), format!("notice {notice_id}")]
+        );
+    }
+
+    #[test]
+    fn read_with_delivered_does_not_dial_when_details_are_off() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let relay = listener.local_addr().unwrap().to_string();
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub");
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay, &hub, false);
+        let delivered = vec![DeliveredAlert {
+            identifier: "old-1".into(),
+            payload: serde_json::to_vec(&json!({
+                "dure": { "hub": hub, "session": "managed_1", "kind": "approval",
+                    "approval": { "attentionId": "att-1", "terminalEpoch": "7" } }
+            }))
+            .unwrap(),
+        }];
+        let incoming = serde_json::to_vec(&json!({
+            "aps": { "alert": { "title": "Dure", "body": "An agent finished its turn." }, "mutable-content": 1 },
+            "dure": { "session": "managed_1", "kind": "done", "hub": hub }
+        }))
+        .unwrap();
+        assert_eq!(
+            read_with_delivered(&incoming, &delivered, root.path()),
+            None
+        );
+        assert!(
+            listener.accept().is_err(),
+            "computer dialed with details off"
         );
     }
 

@@ -166,10 +166,21 @@ pub(crate) async fn answer_message(
             box_id: OWN_BOX.to_string(),
             command,
         };
-        hub_personal_command(app.clone(), hub.to_string(), input)
+        send_command(app.clone(), hub.to_string(), input)
     };
     let answering = answer_with(conversation, seq, text, client_id, command);
     within(ANSWER_BUDGET, conversation, agent, command, answering).await
+}
+
+async fn send_command(
+    app: tauri::AppHandle,
+    id: String,
+    input: PersonalCommandInput,
+) -> Result<PersonalOutcome, CommandError> {
+    hub_conversation::exchange(&app, &id, move |stream, token| {
+        command_on_stream(stream, token, input)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -224,10 +235,7 @@ pub async fn hub_personal_command(
             input.command,
             PersonalCommand::MarkRead { .. } | PersonalCommand::Post { .. }
         );
-    let result = hub_conversation::exchange(&app, &id, move |stream, token| {
-        command_on_stream(stream, token, input)
-    })
-    .await;
+    let result = send_command(app.clone(), id.clone(), input).await;
     if reconciles_personal {
         if let Ok(PersonalOutcome::Result(document)) = &result {
             if document.get("refused").is_none() {

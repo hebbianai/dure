@@ -421,35 +421,37 @@ pub fn install_response_delegate(app: &tauri::AppHandle) -> Result<(), String> {
 /// alerts and our own failure notices (`dure.notice.*`).
 pub async fn delivered_remote_alerts() -> Vec<crate::alert_withdrawal::DeliveredAlert> {
     let (sender, receiver) = mpsc::sync_channel(1);
-    let sender = Mutex::new(Some(sender));
-    let block = RcBlock::new(
-        move |notifications: std::ptr::NonNull<NSArray<UNNotification>>| {
-            // SAFETY: iOS passes a valid non-null `NSArray<UNNotification>` to
-            // the completion handler.
-            let list = unsafe { notifications.as_ref() };
-            let items = list
-                .to_vec()
-                .into_iter()
-                .filter_map(|notification| {
-                    let request = notification.request();
-                    if !is_remote(&request) || is_notice(&request) {
-                        return None;
-                    }
-                    let identifier = request.identifier().to_string();
-                    let payload = payload(&request.content())?;
-                    Some(crate::alert_withdrawal::DeliveredAlert {
-                        identifier,
-                        payload,
+    {
+        let sender = Mutex::new(Some(sender));
+        let block = RcBlock::new(
+            move |notifications: std::ptr::NonNull<NSArray<UNNotification>>| {
+                // SAFETY: iOS passes a valid non-null `NSArray<UNNotification>` to
+                // the completion handler.
+                let list = unsafe { notifications.as_ref() };
+                let items = list
+                    .to_vec()
+                    .into_iter()
+                    .filter_map(|notification| {
+                        let request = notification.request();
+                        if !is_remote(&request) || is_notice(&request) {
+                            return None;
+                        }
+                        let identifier = request.identifier().to_string();
+                        let payload = payload(&request.content())?;
+                        Some(crate::alert_withdrawal::DeliveredAlert {
+                            identifier,
+                            payload,
+                        })
                     })
-                })
-                .collect::<Vec<_>>();
-            if let Some(sender) = sender.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let _ = sender.send(items);
-            }
-        },
-    );
-    UNUserNotificationCenter::currentNotificationCenter()
-        .getDeliveredNotificationsWithCompletionHandler(&block);
+                    .collect::<Vec<_>>();
+                if let Some(sender) = sender.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = sender.send(items);
+                }
+            },
+        );
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getDeliveredNotificationsWithCompletionHandler(&block);
+    }
     tauri::async_runtime::spawn_blocking(move || {
         receiver
             .recv_timeout(std::time::Duration::from_secs(5))
