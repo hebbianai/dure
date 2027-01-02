@@ -10,7 +10,9 @@ pub enum RepositoryStatus {
     NotRepository,
     /// Windows refuses to run Git.
     Blocked,
-    Unknown { detail: String },
+    Unknown {
+        detail: String,
+    },
 }
 
 fn observation(code: i32, stdout: &str, stderr: &str) -> RepositoryStatus {
@@ -115,7 +117,10 @@ mod tests {
     fn git_that_windows_blocks_is_not_just_unknown() {
         let mut command = CommandSpec::new("cmd.exe");
         command.args(["/d", "/c", "exit -1058471934"]);
-        assert_eq!(observe(&command, Duration::from_secs(30)), RepositoryStatus::Blocked);
+        assert_eq!(
+            observe(&command, Duration::from_secs(30)),
+            RepositoryStatus::Blocked
+        );
     }
 
     #[cfg(unix)]
