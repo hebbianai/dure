@@ -25,19 +25,19 @@ const offerErrors = JSON.parse(
 const offerMessages = {
   not_an_offer: {
     en: "This is not a Dure pairing code. Show a pairing code in Dure on your computer under Settings › Phone.",
-    ko: "Dure 페어링 코드가 아닙니다. 컴퓨터의 Dure에서 설정 › 휴대폰의 페어링 코드를 띄우세요.",
+    ko: "Dure 페어링 코드가 아닙니다. 컴퓨터의 Dure에서 설정 › 휴대폰을 열고 페어링 코드를 띄우세요.",
   },
   ssh_pairing: {
-    en: "This pairing code is for an SSH server, not this computer. Show a pairing code in Dure on your computer under Settings › Phone.",
-    ko: "이 컴퓨터가 아니라 SSH 서버 페어링 코드입니다. 이 컴퓨터에 연결하려면 컴퓨터의 Dure에서 설정 › 휴대폰의 페어링 코드를 띄우세요.",
+    en: "Couldn't read this pairing code. Show a new code on the computer and scan it, or copy all of it.",
+    ko: "페어링 코드를 읽을 수 없습니다. 컴퓨터에서 새 코드를 띄워 스캔하거나 전체를 복사하세요.",
   },
   newer_version: {
     en: "This pairing code is from a newer version of Dure. Update the app and try again.",
     ko: "더 새 버전의 Dure 페어링 코드입니다. 앱을 업데이트한 뒤 다시 시도하세요.",
   },
   malformed: {
-    en: "Couldn't read this pairing code. Show a new code on the computer and copy all of it.",
-    ko: "페어링 코드를 읽을 수 없습니다. 컴퓨터에서 새 코드를 띄우고 전체를 복사하세요.",
+    en: "Couldn't read this pairing code. Show a new code on the computer and scan it, or copy all of it.",
+    ko: "페어링 코드를 읽을 수 없습니다. 컴퓨터에서 새 코드를 띄워 스캔하거나 전체를 복사하세요.",
   },
 };
 
@@ -52,6 +52,13 @@ describe.each(["en", "ko"] as const)("offer errors in %s", (language) => {
       expect(notice.title).toBe(expected);
       expect(notice.detail).toBeUndefined();
     }
+  });
+
+  it("uses the Dure not-a-code advice without a bare code for pairing_not_a_code", () => {
+    speak(language);
+    expect(describePairingError({ code: "pairing_not_a_code", message: "from Rust" })).toEqual({
+      title: offerMessages.not_an_offer[language],
+    });
   });
 
   it("gives the same advice for legacy or unknown offer errors", () => {

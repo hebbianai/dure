@@ -1929,8 +1929,10 @@ describe("페어링", () => {
     pick(root, ".paste__submit").click();
     await settle();
 
-    expect(root.querySelector(".toast__title")?.textContent).toBe("This is not an hmux pairing code");
-    expect(root.querySelector(".toast__detail")?.textContent).toBe("pairing_not_a_code");
+    expect(root.querySelector(".toast__title")?.textContent).toBe(
+      "This is not a Dure pairing code. Show a pairing code in Dure on your computer under Settings › Phone.",
+    );
+    expect(root.querySelector(".toast__detail")).toBeNull();
   });
 
   it("says to reset the device when this phone could not save the pairing key", async () => {
@@ -7272,7 +7274,7 @@ describe("페어링한 컴퓨터", () => {
     const catalog = language === "en" ? en : ko;
     const titles: Record<string, string> = {
       not_an_offer: catalog["pairing.error.offerNotCode"],
-      ssh_pairing: catalog["pairing.error.offerSsh"],
+      ssh_pairing: catalog["pairing.error.offerUnreadable"],
       newer_version: catalog["pairing.error.offerNewerVersion"],
       malformed: catalog["pairing.error.offerUnreadable"],
       missing_payload: catalog["pairing.error.offerUnreadable"],
@@ -7294,6 +7296,19 @@ describe("페어링한 컴퓨터", () => {
       expect(invocations.find((call) => call.command === "hub_preview")?.args.scanned).toBe(pasted);
       return root;
     }
+
+    it("shows only the not-a-code advice when pasting non-code text through the real pairing flow", async () => {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+      pairFromScanError = { code: "pairing_not_a_code", message: "Invalid pairing code" };
+      const root = await openPairing();
+      pick<HTMLTextAreaElement>(root, ".paste__payload").value = "hello";
+      pick(root, ".paste__submit").click();
+      await settle();
+      expect(invocations.find((call) => call.command === "pairing_flow_for")?.args.scanned).toBe("hello");
+      expect(invocations.find((call) => call.command === "pair_from_scan")?.args.scanned).toBe("hello");
+      expect(pick(root, ".toast__title").textContent).toBe(catalog["pairing.error.offerNotCode"]);
+      expect(root.querySelector(".toast__detail")).toBeNull();
+    });
 
     it.each([
       ...offerErrors,

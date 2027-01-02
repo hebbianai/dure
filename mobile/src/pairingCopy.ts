@@ -20,13 +20,12 @@ const ERRORS: Readonly<Record<string, string>> = {
   // This phone's secure store did not keep the pairing key. The store's own
   // sentence and status stay behind the code.
   identity_not_kept: "pairing.error.keyNotSaved",
-  pairing_not_a_code: "pairing.error.notCode",
 };
 
-/** The next step for a code the phone could not decode. */
+/** The next step for an unusable pairing code, shown without a bare error code. */
 const OFFER_ERRORS = new Map([
   ["hub_offer_not_an_offer", "pairing.error.offerNotCode"],
-  ["hub_offer_ssh_pairing", "pairing.error.offerSsh"],
+  ["pairing_not_a_code", "pairing.error.offerNotCode"],
   ["hub_offer_newer_version", "pairing.error.offerNewerVersion"],
   ["hub_offer_malformed", "pairing.error.offerUnreadable"],
 ]);
