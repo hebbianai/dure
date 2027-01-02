@@ -1,7 +1,9 @@
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { describe, expect, it } from "vitest";
 import { type ComputersState, footComputers, hostItems, renderComputersSheet, sheetComputers } from "./computersSheetView";
+import { heldAccounts } from "./hostAccounts";
 import { renderHostListScreen } from "./hostSettingsView";
+import { hubListLabel } from "./hubs";
 import { currentLanguage, t } from "./i18n";
 import type { HubRow, ServerRow } from "./ipc";
 import type { PlaceReach } from "./personalInbox";
@@ -270,6 +272,85 @@ describe("a server granted by two computers", () => {
 			laptop,
 			{ id: placeId("h1", "eval"), label: "eval", connected: true, via: "h1" },
 			{ id: "eval", label: "My eval", connected: true },
+		]);
+	});
+});
+
+describe("a server whose own hub is also paired", () => {
+	const account = { user: "dev", host_key_fingerprints: ["SHA256:x"] };
+	const own = (id = "own-1"): HubRow => ({ ...hub(id, "build"), account });
+	const mac = hub("h1", "MacBook");
+	const grantedBuild = granted("build", "h1");
+	const sheetFor = (
+		hubs: HubRow[],
+		hubSessions: ComputersState["hubSessions"],
+		servers: ServerRow[],
+		places?: PlaceReach[],
+	) => sheetComputers(state({
+		hubs,
+		hubSessions,
+		servers,
+		places,
+		held: heldAccounts(hubs, servers, [], hubListLabel),
+	}));
+
+	it("gives way while its own hub answers and counts two rows with one connected when the computer is off", () => {
+		const hubs = [own(), mac];
+		const computers = sheetFor(
+			hubs,
+			{ "own-1": { reachable: true }, h1: { reachable: false } },
+			[grantedBuild],
+			[place(placeId("h1", "build"), "build", false)],
+		);
+		expect(computers).toStrictEqual([
+			{ id: "own-1", label: hubListLabel(own()), connected: true },
+			{ id: "h1", label: "MacBook", connected: false },
+		]);
+		expect(footComputers(computers)).toEqual({ paired: 2, connected: 1, away: "MacBook" });
+	});
+
+	it("keeps the server's row under the computer when its own hub does not answer", () => {
+		const hubs = [own(), mac];
+		const computers = sheetFor(
+			hubs,
+			{ "own-1": { reachable: false }, h1: { reachable: true } },
+			[grantedBuild],
+		);
+		expect(computers).toStrictEqual([
+			{ id: "own-1", label: hubListLabel(own()), connected: false },
+			{ id: "h1", label: "MacBook", connected: true },
+			{ id: "build", label: "build", connected: true, via: "h1" },
+		]);
+	});
+
+	it("gives way when an older pairing of the same account is off and a newer pairing answers", () => {
+		const hubs = [own("own-1"), own("own-2"), mac];
+		const computers = sheetFor(
+			hubs,
+			{ "own-1": { reachable: false }, "own-2": { reachable: true }, h1: { reachable: false } },
+			[grantedBuild],
+		);
+		expect(computers).toStrictEqual([
+			{ id: "own-1", label: hubListLabel(own("own-1")), connected: false },
+			{ id: "own-2", label: hubListLabel(own("own-2")), connected: true },
+			{ id: "h1", label: "MacBook", connected: false },
+		]);
+	});
+
+	it("keeps a row of its own for another user on the same machine, and keeps typed-in hosts standalone", () => {
+		const hubs = [own(), mac];
+		const ops = { ...granted("ops-build", "h1"), label: "build (ops)", username: "ops" };
+		const typed = host("typed-build", "typed build");
+		const computers = sheetFor(
+			hubs,
+			{ "own-1": { reachable: true }, h1: { reachable: true } },
+			[grantedBuild, ops, typed],
+		);
+		expect(computers).toStrictEqual([
+			{ id: "own-1", label: hubListLabel(own()), connected: true },
+			{ id: "h1", label: "MacBook", connected: true },
+			{ id: "ops-build", label: "build (ops)", connected: true, via: "h1" },
+			{ id: "typed-build", label: "typed build", connected: true },
 		]);
 	});
 });

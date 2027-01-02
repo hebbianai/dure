@@ -2136,7 +2136,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
   function computersSheet(): HTMLElement {
-    return renderComputersSheet(sheetComputers({ ...state, places: home.reach() }), {
+    return renderComputersSheet(sheetComputers({ ...state, places: home.reach(), held: homeListing().held }), {
       dismiss: nativeBack.bind(() => setState({ computersSheet: false })),
       pair: () => leaveForHomeAction(() => { setState({ computersSheet: false }); void startScan(); }),
       // The form, not 설정's list: the row promises a new connection. Back leads to the list the sheet was over.
@@ -2188,11 +2188,12 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
-    const computers = sheetComputers({ ...state, places: home.reach() });
+    const listing = homeListing();
+    const computers = sheetComputers({ ...state, places: home.reach(), held: listing.held });
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
-        ...homeListing(),
+        ...listing,
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
         approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: asks.keys.answers(), folderAnswers: asks.folders.answersFor(folderCards(Object.values(state.hubSessions))),

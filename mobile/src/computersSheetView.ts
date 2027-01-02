@@ -8,6 +8,7 @@ import iconServer from "./assets/icon-server.svg";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import type { ServerReport } from "./census";
 import { element, glyph, sheetShell } from "./dom";
+import type { HeldAccounts } from "./hostAccounts";
 import { hubListLabel, sortHubs } from "./hubs";
 import { currentLanguage, t } from "./i18n";
 import type { HubRow, ServerRow } from "./ipc";
@@ -37,6 +38,8 @@ export interface ComputersState {
   readonly reports?: readonly ServerReport[];
   /** Whether each place the phone asks for what agents said answers (`PersonalInbox.reach`). */
   readonly places?: readonly PlaceReach[];
+  /** Paired full-Host accounts so a computer's row gives way while the server's own hub answers. */
+  readonly held?: HeldAccounts;
 }
 
 /** A shared server stands under one computer, but any of its granting
@@ -44,6 +47,11 @@ export interface ComputersState {
 export function sheetComputers(state: ComputersState): SheetComputer[] {
   const hubs = sortHubs(state.hubs);
   const isHubOn = (id: string) => !!state.hubSessions[id]?.reachable;
+  const onlineHeld = new Set(
+    hubs
+      .filter(hub => isHubOn(hub.id))
+      .flatMap(hub => state.held?.hubs.get(hub.id)?.hubId ?? []),
+  );
   const places = state.places ?? [];
   const serverPlaces = places
     .filter(place => isServer(place.id))
@@ -59,6 +67,8 @@ export function sheetComputers(state: ComputersState): SheetComputer[] {
       standalone.push({ ...row, connected: !hostDown(state, server.id) });
       continue;
     }
+    const heldBy = state.held?.servers.get(server.id)?.hubId;
+    if (heldBy !== undefined && onlineHeld.has(heldBy)) continue;
 
     const boxId = server.computer_id ?? server.id;
     const granterIds = new Set(granters.map(hub => hub.id));
@@ -77,6 +87,8 @@ export function sheetComputers(state: ComputersState): SheetComputer[] {
       const servers = granted.filter(row => row.via === hub.id);
       for (const place of serverPlaces) {
         if (place.hubId !== hub.id || serverForBox(state.servers, hub.id, place.boxId)) continue;
+        const heldBy = state.held?.boxes.get(hub.id)?.get(place.boxId)?.hubId;
+        if (heldBy !== undefined && onlineHeld.has(heldBy)) continue;
         const answers = connected && place.reachable;
         servers.push({ id: place.id, label: place.label, connected: answers, via: hub.id, ...asOf(answers, place) });
       }
