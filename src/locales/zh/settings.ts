@@ -736,6 +736,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.stopAsk": "不再尝试…",
 	"settings.mobile.removals.stop": "不再尝试",
 	"settings.mobile.removals.stopping": "正在停止…",
+	"settings.mobile.removals.taken": "Dure 也从 {servers} 移除了这部手机的密钥，因为无法判断你是否在这次移除之后又让那里接受它。如果是，请再次在那里允许它。",
 	"settings.mobile.devices.alerts.all": "提醒：所有事件",
 	"settings.mobile.devices.alerts.approvals": "提醒：仅审批",
 	"settings.mobile.devices.alerts.renewSoon": "请在 {date} 前在这部手机上打开 Dure，以继续接收提醒。",

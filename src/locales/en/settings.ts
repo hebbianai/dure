@@ -742,7 +742,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.removals.stopAsk": "Stop trying…",
 	"settings.mobile.removals.stop": "Stop trying",
 	"settings.mobile.removals.stopping": "Stopping…",
-	"settings.mobile.removals.taken": "Dure also removed its key from {servers} and can’t tell whether you turned that on after the removal. If you did, turn it on again.",
+	"settings.mobile.removals.taken": "Dure also took this phone’s key from {servers}, because it can’t tell whether you let the phone in there after this removal. If you did, let it in there again.",
 	"settings.mobile.devices.alerts.all": "Alerts: all events",
 	"settings.mobile.devices.alerts.approvals": "Alerts: approvals only",
 	"settings.mobile.devices.alerts.renewSoon": "Open Dure on this phone by {date} to keep alerts.",

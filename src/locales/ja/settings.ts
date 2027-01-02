@@ -736,6 +736,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.stopAsk": "再試行をやめる…",
 	"settings.mobile.removals.stop": "再試行をやめる",
 	"settings.mobile.removals.stopping": "停止しています…",
+	"settings.mobile.removals.taken": "{servers} からも、このスマートフォンの鍵を取り除きました。この登録解除の後にそこで受け入れるようにしたかどうかを Dure が判断できないためです。受け入れるようにしていた場合は、もう一度有効にしてください。",
 	"settings.mobile.devices.alerts.all": "通知: すべてのイベント",
 	"settings.mobile.devices.alerts.approvals": "通知: 承認のみ",
 	"settings.mobile.devices.alerts.renewSoon": "通知を受け取り続けるには、{date} までにこのスマホで Dure を開いてください。",

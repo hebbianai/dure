@@ -739,6 +739,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.stopAsk": "그만 시도하기…",
 	"settings.mobile.removals.stop": "그만 시도하기",
 	"settings.mobile.removals.stopping": "그만두는 중…",
+	"settings.mobile.removals.taken": "Dure가 {servers}에서도 이 폰의 키를 가져갔습니다. 이 제거 뒤에 그곳에서 폰을 받아들이도록 켰는지 알 수 없기 때문입니다. 켰다면 다시 켜세요.",
 	"settings.mobile.devices.alerts.all": "알림: 모든 이벤트",
 	"settings.mobile.devices.alerts.approvals": "알림: 승인 요청만",
 	"settings.mobile.devices.alerts.renewSoon": "알림을 계속 받으려면 {date}까지 이 폰에서 Dure를 여세요.",

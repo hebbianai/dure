@@ -736,6 +736,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.stopAsk": "Ne plus essayer…",
 	"settings.mobile.removals.stop": "Ne plus essayer",
 	"settings.mobile.removals.stopping": "Arrêt…",
+	"settings.mobile.removals.taken": "Dure a aussi retiré la clé de ce téléphone de {servers}, car il ne peut pas savoir si vous l’y avez accepté après ce retrait. Si c’est le cas, acceptez-le de nouveau sur ce serveur.",
 	"settings.mobile.devices.alerts.all": "Alertes : tous les événements",
 	"settings.mobile.devices.alerts.approvals": "Alertes : approbations uniquement",
 	"settings.mobile.devices.alerts.renewSoon": "Ouvrez Dure sur ce téléphone avant le {date} pour garder les alertes.",
