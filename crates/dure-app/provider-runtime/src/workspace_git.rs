@@ -319,7 +319,10 @@ pub async fn validate_preview_policy(
     };
     validate_branch(project_root, branch)
         .await
-        .map_err(|_| "agent_spawn_worktree_branch_invalid".to_string())?;
+        .map_err(|failure| match failure.code.as_str() {
+            "workspace_branch_invalid" => "agent_spawn_worktree_branch_invalid".to_string(),
+            _ => failure.code,
+        })?;
     resolve_base_commit(project_root, Some(base_commit_sha)).await?;
     if new_plan
         && *branch_mode == AgentSpawnBranchModeV1::Create
@@ -601,9 +604,21 @@ pub mod tests {
 
 #[cfg(all(test, unix))]
 mod without_git_tests {
-    use super::resolve_base_commit;
+    use super::{
+        AgentSpawnBranchModeV1, AgentSpawnWorktreePolicyV1, resolve_base_commit,
+        validate_preview_policy,
+    };
 
     const CHILD: &str = "DURE_TEST_WITHOUT_GIT";
+
+    fn policy(branch: &str) -> AgentSpawnWorktreePolicyV1 {
+        AgentSpawnWorktreePolicyV1::Dedicated {
+            base_commit_sha: "0".repeat(40),
+            branch: branch.into(),
+            branch_mode: AgentSpawnBranchModeV1::Create,
+            checkout_path: None,
+        }
+    }
 
     /// Runs itself again with an empty search path: this process keeps its own,
     /// which other tests use.
@@ -615,12 +630,20 @@ mod without_git_tests {
                 resolve_base_commit(folder.path(), None).await,
                 Err("workspace_git_unavailable".into())
             );
+            assert_eq!(
+                validate_preview_policy(folder.path(), &policy("agent/work"), true).await,
+                Err("workspace_git_unavailable".into())
+            );
             return;
         }
         // Git answers here, and there is no commit.
         assert_eq!(
             resolve_base_commit(folder.path(), None).await,
             Err("agent_spawn_worktree_base_invalid".into())
+        );
+        assert_eq!(
+            validate_preview_policy(folder.path(), &policy("not a branch"), true).await,
+            Err("agent_spawn_worktree_branch_invalid".into())
         );
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "--nocapture"])
