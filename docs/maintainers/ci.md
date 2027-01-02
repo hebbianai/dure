@@ -312,7 +312,8 @@ variable `WINDOWS_SIGNING` is set to `on`, a maintainer creates, in this order:
    `AZURE_TENANT_ID`. None of them is a secret.
 
 Approve a signing within 3 days: the installer is gone after that, and the Windows
-builds of later releases wait until then.
+builds of later releases wait until then. A release from before the signing scripts
+can't be signed: the job says so.
 
 ## Dependency advisories
 
