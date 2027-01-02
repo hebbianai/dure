@@ -56,6 +56,7 @@ export const en: Record<string, string> = {
   "agents.startFailure.worktree": "The worktree couldn't be created.",
   "agents.startFailure.branchOpen": "The worktree couldn't be created: the branch {branch} is already open in another worktree.",
   "agents.startFailure.gitTimeout": "The worktree couldn't be created: Git took too long to answer.",
+  "agents.startFailure.gitUnavailableThere": "Git couldn't be run on {host}. Check that it is installed there and that nothing blocks it.",
   "agents.startFailure.notRepository": "The worktree couldn't be created: the project's folder can't be read as a Git repository.",
   "agents.startFailure.signInSameAccount": "That account's sign-in can't be used. Sign in again.",
   "agents.startFailure.folderGone": "The agent's folder is no longer there.",
