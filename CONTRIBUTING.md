@@ -1028,7 +1028,9 @@ Title a pull request `type(scope): what changes, as a sentence (#issue)`, for
 example `fix(terminal): a resized pane keeps its scrollback (#123)`. The type is
 `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci` or `chore`, and
 the scope names the area you changed. The squash commit on `main` takes this
-title; maintainers may edit it when they merge.
+title; maintainers may edit it when they merge. An optional `What's new: <sentence>`
+line in the description replaces the title in the app's What's new (`none` leaves
+the change out).
 
 ## Checks and review
 

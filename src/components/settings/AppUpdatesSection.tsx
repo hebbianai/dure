@@ -9,6 +9,7 @@ import {
 	SettingsSection,
 } from "@/components/settings/SettingsSection";
 import { useGeneralPageState } from "@/components/settings/useGeneralPageState";
+import { WhatsNewList } from "@/components/settings/WhatsNewList";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/lib/i18n";
@@ -77,6 +78,7 @@ export function AppUpdatesSection() {
 					</Button>
 				)}
 			</SettingRow>
+			{version && <WhatsNewList version={version} />}
 			{worktreeRelease && (
 				<p className="text-xs text-muted-foreground">
 					{t("settings.general.appUpdates.worktreeRebuild")}

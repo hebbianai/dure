@@ -942,7 +942,7 @@ pub struct CodexCloudContactLostV1 {
 }
 
 /// What the ID of the input starts with that asks a cloud thread for the
-/// answer Dure missed. A turn this input started is not asked for again.
+/// answer Dure missed. The rest names the exit that prompted the question.
 pub const CODEX_CLOUD_ANSWER_INPUT_PREFIX: &str = "cloud-answer-";
 
 impl CodexCloudContactLostV1 {
@@ -981,6 +981,34 @@ impl CodexCloudContactLostV1 {
             reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause}"),
             followed: true,
             ..Self::new(cause, true)
+        }
+    }
+
+    /// Each question names the exit that prompted it. Follow those links back
+    /// to the first loss, even when a restart interrupted several questions.
+    /// A missing link never starts a new day.
+    #[must_use]
+    pub fn answer_deadline<'a>(
+        provider: &ProviderIdV1,
+        rows: &'a [AgentTimelineRowV1],
+        mut question: &'a str,
+    ) -> Option<i64> {
+        let mut before = i64::MAX;
+        loop {
+            let id = crate::refused_steer_original_id(question).unwrap_or(question);
+            let exit = id.strip_prefix(CODEX_CLOUD_ANSWER_INPUT_PREFIX)?;
+            let row = rows
+                .iter()
+                .rev()
+                .find(|row| row.cursor.sequence < before && row.item.item_id.as_str() == exit)?;
+            if !row.item.codex_cloud_client_exit(provider)?.followed {
+                return None;
+            }
+            question = row.item.client_message_id.as_ref()?.as_str();
+            if !question.starts_with(CODEX_CLOUD_ANSWER_INPUT_PREFIX) {
+                return Some(row.item.created_at_ms.saturating_add(24 * 60 * 60 * 1000));
+            }
+            before = row.cursor.sequence;
         }
     }
 

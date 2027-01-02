@@ -51,7 +51,8 @@ use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
 use dure_backend_client::local_stream::LocalStream;
 use dure_hub_protocol::notice::{
     ANSWER_NOTICE_PREFIX, HubNoticeAnswer, LimitFacts, MAX_NOTICE_CODE_POINTS, NoticeReply,
-    NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name, is_notice_id,
+    NoticeTextRefusal, NoticeTurn, check_kept_notice_text, check_notice_text, check_server_name,
+    is_notice_id,
 };
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
@@ -201,6 +202,8 @@ pub(crate) struct FeedEvent {
     pub(crate) sender: Option<Sender>,
     /// Where it is kept, for an app to open it there.
     pub(crate) kept: Option<KeptAt>,
+    /// The exact turn an answer alert (`t.*`) was raised for (#5689).
+    pub(crate) turn: Option<NoticeTurn>,
 }
 
 /// Its `Debug` leaves the text out.
@@ -1150,6 +1153,7 @@ async fn kept_alert(
             sender: Some(sender.clone()),
             kept: Some(at.clone()),
             summary_count: summary.map(|s| s.count),
+            turn: None,
         };
         alert_within(state, event, None, desktop_wait).await
     } else {
@@ -1216,6 +1220,7 @@ async fn schedule_summary(state: &ServiceState, due: Instant, sender: Sender, at
                 sender: Some(sender),
                 kept: Some(at),
                 summary_count: Some(summary.count),
+                turn: None,
             };
             alert_within(&state, event, None, RECEIPT_WAIT).await;
         }
@@ -1485,6 +1490,7 @@ pub(super) async fn announce_limit(
         sender: Some(sender),
         kept: None,
         summary_count: None,
+        turn: None,
     };
     let (desktop, phone) = alert_within(state, event, None, Duration::ZERO).await;
     desktop.status != "not_sent" || phone == PhonePart::Queued
@@ -1497,6 +1503,7 @@ const ANSWER_PHONE_WAIT: Duration = Duration::from_secs(2);
 /// Context for an answer alert (#3242).
 struct AnswerAlert {
     reply: Option<NoticeReply>,
+    turn: Option<NoticeTurn>,
     finished_at_ms: i64,
     from_phone: bool,
 }
@@ -1504,6 +1511,7 @@ struct AnswerAlert {
 /// Alerts once with the beginning of an answer the person typed for, under
 /// the turn's `id`. It spends [`ANSWER_PACE`] alone, and only once an app or a
 /// phone took it. It is not kept: the answer is in the agent.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn alert_answer(
     state: &ServiceState,
     sender: Sender,
@@ -1512,6 +1520,7 @@ pub(super) async fn alert_answer(
     finished_at_ms: i64,
     from_phone: bool,
     reply: Option<NoticeReply>,
+    turn: Option<NoticeTurn>,
 ) {
     let agent = sender.agent_id.clone();
     let budgets = || {
@@ -1528,6 +1537,7 @@ pub(super) async fn alert_answer(
         sender: Some(sender),
         kept: None,
         summary_count: None,
+        turn: turn.clone(),
     };
     let (desktop, phone) = alert_within_answer(
         state,
@@ -1536,6 +1546,7 @@ pub(super) async fn alert_answer(
         RECEIPT_WAIT,
         Some(AnswerAlert {
             reply,
+            turn,
             finished_at_ms,
             from_phone,
         }),
@@ -1594,6 +1605,7 @@ async fn alert(
         sender: sender.cloned(),
         kept: None,
         summary_count: None,
+        turn: None,
     };
     alert_within(state, event, relayed, RECEIPT_WAIT).await
 }
@@ -1665,9 +1677,11 @@ async fn alert_within_answer(
         unless_read: event.kept.as_ref().filter(|_| told.is_some()),
         answer_finished_at_ms: answer.as_ref().map(|answer| answer.finished_at_ms),
     };
-    let phone = state
-        .phone_hub
-        .send_notice(notice, answer.and_then(|answer| answer.reply));
+    let (reply, turn) = match answer {
+        Some(answer) => (answer.reply, answer.turn),
+        None => (None, None),
+    };
+    let phone = state.phone_hub.send_notice(notice, reply, turn);
     let desktop = match (relayed, answered) {
         (Some(_), _) => DesktopReceipt::not_sent("relayed"),
         (None, Some(desktop)) => desktop,
@@ -1734,7 +1748,7 @@ pub(crate) struct PhoneNotice<'a> {
 impl PhoneHubService {
     #[cfg(test)]
     pub(crate) fn notice_to_phones(&self, notice: PhoneNotice<'_>) -> PhonePart {
-        self.send_notice(notice, None)
+        self.send_notice(notice, None, None)
     }
 
     /// Hand the notice to the phones that can be sent it, from its own task,
@@ -1742,7 +1756,12 @@ impl PhoneHubService {
     /// push service is configured and a phone that takes messages is
     /// registered with it. One that waits for a desktop to read it is
     /// `queued` too: unless the person reads it there, it goes.
-    fn send_notice(&self, notice: PhoneNotice<'_>, reply: Option<NoticeReply>) -> PhonePart {
+    fn send_notice(
+        &self,
+        notice: PhoneNotice<'_>,
+        reply: Option<NoticeReply>,
+        turn: Option<NoticeTurn>,
+    ) -> PhonePart {
         let agent_id = notice.sender.map(|sender| sender.agent_id.as_str());
         let route = self.notice_route(notice.key, agent_id, notice.told_by_host);
         let NoticeRoute {
@@ -1787,6 +1806,7 @@ impl PhoneHubService {
                 answer.limit_count = notice.limit_count;
                 if server.is_none() {
                     answer.reply = reply;
+                    answer = answer.with_turn(turn);
                 }
                 Some(answer.with_limit_facts(notice.limit_facts))
             }
@@ -2022,26 +2042,34 @@ async fn stream(
         // The subscriber each event is for, so an app whose feed opened again
         // answers under the subscriber it is now. It is a random id, read
         // only by this backend's own user, and printed nowhere.
-        let mut body = json!({
-            "schemaVersion": 1,
-            "topic": TOPIC,
-            "subscriptionRequestId": request_id,
-            "subscriber": subscriber,
-            "notice": {
-                "id": event.id,
-                "text": event.text,
-                "sender": event.sender.as_ref().map_or(Value::Null, Sender::feed_json),
-                "kept": event.kept.as_ref().map_or(Value::Null, KeptAt::json),
-            },
-        });
-        if let Some(limit) = event.limit {
-            body["notice"]["limit"] = json!(limit);
-        }
-        if let Some(count) = event.summary_count {
-            body["notice"]["summaryCount"] = json!(count);
-        }
+        let body = feed_event_body(&request_id, &subscriber, event);
         write_subscription_event(&mut writer, &state, body).await?;
     }
+}
+
+fn feed_event_body(request_id: &str, subscriber: &str, event: FeedEvent) -> Value {
+    let mut body = json!({
+        "schemaVersion": 1,
+        "topic": TOPIC,
+        "subscriptionRequestId": request_id,
+        "subscriber": subscriber,
+        "notice": {
+            "id": event.id,
+            "text": event.text,
+            "sender": event.sender.as_ref().map_or(Value::Null, Sender::feed_json),
+            "kept": event.kept.as_ref().map_or(Value::Null, KeptAt::json),
+        },
+    });
+    if let Some(limit) = event.limit {
+        body["notice"]["limit"] = json!(limit);
+    }
+    if let Some(count) = event.summary_count {
+        body["notice"]["summaryCount"] = json!(count);
+    }
+    if let Some(turn) = event.turn {
+        body["notice"]["turn"] = json!(turn);
+    }
+    body
 }
 
 #[cfg(test)]

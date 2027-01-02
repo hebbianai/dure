@@ -127,6 +127,11 @@ export function unconfirmedTurn(input) {
     (input.receipt?.state === "failed" && input.receipt.providerReceipt?.errorCode === "agent_conversation_turn_unconfirmed"));
 }
 
+const receiptTimestamps = (receipt) => ({
+  ...(Number.isSafeInteger(receipt?.intent?.requestedAtMs) ? { sentAtMs: receipt.intent.requestedAtMs } : {}),
+  ...(Number.isSafeInteger(receipt?.updatedAtMs) ? { wokeAtMs: receipt.updatedAtMs } : {}),
+});
+
 /** What the backend's receipt for one input says became of it: the
  * provider's reason when it refused the input, and the client message ID
  * the conversation keeps it under when it took it. */
@@ -136,7 +141,9 @@ function delivery(input, ids) {
   if (input?.kind === "queued" && receipt?.state === "canceled") return { withdrawn: true };
   const outcome = agentInputOutcome({ kind: input?.kind, ...receipt }, ids);
   if (outcome.failed) return { ...outcome, providerReceipt: receipt.providerReceipt };
-  return outcome.delivery ? { ...outcome, inputId: ids.clientMessageId, ...taken(input) } : outcome;
+  return outcome.delivery
+    ? { ...outcome, inputId: ids.clientMessageId, ...taken(input), ...receiptTimestamps(receipt) }
+    : outcome;
 }
 
 export function providerFailure(providerReceipt) {
@@ -164,7 +171,7 @@ function delivered(answer, body) {
   // and reads what the queue waits on (chat-queue-wait.mjs).
   const providerGone = answer.delivery === "relaunching";
   return { delivery, inputId: receipt.intent.clientMessageId, ...(providerGone ? { providerGone } : {}),
-    ...taken(answer.input) };
+    ...taken(answer.input), ...receiptTimestamps(receipt) };
 }
 
 /** Has the backend deliver the input. While the backend refuses it for now
@@ -333,6 +340,8 @@ export async function sendChatInput({
     return {
       agentId, sessionId: interactionSessionId, enter: true, byteLength: Buffer.byteLength(text, "utf8") + 1,
       receipt: { kind: "structured_chat", delivery: outcome.delivery, inputId: outcome.inputId },
+      ...(outcome.sentAtMs !== undefined ? { sentAtMs: outcome.sentAtMs } : {}),
+      ...(outcome.wokeAtMs !== undefined ? { wokeAtMs: outcome.wokeAtMs } : {}),
       ...(outcome.providerGone ? { providerGone: true } : {}),
       ...(outcome.dispatched ? { dispatched: true } : {}),
     };

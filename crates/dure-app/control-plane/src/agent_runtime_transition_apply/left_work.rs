@@ -39,7 +39,7 @@ use dure_app::{
 };
 use dure_app_sqlite::{RestartOutcomes, RestartProcess};
 use hebbian_process_sampler::{
-    ProcessRecord, SharedProcessSampler, process_has_ended, process_start_time,
+    DureWait, ProcessRecord, SharedProcessSampler, process_has_ended, process_start_time,
 };
 use hmux_client::LocalSessionCatalog;
 use serde::{Deserialize, Serialize};
@@ -892,6 +892,52 @@ async fn read<T: Send + 'static>(
         .ok()?
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static QUIET_WAIT: Option<bool>;
+}
+
+/// An explicit CLI wait below a quiet provider explains its silence. A
+/// restarted backend may not have seen the waiting CLI reconnect yet.
+/// Missing evidence means try again. Arguments stay on this computer.
+pub(crate) async fn has_dure_wait(provider: u32) -> Option<bool> {
+    #[cfg(test)]
+    if let Ok(wait) = QUIET_WAIT.try_with(|wait| *wait) {
+        return wait;
+    }
+    read(move || {
+        let table = table_with(provider, FRESH).ok()?;
+        tree_wait(&table, provider, hebbian_process_sampler::process_argv)
+    })
+    .await
+}
+
+fn tree_wait(
+    table: &[ProcessRecord],
+    provider: u32,
+    argv: impl Fn(u32) -> Option<Vec<String>>,
+) -> Option<bool> {
+    let below = descendants(table, provider);
+    for one in &below {
+        // A listing joins arguments with spaces, even inside a path.
+        // Only read exact arguments for possible launchers. Unrelated
+        // tools can run under other users and be unreadable.
+        if !one
+            .command
+            .split_whitespace()
+            .any(DureWait::possible_launcher)
+        {
+            continue;
+        }
+        if DureWait::from_argv(&argv(one.pid)?)
+            .is_some_and(|wait| wait.waiting(below.iter().any(|p| p.parent_pid == one.pid)))
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 /// The complete process table, `process` in it, no older than `max_age`.
 pub(super) fn table_with(process: u32, max_age: Duration) -> io::Result<Vec<ProcessRecord>> {
     Ok(SharedProcessSampler::host_default()?
@@ -996,6 +1042,51 @@ mod tests {
     use super::*;
 
     const PROVIDER: u32 = 10;
+
+    #[test]
+    fn quiet_child_waits_with_spaces_in_the_launcher_and_legacy_cli_names() {
+        for bin in ["dure.mjs", "hebbian-ade", "hebbian-ide"] {
+            let args = vec![
+                "/opt/Node Tools/bin/node".into(),
+                format!("/a path/{bin}"),
+                "wait".into(),
+            ];
+            let table = [row(11, PROVIDER, 1, &args.join(" "))];
+            assert_eq!(
+                tree_wait(&table, PROVIDER, |_| Some(args.clone())),
+                Some(true)
+            );
+        }
+        for unreadable in ["(node)", "[dure]"] {
+            let table = [row(11, PROVIDER, 1, unreadable)];
+            assert_eq!(tree_wait(&table, PROVIDER, |_| None), None);
+        }
+    }
+
+    #[test]
+    fn quiet_child_before_a_turn_reconnects_is_waiting_until_its_command_starts() {
+        let mut table = vec![row(11, PROVIDER, 1, "node")];
+        let args = |pid| {
+            Some(if pid == 11 {
+                vec![
+                    "node".into(),
+                    "dure.mjs".into(),
+                    "turn".into(),
+                    "build".into(),
+                ]
+            } else {
+                vec!["build".into()]
+            })
+        };
+        assert_eq!(tree_wait(&table, PROVIDER, args), Some(true));
+        table.push(row(12, 11, 1, "build"));
+        assert_eq!(tree_wait(&table, PROVIDER, args), Some(false));
+        assert_eq!(tree_wait(&table, PROVIDER, |_| None), None);
+        let mut provider = vec![row(PROVIDER, 1, 1, "provider")];
+        assert_eq!(tree_wait(&provider, PROVIDER, args), Some(false));
+        provider.push(row(13, PROVIDER, 1, "sudo"));
+        assert_eq!(tree_wait(&provider, PROVIDER, |_| None), Some(false));
+    }
 
     fn row(pid: u32, parent_pid: u32, session_id: u32, command: &str) -> ProcessRecord {
         ProcessRecord {

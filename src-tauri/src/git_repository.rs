@@ -8,7 +8,11 @@ use std::time::Duration;
 pub enum RepositoryStatus {
     Repository,
     NotRepository,
-    Unknown { detail: String },
+    /// Windows refuses to run Git.
+    Blocked,
+    Unknown {
+        detail: String,
+    },
 }
 
 fn observation(code: i32, stdout: &str, stderr: &str) -> RepositoryStatus {
@@ -54,6 +58,7 @@ fn observe(command: &CommandSpec, timeout: Duration) -> RepositoryStatus {
             &String::from_utf8_lossy(&output.stdout),
             &String::from_utf8_lossy(&output.stderr),
         ),
+        Err(hebbian_bounded_process::CommandFailure::Blocked) => RepositoryStatus::Blocked,
         Err(error) => RepositoryStatus::Unknown {
             detail: format!("Git repository check failed: {}", error.stage()),
         },
@@ -105,6 +110,17 @@ mod tests {
                 RepositoryStatus::Unknown { .. }
             ));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_that_windows_blocks_is_not_just_unknown() {
+        let mut command = CommandSpec::new("cmd.exe");
+        command.args(["/d", "/c", "exit -1058471934"]);
+        assert_eq!(
+            observe(&command, Duration::from_secs(30)),
+            RepositoryStatus::Blocked
+        );
     }
 
     #[cfg(unix)]

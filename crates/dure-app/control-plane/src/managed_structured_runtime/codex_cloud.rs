@@ -628,6 +628,25 @@ pub(super) async fn close_interrupted(
         .max_by_key(|(sequence, _)| *sequence);
     let Some((_, commit)) = pushed else {
         let resumable = binding.provider_conversation_ref.is_some();
+        // Nobody waits for the answer of a turn that a person stopped.
+        let stop = turn_stop_asked_evidence();
+        let follow = follow
+            && !snapshot.rows.iter().any(|row| {
+                row.item.turn_id.as_ref() == Some(&turn.turn_id) && row.item.body == stop
+            });
+        let follow = if follow && input.is_none() && asks_for_lost_answer(turn) {
+            // The timeline keeps no message phase. Without the commit above,
+            // an assistant message could still be a progress note.
+            let now = now_ms()?;
+            CodexCloudContactLostV1::answer_deadline(
+                &binding.provider_id,
+                &snapshot.rows,
+                turn.client_message_id.as_str(),
+            )
+            .is_some_and(|until| now < until)
+        } else {
+            follow
+        };
         return lost_client(journal, turn, input, cause, resumable, follow).await;
     };
     let told = snapshot.rows.iter().any(|row| {
@@ -664,7 +683,7 @@ pub(super) async fn lost_client(
     follow: bool,
 ) -> Result<(), CommandError> {
     // Without an answer to its input nobody knows whether the cloud took it.
-    let follow = follow && resumable && input.is_none() && !asks_for_lost_answer(turn);
+    let follow = follow && resumable && input.is_none();
     let lost = if follow {
         CodexCloudContactLostV1::followed(cause)
     } else {
@@ -753,8 +772,9 @@ impl Turn {
             None,
             reason,
             self.thread.is_some(),
-            // Dure hurried it for the next message, which starts now.
-            !client.hurried,
+            // Only backend restart can renew a question. Never follow a
+            // client Dure hurried for the next message, which starts now.
+            !client.hurried && !asks_for_lost_answer(&self.turn),
         )
         .await
     }

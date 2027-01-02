@@ -19,6 +19,7 @@ import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { spawnParentRequestFields } from "./contracts/spawn-parent.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 import { hostName } from "./run-host-check.mjs";
+import { worktreeBase } from "./run-place.mjs";
 import { runPermissions } from "./run-usage.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
 
@@ -457,6 +458,7 @@ export async function enqueueAgentRunWhenMemoryShort({
     prepareOnly: false,
     accountChoice,
     unattended,
+    baseCommitSha: worktreeBase({ destination: { why } }),
     required: acceptsAgentOrigin(backend.profile) ? [AGENT_ORIGIN] : [],
   });
   delete start.prepareOnly;

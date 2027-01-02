@@ -1,10 +1,13 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runDestination } from "../cli/lib/agent-run.mjs";
 import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
 import { CHOOSE_PLACE, CLOUD_CHOICE } from "../cli/lib/contracts/start-place.mjs";
-import { chooseRunPlace, placeForRun, placeLine, placeSaysAccount } from "../cli/lib/run-place.mjs";
+import { chooseRunPlace, placeForRun, placeLine, placeSaysAccount, worktreeBase } from "../cli/lib/run-place.mjs";
 
+// What the backend really answers: kept_place_tests.rs holds it to this file.
+const KEPT = JSON.parse(readFileSync(new URL("../crates/dure-app/control-plane/src/workflow_tests/kept_places.json", import.meta.url), "utf8"));
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 const work = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" };
@@ -74,6 +77,15 @@ describe("dure run --cloud-if-possible", () => {
     const { opts, choice } = await choose([], here(why));
     expect(opts.cloud).toBeUndefined();
     expect(line(choice)).toContain(`Dure chose this computer: ${words}`);
+  });
+
+  it("says what the cloud doesn't get of the folder it was asked from", async () => {
+    const said = async (unsent) => line((await choose([], { ...KEPT.cloudFromFolder.destination, unsent })).choice, undefined, { kind: "provider_default" });
+    expect(await said(KEPT.cloudFromFolder.destination.unsent)).toBe("Dure chose Codex Cloud. It doesn't get 1 changed file and 1 commit from your folder.");
+    expect(await said({ files: 0, commits: 2 })).toBe("Dure chose Codex Cloud. It doesn't get 2 commits from your folder.");
+    for (const unsent of [undefined, null, { files: 0, commits: 0 }, { files: "many" }]) {
+      expect(await said(unsent)).toBe("Dure chose Codex Cloud.");
+    }
   });
 
   it("names the preview branch and warns about changed files only outside the project folder", async () => {
@@ -226,6 +238,43 @@ describe("dure run without a place, for a repository whose person chose the clou
     }
     expect(await run([], { capabilities: [CHOOSE_PLACE] })).toMatchObject({ choice: undefined, bodies: [] });
     expect(await run([], { providerId: "opencode" })).toMatchObject({ choice: undefined, bodies: [] });
+  });
+
+  it("leaves the repeat of a start that Dure kept here to its first plan, and says so", async () => {
+    const { opts, choice } = await run([], { answer: () => ({ result: KEPT.repeated }) });
+    expect(opts.cloud).toBeUndefined();
+    expect(runDestination(opts, { placeChoice: choice }).worktree).toBeUndefined();
+    expect(line(choice, undefined, work, { kind: "dedicated", branch: "agent/fix" })).toBe(
+      "Dure chose this computer, as when this Run was first sent. It works in its own worktree, branch agent/fix.");
+  });
+
+  it("keeps the repeat of an ordinary start ordinary", async () => {
+    const { opts, choice } = await run([], { answer: () => ({ result: KEPT.ordinary }) });
+    expect(choice).toBeUndefined();
+    expect(runDestination(opts, { placeChoice: choice }).worktree).toEqual({ kind: "project_root" });
+  });
+
+  it("starts from the commit of the folder it was asked from only where that is why it stays", async () => {
+    const base = KEPT.folderCommit;
+    const worktree = { kind: "dedicated", branch: "agent/fix", base_commit_sha: base };
+    const commits = (await run([], { answer: () => ({ result: KEPT.folderCommits }) })).choice;
+    expect(worktreeBase(commits)).toBe(base);
+    expect(line(commits, undefined, work, worktree)).toBe("Dure chose this computer: 1 commit isn't pushed, so the cloud wouldn't see it. " +
+      "It works in its own worktree from your folder's commit, branch agent/fix.");
+    const changes = (await run([], { answer: () => ({ result: KEPT.folderChanges }) })).choice;
+    expect(line(changes, undefined, work, worktree)).toBe("Dure chose this computer: 1 changed file and 1 commit aren't pushed, so the cloud wouldn't see them. " +
+      "It works in its own worktree from your folder's commit, branch agent/fix. It doesn't have your changed files.");
+    // The plan is what counts: an earlier one starts where it did.
+    expect(line(commits, undefined, work, { ...worktree, base_commit_sha: "c".repeat(40) })).toContain("own worktree, branch agent/fix.");
+    for (const answer of [KEPT.kept, KEPT.repeated, KEPT.ordinary]) {
+      expect(worktreeBase((await run([], { answer: () => ({ result: answer }) })).choice)).toBeUndefined();
+    }
+    const unread = { ...KEPT.folderCommits.destination, why: { ...KEPT.folderCommits.destination.why, baseCommitSha: "main" } };
+    expect(worktreeBase((await run([], { destination: unread })).choice)).toBeUndefined();
+  });
+
+  it("repeats a start that waits in line with the base it waits with", async () => {
+    expect(worktreeBase((await run([], { answer: () => ({ result: KEPT.waiting }) })).choice)).toBe(KEPT.folderCommit);
   });
 
   it("refuses --here with a cloud option", () => {

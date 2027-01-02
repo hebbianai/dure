@@ -9,7 +9,8 @@ use crate::hub_conversation;
 use crate::CommandError;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::{
-    self, HubPersonalAnswer, PersonalCommand, PersonalFailure, PersonalOutcome, PersonalQuery,
+    self, HubPersonalAnswer, PersonalCommand, PersonalFailure, PersonalKind, PersonalOutcome,
+    PersonalQuery,
 };
 use serde::Deserialize;
 use std::future::Future;
@@ -165,10 +166,21 @@ pub(crate) async fn answer_message(
             box_id: OWN_BOX.to_string(),
             command,
         };
-        hub_personal_command(app.clone(), hub.to_string(), input)
+        send_command(app.clone(), hub.to_string(), input)
     };
     let answering = answer_with(conversation, seq, text, client_id, command);
     within(ANSWER_BUDGET, conversation, agent, command, answering).await
+}
+
+async fn send_command(
+    app: tauri::AppHandle,
+    id: String,
+    input: PersonalCommandInput,
+) -> Result<PersonalOutcome, CommandError> {
+    hub_conversation::exchange(&app, &id, move |stream, token| {
+        command_on_stream(stream, token, input)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -192,10 +204,28 @@ pub async fn hub_personal_query(
     id: String,
     input: PersonalQueryInput,
 ) -> Result<PersonalOutcome, CommandError> {
-    hub_conversation::exchange(&app, &id, move |stream, token| {
+    let recent_first_page = match &input.query {
+        PersonalQuery::Recent { kinds, after, .. }
+            if input.box_id == OWN_BOX && kinds.contains(&PersonalKind::Dm) =>
+        {
+            Some(after.is_none())
+        }
+        _ => None,
+    };
+    let asked_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
+    let result = hub_conversation::exchange(&app, &id, move |stream, token| {
         query_on_stream(stream, token, input)
     })
-    .await
+    .await;
+    if let (Some(first_page), Ok(PersonalOutcome::Result(document))) = (recent_first_page, &result)
+    {
+        crate::alert_withdrawal::reconcile_from_personal(id, document, first_page, asked_at_ms);
+    }
+    result
 }
 
 /// Answer, mark read, or open the conversation with an agent.
@@ -205,10 +235,20 @@ pub async fn hub_personal_command(
     id: String,
     input: PersonalCommandInput,
 ) -> Result<PersonalOutcome, CommandError> {
-    hub_conversation::exchange(&app, &id, move |stream, token| {
-        command_on_stream(stream, token, input)
-    })
-    .await
+    let reconciles_personal = input.box_id == OWN_BOX
+        && matches!(
+            input.command,
+            PersonalCommand::MarkRead { .. } | PersonalCommand::Post { .. }
+        );
+    let result = send_command(app.clone(), id.clone(), input).await;
+    if reconciles_personal {
+        if let Ok(PersonalOutcome::Result(document)) = &result {
+            if document.get("refused").is_none() {
+                crate::alert_withdrawal::reconcile_personal_hub(&app, id);
+            }
+        }
+    }
+    result
 }
 
 #[cfg(test)]

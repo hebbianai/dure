@@ -9,7 +9,7 @@ import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
-import { useChannelsSelection } from "@/components/team/useChannelsSelection";
+import { useChannelMenuControls, useChannelsSelection } from "@/components/team/useChannelsSelection";
 import {
 	useFlowRequest,
 	useFollowWaiting,
@@ -32,7 +32,6 @@ import {
 	joinNeedsPerson,
 	joinStatusKey,
 } from "@/lib/team/flows/workspaceFlows";
-import { organizationControls } from "@/lib/team/grantedControls";
 import { teamSpace } from "@/lib/team/teamSpace";
 import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { cn } from "@/lib/utils";
@@ -42,7 +41,7 @@ export function TeamFlowsMenuItems() {
 	const { organization } = useChannelsSelection();
 	const { snapshot } = useTeamFlows();
 	const open = useTeamFlowsView((view) => view.open);
-	const may = organizationControls(organization?.granted ?? []);
+	const may = useChannelMenuControls(organization);
 	// An invite is signed: only where this app's keys can sign it.
 	const signs = snapshot.workspaces.some(
 		(workspace) => workspace.id === organization?.id && workspace.manages,
@@ -197,6 +196,10 @@ export function TeamFlowsDialogs() {
 	switch (dialog?.kind) {
 		case "create":
 			return <TeamCreateDialog />;
+		case "inviteAgent":
+			return <TeamCreateDialog key={dialog.agentId} agent={dialog} />;
+		case "resumeAgent":
+			return <TeamInviteDialog key={dialog.setup.organization} organization={dialog.setup.organization} agent={dialog.setup} />;
 		case "join":
 			// A new key per join, so a form left half-filled never carries
 			// over to the progress of another.

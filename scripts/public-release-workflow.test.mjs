@@ -1033,6 +1033,19 @@ test("Linux packages build on hosted runners that receive no credentials", () =>
   expect(checkout.with.ref).toBe("${{ needs.supply.outputs.sha }}");
 });
 
+test("every release build of the app has the history and tags that What's new is read from (#5714)", () => {
+  const forRelease = "${{ inputs.published-host-tools && '0' || '1' }}";
+  const windows = YAML.parse(fs.readFileSync(".github/workflows/windows-desktop-build.yml", "utf8"));
+  const windowsRelease = YAML.parse(fs.readFileSync(".github/workflows/windows-release.yml", "utf8"));
+  const source = (job) => job.steps.find((step) => step.uses?.startsWith("actions/checkout@") && !/github\.sha/.test(step.with.ref));
+  expect(source(workflow.jobs.build).with["fetch-depth"]).toBe(0);
+  expect(source(workflow.jobs.draft).with["fetch-depth"]).toBe(0);
+  expect(source(linuxWorkflow.jobs.package).with["fetch-depth"]).toBe(forRelease);
+  expect(source(windows.jobs.build).with["fetch-depth"]).toBe(forRelease);
+  expect(workflow.jobs["linux-packages"].with["published-host-tools"]).toBe(true);
+  expect(windowsRelease.jobs.installer.with["published-host-tools"]).toBe(true);
+});
+
 test("only the protected manifest signer takes the key while the desktop compiles", () => {
   const job = workflow.jobs["linux-manifests"];
   expect(job.needs).toEqual(["source", "version"]);

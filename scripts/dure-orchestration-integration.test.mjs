@@ -1372,6 +1372,26 @@ describe("immutable generic orchestration integration", () => {
       expect(asked).not.toHaveBeenCalled();
     });
 
+    it("refuses a project's install too where the project is the home folder", () => {
+      const root = fixture();
+      const run = (options) => mutateOrchestrationIntegrations({
+        action: "install", cliScriptPath: CLI, channel: "stable", homeDirectory: root, ...options,
+      });
+      run({ global: true, approval: true });
+      vi.spyOn(location, "closeToOthers").mockReturnValue("changeable");
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      const before = everything(root);
+      const link = path.join(root, "project");
+      fs.mkdirSync(link);
+      fs.symlinkSync(inHome(root, ".codex"), path.join(link, ".codex"), "junction");
+      const linked = everything(root);
+      expect(() => run({ global: false, workspaceRoot: root })).toThrow("Other accounts on this computer may change");
+      expect(() => run({ global: false, workspaceRoot: link, provider: "codex" })).toThrow("Other accounts on this computer may change");
+      expect(everything(root)).toEqual(linked);
+      fs.rmSync(link, { recursive: true });
+      expect(everything(root)).toEqual(before);
+    });
+
     it.runIf(windows)("knows them by their access list (requires Windows)", () => {
       const root = fixture();
       const run = (action) => mutateOrchestrationIntegrations({

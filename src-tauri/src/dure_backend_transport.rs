@@ -23,7 +23,9 @@ use operation_capability::{
     schedule_account_keep, schedule_progress, schedule_removal_pause, turn_notice, window_may_send,
     WindowRefusal, ACCOUNT_USAGE_BY_AGENT, ACCOUNT_USAGE_BY_AGENT_OPERATION,
 };
-pub(crate) use proven_servers::ProvenServer;
+#[cfg(all(test, unix))]
+pub(crate) use proven_servers::tests::{ask, two_key_server};
+pub(crate) use proven_servers::{key_digest, PreferredKeys, ProvenServer};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -73,7 +75,7 @@ struct CachedConnection {
     selected: SelectedProfile,
     connection: PersistentConnection,
     /// The one key it is held to, if it is.
-    only_key: Option<PinnedKey>,
+    only_key: Option<Arc<PinnedKey>>,
 }
 
 /// Which of a profile's kept connections a request goes over. Each serves one request
@@ -653,7 +655,7 @@ impl DureBackendTransportState {
         }
         let mut last_error = None;
         let mut connected_before = false;
-        let mut not_proved = false;
+        let mut not_proved = None;
         for attempt in 0..=2 {
             // One over SSH is there before it has signed in, and what it is handed
             // waits in it until then.
@@ -662,7 +664,11 @@ impl DureBackendTransportState {
                 // Only the first new connection is held to one key
                 // (`proven_servers`).
                 let only_key = match std::mem::replace(&mut connected_before, true) {
-                    false => self.proven.key_to_try(selected),
+                    false => timeout_at(deadline, self.proven.key_to_try(selected))
+                        .await
+                        .map_err(|_| {
+                            queue_timeout("the backend request queue exceeded its deadline")
+                        })?,
                     true => None,
                 };
                 let connection = match &only_key {
@@ -725,12 +731,11 @@ impl DureBackendTransportState {
                 Err(error) => {
                     // `ssh` ended: the server holds another key, or there is no
                     // way to it. A try with all the keys says which.
-                    let missed = fresh
-                        && error.code == "backend_transport_ssh_failed"
-                        && cached
-                            .as_ref()
-                            .is_some_and(|cached| cached.only_key.is_some());
-                    not_proved |= missed;
+                    not_proved = if fresh && error.code == "backend_transport_ssh_failed" {
+                        cached.as_mut().and_then(|cached| cached.only_key.take())
+                    } else {
+                        None
+                    };
                     retire_connection(&mut cached).await;
                     // Never replay an answer whose receipt was lost.
                     if let Some(unconfirmed) =
@@ -741,7 +746,7 @@ impl DureBackendTransportState {
                     // A replaced backend answers a new connection the same way,
                     // and a route that failed fails again: its reason would
                     // only be lost to the deadline.
-                    let retry = (attempt == 0 || missed)
+                    let retry = (attempt == 0 || not_proved.is_some())
                         && !was_removed
                         && Instant::now() < deadline
                         && error.code != BACKEND_REPLACED_CODE
@@ -797,8 +802,8 @@ impl DureBackendTransportState {
                 let held_to = cached.as_ref().and_then(|cached| cached.only_key.as_ref());
                 if let Some(key) = held_to {
                     self.proven.proved(selected, key);
-                } else if not_proved {
-                    self.proven.did_not_prove(selected);
+                } else if let Some(attempt) = not_proved {
+                    self.proven.did_not_prove(selected, attempt);
                 }
             }
             if !reusable {
@@ -819,7 +824,7 @@ impl DureBackendTransportState {
     }
 
     #[cfg(all(test, unix))]
-    async fn close(&self) {
+    pub(crate) async fn close(&self) {
         let connections = self
             .connections
             .lock()

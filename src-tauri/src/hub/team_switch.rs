@@ -167,7 +167,9 @@ pub(super) async fn status(
     hub: &BackendHub,
 ) -> Result<BackendHubStatus, BackendHubError> {
     let asked = app.state::<HubState>().team_switch.asks();
-    let answer = hub.status().await;
+    let answer = hub
+        .team_status(crate::keystore::protects_teams().ok())
+        .await;
     heard(app, &asked, &answer);
     answer
 }

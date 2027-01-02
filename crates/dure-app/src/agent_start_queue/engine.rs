@@ -273,6 +273,7 @@ const ALLOWED_QUEUED_START_FIELDS: &[&str] = &[
     "executionProfile",
     "accountChoice",
     "worktree",
+    "baseCommitSha",
     "providerConversationRef",
     "permissionOverride",
     "setupCommand",

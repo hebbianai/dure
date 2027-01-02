@@ -5,6 +5,7 @@ use super::super::backend_hub::script::{status, ScriptedBackend};
 use super::super::backend_hub::{BackendHub, BackendHubError, PhoneHubRequests};
 use super::super::host_hub::HostHub;
 use super::super::phones::PhoneHost;
+use super::super::removed_keys::{Taken, Whose};
 use super::*;
 use dure_hub_protocol::catalog::{HubCatalog, HUB_CATALOG_VERSION};
 use dure_hub_protocol::hello::{self, HubRequest};
@@ -133,7 +134,10 @@ impl Drop for RelayedHub {
 
 /// The phone's keys on servers, and what was asked for them.
 #[derive(Default)]
-struct Keys {
+pub(crate) struct Keys {
+    /// Records that are kept as Hmux keeps them. Without them each question is
+    /// only noted.
+    pub(crate) hmux: Option<super::super::removed_keys::tests::Hmux>,
     /// The pairings Hmux lists for the phone, each with when it was made.
     pairings: Vec<(&'static str, u64)>,
     listing: Option<Value>,
@@ -162,9 +166,10 @@ impl Keys {
         }
     }
 
-    fn answer(&self, asked: String) -> Result<Vec<PairingRevokeFailure>, String> {
+    fn answer(&self, asked: String) -> Result<Taken, String> {
         self.asked.lock().unwrap().push(asked);
-        self.left.lock().unwrap().pop().unwrap_or(Ok(Vec::new()))
+        let left = self.left.lock().unwrap().pop().unwrap_or(Ok(Vec::new()));
+        left.map(|left| Taken { left, again: false })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -183,6 +188,9 @@ impl SshInvites for &Keys {
         unimplemented!("a removal starts no invite")
     }
     async fn pairings(&self, device: &str, removed_at_ms: u64) -> Result<Vec<String>, String> {
+        if let Some(hmux) = &self.hmux {
+            return hmux.pairings(device, removed_at_ms);
+        }
         if let Some(listing) = &self.listing {
             return crate::mobile_pairing::phone_pairings_from(
                 &listing.to_string(),
@@ -196,21 +204,20 @@ impl SshInvites for &Keys {
         let then = self.pairings.iter().filter(|(_, at)| *at <= removed_at_ms);
         Ok(then.map(|(id, _)| id.to_string()).collect())
     }
-    async fn revoke(
-        &self,
-        pairings: &[String],
-        forget: bool,
-    ) -> Result<Vec<PairingRevokeFailure>, String> {
+    async fn revoke(&self, phone: &RemovedPhone, forget: bool) -> Result<Taken, String> {
+        if let Some(hmux) = &self.hmux {
+            return hmux.take(&phone.device_id, Whose::Others, forget);
+        }
+        let pairings = phone.pairings.clone().unwrap_or_default();
         if pairings.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Taken::default());
         }
         self.answer(format!("{} forget={forget}", pairings.join(" ")))
     }
-    async fn take_back(
-        &self,
-        device_id: &str,
-        forget: bool,
-    ) -> Result<Vec<PairingRevokeFailure>, String> {
+    async fn take_back(&self, device_id: &str, forget: bool) -> Result<Taken, String> {
+        if let Some(hmux) = &self.hmux {
+            return hmux.take(device_id, Whose::Own, forget);
+        }
         self.answer(format!("invite {device_id} forget={forget}"))
     }
     fn open_code(&self, _: &str, _: bool) -> Result<(), String> {
@@ -235,7 +242,7 @@ impl SshInvites for &Keys {
 }
 
 /// What a removal reaches: the keys, and a server with a hub of its own.
-struct Servers<'a> {
+pub(crate) struct Servers<'a> {
     keys: &'a Keys,
     build_box: ScriptedBackend,
     /// Whether Dure still has that server's backend.
@@ -243,7 +250,7 @@ struct Servers<'a> {
 }
 
 impl<'a> Servers<'a> {
-    fn with(keys: &'a Keys) -> Self {
+    pub(crate) fn with(keys: &'a Keys) -> Self {
         Self::and(keys, ScriptedBackend::default())
     }
 
@@ -292,11 +299,11 @@ fn this_computer() -> String {
     format!("SHA256:{}", "A".repeat(43))
 }
 
-async fn certificate() -> Result<Option<String>, String> {
+pub(crate) async fn certificate() -> Result<Option<String>, String> {
     Ok(Some(this_computer()))
 }
 
-async fn cut() -> Result<Cut, String> {
+pub(crate) async fn cut() -> Result<Cut, String> {
     Ok(Cut::Saved)
 }
 
@@ -305,7 +312,7 @@ async fn no_answer() -> Result<Cut, String> {
 }
 
 /// Whether Dure has the backend a removal names: it has.
-fn known(_: &str) -> bool {
+pub(crate) fn known(_: &str) -> bool {
     true
 }
 

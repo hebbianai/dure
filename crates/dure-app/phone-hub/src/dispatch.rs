@@ -1023,51 +1023,6 @@ pub(super) fn serve(
             )),
             "patch",
         ),
-        HubRequest::CreatePullRequest {
-            session_id,
-            title,
-            body,
-            draft,
-        } => source_control(
-            &mut tls,
-            hub,
-            GitStatusRequest {
-                session_id,
-                want: GitStatusWant::PullRequest,
-                intent: GitStatusIntent::CreateReview { title, body, draft },
-            },
-        ),
-        // 그 sha 가 이 저장소의 커밋인지도 화면에서 확인한다.
-        HubRequest::CommitDetail { session_id, commit } => source_control(
-            &mut tls,
-            hub,
-            GitStatusRequest {
-                session_id,
-                want: GitStatusWant::Commits,
-                intent: GitStatusIntent::CommitDetail { commit },
-            },
-        ),
-        // 로그인의 모양은 `forge.rs` 가 확인하고, 답은 바뀐 뒤의 리뷰다.
-        HubRequest::SetReviewers {
-            session_id,
-            action_id,
-            number,
-            add,
-            remove,
-        } => source_control(
-            &mut tls,
-            hub,
-            GitStatusRequest {
-                session_id,
-                want: GitStatusWant::PullRequest,
-                intent: GitStatusIntent::SetReviewers {
-                    action_id,
-                    number,
-                    add,
-                    remove,
-                },
-            },
-        ),
         // 무엇이 허용되는지는 `scm_write.rs` 가 정한다. 답은 바뀐 뒤의 변경
         // 목록이다. "보냈다" 로 끝내면 폰은 실패를 성공으로 그리고, 목록을 다시
         // 물으면 그 사이에 화면이 닫혀 있을 수 있다.

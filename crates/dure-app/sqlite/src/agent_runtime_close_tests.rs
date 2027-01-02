@@ -1289,7 +1289,7 @@ async fn stopped_by_migrates_from_109_and_records_first_requester_on_admission()
         };
 
         let created = migrated
-            .admit_agent_runtime_close_by(&intent, Some(&requester))
+            .admit_agent_runtime_close_by(&intent, Some(&requester), None)
             .await
             .unwrap();
         let other = crate::StopRequester::Agent {
@@ -1297,7 +1297,7 @@ async fn stopped_by_migrates_from_109_and_records_first_requester_on_admission()
         };
         assert_eq!(
             migrated
-                .admit_agent_runtime_close_by(&intent, Some(&other))
+                .admit_agent_runtime_close_by(&intent, Some(&other), None)
                 .await
                 .unwrap(),
             created

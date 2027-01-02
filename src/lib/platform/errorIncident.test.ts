@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildErrorReportBundle,
+  type BuildErrorReportOptions,
   createErrorIncident,
   currentErrorReportAppMetadata,
+  type ErrorDiagnosticReference,
+  type ErrorIncident,
+  type ErrorIncidentBoundary,
+  type ErrorReportSurface,
   redactErrorReportText,
   serializeErrorReportBundle,
 } from "@/lib/platform/errorIncident";
+import values from "@/lib/platform/errorReportValues.json";
 
 const app = {
   frontendBuildId: "0.1.4+abc123",
@@ -197,5 +203,72 @@ describe("error report bundle", () => {
         code: "0.3.171",
       },
     ]);
+  });
+});
+
+/** Nothing optional, so a new field is a type error until the sample has it. */
+type Complete<T> = T extends object
+  ? { [K in keyof T]-?: Complete<T[K]> }
+  : T;
+
+describe("error report values shared with the desktop's save", () => {
+  it("lists a surface for every boundary", () => {
+    for (const surface of Object.values(values.boundaries)) {
+      expect(Object.keys(values.surfaces)).toContain(surface);
+    }
+  });
+
+  it("keeps the types to the listed values", () => {
+    // @ts-expect-error An unlisted boundary.
+    const boundary: ErrorIncidentBoundary = "unlisted";
+    // @ts-expect-error An unlisted surface.
+    const surface: ErrorReportSurface = "unlisted";
+    // @ts-expect-error An unlisted diagnostic kind.
+    const kind: ErrorDiagnosticReference["kind"] = "unlisted";
+
+    expect(Object.keys(values.boundaries)).not.toContain(boundary);
+    expect(Object.keys(values.surfaces)).not.toContain(surface);
+    expect(Object.keys(values.diagnosticKinds)).not.toContain(kind);
+  });
+
+  // `src-tauri/src/error_report.rs` saves this file with its real check. After
+  // an intended change, `vitest run -u` writes it again.
+  it("builds the complete report that the desktop's test saves", async () => {
+    const diagnostics: Record<
+      ErrorDiagnosticReference["kind"],
+      Complete<Omit<ErrorDiagnosticReference, "kind">>
+    > = {
+      backend_loop: { code: "sample_loop", reference: "sample/src/loop.rs:12" },
+      backend_receipt: { code: "sample_receipt", reference: "receipt-1" },
+      backend_version: { code: "0.0.1", reference: "build-1" },
+      hmux_connection: { code: "sample_connection", reference: "connection-1" },
+      render: { code: "sample_render", reference: "render-1" },
+    };
+    const incident: Complete<ErrorIncident> = {
+      boundary: "app",
+      surface: "main",
+      occurredAt: "2027-01-02T00:00:00.000Z",
+      error: {
+        name: "SampleError",
+        message: "sample failure",
+        stack: "SampleError: sample failure\n at Sample (src/Sample.tsx:1:2)",
+      },
+      componentStack: "\n at Sample (src/Sample.tsx:1:2)",
+      diagnostics: Object.entries(diagnostics).map(([kind, rest]) => ({
+        kind: kind as ErrorDiagnosticReference["kind"],
+        ...rest,
+      })),
+    };
+    const options: Complete<BuildErrorReportOptions> = {
+      app: { frontendBuildId: "0.0.1+sample", channel: "sample" },
+      createdAt: "2027-01-02T00:01:00.000Z",
+      notes: "sample notes",
+    };
+
+    await expect(
+      serializeErrorReportBundle(buildErrorReportBundle(incident, options)),
+    ).toMatchFileSnapshot(
+      "../../../src-tauri/testdata/error-report-v1.json",
+    );
   });
 });

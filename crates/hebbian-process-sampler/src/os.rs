@@ -303,15 +303,19 @@ pub(crate) fn program_path(pid: u32) -> io::Result<Option<Vec<u8>>> {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[must_use]
 pub fn process_argv(pid: u32) -> Option<Vec<String>> {
-    let bytes = process_argument_bytes(pid)?;
+    arguments_from_bytes(&process_argument_bytes(pid)?)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn arguments_from_bytes(bytes: &[u8]) -> Option<Vec<String>> {
     #[cfg(target_os = "macos")]
-    return macos_process_arguments(&bytes);
+    return macos_process_arguments(bytes);
     #[cfg(target_os = "linux")]
     {
         if bytes.is_empty() {
             return None;
         }
-        nul_separated_arguments(&bytes)
+        nul_separated_arguments(bytes)
     }
 }
 

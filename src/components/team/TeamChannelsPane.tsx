@@ -3,7 +3,7 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
-import { useChannelsSelection } from "@/components/team/useChannelsSelection";
+import { useChannelMenuControls, useChannelsSelection } from "@/components/team/useChannelsSelection";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -23,7 +23,6 @@ import {
 	type TeamNotice,
 } from "@/lib/team/teamModel";
 import { unmoved, useChannelsView } from "@/lib/team/channelsViewStore";
-import { organizationControls } from "@/lib/team/grantedControls";
 import { teamPrincipalLine } from "@/lib/team/principalLine";
 import { settle } from "@/lib/team/teamNotices";
 import { workspaceLabel } from "@/lib/team/workspaceLabel";
@@ -317,7 +316,7 @@ export function TeamChannelsPane({
 			return next;
 		});
 	const dmNotice = organization && dmNotices.get(organization.id);
-	const may = organizationControls(organization?.granted ?? []);
+	const may = useChannelMenuControls(organization);
 	const { channels, dms } = useMemo(() => {
 		const byTitle = (a: TeamListedConversation, b: TeamListedConversation) =>
 			(conversationTitle(snapshot, a.conversation) ?? "").localeCompare(

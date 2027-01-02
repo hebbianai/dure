@@ -457,7 +457,7 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
     .unwrap();
 
     let (observed_binding, mut observed_runtime) = manager
-        .prepare_launch(binding.clone(), workspace_id.as_str(), &workspace)
+        .prepare_launch(binding.clone(), workspace_id.as_str(), &workspace, false)
         .await
         .unwrap();
 

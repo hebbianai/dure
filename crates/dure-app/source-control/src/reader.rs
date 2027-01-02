@@ -125,6 +125,8 @@ impl Budget {
 pub enum ReadFailure {
     /// git is not installed, or not on `PATH`.
     ReaderMissing,
+    /// Windows refuses to run git ([`CommandFailure::Blocked`]).
+    ReaderBlocked,
     /// The read's deadline passed before or during this command.
     TimedOut,
     /// The command printed more than the budget allows.
@@ -141,6 +143,18 @@ pub enum ReadFailure {
     Exited { code: Option<i32>, stderr: String },
 }
 
+impl From<CommandFailure> for ReadFailure {
+    fn from(failure: CommandFailure) -> Self {
+        match failure {
+            CommandFailure::ProgramNotFound => Self::ReaderMissing,
+            CommandFailure::Blocked => Self::ReaderBlocked,
+            CommandFailure::Timeout(_) => Self::TimedOut,
+            CommandFailure::OutputLimit => Self::OutputTooLarge,
+            _ => Self::ReaderFailed,
+        }
+    }
+}
+
 impl ReadFailure {
     /// A stable name for the reader's own refusals, which a caller says in its
     /// own words. `None` for git's refusal: those words are git's.
@@ -148,6 +162,7 @@ impl ReadFailure {
     pub fn code(&self) -> Option<&'static str> {
         match self {
             Self::ReaderMissing => Some("reader_missing"),
+            Self::ReaderBlocked => Some("reader_blocked"),
             Self::TimedOut => Some("timed_out"),
             Self::OutputTooLarge => Some("output_too_large"),
             Self::ReaderFailed => Some("reader_failed"),
@@ -374,14 +389,7 @@ impl GitReader {
         }
 
         let output =
-            run(&command, remaining, self.budget.output_limit).map_err(
-                |failure| match failure {
-                    CommandFailure::ProgramNotFound => ReadFailure::ReaderMissing,
-                    CommandFailure::Timeout(_) => ReadFailure::TimedOut,
-                    CommandFailure::OutputLimit => ReadFailure::OutputTooLarge,
-                    _ => ReadFailure::ReaderFailed,
-                },
-            )?;
+            run(&command, remaining, self.budget.output_limit).map_err(ReadFailure::from)?;
         let code = output.status.code();
         if code == Some(0) || (exits == Exits::DifferencesAreAnswers && code == Some(1)) {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
@@ -395,7 +403,7 @@ impl GitReader {
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, GitReader, ReadFailure};
+    use super::{Budget, CommandFailure, GitReader, ReadFailure};
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -451,6 +459,7 @@ mod tests {
             .collect();
         let printed: Vec<String> = [
             ReadFailure::ReaderMissing,
+            ReadFailure::ReaderBlocked,
             ReadFailure::TimedOut,
             ReadFailure::OutputTooLarge,
             ReadFailure::ReaderFailed,
@@ -462,6 +471,10 @@ mod tests {
         .collect();
 
         assert_eq!(printed, expected);
+        assert_eq!(
+            ReadFailure::from(CommandFailure::Blocked),
+            ReadFailure::ReaderBlocked
+        );
         let git_refusal = ReadFailure::Exited {
             code: Some(128),
             stderr: "fatal: not a git repository\n".to_string(),

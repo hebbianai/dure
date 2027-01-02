@@ -1835,3 +1835,137 @@ async fn phone_reading_and_prompt_origin_control_answer_pushes() {
         assert_eq!(got_tokens, case.expected_tokens, "{}", case.name);
     }
 }
+
+/// A Chat answer alert carries the exact read-mark count
+/// (`<interaction session>:<timeline epoch>`, `turn_completed_sequence`) on the
+/// desktop feed, and omits it from the push payload (#5689).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_answer_alert_carries_the_chat_read_mark_count_and_omits_it_from_push() {
+    use crate::phone_hub::notices::{self, Notices};
+    use dure_hub_protocol::notice::NoticeTurn;
+
+    let mut watched = Watched::hosting().await;
+    let phone = watched.phone("aa", PushPreference::All);
+    watched.hosts.state.phone_hub.notices = Notices::new(watched.home.path(), true);
+    watched
+        .hosts
+        .state
+        .phone_hub
+        .notices
+        .hold_phones_for(Duration::ZERO);
+    let mut chat = Chat::join(&watched, "person").await;
+    assert_eq!(
+        watched
+            .hosts
+            .state
+            .phone_hub
+            .notices
+            .record
+            .answers_since(999_000)
+            .await,
+        999_000
+    );
+    chat.takes(&watched, Some(AgentInputOriginV1::Person)).await;
+    chat.does(
+        &watched,
+        &[
+            Did::Started("s-1"),
+            Did::Says("The build is fixed.\nDetails."),
+            Did::Finished("f-1"),
+        ],
+    )
+    .await;
+    let expected_turns = u64::try_from(
+        watched
+            .hosts
+            .state
+            .store
+            .latest_agent_turn_completed(&chat.binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .sequence,
+    )
+    .unwrap();
+    let expected_epoch = dure_phone_hub::row_state::chat_count(
+        chat.binding.interaction_session_id.as_str(),
+        chat.binding.timeline_epoch.as_str(),
+    );
+
+    let state = Arc::new(watched.hosts.state);
+    state.phone_hub.shutdown().await;
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    let alerting = state.phone_hub.alerting().unwrap();
+    alerting
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        });
+    let (subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+
+    let mut watch = Watch::new(&state, Arc::new(|| 1_000_000), Arc::default());
+    watch.backend = Arc::downgrade(&state);
+    watch.begin(Some(alerting));
+    watch.include_opening_chats().await;
+
+    let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+        .await
+        .expect("the desktop is told")
+        .unwrap();
+    assert_eq!(event.text, "The build is fixed.");
+    assert_eq!(
+        event.turn,
+        Some(NoticeTurn {
+            terminal_epoch: expected_epoch.clone(),
+            turns: expected_turns,
+        })
+    );
+
+    // Raising the Chat agent's read mark with the exact count carried by the
+    // alert succeeds without clamping.
+    let stored = crate::agent_read::raise(
+        &state,
+        &dure_app::AgentReadMarkV1 {
+            agent_id: chat.agent().clone(),
+            terminal_epoch: expected_epoch.clone(),
+            read_through: expected_turns,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored.mark.terminal_epoch, expected_epoch);
+    assert_eq!(stored.mark.read_through, expected_turns);
+
+    let receipt = json!({
+        "schemaVersion": 1,
+        "notice": event.id,
+        "subscriber": subscriber,
+        "desktop": { "status": "shown" },
+    });
+    notices::dispatch(&state, notices::RECEIPT, &receipt)
+        .await
+        .unwrap();
+    let sent = once("the push", || async {
+        let sent = watched.pushes.take_events();
+        (!sent.is_empty()).then_some(sent)
+    })
+    .await;
+    watch.end(true).await;
+
+    let (_, push) = sent.first().unwrap();
+    assert!(push.get("turn").is_none(), "{push}");
+    assert!(
+        !push.to_string().contains("person-timeline"),
+        "push payload must not include chat timeline epoch: {push}"
+    );
+    let read = state
+        .phone_hub
+        .notices
+        .store
+        .answer(&event.id, &phone, std::time::Instant::now());
+    let read = serde_json::to_value(read).unwrap();
+    assert_eq!(
+        read["turn"],
+        json!({"terminalEpoch": expected_epoch, "turns": expected_turns})
+    );
+}

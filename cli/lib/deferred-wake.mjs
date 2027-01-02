@@ -1,10 +1,12 @@
+import { carriedWakeReason, classifyWake, intentionalWakeReason } from "./delivery-timeline.mjs";
+
 export function batchDuration(ms) {
   if (!ms) return "off";
   if (ms % 3600000 === 0) return `${ms / 3600000} h`;
   return ms % 60000 === 0 ? `${ms / 60000} min` : `${ms / 1000} s`;
 }
 
-export const intentionalWake = (reason) => reason === "batched_until_digest" || reason === "quiet_until_next_wake";
+export const intentionalWake = intentionalWakeReason;
 
 // Why a wake waits, by the backend's typed reason, and what ends the wait.
 const WAKE_WAITS = {
@@ -24,11 +26,16 @@ const WAKE_WAITS = {
   earlier_wake_unread:
     "An earlier wake prompt to the target was not read yet, and the inbox read it starts returns this message too, so this message gets no wake prompt of its own. Dure writes one only if that read leaves this message unread, or once the earlier wake has gone unread for two minutes; the message stays in the inbox.",
 };
-// Wakes another wake carries: a newer copy's, or an earlier unread wake's,
-// whose inbox read returns the message too. Nothing at the prompt holds them.
-const CARRIED_BY_ANOTHER_WAKE = new Set(["superseded_by_repeat", "superseded_by_replacement", "earlier_wake_unread", "withdrawn"]);
 const NOT_READY =
   "The target's prompt was not taking input, so no wake prompt was written yet: a turn was running, a question, an approval or a dialog was open, or what a person's Enter opened there (such as a /model list) may still have been on screen, or the agent has not shown since it started that its prompt is ready. Dure retries the wake for up to 24 hours. A provider that takes input during a turn, such as Claude Code, gets it at its next step once nothing is open; any other once it is idle or a person interrupts its turn with Esc. The message stays in the inbox.";
+const WAKE_UNCERTAIN_MESSAGE =
+  "The wake prompt's outcome is uncertain: the Host may have written it, so do not resend. Check the target or track with dure wait --message.";
+const WAKE_UNCERTAIN_MCP_MESSAGE =
+  "The wake prompt's outcome is uncertain: the Host may have written it, so do not resend. Check the target or inspect interaction progress.";
+const WAKE_PENDING_MESSAGE =
+  "The message is stored in the inbox, and its wake state has not settled yet. Track with dure wait --message; do not resend.";
+const WAKE_PENDING_MCP_MESSAGE =
+  "Stored in the inbox, and its wake state has not settled yet; do not resend.";
 
 export const LIMIT_MENU_WAKE_REASON = "hmux_input_limit_menu";
 
@@ -59,11 +66,29 @@ function queuedWakes(deliveries) {
     : [];
 }
 
-/** Explains a wake the Host did not write yet, from the receipt's typed wake
- * state. The backend retries the wake prompt; the message itself is never resent. */
-export function deferredWake(deliveries, { limitResetsAtMs = null, nowMs = Date.now(), name = "the recipient", batchMs, waiting } = {}) {
-  const wake = queuedWakes(deliveries)[0]?.wake;
-  if (!wake) return null;
+/** Explains a wake the Host did not confirm writing: deferred, held for
+ * digest/quiet, uncertain, or still pending/missing. Returns null when no
+ * unread deliveries are present or the wake was triggered. */
+export function deferredWake(
+  deliveries,
+  { limitResetsAtMs = null, nowMs = Date.now(), name = "the recipient", batchMs, waiting, trackHint = true, includeMissingWake = true } = {},
+) {
+  const unread = Array.isArray(deliveries)
+    ? deliveries.filter((entry) => {
+      const receipt = entry?.delivery ?? entry;
+      if (!includeMissingWake && !receipt?.wake) return false;
+      return entry?.observedAtMs == null && receipt?.state !== "observed" && receipt?.state !== "acknowledged";
+    })
+    : [];
+  const wake = classifyWake(unread);
+  if (!wake || wake.state === "triggered") return null;
+  if (wake.state === "uncertain") {
+    // Not a refusal: wake_uncertain
+    return { reason: "wake_uncertain", wakeReasonCode: wake.reasonCode, message: trackHint ? WAKE_UNCERTAIN_MESSAGE : WAKE_UNCERTAIN_MCP_MESSAGE };
+  }
+  if (wake.state === "pending") {
+    return { reason: "wake_pending", wakeReasonCode: wake.reasonCode, message: trackHint ? WAKE_PENDING_MESSAGE : WAKE_PENDING_MCP_MESSAGE };
+  }
   if (intentionalWake(wake.reasonCode)) {
     const within = batchMs ? `, within ${batchDuration(batchMs)}` : "";
     const message = wake.reasonCode === "quiet_until_next_wake"
@@ -91,7 +116,7 @@ export function deferredWake(deliveries, { limitResetsAtMs = null, nowMs = Date.
  * input when they arrived, as NOT_READY tells their sender. A message another
  * wake carries needs no wake line of its own, so it is not counted. */
 export function inboxReadWakeNotice(deliveries) {
-  const queued = queuedWakes(deliveries).filter((delivery) => !intentionalWake(delivery.wake.reasonCode) && !CARRIED_BY_ANOTHER_WAKE.has(delivery.wake.reasonCode)).length;
+  const queued = queuedWakes(deliveries).filter((delivery) => !intentionalWake(delivery.wake.reasonCode) && !carriedWakeReason(delivery.wake.reasonCode)).length;
   if (queued === 0) return undefined;
   const messages = queued === 1 ? "1 of these messages has" : `${queued} of these messages have`;
   return `${messages} no wake line yet (wake.state queued_until_next_turn): this Session's prompt was not taking input when it arrived. A question, an approval, a dialog, what a person's Enter opened (such as a /model list) or unsent text at the prompt (hmux_input_draft_pending) holds a wake on any provider, and a running turn holds it on a provider that takes no input during a turn; hmux_agent_prompt_runtime_changed can mean any of these but the unsent text. Nothing is lost. A message you acknowledge gets no wake line; any other gets one once the prompt takes input: at the next step on a provider that takes input during a turn, such as Claude Code, otherwise at the idle prompt. On a provider that waits for its idle prompt, read the inbox between steps of a long turn; limit: 1 is enough to see whether anything waits.`;

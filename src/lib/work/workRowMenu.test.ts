@@ -59,4 +59,28 @@ describe("a Work row's menu (#2965)", () => {
 		expect(actions({ appAgent: true, hasWindow: true, canHide: false, unread: true }))
 			.toEqual(["pin", "read", "openBeside", "openWindow", "copy", "delete"]);
 	});
+
+	it("offers Move up and Move down right after Unpin only for pinned rows in the Pinned group (#5685)", () => {
+		const entries = workRowMenuEntries({
+			appAgent: true,
+			pinned: true,
+			pinMove: { up: false, down: true },
+			hasWindow: false,
+			hidden: false,
+			canHide: true,
+			roomBeside: true,
+		});
+		expect(entries.slice(0, 3)).toEqual([
+			{ action: "unpin", label: t("workspace.pane.unpin") },
+			{ action: "movePinUp", label: t("work.row.moveUp"), disabled: true },
+			{ action: "movePinDown", label: t("work.row.moveDown"), disabled: false },
+		]);
+		// Never offered in the header dropdown or for unpinned rows.
+		expect(
+			actions({ appAgent: true, pinned: true, inHeader: true, pinMove: { up: true, down: true } }),
+		).toEqual(["unpin"]);
+		expect(
+			actions({ appAgent: true, pinned: false, pinMove: { up: true, down: true } }),
+		).toEqual(["pin", "openBeside", "hide", "delete"]);
+	});
 });

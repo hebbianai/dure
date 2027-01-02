@@ -278,7 +278,7 @@ describe("changed script test selection", () => {
     });
   });
 
-  test.each(["py", "sh", "c"])(
+  test.each(["py", "sh", "c", "m"])(
     "selects tests for referenced opaque .%s resources without parsing them",
     (extension) => {
       const resourcePath = `scripts/native/feature.${extension}`;
@@ -297,7 +297,7 @@ describe("changed script test selection", () => {
     },
   );
 
-  test.each(["py", "sh", "c"])(
+  test.each(["py", "sh", "c", "m"])(
     "falls back to all tests for an unreferenced opaque .%s resource",
     (extension) => {
       const resourcePath = `scripts/native/unreferenced.${extension}`;
@@ -421,7 +421,7 @@ describe("changed script test selection", () => {
     expect(unreachable.readSource).not.toHaveBeenCalledWith(unreachablePath);
   });
 
-  test.each(["py", "sh", "c"])(
+  test.each(["py", "sh", "c", "m"])(
     "falls back to all tests when a referenced opaque .%s resource was removed",
     (extension) => {
       const resourcePath = `scripts/native/removed.${extension}`;

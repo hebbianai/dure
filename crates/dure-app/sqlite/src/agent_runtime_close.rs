@@ -19,7 +19,7 @@ impl AgentRuntimeCloseStore for crate::SqliteDomainStore {
         &'a self,
         intent: &'a AgentRuntimeCloseIntentV1,
     ) -> DomainStoreFuture<'a, AgentRuntimeCloseRecordV1> {
-        Box::pin(admit(&self.pool, intent, None))
+        Box::pin(admit(&self.pool, intent, None, None))
     }
 
     fn advance_agent_runtime_close<'a>(
@@ -133,13 +133,14 @@ pub(crate) async fn admit(
     pool: &SqlitePool,
     intent: &AgentRuntimeCloseIntentV1,
     stopped_by: Option<&StopRequester>,
+    wake: Option<&AgentRuntimeTransitionRecordV1>,
 ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
         .await
         .map_err(|error| map_sqlx("admit_agent_runtime_close", error))?;
     begin_immediate(&mut connection, "admit_agent_runtime_close").await?;
-    let result = admit_on(&mut connection, intent, stopped_by).await;
+    let result = admit_with_wake_on(&mut connection, intent, stopped_by, wake).await;
     finish_transaction(&mut connection, "admit_agent_runtime_close", result).await
 }
 
@@ -152,16 +153,16 @@ pub(crate) async fn admit_on(
     intent: &AgentRuntimeCloseIntentV1,
     stopped_by: Option<&StopRequester>,
 ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
-    let admitted = AgentRuntimeCloseRecordV1::admitted(intent.clone())?;
-    admit_validated_on(connection, admitted, stopped_by).await
+    admit_with_wake_on(connection, intent, stopped_by, None).await
 }
 
-async fn admit_validated_on(
+pub(crate) async fn admit_with_wake_on(
     connection: &mut SqliteConnection,
-    admitted: AgentRuntimeCloseRecordV1,
+    intent: &AgentRuntimeCloseIntentV1,
     stopped_by: Option<&StopRequester>,
+    wake: Option<&AgentRuntimeTransitionRecordV1>,
 ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
-    let intent = &admitted.intent;
+    let admitted = AgentRuntimeCloseRecordV1::admitted(intent.clone())?;
     let by_operation = close_on(connection, &intent.operation_id).await?;
     let by_key = close_by_key_on(connection, &intent.idempotency_key).await?;
     if by_operation.is_some() || by_key.is_some() {
@@ -174,7 +175,25 @@ async fn admit_validated_on(
             format!("operation {} is already active", active.intent.operation_id),
         ));
     }
-    let active_transition = active_transition_on(connection, &intent.source.agent_id).await?;
+    let agent = &intent.source.agent_id;
+    let mut active_transition = active_transition_on(connection, agent).await?;
+    // Both stop and removal must park the exact wake or commit its already
+    // started target for normal stop, atomically with the close.
+    if let Some(wake) = wake {
+        let conflict = |reason| identity_conflict("agent runtime close", agent.as_str(), reason);
+        if !wake.is_requested_chat_wake()
+            || wake.stopped_transition_for_close() != intent.stopped_transition
+            || active_transition.as_ref() != Some(wake)
+        {
+            return Err(conflict("the Chat wake changed"));
+        }
+        let advance = wake
+            .advance_for_close(intent.requested_at_ms)?
+            .ok_or_else(|| conflict("expected a pending Chat wake"))?;
+        let next = crate::agent_runtime_transition::advance_on(connection, &advance).await?;
+        active_transition =
+            (next.state != AgentRuntimeTransitionStateV1::Committed).then_some(next);
+    }
     if selection_on(connection, &intent.source.agent_id)
         .await?
         .as_ref()
@@ -251,8 +270,9 @@ impl crate::SqliteDomainStore {
         &self,
         intent: &AgentRuntimeCloseIntentV1,
         stopped_by: Option<&StopRequester>,
+        wake: Option<&AgentRuntimeTransitionRecordV1>,
     ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
-        admit(&self.pool, intent, stopped_by).await
+        admit(&self.pool, intent, stopped_by, wake).await
     }
 
     /// Who ordered this close, if an agent claimed it at admission. This fact

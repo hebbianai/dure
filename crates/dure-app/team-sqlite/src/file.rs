@@ -1,6 +1,7 @@
 //! The file an organization is in: whose it is, which form it has, and that
 //! only one process has it.
 
+use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -96,27 +97,11 @@ pub(crate) fn open(directory: &Path, organization: &OrgId) -> Result<Connection,
         return Err(StoreError::Missing);
     }
     let mut connection = connect(&path)?;
-    // This store writes nothing before the file is known to be one this
-    // build reads. SQLite does one thing on its own when it first reads: it
-    // undoes what another program left half written.
-    let version = version(&connection)?.ok_or(StoreError::Missing)?;
-    let known = MIGRATIONS.len() as i64;
-    if version > known {
-        return Err(StoreError::TooNew {
-            found: version,
-            known,
-        });
-    }
-    let found: OrgId = sql::PINNED
-        .one(&connection, [], row::id)?
-        .ok_or(StoreError::Missing)?;
-    if &found != organization {
-        return Err(StoreError::WrongOrganization { found });
-    }
+    let version = pinned_version(&connection, organization)?;
     take(&connection, &path)?;
     // Nothing is written to open a file that is up to date, so one opens
     // on a disk with nothing free.
-    if version < known {
+    if version < MIGRATIONS.len() as i64 {
         let up_to_date: Result<(), std::convert::Infallible> =
             migrate(&mut connection, version, |_| Ok(Ok(())))?;
         let Ok(()) = up_to_date;
@@ -126,6 +111,56 @@ pub(crate) fn open(directory: &Path, organization: &OrgId) -> Result<Connection,
     // done here. The file opens whether or not there is room for it.
     let _ = forget(&connection);
     Ok(connection)
+}
+
+/// The name of a team no longer hosted here, or none if it was never
+/// sealed. Call only after closing the store, under the host lock.
+///
+/// # Errors
+/// When the file cannot be read as this organization's store.
+pub fn sealed_name(directory: &Path, organization: &OrgId) -> Result<Option<String>, StoreError> {
+    // Even a read-only connection can create WAL and shared memory files.
+    // Immutable mode leaves the directory alone but ignores uncheckpointed
+    // changes, so refuse a store with a journal still beside it.
+    let path = directory.join(FILE);
+    if path.with_extension("sqlite3-wal").try_exists()? {
+        return Err(StoreError::InUse);
+    }
+    let mut uri = String::from("file:");
+    for byte in path.as_os_str().as_encoded_bytes() {
+        write!(uri, "%{byte:02X}").expect("writing to a string");
+    }
+    uri.push_str("?immutable=1");
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW
+        | OpenFlags::SQLITE_OPEN_URI;
+    let connection = Connection::open_with_flags(uri, flags)?;
+    pinned_version(&connection, organization)?;
+    if member::head(&connection)?.is_none_or(|head| head.seq == 0) {
+        return Ok(None);
+    }
+    Ok(member::charter(&connection)?.map(|charter| charter.name))
+}
+
+fn pinned_version(connection: &Connection, organization: &OrgId) -> Result<i64, StoreError> {
+    // This store writes nothing before the file is known to be one this
+    // build reads. SQLite does one thing on its own when it first reads: it
+    // undoes what another program left half written.
+    let version = version(connection)?.ok_or(StoreError::Missing)?;
+    let known = MIGRATIONS.len() as i64;
+    if version > known {
+        return Err(StoreError::TooNew {
+            found: version,
+            known,
+        });
+    }
+    let found: OrgId = sql::PINNED
+        .one(connection, [], row::id)?
+        .ok_or(StoreError::Missing)?;
+    if &found != organization {
+        return Err(StoreError::WrongOrganization { found });
+    }
+    Ok(version)
 }
 
 /// Creates the file, for its owner alone, unless it is there.

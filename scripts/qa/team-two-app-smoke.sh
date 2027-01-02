@@ -17,6 +17,10 @@
 # dunst, which also needs dbus-monitor, dunst, xdotool and ImageMagick's
 # import.
 #
+# With DURE_QA_TEAMMATE=1, run the private-channel invitation from Work
+# instead. This needs git, ImageMagick's import and codex on the app's
+# login PATH. A local model answers Codex in Ada's disposable home.
+#
 # Runs on Linux with Xvfb, openbox, dbus-run-session, WebKitWebDriver and
 # tauri-driver on PATH (scripts/qa/lib/team-two-app-driver.mjs drives both
 # windows over WebDriver):
@@ -32,14 +36,24 @@ if [ "$(uname -s)" != Linux ]; then
   exit 2
 fi
 tools="tauri-driver WebKitWebDriver xvfb-run openbox dbus-run-session node"
+screen=1440x900x24
 [ "${DURE_QA_ALERTS:-}" = 1 ] && tools="$tools dbus-monitor dunst xdotool import"
+if [ "${DURE_QA_TEAMMATE:-}" = 1 ]; then
+  if [ "${DURE_QA_ALERTS:-}" = 1 ] || [ "${DURE_QA_LATENCY:-0}" != 0 ]; then
+    echo "run the teammate check separately from the alerts and latency checks" >&2
+    exit 2
+  fi
+  tools="$tools git codex import"
+  # WebKit can defer a screenshot indefinitely behind the other app.
+  screen=3100x1050x24
+fi
 for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing $tool" >&2; exit 2; }
 done
 [ -x "$app_tree/bin/dure-desktop" ] || { echo "no app at $app_tree/bin/dure-desktop" >&2; exit 2; }
 [ -x "$relay" ] || { echo "no relay at $relay" >&2; exit 2; }
 mkdir -p "$evidence"
-exec xvfb-run -a -s "-screen 0 1440x900x24" sh -c '
+exec xvfb-run -a -s "-screen 0 $screen" sh -c '
   openbox >/dev/null 2>&1 &
   window_manager=$!
   trap "kill $window_manager 2>/dev/null || true" EXIT

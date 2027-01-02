@@ -57,7 +57,9 @@ pub use directory::{Newcomer, forgotten};
 pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
 pub use facts::{Among, Disk, HostFacts};
 pub use feature::{FEATURES, PERSONAL_FEATURES};
-pub use found::{Founded, FoundedPersonal, Founding, SEAL_WITHIN_MS, found, found_personal};
+pub use found::{
+    Founded, FoundedPersonal, Founding, FoundingName, SEAL_WITHIN_MS, found, found_personal,
+};
 pub use frozen::{freeze, goes_on_frozen};
 pub use hello::{Answered, Greeted, Greeting, Hello, Route, You, greeted};
 pub use ids::IdSource;
@@ -87,6 +89,7 @@ use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
 use crate::identity::IdentityKeys;
 use crate::names::{action, kind};
 use crate::policy::{AccessRequest, Actor, Allowance, Context, Decision, Policy, authorize, could};
+use crate::principal::OrganizationKind;
 use crate::resource::{ResourceRef, Scope};
 
 /// One organization on its host: the vocabulary, the facts, which
@@ -107,6 +110,13 @@ pub struct Host<'a> {
 }
 
 impl Host<'_> {
+    fn questions_owner(&self) -> Option<PrincipalId> {
+        self.facts
+            .charter()
+            .filter(|charter| charter.kind == OrganizationKind::AgentQuestions)
+            .map(|charter| charter.root)
+    }
+
     fn scope(&self) -> Scope {
         Scope::Organization(self.organization.clone())
     }

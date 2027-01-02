@@ -34,10 +34,8 @@ import type {
   ScmWriteAction,
   ServerListing,
   ServerRow,
-  SourceControlCommit,
   SourceControlFile,
   SourceControlOutcome,
-  SourceControlReview,
   SshHostAdded,
 } from "../ipc";
 import type { AgentPromptAnswer } from "../agentPromptCommands";
@@ -48,17 +46,12 @@ import type { NewAnswer } from "../newAgent";
 import type { ProviderMoveAnswer } from "../providerMoveWire";
 import type { SessionAccountChoice, SessionAccountOutcome } from "../sessionAccountWire";
 import {
-  BRANCHES,
-  COMMITS,
-  COMMIT_BODY,
   DEMO_HUBS,
   type DemoHub,
   type DemoSession,
   FOLDERS,
   FOLDER_ROOT,
   MACBOOK_HUB_ID,
-  REVIEW,
-  REVIEWERS,
   SDD_SERVER,
   STUDIO_HUB_ID,
   censusReport,
@@ -92,12 +85,9 @@ interface HubState {
 
 interface RepoState {
   files: SourceControlFile[];
-  commits: SourceControlCommit[];
   branch: string;
-  branches: { name: string; when: string | null }[];
   ahead: number;
   behind: number;
-  review: SourceControlReview | null;
 }
 
 function fail(code: string, message: string): never {
@@ -129,7 +119,6 @@ const folders: Record<string, { name: string; path: string }[]> = Object.fromEnt
   Object.entries(FOLDERS).map(([path, entries]) => [path, entries.map((entry) => ({ ...entry }))]),
 );
 const terminals = createDemoTerminals();
-let commitsMade = 0;
 
 function hubState(id: string): HubState {
   const state = hubs.find((candidate) => candidate.hub.row.id === id);
@@ -149,17 +138,11 @@ function repoOf(sessionId: string): RepoState {
   if (!repo) {
     const found = sessionOf(sessionId);
     const git = found?.session.git;
-    const current = found?.session.branch ?? "main";
     repo = {
       files: filesFor(sessionId),
-      commits: sessionId === "s-pay-retry" ? COMMITS.map((commit) => ({ ...commit })) : [],
-      branch: current,
-      branches: BRANCHES.filter((branch) => branch.name !== current)
-        .map((branch) => ({ name: branch.name, when: branch.when }))
-        .concat([{ name: current, when: "방금" }]),
+      branch: found?.session.branch ?? "main",
       ahead: git?.ahead ?? 0,
       behind: git?.behind ?? 0,
-      review: sessionId === "s-pay-retry" ? { ...REVIEW } : null,
     };
     repos.set(sessionId, repo);
   }
@@ -186,13 +169,13 @@ function probe(state: HubState): HubProbe {
   };
 }
 
-function outcome(sessionId: string, want: string | null): SourceControlOutcome {
+function outcome(sessionId: string): SourceControlOutcome {
   const repo = repoOf(sessionId);
   const found = sessionOf(sessionId);
-  const base: SourceControlOutcome = {
+  return {
     read: true,
     branch: repo.branch,
-    files: [],
+    files: repo.files.map((file) => ({ ...file })),
     ahead: repo.ahead,
     behind: repo.behind,
     base_ref: "main",
@@ -200,38 +183,8 @@ function outcome(sessionId: string, want: string | null): SourceControlOutcome {
     comparison: "merge_base",
     root: found?.session.cwd ?? `${FOLDER_ROOT}/Dev`,
     code: null,
-    files_read: false,
-    reviewers: [],
-    reviewers_read: false,
-    commit_body: null,
-    branches: [],
-    branches_read: false,
-    commits: [],
-    commits_read: false,
-    review: null,
-    review_read: false,
+    files_read: true,
   };
-  switch (want) {
-    case "commits":
-      return { ...base, commits: repo.commits.map((commit) => ({ ...commit })), commits_read: true };
-    case "pull_request":
-      return { ...base, review: repo.review ? { ...repo.review } : null, review_read: true };
-    case "branches":
-      return {
-        ...base,
-        branches: repo.branches.map((branch) => ({
-          name: branch.name,
-          current: branch.name === repo.branch,
-          checked_out_at: branch.name === "main" && repo.branch !== "main" ? base.root : null,
-          when: branch.when,
-        })),
-        branches_read: true,
-      };
-    case "reviewers":
-      return { ...base, reviewers: REVIEWERS.map((reviewer) => ({ ...reviewer })), reviewers_read: true };
-    default:
-      return { ...base, files: repo.files.map((file) => ({ ...file })), files_read: true };
-  }
 }
 
 function diff(sessionId: string, path: string): FileDiffOutcome {
@@ -253,41 +206,10 @@ function diff(sessionId: string, path: string): FileDiffOutcome {
 
 function write(sessionId: string, action: ScmWriteAction): SourceControlOutcome {
   const repo = repoOf(sessionId);
-  switch (action.kind) {
-    case "commit": {
-      const chosen = new Set(action.paths);
-      repo.files = repo.files.filter((file) => !chosen.has(file.path));
-      commitsMade += 1;
-      repo.commits.unshift({
-        short_sha: `d${(0x3e8f10 + commitsMade * 0x1531).toString(16).slice(0, 6)}`,
-        subject: action.message.split("\n")[0] || "변경 사항",
-        author: "seung",
-        when: "방금",
-      });
-      repo.ahead += 1;
-      break;
-    }
-    case "discard": {
-      const chosen = new Set(action.paths);
-      repo.files = repo.files.filter((file) => !chosen.has(file.path));
-      break;
-    }
-    case "checkout":
-      if (!repo.branches.some((branch) => branch.name === action.branch)) {
-        return { ...outcome(sessionId, "changes"), read: false, code: "branch_not_found", detail: `브랜치가 없습니다: ${action.branch}` };
-      }
-      repo.branch = action.branch;
-      break;
-    case "create_branch":
-      repo.branches.push({ name: action.name, when: "방금" });
-      repo.branch = action.name;
-      repo.ahead = 0;
-      break;
-    case "push":
-      repo.ahead = 0;
-      break;
-  }
-  return outcome(sessionId, "changes");
+  const chosen = new Set(action.paths);
+  repo.files = repo.files.filter((file) => !chosen.has(file.path));
+  if (action.kind === "commit") repo.ahead += 1;
+  return outcome(sessionId);
 }
 
 function browse(path: string | null): FolderBrowserOutcome {
@@ -457,24 +379,9 @@ const handlers: Record<string, Handler> = {
     fingerprint: STUDIO_HUB_ID,
     relay_offered: true,
   }),
-  hub_create_pull_request: (args) => {
-    const sessionId = str(args, "sessionId");
-    const repo = repoOf(sessionId);
-    repo.review = {
-      ...REVIEW,
-      number: 813 + commitsMade,
-      title: str(args, "title") || repo.commits[0]?.subject || "변경 사항",
-      is_draft: args.draft === true,
-      requested_reviewers: [],
-      review_decision: "",
-      checks: { total: 2, passed: 0, failed: 0, pending: 2 },
-    };
-    repo.ahead = 0;
-    return outcome(sessionId, "pull_request");
-  },
   hub_git_status: (args) => {
     hubState(str(args, "id"));
-    return outcome(str(args, "sessionId"), typeof args.want === "string" ? args.want : null);
+    return outcome(str(args, "sessionId"));
   },
   hub_browse_folder: (args) => {
     hubState(str(args, "id"));
@@ -493,7 +400,7 @@ const handlers: Record<string, Handler> = {
     hubState(str(args, "id"));
     return createFolder(str(args, "parent"), str(args, "name"));
   },
-  ssh_git_status: (args) => outcome(str(args, "sessionId"), typeof args.want === "string" ? args.want : null),
+  ssh_git_status: (args) => outcome(str(args, "sessionId")),
   hub_file_diff: (args) => {
     hubState(str(args, "id"));
     return diff(str(args, "sessionId"), str(args, "path"));
@@ -512,32 +419,6 @@ const handlers: Record<string, Handler> = {
   hub_scm_write: (args) => {
     hubState(str(args, "id"));
     return write(str(args, "sessionId"), args.action as ScmWriteAction);
-  },
-  hub_commit_detail: (args) => {
-    hubState(str(args, "id"));
-    const sessionId = str(args, "sessionId");
-    const commit = str(args, "commit");
-    const repo = repoOf(sessionId);
-    const known = repo.commits.find((candidate) => candidate.short_sha === commit);
-    return {
-      ...outcome(sessionId, "changes"),
-      files: repo.files.slice(0, 3).map((file) => ({ ...file, uncommitted: false })),
-      commit_body: known?.short_sha === COMMITS[0].short_sha ? COMMIT_BODY : null,
-    };
-  },
-  hub_set_reviewers: (args) => {
-    hubState(str(args, "id"));
-    const sessionId = str(args, "sessionId");
-    const repo = repoOf(sessionId);
-    if (repo.review) {
-      const add = Array.isArray(args.add) ? (args.add as string[]) : [];
-      const remove = new Set(Array.isArray(args.remove) ? (args.remove as string[]) : []);
-      repo.review = {
-        ...repo.review,
-        requested_reviewers: [...new Set([...repo.review.requested_reviewers, ...add])].filter((login) => !remove.has(login)),
-      };
-    }
-    return outcome(sessionId, "pull_request");
   },
   // Demo sessions report no conversation, so the phone never opens their
   // Chat; asked anyway, the computer answers as one with nothing to serve.
@@ -766,6 +647,7 @@ const handlers: Record<string, Handler> = {
   // No push in a demo, so no alert is ever tapped or answered.
   push_activations: () => undefined,
   push_alert_actions: () => undefined,
+  push_reconcile_delivered_alerts: () => undefined,
   hub_stage_session_file: (args): string[] => [`/tmp/dure-demo/${str(record(args, "file"), "fileName")}`],
   ssh_stage_session_file: (args): string[] => [`/tmp/dure-demo/${str(record(args, "file"), "fileName")}`],
 };
@@ -817,9 +699,6 @@ const LATENCY_MS: Record<string, number> = {
   hub_file_diff: 260,
   ssh_file_diff: 320,
   hub_scm_write: 700,
-  hub_create_pull_request: 1_100,
-  hub_set_reviewers: 500,
-  hub_commit_detail: 260,
   hub_browse_folder: 220,
   hub_create_folder: 300,
   hub_session_accounts: 300,

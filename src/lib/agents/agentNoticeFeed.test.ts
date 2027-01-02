@@ -7,6 +7,7 @@ import {
 	noticeServer,
 	profilesOfBackend,
 	showBackendNotice,
+	trackedNoticeAlert,
 } from "@/lib/agents/agentNoticeFeed";
 import type {
 	DureAgentNoticeEventV1,
@@ -377,7 +378,10 @@ describe("showBackendNotice", () => {
 		const why = t("notifications.limit.unknownReset", { account: t("notifications.limit.thisAccount") });
 		await showBackendNotice("local", { ...notice(sender), limit }, target);
 		expect(target.notify).toHaveBeenLastCalledWith("agent-1", "message",
-			sentences([t("notifications.limit.stoppedOne"), why]), { eventId: "notify:n.7" });
+			sentences([t("notifications.limit.stoppedOne"), why]), {
+				eventId: "notify:n.7",
+				track: { kind: "limit", eventId: "notify:n.7", agentId: "agent-1", waiting: false },
+			});
 		await showBackendNotice("local", { ...notice(sender), limit: { ...limit, count: 2 } }, target);
 		expect(target.notify).toHaveBeenLastCalledWith(null, "message", why, {
 			eventId: "notify:n.7", workTitle: t("notifications.limit.stoppedMany", { count: 2 }),
@@ -1040,5 +1044,150 @@ describe("installAgentNoticeFeed", () => {
 		stop();
 		expect(servers.withdraw.mock.calls).toEqual([[SERVER]]);
 		expect(stopViews).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("trackedNoticeAlert and showBackendNotice tracking", () => {
+	it("maps kept, summary, answer and single-agent limit notices for withdrawal and skips untrackable ones", () => {
+		const local = new Set(["local"]);
+		const sender = { agentId: "agent-1", key: "session-1", name: "Builder" };
+		expect(
+			trackedNoticeAlert(local, "agent-1", {
+				...notice(sender),
+				id: "cnv-1:4",
+				kept: { organization: "org-1", conversation: "cnv-1", seq: 4 },
+			}),
+		).toEqual({
+			kind: "kept",
+			eventId: "notify:cnv-1:4",
+			profiles: local,
+			organization: "org-1",
+			conversation: "cnv-1",
+			seq: 4,
+		});
+		expect(
+			trackedNoticeAlert(local, "agent-1", {
+				...notice(sender),
+				id: "cnv-1:4",
+				kept: { organization: "org-1", conversation: "cnv-1", seq: 4 },
+				summaryCount: 3,
+			}),
+		).toEqual({
+			kind: "summary",
+			eventId: "notify:cnv-1:4",
+			profiles: local,
+			organization: "org-1",
+			conversation: "cnv-1",
+			seq: 4,
+		});
+		expect(
+			trackedNoticeAlert(local, "agent-1", {
+				...notice(sender),
+				id: `t.${"a".repeat(32)}`,
+				turn: { terminalEpoch: "epoch-1", turns: 2 },
+			}),
+		).toEqual({
+			kind: "answer",
+			eventId: `notify:t.${"a".repeat(32)}`,
+			agentId: "agent-1",
+			terminalEpoch: "epoch-1",
+			turns: 2,
+		});
+		expect(
+			trackedNoticeAlert(local, "agent-1", {
+				...notice(sender),
+				limit: { count: 1, account: "Work", window: "usage" },
+			}),
+		).toEqual({
+			kind: "limit",
+			eventId: "notify:n.7",
+			agentId: "agent-1",
+			waiting: false,
+		});
+		// Command notices, multi-agent limits, and answer notices without a turn are not tracked.
+		expect(trackedNoticeAlert(local, null, notice(null))).toBeUndefined();
+		expect(
+			trackedNoticeAlert(local, "agent-1", {
+				...notice(sender),
+				limit: { count: 2, account: "Work", window: "usage" },
+			}),
+		).toBeUndefined();
+		expect(
+			trackedNoticeAlert(local, "agent-1", {
+				...notice(sender),
+				id: `t.${"b".repeat(32)}`,
+			}),
+		).toBeUndefined();
+	});
+
+	it("passes tracking metadata into notify and never forwards turn into phone relays", async () => {
+		withAgents([
+			{ id: "agent-1", sessionId: "session-1" },
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+		]);
+		const keptNotice: DureAgentNoticeV1 = {
+			...notice({ agentId: "agent-1", key: "session-1", name: "Builder" }),
+			id: "cnv-1:5",
+			kept: { organization: "org-1", conversation: "cnv-1", seq: 5 },
+		};
+		const localFeed = dependencies();
+		await showBackendNotice("local", keptNotice, localFeed);
+		expect(localFeed.notify).toHaveBeenCalledWith(
+			"agent-1",
+			"message",
+			"Tests pass",
+			{
+				eventId: "notify:cnv-1:5",
+				kept: { organization: "org-1", conversation: "cnv-1" },
+				track: {
+					kind: "kept",
+					eventId: "notify:cnv-1:5",
+					profiles: new Set(["local"]),
+					organization: "org-1",
+					conversation: "cnv-1",
+					seq: 5,
+				},
+			},
+		);
+
+		const remoteAnswer: DureAgentNoticeV1 = {
+			...notice({ agentId: "agent-there", key: "session-there", name: "Builder" }),
+			id: `t.${"c".repeat(32)}`,
+			turn: { terminalEpoch: "remote-epoch", turns: 3 },
+		};
+		const remoteFeed = dependencies("build box");
+		await showBackendNotice(SERVER, remoteAnswer, remoteFeed);
+		expect(remoteFeed.notify).toHaveBeenCalledWith(
+			"agent-there",
+			"message",
+			"Tests pass",
+			expect.objectContaining({
+				inPane: true,
+				track: {
+					kind: "answer",
+					eventId: `notify:t.${"c".repeat(32)}`,
+					agentId: "agent-there",
+					terminalEpoch: "remote-epoch",
+					turns: 3,
+				},
+			}),
+		);
+		expect(remoteFeed.relay).toHaveBeenCalledTimes(1);
+		expect(remoteFeed.relay.mock.calls[0][0]).not.toHaveProperty("turn");
+
+		// A remote answer notice naming a local-only agent never tracks against local read marks.
+		const spoofedRemote: DureAgentNoticeV1 = {
+			...notice({ agentId: "agent-1", key: "session-1", name: "Builder" }),
+			id: `t.${"d".repeat(32)}`,
+			turn: { terminalEpoch: "local-epoch", turns: 1 },
+		};
+		const spoofedFeed = dependencies("build box");
+		await showBackendNotice(SERVER, spoofedRemote, spoofedFeed);
+		expect(spoofedFeed.notify).toHaveBeenCalledWith(
+			null,
+			"message",
+			"Tests pass",
+			expect.not.objectContaining({ track: expect.anything() }),
+		);
 	});
 });

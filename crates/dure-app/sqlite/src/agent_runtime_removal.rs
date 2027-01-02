@@ -7,7 +7,8 @@ use sqlx::{AssertSqlSafe, SqliteConnection};
 
 use crate::agent_runtime_checkout::{adopt_on, checkout_on};
 use crate::agent_runtime_close::{
-    EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE, StopRequester, admit_on, effective_close_for_agent_on,
+    EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE, StopRequester, admit_with_wake_on,
+    effective_close_for_agent_on,
 };
 use crate::error::{identity_conflict, map_sqlx, serialization};
 use crate::schema::{begin_immediate, finish_transaction};
@@ -92,32 +93,7 @@ impl crate::SqliteDomainStore {
             .map_err(|error| map_sqlx("admit_agent_runtime_removal", error))?;
         begin_immediate(&mut connection, "admit_agent_runtime_removal").await?;
         let result = async {
-            // No recovery pass may start a wake after removal. Either park the
-            // exact step or commit its already started target for normal stop.
-            if let Some(wake) = wake
-                && crate::agent_runtime_close::close_on(&mut connection, &intent.operation_id)
-                    .await?
-                    .is_none()
-            {
-                if !wake.is_requested_chat_wake()
-                    || wake.intent.source.agent_id != intent.source.agent_id
-                    || wake.stopped_transition_for_close() != intent.stopped_transition
-                    || crate::agent_runtime_transition::active_transition_on(
-                        &mut connection,
-                        &intent.source.agent_id,
-                    )
-                    .await?
-                    .as_ref()
-                        != Some(wake)
-                {
-                    return Err(conflict(intent, "the Chat wake changed"));
-                }
-                let advance = wake
-                    .advance_for_removal(intent.requested_at_ms)?
-                    .ok_or_else(|| conflict(intent, "expected a pending Chat wake"))?;
-                crate::agent_runtime_transition::advance_on(&mut connection, &advance).await?;
-            }
-            let close = admit_on(&mut connection, intent, stopped_by).await?;
+            let close = admit_with_wake_on(&mut connection, intent, stopped_by, wake).await?;
             let mut retained_plan = plan.clone();
             if let Some(source) = plan.checkout.as_ref().filter(|source| {
                 matches!(

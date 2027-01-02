@@ -309,11 +309,17 @@ fn collector_command(script: &Path) -> String {
 
 #[tauri::command(async)]
 pub fn claude_collector_status() -> Result<CollectorState, String> {
+    if cfg!(windows) {
+        return Ok(CollectorState::NotInstalled);
+    }
     collector_status(&home_dir()?, &app_root()?)
 }
 
 #[tauri::command(async)]
 pub fn claude_collector_install() -> Result<CollectorState, String> {
+    if cfg!(windows) {
+        return Err("Claude Code can't start the collector, a Python script, on Windows".into());
+    }
     install_collector(&home_dir()?, &app_root()?)
 }
 

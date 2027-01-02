@@ -1,0 +1,7 @@
+[
+  { "case": "not_an_offer", "pasted": "hello", "code": "hub_offer_not_an_offer" },
+  { "case": "ssh_pairing", "pasted": "hmux-pair:1?a=build.example&p=22", "code": "hub_offer_ssh_pairing" },
+  { "case": "newer_version", "pasted": "dure-hub:6?o=abc", "code": "hub_offer_newer_version" },
+  { "case": "malformed", "pasted": "dure-hub:5?o=eyJlbmRwb2ludCI6ImJ1aWxkLmV4YW1w", "code": "hub_offer_malformed" },
+  { "case": "missing_payload", "pasted": "dure-hub:5", "code": "hub_offer_malformed" }
+]
