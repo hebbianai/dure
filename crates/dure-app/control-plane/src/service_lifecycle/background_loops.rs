@@ -180,10 +180,21 @@ pub(crate) async fn supervise(
     task: BackgroundLoop,
     health: &BackgroundLoopHealth,
     timing: LoopTiming,
+    run: impl AsyncFnMut(),
+) {
+    supervise_with_clock(task, health, timing, || crate::now_ms().ok(), run).await;
+}
+
+async fn supervise_with_clock(
+    task: BackgroundLoop,
+    health: &BackgroundLoopHealth,
+    timing: LoopTiming,
+    mut clock_ms: impl FnMut() -> Option<i64>,
     mut run: impl AsyncFnMut(),
 ) {
     let mut delay = timing.first;
     let mut reached_max = false;
+    let mut episode_started_ms = None;
     loop {
         let started = Instant::now();
         health.attempt_started(task, started);
@@ -196,10 +207,19 @@ pub(crate) async fn supervise(
                 if started.elapsed() >= timing.max {
                     delay = timing.first;
                     reached_max = false;
+                    episode_started_ms = None;
                     health.clear(task);
                 }
+                let since_ms = match episode_started_ms {
+                    Some(existing) => Some(existing),
+                    None => {
+                        let first = clock_ms();
+                        episode_started_ms = first;
+                        first
+                    }
+                };
                 if reached_max {
-                    health.record_failing(task, place, crate::now_ms().ok());
+                    health.record_failing(task, place, since_ms);
                 } else if delay >= timing.max {
                     reached_max = true;
                 }
@@ -489,5 +509,52 @@ mod tests {
         assert_eq!(failing[0].since_ms, Some(100));
         assert_eq!(failing[1].loop_name, "schedules");
         assert_eq!(failing[1].since_ms, Some(200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reported_since_ms_is_the_time_of_the_episodes_first_panic() {
+        let health = Arc::new(BackgroundLoopHealth::default());
+        let (attempts_tx, mut attempts_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut tasks = JoinSet::new();
+        let task_health = Arc::clone(&health);
+        let base_ms = 1_700_000_000_000i64;
+        let epoch = Instant::now();
+        let mut count = 0usize;
+        tasks.spawn(async move {
+            supervise_with_clock(
+                BackgroundLoop::PullRequests,
+                &task_health,
+                LoopTiming::DEFAULT,
+                || Some(base_ms + i64::try_from(epoch.elapsed().as_millis()).unwrap()),
+                async move || {
+                    count += 1;
+                    attempts_tx.send(count).unwrap();
+                    if count == 9 {
+                        // Recover for a full healthy minute, then begin a second episode.
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    assert!(count >= 17, "persistent panic");
+                    std::future::pending::<()>().await;
+                },
+            )
+            .await;
+        });
+
+        for expected in 1..=8 {
+            assert_eq!(attempts_rx.recv().await, Some(expected));
+        }
+        tokio::task::yield_now().await;
+        // First panic happened at t=0, not after the 1+2+4+8+16+32+60 = 123s ramp.
+        assert_eq!(health.failing()[0].since_ms, Some(base_ms));
+
+        // Attempt 9 recovers for 60s and panics at t = 183s + 60s = 243s, starting a new episode.
+        let second_episode_start_ms = base_ms + 243_000;
+        for expected in 9..=16 {
+            assert_eq!(attempts_rx.recv().await, Some(expected));
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(health.failing()[0].since_ms, Some(second_episode_start_ms));
+
+        tasks.shutdown().await;
     }
 }

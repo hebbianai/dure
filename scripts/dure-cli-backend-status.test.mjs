@@ -669,7 +669,7 @@ describe("Dure backend status CLI", () => {
 
   test("degrades status and lists background loops that keep failing", async () => {
     const fx = fixture();
-    const socketPath = path.join(fx.root, "failing-loops-control-plane.sock");
+    const socketPath = path.join(fx.root, "loops.sock");
     installControlPlaneProfile(fx, socketPath);
     const failingLoops = [
       { loop: "pull_requests", place: "control-plane/src/pull_requests.rs:42", sinceMs: 1_700_000_000_000 },
@@ -701,7 +701,7 @@ describe("Dure backend status CLI", () => {
 
   test("keeps failing loops visible when an older release or replacement wait also applies", async () => {
     const fx = fixture();
-    const socketPath = path.join(fx.root, "failing-loops-older-control-plane.sock");
+    const socketPath = path.join(fx.root, "loops-older.sock");
     installControlPlaneProfile(fx, socketPath);
     const failingLoops = [
       { loop: "pull_requests", place: "control-plane/src/pull_requests.rs:42", sinceMs: 1_700_000_000_000 },

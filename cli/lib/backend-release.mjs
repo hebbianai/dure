@@ -261,7 +261,7 @@ export async function backendLoopsDependency({
   const dependency = {
     id: "backend-loops",
     label: "backend background loops",
-    guidance: "Restart the affected backend or report the error in Dure. Run `dure backend status` for details.",
+    guidance: "Report the error in Dure or with `dure feedback`.",
   };
   let profiles;
   try {

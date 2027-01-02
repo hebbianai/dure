@@ -354,6 +354,7 @@ describe("the CLI", () => {
       id: "backend-loops",
       ok: false,
       state: "degraded",
+      guidance: "Report the error in Dure or with `dure feedback`.",
       details: [{
         profileId: "local",
         summary: "local: pull_requests (control-plane/src/pull_requests.rs:42)",
