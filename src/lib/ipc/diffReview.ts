@@ -70,40 +70,6 @@ function forgeAnswer(wire: ForgeReviewWire): ForgeReviewAnswer {
 export const agentPullRequest = async (path: string, branch: string) =>
 	forgeAnswer(await invoke<ForgeReviewWire>("agent_pull_request", { path, branch }));
 
-/**
- * 이 브랜치에 리뷰를 연다.
- *
- * 바깥으로 나가는 유일한 호출이다. 값 셋만 넘어가고 argv 는 백엔드에 고정돼
- * 있다 — 저장소와 브랜치는 워크트리에서 나온다.
- */
-export const agentPullRequestCreate = async (
-	path: string,
-	branch: string,
-	draft: { title: string; body: string; draft: boolean },
-) =>
-	forgeAnswer(
-		await invoke<ForgeReviewWire>("agent_pull_request_create", {
-			path,
-			branch,
-			title: draft.title,
-			body: draft.body,
-			draft: draft.draft,
-		}),
-	);
-
-/** 커밋 하나. 폰의 커밋 탭이 한 줄로 그린다. */
-export interface AgentCommit {
-	shortSha: string;
-	subject: string;
-	author: string;
-	/** 사람이 읽는 상대 시각. 백엔드가 이미 사람 말로 만들어 보낸다. */
-	when: string;
-}
-
-/** 기준 브랜치 이후의 커밋들. `agentDiffStat` 과 같은 기준을 쓴다. */
-export const agentCommits = (path: string, baseRef?: string) =>
-	invoke<AgentCommit[]>("agent_commits", { path, baseRef: baseRef ?? null });
-
 /** 파일 하나의 패치. 폰이 목록에서 한 줄을 눌렀을 때 쓴다. */
 export interface AgentFileDiff {
 	path: string;
@@ -136,20 +102,13 @@ export const agentFileDiff = (
 /** 폰이 부탁할 수 있는 저장소 변경, 전부. Rust `scm_write::Action` 의 거울. */
 export type ScmWriteAction =
 	| { kind: "commit"; paths: string[]; message: string }
-	| { kind: "discard"; paths: string[] }
-	| { kind: "checkout"; branch: string }
-	| { kind: "create_branch"; name: string }
-	/** 지금 브랜치를 원격에 올린다. 강제는 없다 — `scm_write.rs` 참조. */
-	| { kind: "push" };
+	| { kind: "discard"; paths: string[] };
 
 /** 무엇이 일어났는지. 갈래마다 할 말이 다르다. */
 export type ScmWriteReceipt =
 	| { kind: "commit"; shortSha: string; files: number }
 	/** 되돌린 파일과 **지운** 파일. 지운 쪽은 git 이 되돌려 주지 않는다. */
-	| { kind: "discard"; restored: number; deleted: number }
-	| { kind: "branch"; name: string }
-	/** `published` 는 이번에 원격에 처음 생긴 브랜치라는 뜻이다. */
-	| { kind: "push"; branch: string; remote: string; published: boolean };
+	| { kind: "discard"; restored: number; deleted: number };
 
 /**
  * 저장소를 바꾼다.
@@ -160,59 +119,6 @@ export type ScmWriteReceipt =
  */
 export const agentScmWrite = (path: string, action: ScmWriteAction) =>
 	invoke<ScmWriteReceipt>("agent_scm_write", { path, action });
-
-/** 이 저장소의 브랜치들. 전환 시트가 열릴 때 한 번 읽는다. */
-export interface AgentBranch {
-	name: string;
-	current: boolean;
-	/** 다른 워크트리가 쓰고 있으면 그 경로. git 이 그 브랜치로의 전환을 거절한다. */
-	checkedOutAt: string | null;
-	commits: number | null;
-	when: string | null;
-}
-
-export const agentBranches = (path: string) => invoke<AgentBranch[]>("agent_branches", { path });
-
-/** 커밋 하나가 무엇을 했는지 — 목록에 없던 본문과 파일들. */
-export interface AgentCommitDetail {
-	/** git 이 정규화한 짧은 sha. 폰이 보낸 값이 아니라 저장소가 확인한 값이다. */
-	shortSha: string;
-	/** 제목 뒤의 본문. 없으면 `null` — 빈 문자열이 아니다. */
-	body: string | null;
-	files: DiffFileStat[];
-}
-
-export const agentCommitDetail = (path: string, commit: string) =>
-	invoke<AgentCommitDetail>("agent_commit_detail", { path, commit });
-
-/** 리뷰를 부탁할 수 있는 사람 하나. */
-export interface AgentReviewer {
-	login: string;
-	/** 커밋이 들고 있는 이름. 없을 수 있고, 그때는 화면이 로그인만 그린다. */
-	name: string;
-}
-
-/**
- * 리뷰를 부탁할 만한 사람들, 최근 함께 일한 순.
- *
- * `null` 은 못 물어봤다는 뜻이다 — 빈 목록("함께 커밋한 사람이 없다")과 다른
- * 사실이라, 백엔드가 `Option` 으로 준다.
- */
-export const agentReviewerCandidates = (path: string) =>
-	invoke<AgentReviewer[] | null>("agent_reviewer_candidates", { path });
-
-/**
- * 이 리뷰의 리뷰어를 바꾼다. 더할 사람과 뺄 사람만.
- *
- * 집합이 아니라 델타인 이유는 `forge.rs` 에 있다 — 목록에 없던 팀을 이 화면이
- * 지우지 않게 한다.
- */
-export const agentSetReviewers = (
-	path: string,
-	number: number,
-	add: readonly string[],
-	remove: readonly string[],
-) => invoke<void>("agent_set_reviewers", { path, number, add, remove });
 
 export const agentDiffStat = (path: string, baseRef?: string) =>
 	invoke<AgentDiffStat>("agent_diff_stat", { path, baseRef: baseRef ?? null });

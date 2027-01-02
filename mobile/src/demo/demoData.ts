@@ -18,11 +18,7 @@ import type {
   HubProbeSession,
   HubRow,
   ServerRow,
-  SourceControlBranch,
-  SourceControlCommit,
   SourceControlFile,
-  SourceControlReview,
-  SourceControlReviewer,
 } from "../ipc";
 import type { RemoteSession } from "../sessions";
 
@@ -445,38 +441,6 @@ export function filesFor(sessionId: string): SourceControlFile[] {
   if (sessionId === "s-toast" || sessionId === "s-landing") return [];
   return DEFAULT_FILES.map((file) => ({ ...file }));
 }
-
-export const COMMITS: SourceControlCommit[] = [
-  { short_sha: "a91f3c2", subject: "결제 재시도를 지수 백오프로 교체", author: "seung", when: "12분 전" },
-  { short_sha: "5d07b1e", subject: "타임아웃을 클라이언트 옵션으로 분리", author: "seung", when: "1시간 전" },
-];
-
-export const COMMIT_BODY = "최대 5회, 상한 30초. 4xx는 재시도 대상에서 제외.\n\n기존 poller 는 더 이상 쓰지 않아 지웠다.";
-
-export const BRANCHES: SourceControlBranch[] = [
-  { name: "fix/payment-retry", current: true, checked_out_at: null, when: "12분 전" },
-  { name: "main", current: false, checked_out_at: "/Users/seung/Dev/Payments", when: "어제" },
-  { name: "feat/refund-flow", current: false, checked_out_at: null, when: "3일 전" },
-  { name: "chore/deps-2026-09", current: false, checked_out_at: null, when: "지난주" },
-];
-
-export const REVIEWERS: SourceControlReviewer[] = [
-  { login: "joon", name: "Joon Park" },
-  { login: "minji", name: "Minji Kim" },
-  { login: "kattpish", name: "" },
-];
-
-export const REVIEW: SourceControlReview = {
-  number: 812,
-  title: "결제 재시도를 지수 백오프로 교체",
-  state: "OPEN",
-  url: "https://github.com/example/payments/pull/812",
-  is_draft: false,
-  base_ref: "main",
-  requested_reviewers: ["joon"],
-  review_decision: "",
-  checks: { total: 2, passed: 2, failed: 0, pending: 0 },
-};
 
 const PATCHES: Record<string, string> = {
   ".gitignore": [

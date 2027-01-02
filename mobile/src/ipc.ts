@@ -303,79 +303,14 @@ export interface SourceControlOutcome {
    * 그건 사용자가 할 일이 있는 상태다 — 다시 눌러 보라는 뜻이 아니다.
    */
   code: string | null;
-  /**
-   * 파일 목록을 실제로 물어봤나.
-   *
-   * 탭마다 다른 읽기다. 커밋 탭과 PR 탭의 답은 파일을 싣지 않으므로, 그 빈
-   * 목록을 "깨끗하다" 로 읽으면 브랜치 카드가 더러운 워크트리 위에
-   * "0 changed" 라고 쓴다 — 물어보지도 않은 것에 대한 주장이다.
-   */
+  /** A missing read must never appear as a clean worktree. */
   files_read: boolean;
-  /** 기준 브랜치 이후의 커밋들. 커밋 탭이 물었을 때만 채워진다. */
-  /** 리뷰를 부탁할 만한 사람들. 리뷰어 시트가 물었을 때만 채워진다. */
-  reviewers: SourceControlReviewer[];
-  /**
-   * 사람 목록을 실제로 물어봤나.
-   *
-   * 빈 목록은 "함께 커밋한 사람이 없다" 는 답이다(새 저장소에서 실제로 있는
-   * 상태). 못 물어본 것과 다른 사실이라 따로 온다.
-   */
-  reviewers_read: boolean;
-  /**
-   * 커밋 하나의 메시지 본문. 커밋 상세가 물었을 때만, 본문이 있을 때만 온다.
-   *
-   * `null` 은 빈 문자열이 아니다 — 본문 없는 커밋은 흔하고, 둘을 접으면 화면이
-   * "본문이 없다" 와 "아직 안 읽었다" 를 갈라 그릴 수 없다.
-   */
-  commit_body: string | null;
-  branches: SourceControlBranch[];
-  /**
-   * 브랜치를 실제로 물어봤나. 저장소에는 언제나 브랜치가 하나는 있으므로 빈
-   * 목록은 "없다" 가 아니다 — 이 값이 가르는 것은 "이 노트북은 아직 안 보낸다"
-   * 이다. `commits_read` 와 같은 이유로 있다.
-   */
-  branches_read: boolean;
-  commits: SourceControlCommit[];
-  /**
-   * 커밋을 실제로 물어봤나.
-   *
-   * `commits` 가 비어 있어도 이것이 참이면 "기준 브랜치 이후 커밋이 없다" 는
-   * 뜻이고, 거짓이면 "못 물어봤다" 는 뜻이다. 접으면 base 에 그대로 앉은
-   * 워크트리 — 여기서 가장 흔한 상태 — 가 "아직 안 보냅니다" 로 보인다.
-   */
-  commits_read: boolean;
-  /** 이 브랜치에 열린 리뷰. */
-  review: SourceControlReview | null;
-  /**
-   * 리뷰를 실제로 물어봤나.
-   *
-   * `review` 가 없어도 이것이 참이면 "아직 리뷰가 없다" 는 뜻이고, 거짓이면
-   * "못 물어봤다" 는 뜻이다. 접으면 "PR 없음" 이 "gh 로그인 하세요" 를 덮는다.
-   */
-  review_read: boolean;
 }
 
-/** Rust `SourceControlReview` — 이 브랜치에 열린 리뷰. */
-/**
- * 폰이 부탁할 수 있는 저장소 변경, 전부. Rust `ScmWriteAction` 의 거울.
- *
- * 여기 **없는** 것이 요점의 절반이다: push 도, merge 도, rebase 도, reset 도,
- * 강제 옵션도 없다. 다른 사람의 작업에 닿거나 되돌릴 수 없는 것들이라 폰의 한
- * 번 누름이 일으킬 일이 아니다.
- */
 export type ScmWriteAction =
   | { kind: "commit"; paths: string[]; message: string }
   /** 되돌릴 수 없다. 화면이 확인을 받은 뒤에만 보낸다. */
-  | { kind: "discard"; paths: string[] }
-  | { kind: "checkout"; branch: string }
-  | { kind: "create_branch"; name: string }
-  /**
-   * 지금 브랜치를 원격에 올린다. 값이 없다 — 브랜치도 원격도 저장소가 정한다.
-   *
-   * 강제는 없다. 이 요청이 원격 히스토리를 덮어쓸 방법은 없고, fast-forward 가
-   * 아니면 거절하는 것은 git 자신이다.
-   */
-  | { kind: "push" };
+  | { kind: "discard"; paths: string[] };
 
 /** Rust `FileDiffOutcome` — 파일 하나의 패치. */
 export interface FileDiffOutcome {
@@ -400,62 +335,6 @@ export interface FileDiffOutcome {
   /** 거절의 종류. 문장이 아니라 이 값으로 분기한다. */
   code: string | null;
   detail: string | null;
-}
-
-/** 리뷰의 체크 요약. 시안(3050:81530)의 "체크 2/2 통과". */
-interface SourceControlChecks {
-  total: number;
-  passed: number;
-  failed: number;
-  /** 아직 도는 것. 통과도 실패도 아니다. */
-  pending: number;
-}
-
-export interface SourceControlReview {
-  number: number;
-  title: string;
-  /** 호스트가 부르는 그대로 — `OPEN` / `CLOSED` / `MERGED`. */
-  state: string;
-  url: string;
-  is_draft: boolean;
-  base_ref: string;
-  /** 리뷰가 요청된 사람들의 로그인. 팀은 여기 없다. */
-  requested_reviewers: string[];
-  /** 호스트의 리뷰 판정. 아무도 아직 안 봤으면 빈 문자열이다. */
-  review_decision: string;
-  /**
-   * 호스트의 체크 요약.
-   *
-   * `null` 은 "체크가 없다" 가 아니라 **못 물어봤다** 이다. CI 가 없는 저장소는
-   * 0개짜리 요약으로 답하고, 둘을 접으면 못 물어본 질문에 "체크 없음" 이라고
-   * 말하게 된다.
-   */
-  checks: SourceControlChecks | null;
-}
-
-/** Rust `SourceControlCommit` — 커밋 하나. */
-/** Rust `SourceControlReviewer` — 리뷰어 시트의 한 줄. */
-export interface SourceControlReviewer {
-  login: string;
-  /** 커밋이 들고 있는 이름. 비어 있으면 화면이 로그인만 그린다. */
-  name: string;
-}
-
-/** Rust `SourceControlBranch` — 전환 시트의 한 줄. */
-export interface SourceControlBranch {
-  name: string;
-  current: boolean;
-  /** 다른 워크트리가 쓰고 있으면 그 경로. git 이 두 번째 체크아웃을 거절한다. */
-  checked_out_at: string | null;
-  when: string | null;
-}
-
-export interface SourceControlCommit {
-  short_sha: string;
-  subject: string;
-  author: string;
-  /** 사람이 읽는 상대 시각. 노트북이 이미 사람 말로 만들어 보낸다. */
-  when: string;
 }
 
 /** 세션 하나가 노트북 사이드바에서 앉아 있는 자리. */
@@ -698,31 +577,10 @@ export const ipc = {
    * 이 값은 밀어 주는 배치(layout)에 실을 수 없다 — 저장할 때마다 움직여서,
    * 그 경로의 규약(자주 바뀌지 않는 값만)을 깬다. 그래서 물어서 가져온다.
    */
-  /**
-   * 이 브랜치에 리뷰를 열어 달라고 한다.
-   *
-   * 폰이 일으키는 유일한 바깥으로 나가는 일이다 — 다른 사람이 보는 리뷰가
-   * 생긴다. 그래서 화면이 확인을 받고 나서만 부른다.
-   */
-  hubCreatePullRequest: (
-    hubId: string,
-    sessionId: string,
-    title: string,
-    body: string,
-    draft: boolean,
-  ) =>
-    invoke<SourceControlOutcome>("hub_create_pull_request", {
-      id: hubId,
-      sessionId,
-      title,
-      body,
-      draft,
-    }),
-
   hubGitStatus: (
     hubId: string,
     sessionId: string,
-    want?: "changes" | "commits" | "pull_request" | "branches" | "reviewers",
+    want?: "changes",
   ) =>
     invoke<SourceControlOutcome>("hub_git_status", {
       id: hubId,
@@ -876,13 +734,11 @@ export const ipc = {
     serverId: string,
     sessionId: string,
     workspaceId: string,
-    want?: "changes" | "commits" | "pull_request",
   ) =>
     invoke<SourceControlOutcome>("ssh_git_status", {
       serverId,
       sessionId,
       workspaceId,
-      want: want ?? null,
     }),
 
   /**
@@ -946,45 +802,6 @@ export const ipc = {
       sessionId,
       actionId,
       action,
-    }),
-
-  /**
-   * 커밋 하나가 무엇을 했는지 노트북에 묻는다.
-   *
-   * 목록의 `want` 가 아니라 자기 명령인 이유: 목록 요청의 모양이 "리비전을
-   * 이름 짓지 않는다" 는 약속이고, 변경 탭이 아직 거기 기대고 있다.
-   */
-  hubCommitDetail: (hubId: string, sessionId: string, commit: string) =>
-    invoke<SourceControlOutcome>("hub_commit_detail", {
-      id: hubId,
-      sessionId,
-      commit,
-    }),
-
-  /**
-   * 이 리뷰의 리뷰어를 바꿔 달라고 노트북에 부탁한다.
-   *
-   * `hubScmWrite` 와 나뉘어 있는 이유: 저장소를 바꾸면 고른 파일 목록이 의미를
-   * 잃지만, 리뷰어를 바꾸는 것은 그 선택에 아무 영향이 없다.
-   *
-   * 집합이 아니라 더할 사람과 뺄 사람이다 — 목록에 없던 팀을 이 화면이 지우지
-   * 않게 한다.
-   */
-  hubSetReviewers: (
-    hubId: string,
-    sessionId: string,
-    actionId: string,
-    number: number,
-    add: readonly string[],
-    remove: readonly string[],
-  ) =>
-    invoke<SourceControlOutcome>("hub_set_reviewers", {
-      id: hubId,
-      sessionId,
-      actionId,
-      number,
-      add,
-      remove,
     }),
 
   /** 저장된 컴퓨터 목록. 앱을 켤 때 한 번 불러 화면을 복원한다. */
