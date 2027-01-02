@@ -28,6 +28,8 @@ it("preserves explicit repository uncertainty and rejects malformed probe respon
 	invokeMock.mockResolvedValueOnce({ status: "unknown", detail: "Git unavailable" });
 	await expect(localRepositoryStatus("/repo")).resolves.toEqual({ status: "unknown", detail: "Git unavailable" });
 	expect(invokeMock).toHaveBeenLastCalledWith("local_repository_status", { path: "/repo" });
+	invokeMock.mockResolvedValueOnce({ status: "blocked" });
+	await expect(localRepositoryStatus("/repo")).resolves.toEqual({ status: "blocked" });
 	invokeMock.mockResolvedValueOnce({ status: "unknown" });
 	await expect(localRepositoryStatus("/repo")).rejects.toThrow("Invalid repository status response");
 });

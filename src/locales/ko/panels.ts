@@ -64,6 +64,7 @@ export const panels: Record<string, string> = {
 	"panels.mobile.copyScreen": "스크린샷 경로 복사",
 	"panels.mobile.screenCopied": "스크린샷 경로를 복사했습니다. 에이전트 대화에 붙여넣으세요.",
 	"panels.git.availability.missing": "Git이 설치되어 있지 않습니다",
+	"panels.git.availability.blocked": "Windows가 이 컴퓨터에서 Git을 차단하고 있습니다. Windows 보안의 스마트 앱 컨트롤을 확인하거나 이 컴퓨터의 관리자에게 문의하세요.",
 	"panels.git.availability.checking": "Git 확인 중…",
 	"panels.git.availability.unknown": "Git 사용 가능 여부를 확인하지 못했습니다",
 	"panels.git.availability.local": "소스 제어와 전용 worktree에는 Git이 필요합니다. 폴더 열기, 파일 편집, 터미널은 계속 사용할 수 있습니다.",

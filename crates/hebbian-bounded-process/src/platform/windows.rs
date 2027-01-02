@@ -127,10 +127,7 @@ fn spawn_suspended(specification: &CommandSpec) -> Result<SpawnedProcess, Comman
     if created == 0 {
         // Read before anything else can set it. A working folder that is
         // missing has a code of its own.
-        return Err(match unsafe { GetLastError() } {
-            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => CommandFailure::ProgramNotFound,
-            _ => CommandFailure::Spawn,
-        });
+        return Err(not_started(unsafe { GetLastError() }));
     }
 
     drop(attributes);
@@ -157,6 +154,32 @@ fn spawn_suspended(specification: &CommandSpec) -> Result<SpawnedProcess, Comman
         stdout,
         stderr,
     })
+}
+
+/// Smart App Control and App Control for Business (`ERROR_SYSTEM_INTEGRITY_…`:
+/// the rule itself and what Microsoft knows of the file), and the older rules
+/// of an organization (`ERROR_ACCESS_DISABLED_BY_POLICY`).
+fn not_started(error: u32) -> CommandFailure {
+    match error {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => CommandFailure::ProgramNotFound,
+        1260 | 4551 | 4556..=4559 | 4580..=4582 => CommandFailure::Blocked,
+        _ => CommandFailure::Spawn,
+    }
+}
+
+/// A program that may start can need a file that may not be loaded, as Git's
+/// does. Windows then ends it before it runs, with the same reasons as
+/// `STATUS_SYSTEM_INTEGRITY_…` or `STATUS_ACCESS_DISABLED_BY_POLICY_…`.
+fn ended(status: ExitStatus) -> Result<ExitStatus, CommandFailure> {
+    match status
+        .code()
+        .map(|code| u32::from_ne_bytes(code.to_ne_bytes()))
+    {
+        Some(0xC0E9_0002 | 0xC0E9_0007..=0xC0E9_000D | 0xC000_0361..=0xC000_0364) => {
+            Err(CommandFailure::Blocked)
+        }
+        _ => Ok(status),
+    }
 }
 
 fn inheritable_input(file: &File) -> Result<OwnedHandle, CommandFailure> {
@@ -399,7 +422,9 @@ impl SupervisedProcess for OwnedWindowsProcess {
         }
         .map_err(|_| CommandFailure::Cleanup)?;
         self.finished = true;
-        self.status.ok_or(CommandFailure::ProcessWait)
+        self.status
+            .ok_or(CommandFailure::ProcessWait)
+            .and_then(ended)
     }
 }
 
@@ -635,6 +660,25 @@ mod tests {
             command_line,
             r#""C:\Program Files\probe.exe" plain "space here" quote\"here "trailing \\""#
         );
+    }
+
+    #[test]
+    fn a_program_that_windows_blocks_is_told_from_one_that_fails() {
+        for error in [1260, 4551, 4556, 4581] {
+            assert_eq!(not_started(error), CommandFailure::Blocked);
+        }
+        // Access denied, and a policy that can't be read.
+        for error in [5, 4552] {
+            assert_eq!(not_started(error), CommandFailure::Spawn);
+        }
+
+        let mut blocked = CommandSpec::new("cmd.exe");
+        blocked.args(["/d", "/c", "exit -1058471934"]);
+        let mut failed = CommandSpec::new("cmd.exe");
+        failed.args(["/d", "/c", "exit 1"]);
+        let run = |command| crate::run(command, Duration::from_secs(30), 1024);
+        assert_eq!(run(&blocked).unwrap_err(), CommandFailure::Blocked);
+        assert_eq!(run(&failed).unwrap().status.code(), Some(1));
     }
 
     #[derive(Default)]

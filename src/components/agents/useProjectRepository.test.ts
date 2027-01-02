@@ -77,6 +77,13 @@ it("does not downgrade a known repository after an unavailable check", async () 
 	expect(observe).not.toHaveBeenCalled();
 });
 
+it("does not downgrade a known repository when Windows blocks Git", async () => {
+	probe.mockResolvedValue({ status: "blocked" });
+	const { result } = renderHook(() => useProjectRepository({ ...project, isRepo: true }));
+	await waitFor(() => expect(result.current.state?.status).toBe("blocked"));
+	expect(observe).not.toHaveBeenCalled();
+});
+
 it("never probes remote project paths locally or runs while hidden", () => {
 	const { rerender } = renderHook(
 		({ selected, enabled }) => useProjectRepository(selected, enabled),
