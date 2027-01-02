@@ -702,8 +702,6 @@ mod tests {
         assert!(snapshot.files[0].added.is_none());
     }
 
-    /// A detached HEAD has no branch name. A name we invented would be worse
-    /// than none — the phone draws nothing.
     /// A reason a released client has no words for would show as its key.
     #[test]
     fn a_git_that_windows_blocks_is_told_in_a_word_that_clients_know() {
@@ -711,6 +709,8 @@ mod tests {
         assert_eq!(reason(&ReadFailure::ReaderMissing), "reader_missing");
     }
 
+    /// A detached HEAD has no branch name. A name we invented would be worse
+    /// than none — the phone draws nothing.
     #[test]
     fn a_detached_head_has_no_branch_rather_than_a_made_up_one() {
         let snapshot = parse_status("# branch.oid abc123\0# branch.head (detached)\0");
