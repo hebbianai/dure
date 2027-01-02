@@ -1228,48 +1228,41 @@ mod tests {
         // Still blocked and no timeline fetched -> stays.
         assert!(check(&items, HUB_A, Some(&blocked), None, &empty, &local).is_empty());
 
+        let page_with_permission = |request_id: &str| AgentChatTimeline {
+            provider_id: "claude".into(),
+            interaction_session_id: Some("c-chat".into()),
+            context_usage: None,
+            items: Vec::new(),
+            older: None,
+            history_complete: true,
+            latest: 1,
+            turn: None,
+            latest_failure: None,
+            live_text: None,
+            pending: vec![AgentChatPending {
+                request_id: request_id.into(),
+                kind: AgentChatPendingKind::Permission {
+                    tool_name: Some("Bash".into()),
+                    display_name: None,
+                    summary: Some("ls".into()),
+                    whole: true,
+                    allow_scope: None,
+                    files: Vec::new(),
+                    more_files: 0,
+                    whole_with_files: false,
+                },
+            }],
+            queued: Vec::new(),
+        };
+
         // Timeline still holds req-1 -> stays.
         let mut pending_pages = HashMap::new();
-        pending_pages.insert(
-            "agent-c".into(),
-            AgentChatTimeline {
-                provider_id: "claude".into(),
-                interaction_session_id: Some("c-chat".into()),
-                pending: vec![AgentChatPending {
-                    request_id: "req-1".into(),
-                    kind: AgentChatPendingKind::Permission {
-                        tool_name: "Bash".into(),
-                        summary: Some("ls".into()),
-                        whole: true,
-                        choices: vec!["allow".into(), "deny".into()],
-                        rule: None,
-                    },
-                }],
-                ..AgentChatTimeline::default()
-            },
-        );
+        pending_pages.insert("agent-c".into(), page_with_permission("req-1"));
         assert!(check(&items, HUB_A, Some(&blocked), None, &pending_pages, &local).is_empty());
 
         // Timeline now holds req-2 instead of req-1 -> settles req-1.
         let mut replaced_pages = HashMap::new();
-        replaced_pages.insert(
-            "agent-c".into(),
-            AgentChatTimeline {
-                provider_id: "claude".into(),
-                interaction_session_id: Some("c-chat".into()),
-                pending: vec![AgentChatPending {
-                    request_id: "req-2".into(),
-                    kind: AgentChatPendingKind::Permission {
-                        tool_name: "Bash".into(),
-                        summary: Some("pwd".into()),
-                        whole: true,
-                        choices: vec!["allow".into(), "deny".into()],
-                        rule: None,
-                    },
-                }],
-                ..AgentChatTimeline::default()
-            },
-        );
+        replaced_pages.insert("agent-c".into(), page_with_permission("req-2"));
         assert_eq!(
             check(&items, HUB_A, Some(&blocked), None, &replaced_pages, &local),
             vec!["chat-appr-1"]

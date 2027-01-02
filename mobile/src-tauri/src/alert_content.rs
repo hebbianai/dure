@@ -103,6 +103,11 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
     read_with_delivered_before(payload, &[], root, Instant::now() + ANSWER_BUDGET)
 }
 
+#[cfg(test)]
+fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertText> {
+    read_with_delivered_before(payload, &[], root, deadline)
+}
+
 /// Like [`read`], also judging previously `delivered` remote alerts from the
 /// same computer against the fresh state already fetched for this alert.
 pub fn read_with_delivered(
