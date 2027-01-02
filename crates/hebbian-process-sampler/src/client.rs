@@ -954,6 +954,23 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_live_v10_sampler_is_left_to_hosts_that_compare_only_pids_and_start_times() {
+        let runtime = tempfile::tempdir().unwrap();
+        let previous = UnixListener::bind(runtime.path().join("process-sampler-v10.sock")).unwrap();
+        previous.set_nonblocking(true).unwrap();
+
+        let sampler = SharedProcessSampler::with_runtime_dir(runtime.path().to_owned()).unwrap();
+        let usage = sampler.process_tree_usage(std::process::id()).unwrap();
+        assert!(usage.is_some());
+        assert!(sampler.degraded_peer_reason().is_none());
+        assert_eq!(
+            previous.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
     #[test]
     fn socket_path_and_frames_agree_on_one_protocol_version() {
         let runtime = tempfile::tempdir().unwrap();

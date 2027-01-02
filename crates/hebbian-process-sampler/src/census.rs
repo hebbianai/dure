@@ -15,6 +15,7 @@ use crate::{
     ProcessTreeUsage,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -502,8 +503,18 @@ impl SamplerState {
 #[derive(Clone, Copy)]
 struct LoadMember {
     pid: u32,
-    start_time: Option<u64>,
+    program_key: u64,
     waiting: bool,
+}
+
+/// An exec keeps the pid and start time. Compare the OS short name too,
+/// even after a command line read replaces it for display. A name can
+/// change for other reasons, so this only restarts the silence clock.
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+fn program_key(start_time: Option<u64>, name: &str) -> u64 {
+    let mut key = DefaultHasher::new();
+    (start_time, name).hash(&mut key);
+    key.finish()
 }
 
 /// Only live members count. A child that exited since the census takes
@@ -513,7 +524,6 @@ fn tree_usage(
     mut members: Vec<LoadMember>,
     cpu: impl Fn(u32) -> Option<Duration>,
 ) -> Option<ProcessTreeUsage> {
-    use std::hash::{DefaultHasher, Hash, Hasher};
     use std::num::NonZeroU64;
 
     let (root, rest) = members.split_first_mut()?;
@@ -521,13 +531,13 @@ fn tree_usage(
     let mut process_count = 1;
     let mut waiting = false;
     let mut key = DefaultHasher::new();
-    (root.pid, root.start_time).hash(&mut key);
+    (root.pid, root.program_key).hash(&mut key);
     rest.sort_unstable_by_key(|member| member.pid);
     for member in rest {
         if let Some(time) = cpu(member.pid) {
             process_count += 1;
             cpu_time = cpu_time.saturating_add(time);
-            (member.pid, member.start_time).hash(&mut key);
+            (member.pid, member.program_key).hash(&mut key);
             waiting |= member.waiting;
         }
     }
@@ -564,7 +574,7 @@ pub(crate) struct ProcessTable {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Entry {
     index: usize,
-    start_time: Option<u64>,
+    program_key: u64,
     wait: Option<DureWait>,
 }
 
@@ -650,7 +660,7 @@ impl ProcessTable {
                 process.pid,
                 Entry {
                     index: table.records.len(),
-                    start_time: process.start_time,
+                    program_key: program_key(process.start_time, &process.name),
                     wait: None,
                 },
             );
@@ -911,7 +921,7 @@ impl ProcessTable {
                 let entry = self.record_of.get(&pid).copied().unwrap_or_default();
                 LoadMember {
                     pid,
-                    start_time: entry.start_time,
+                    program_key: entry.program_key,
                     waiting: pid != root_pid
                         && entry
                             .wait
@@ -1066,7 +1076,7 @@ mod tests {
     fn a_quiet_tree_compares_live_members_and_their_start_times_in_any_order() {
         let member = |pid, start| LoadMember {
             pid,
-            start_time: Some(start),
+            program_key: program_key(Some(start), "sh"),
             waiting: false,
         };
         let key = |members| {
@@ -1113,6 +1123,50 @@ mod tests {
         assert!(running.quiet_key.is_some());
         table.record_of.get_mut(&11).unwrap().wait = Some(DureWait::Wait);
         assert_eq!(usage(&table).quiet_key, None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_new_program_in_the_same_process_starts_its_own_quiet_hour() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "read -r line && exec /bin/cat"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let listed = || {
+            // Exclude children of other tests running in parallel.
+            listing::list(MAX_PROCESS_RECORDS)
+                .unwrap()
+                .0
+                .into_iter()
+                .find(|process| process.pid == pid)
+                .unwrap()
+        };
+        let sample = |process| {
+            let table = ProcessTable::from_listing(vec![process], false);
+            let usage =
+                tree_usage(table.load_members(std::process::id()), process_cpu_time).unwrap();
+            assert_eq!(usage.process_count, 2);
+            usage.quiet_key.unwrap()
+        };
+        let shell = sample(listed());
+        child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let cat = loop {
+            let process = listed();
+            if process.name == "cat" {
+                break sample(process);
+            }
+            assert!(Instant::now() < deadline, "the shell did not exec cat");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(cat, sample(listed()));
+        assert!(child.wait().unwrap().success());
+        assert_ne!(shell, cat);
     }
 
     #[cfg(target_os = "linux")]
