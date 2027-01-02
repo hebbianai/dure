@@ -118,3 +118,24 @@ fn non_latin_computer_names_and_placeholder_home_names() {
         }]
     );
 }
+
+#[test]
+fn new_confirms_the_exact_utf8_prompt() {
+    let example: Value = serde_json::from_str(include_str!("digest.json")).unwrap();
+    let prompt = example["note"].as_str().unwrap();
+    assert_eq!(
+        dure_app::AgentSpawnPromptDigestV1::sha256(prompt).as_str(),
+        example["digest"]
+    );
+}
+
+#[test]
+fn full_list_fits_the_backend_transport() {
+    let findings = [Finding {
+        kind: Kind::HomePath,
+        line: 12,
+    }; MAX];
+    let error = refusal("claude", &findings);
+    assert!(error.message.len() <= 512);
+    assert_eq!(error.details.unwrap()["findings"], json!(findings));
+}

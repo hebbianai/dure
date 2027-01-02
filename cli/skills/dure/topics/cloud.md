@@ -7,8 +7,7 @@ dure run --cloud --provider claude "Find the failing test"
 dure read NAME --json
 ```
 
-If Dure finds a private detail, it refuses `--cloud` and `--cloud-if-possible`
-and names the line. Change the task or use `--here` to keep it on this computer.
+On `cloud_task_private`, change the text, use `--here` instead of the cloud option, or ask the person to send it in Dure.
 
 A cloud agent works in Work with text only. Use `dure send` for follow-ups,
 `dure read` for results and `dure runs show NAME` for status. Keep secrets out

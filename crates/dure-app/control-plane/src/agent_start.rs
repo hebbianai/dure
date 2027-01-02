@@ -112,7 +112,7 @@ fn invalid() -> BackendDispatchError {
     BackendDispatchError::terminal("agent_spawn_request_invalid")
 }
 
-fn nonce(backend: &str, key: &str) -> String {
+pub(crate) fn nonce(backend: &str, key: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"dure.agent-start.v1\0");
     hash.update(backend.as_bytes());

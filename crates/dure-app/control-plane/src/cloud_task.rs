@@ -14,7 +14,7 @@ use tokio::io::AsyncWriteExt as _;
 
 use crate::{BackendDispatchError, ServiceState};
 
-pub(crate) const CAPABILITY: &str = "agent_spawn.cloud_task_private.v1";
+pub(crate) use dure_backend_client::CLOUD_TASK_PRIVATE_CAPABILITY as CAPABILITY;
 pub(crate) const CODE: &str = "cloud_task_private";
 const LIMIT: Duration = Duration::from_secs(6);
 const MAX: usize = 20;
@@ -486,7 +486,9 @@ pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchEr
         _ => "the cloud",
     };
     let mut message = format!("This task wasn't sent to {cloud}.");
-    for (i, finding) in findings.iter().enumerate() {
+    // The transport accepts a message of at most 512 bytes. The clients
+    // have all the locations in the structured details.
+    for (i, finding) in findings.iter().take(3).enumerate() {
         let what = match finding.kind {
             Kind::HomePath => "a home folder path",
             Kind::Email => "an email address",
@@ -501,19 +503,23 @@ pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchEr
             format!(", line {line} {what}")
         });
     }
+    if findings.len() > 3 {
+        message.push_str(&format!(", and {} more", findings.len() - 3));
+    }
     message.push_str(". Change the text or start here on this computer.");
     BackendDispatchError::terminal(CODE)
         .with_message(&message)
         .with_details(json!({"findings":findings}))
 }
 
-/// Passed only within one start, never read from a request or a journal.
-/// Authorization has already matched the actual prompt to this plan's digest.
+/// Applies to one start. Only an explicit confirmation can survive a folder
+/// question. A clean check never becomes the person's consent.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Checked {
     digest: dure_app::AgentSpawnPromptDigestV1,
     provider: String,
     project: String,
+    confirmed: bool,
 }
 
 impl Checked {
@@ -526,10 +532,40 @@ impl Checked {
             digest,
             provider: provider.to_owned(),
             project: project.projection().id.clone(),
+            confirmed: false,
         }
     }
 
-    pub(crate) fn covers(self, request: &dure_app::AgentSpawnPreviewRequestV1) -> bool {
+    pub(crate) fn confirmation(&self) -> Option<dure_app::AgentSpawnPromptDigestV1> {
+        self.confirmed.then(|| self.digest.clone())
+    }
+
+    /// The operation identifies the immutable plan. Apply still authorizes
+    /// the actual text and checks that the saved digest covers that plan.
+    pub(crate) fn after_wait(
+        state: &ServiceState,
+        receipt: &dure_app::AgentSpawnJournalReceiptV1,
+    ) -> Option<Self> {
+        let request = &receipt.plan.request;
+        if !matches!(
+            request.worktree,
+            dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
+        ) {
+            return None;
+        }
+        let folder = state
+            .folder_questions
+            .folders
+            .of(&state.home, &receipt.operation_id)?;
+        Some(Self {
+            digest: folder.confirmed_prompt_digest?,
+            provider: request.provider_id.as_str().to_owned(),
+            project: request.project_id.as_str().to_owned(),
+            confirmed: true,
+        })
+    }
+
+    pub(crate) fn covers(&self, request: &dure_app::AgentSpawnPreviewRequestV1) -> bool {
         request.prompt_digest.as_ref() == Some(&self.digest)
             && request.provider_id.as_str() == self.provider
             && request.project_id.as_str() == self.project
@@ -611,7 +647,10 @@ pub(crate) async fn before_note(
             return Err(refusal(provider, &found));
         }
     }
-    Ok(checked)
+    Ok(Checked {
+        confirmed,
+        ..checked
+    })
 }
 
 pub(crate) async fn discard(

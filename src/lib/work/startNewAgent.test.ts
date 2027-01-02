@@ -1,3 +1,4 @@
+import example from "../../../crates/dure-app/control-plane/src/cloud_task/digest.json";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
@@ -246,6 +247,34 @@ describe("New's account preview", () => {
 			request({ accountChoice: "app_selected", accountId: "work", folderPath: "/repo", cloudIfPossible: true, ...patch });
 		const operations = () => fixture.request.mock.calls.map(([operation]) => operation);
 		beforeEach(() => fixture.credential.mockResolvedValue(work));
+
+		it("shows a refusal at start without keeping the words on the error", async () => {
+			const sent = asked({ body: example.note, cloud, cloudIfPossible: undefined, accountChoice: undefined });
+			fixture.request.mockRejectedValueOnce(new DureBackendRequestError("cloud_task_private", example.note, {
+				kind: "operation", disposition: "terminal",
+			}, { findings: [{ kind: "home_path", line: 2 }] }));
+			const error = await startNewAgent(sent).catch((cause: unknown) => cause);
+			expect(error).toBeInstanceOf(NewAgentNotStarted);
+			expect((error as Error).message).toContain("Codex Cloud");
+			expect(JSON.stringify(error)).not.toContain("lunarbird");
+			expect(readNewAgentAttempt()).toBeNull();
+		});
+
+		it("keeps only the confirmed digest with the exact text through a lost answer and restart", async () => {
+			const sent = asked({ body: example.note, cloud, cloudIfPossible: undefined, accountChoice: undefined });
+			fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+			await expect(startNewAgent(sent, undefined, "sendAnyway")).rejects.toThrow();
+			const kept = readNewAgentAttempt()!;
+			expect(kept.prepared.body.confirmedPromptDigest).toBe(example.digest);
+			expect(kept.request).toEqual(sent);
+			expect(JSON.stringify(kept).split("lunarbird")).toHaveLength(3); // request.body and prepared.body.note
+			expect(fixture.checkTask).not.toHaveBeenCalled();
+			await expect(startNewAgent({ ...sent, body: `${sent.body}!` })).rejects.toThrow();
+			expect(fixture.request).toHaveBeenCalledOnce();
+			fixture.request.mockResolvedValueOnce(planned(sent, work));
+			await startNewAgent(kept.request);
+			expect(fixture.request.mock.calls[1][1]).toMatchObject({ note: example.note, confirmedPromptDigest: example.digest });
+		});
 
 		it("checks a cloud pick before keeping any pending start", async () => {
 			const sent = asked({ cloud, cloudIfPossible: undefined });

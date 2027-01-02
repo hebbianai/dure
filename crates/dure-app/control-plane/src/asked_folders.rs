@@ -40,6 +40,9 @@ pub(crate) struct AskedFolder {
     only_the_user_writes: bool,
     /// The worktree it is asked about for, where it is that one's repository.
     worktree: Option<MadeWorktree>,
+    /// Only the digest the person confirmed for this operation in New.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) confirmed_prompt_digest: Option<dure_app::AgentSpawnPromptDigestV1>,
 }
 
 /// A worktree Dure made for a start, in a project.
@@ -131,6 +134,7 @@ impl AskedFolder {
             writers,
             only_the_user_writes: only_the_user_writes(path, accounts),
             worktree,
+            confirmed_prompt_digest: None,
         })
     }
 

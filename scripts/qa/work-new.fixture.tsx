@@ -9,6 +9,7 @@ import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { NEW_AGENT_DRAFT, type NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import { DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
 import { testDureBackendProfile, testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { OPEN_MIN_WIDTH_PX } from "@/lib/work/openConversations";
 import { withCheckout } from "@/lib/work/newAgentCheckout";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -24,7 +25,15 @@ const provider = scene === "permissions-goose" ? "goose"
   : scene === "permissions-oh-my-pi" ? "oh-my-pi"
   : scene === "permissions-claude" || new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" || serverScene ? "claude" : "codex";
 const accountId = provider + "-personal";
-const narrow = scene === "narrow" || /-narrow(-ko)?$/.test(scene);
+const narrow = scene === "narrow" || /-narrow(-[a-z]{2})?$/.test(scene);
+const checkTask = scene === "cloud-one" || scene.startsWith("cloud-five");
+const examples = [
+  ["home_path", "Review /home/lunarbird/src."],
+  ["email", "Contact bird@example.com."],
+  ["login", "Use Moonlight."],
+  ["private_host", "Check bird.lan."],
+  ["home_path", "Compare /home/lunarbird/docs."],
+].slice(0, scene === "cloud-one" ? 1 : 5);
 const worktreeCount = scene.includes("many") ? 60 : scene === "places-none" ? 0 : 3;
 const automatic = scene.startsWith("auto-");
 const savedCloud = scene.startsWith("auto-repository");
@@ -33,12 +42,10 @@ const untouched = scene.startsWith("auto-repository-default") || older;
 const setupOpen = scene.startsWith("auto-setup");
 const moved = scene.startsWith("auto-moved");
 const waits = scene.startsWith("waits");
-if (!scene.endsWith("-ko")) setLang("en");
-if (scene.endsWith("-ko")) {
-  await ensureLangLoaded("ko");
-  setLang("ko");
-  document.documentElement.lang = "ko";
-}
+const language = (["es", "fr", "ja", "ko", "pt", "zh"] as const).find((lang) => scene.endsWith("-" + lang)) ?? "en";
+await ensureLangLoaded(language);
+setLang(language);
+document.documentElement.lang = language;
 const task = (index: number) => ["cache-refresh", "login-loop", "release-notes"][index] ?? `review-task-${index + 1}`;
 const worktrees = Array.from({ length: worktreeCount }, (_, index) => ({
   path: `/work/cedar/.worktrees/${task(index)}`, branch: `agent/${task(index)}`, isMain: false,
@@ -92,6 +99,10 @@ bridge.invoke = async (command, args = {}) => {
         providerNotice: { reason: "room", leftPercent: 77, window: "weekly", accountName: "Work", resetsAtMs } });
     }
     if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "Review the cache and explain why the refresh is slow." });
+    if (checkTask && args.operation === "agent_spawn.choose_place") {
+      const findings = examples.map(([kind], index) => ({ kind, line: index + 1 }));
+      throw { code: "cloud_task_private", details: { disposition: "terminal", findings } };
+    }
     if (refusal && args.operation === "agent_spawn.start") return answer(refusal.start);
     if (refusal && args.operation === "agent_spawn.choose_place") return answer(refusal.place);
     if (args.operation === "agent_spawn.start" && (args.body as { prepareOnly?: boolean })?.prepareOnly) {
@@ -152,10 +163,10 @@ useStore.setState((state) => ({ sessionTitle: Object.fromEntries(places.map(({ s
   defaultProviderUpgrade: moved ? "moved" : undefined,
 }));
 useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" || older ? null : project.id, hostId: serverScene ? "lab" : null,
-  provider, cloud: refusal?.worktree, accountId: scene === "failed" || refusal || serverScene || (automatic && !untouched) ? null : accountId, ...(automatic ? { autoProvider: untouched ? undefined : true, accountChoice: "app_selected" as const } : {}), model: null, effort: null,
+  provider, cloud: checkTask ? { kind: "cloud" } : refusal?.worktree, accountId: checkTask || scene === "failed" || refusal || serverScene || (automatic && !untouched) ? null : accountId, ...(automatic ? { autoProvider: untouched ? undefined : true, accountChoice: "app_selected" as const } : {}), model: null, effort: null,
   permission: scene === "server-override" ? "auto_edit" : "inherit", name: null, reportsTo: null,
 } });
-useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
+useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: checkTask ? examples.map(([, text]) => text).join("\n") : scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
 if (settings || permissions) useStore.setState({
   providerLaunchDefaultsBackend: { id: "local", generation: "generation-1", commandApproval: true },
 });
@@ -176,7 +187,7 @@ createRoot(document.getElementById("root")!).render(settings ? (
     <div className="flex h-screen items-center justify-center bg-background p-4 text-foreground">
       <div className="w-full max-w-lg"><DefaultProvider showUpgrade /></div>
     </div>
-  ) : <div className="flex h-screen bg-background text-foreground" style={narrow ? { width: automatic ? "100%" : 440, margin: "auto" } : undefined}>
+  ) : <div className="flex h-screen bg-background text-foreground" style={narrow ? { width: automatic ? "100%" : checkTask ? OPEN_MIN_WIDTH_PX : 440, margin: "auto" } : undefined}>
     {!narrow && <WorkConversationList className="w-60 shrink-0 border-r border-glass-hairline bg-sidebar pt-2" />}
     <main className="relative min-w-0 flex-1"><WorkMain /></main>
   </div>,
@@ -189,7 +200,7 @@ if (settings) {
   };
   requestAnimationFrame(expand);
 }
-if (scene === "failed" || refusal) {
+if (scene === "failed" || refusal || checkTask) {
   // Send once. Only the details scene opens the failure.
   let sent = false;
   const step = () => {
@@ -197,7 +208,7 @@ if (scene === "failed" || refusal) {
     const view = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("common.viewErrorDetails")}"]`);
     if (view) return refusal ? undefined : view.click();
     if (form && !sent) { sent = true; form.requestSubmit(); }
-    setTimeout(step, 100);
+    if (!checkTask || !sent) setTimeout(step, 100);
   };
   setTimeout(step, 500);
 }

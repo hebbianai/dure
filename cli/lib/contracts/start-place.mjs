@@ -15,6 +15,18 @@ export function privateFinding({ kind, line }, index) {
   }
 }
 
+/** Read only the public facts. An unfamiliar entry makes the whole list
+ * unreliable, even if the client would have shown just the first few. */
+export function privateFindings(value) {
+  if (!Array.isArray(value) || value.length > 20) return [];
+  const findings = [];
+  for (const item of value) {
+    if (!item || !privateFinding(item)) return [];
+    findings.push({ kind: item.kind, line: item.line });
+  }
+  return findings;
+}
+
 /** Asks a backend whether the person chose the cloud for a project's tasks. */
 export const CLOUD_CHOICE = "agent_spawn.cloud_choice.v1";
 

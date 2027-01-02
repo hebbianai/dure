@@ -145,6 +145,7 @@ export const ko: Record<string, string> = {
   "new.cloud.refused": "{cloud}가 작업을 받지 않았습니다.",
   "new.cloud.unanswered": "{cloud}에서 응답이 없어 작업이 전달됐는지 알 수 없습니다. 다시 시작하기 전에 {cloud}에서 확인하세요.",
   "new.cloud.unknown": "{cloud}에 작업이 전달됐는지 알 수 없습니다. 다시 시작하기 전에 {cloud}에서 확인하세요.",
+  "new.cloud.notSent": "이 작업은 클라우드로 전송되지 않았습니다.",
   "new.cloud.sentAgain": "그사이 작업이 클라우드에 다시 전달되어 여기서는 아무것도 시작하지 않았습니다. 먼저 그곳에서 확인하세요.",
   "new.cloud.newNote": "새로 쓰기",
   "new.permission.providerRules": "프로바이더 규칙 따르기",

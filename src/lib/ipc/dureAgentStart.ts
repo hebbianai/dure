@@ -22,6 +22,7 @@ export interface AgentStartRequestV1 extends Record<string, unknown> {
 	schemaVersion: 1;
 	idempotencyKey: string;
 	note: string;
+	confirmedPromptDigest?: string;
 	attachments?: readonly string[];
 	place:
 		| { kind: "project"; projectId: string }
@@ -55,10 +56,8 @@ export function createAgentStartClient(invokeCommand?: DureBackendInvoke) {
 			);
 		},
 		start(body: AgentStartRequestV1, authority: DureBackendRouteAuthorityV1) {
-			return request("agent_spawn.start", body, {
-				kind: "exact",
-				authority,
-			});
+			return request("agent_spawn.start", body, { kind: "exact", authority },
+				body.confirmedPromptDigest ? "person" : undefined);
 		},
 		/** A person's new conversation has no setup command. Only ask for
 		 * a suggestion, without sending a note or reserving a login. Sends
