@@ -148,6 +148,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "git-push": {
+    page: "scripts/qa/git-push.fixture.html",
+    viewport: { width: 760, height: 520 },
+    scenes: ["public", "unknown", "internal", "force"].flatMap((state) => [state + "-en", state + "-ko"]),
+    about: "Email address review before push and force push, and the notice after an internal push",
+  },
   "pane-restart": {
     page: "scripts/qa/one-interface.fixture.html",
     viewport: { width: 920, height: 800 },

@@ -13,6 +13,15 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("shows push decisions and the company notice in English and Korean", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["git-push"]);
+    for (const state of ["public", "unknown", "internal", "force"]) {
+      for (const lang of ["en", "ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: `${state}-${lang}`, theme });
+      }
+    }
+  });
+
   it("shows a refused cloud start in Work New in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-new"]);
     for (const scene of ["cloud-refused", "cloud-refused-long-ko"]) {

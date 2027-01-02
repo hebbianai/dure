@@ -226,31 +226,7 @@ pub fn unsupported() -> Error {
     Error::new(ErrorKind::RuntimeUnavailable, "cloud_runtime_unsupported")
 }
 
-pub fn github_repository(origin: &str) -> Option<&str> {
-    let name = [
-        "https://github.com/",
-        "git@github.com:",
-        "ssh://git@github.com/",
-    ]
-    .iter()
-    .find_map(|prefix| origin.strip_prefix(prefix))?
-    .trim_end_matches('/');
-    let name = name.strip_suffix(".git").unwrap_or(name);
-    valid_github_name(name).then_some(name)
-}
-
-pub fn valid_github_name(name: &str) -> bool {
-    let Some((owner, repo)) = name.split_once('/') else {
-        return false;
-    };
-    [owner, repo].into_iter().all(|s| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    })
-}
+pub use dure_source_control::forge::{github_repository, valid_github_name};
 
 #[cfg(test)]
 #[test]

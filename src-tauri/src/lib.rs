@@ -67,6 +67,7 @@ mod presented_media;
 mod local_directories;
 mod ghx;
 mod git_checkout_instance;
+mod git_push;
 mod gitx;
 mod git_availability;
 mod git_repository;
@@ -2621,6 +2622,7 @@ pub fn run() {
             git_availability::git_availability,
             git_repository::local_repository_status,
             git_exec,
+            git_push::git_push_warning,
             git_exec_bounded,
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,

@@ -1,3 +1,4 @@
+import { usePushReview } from "@/components/scm/PushReview";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 // 멀티레인 커밋 그래프 — SourceControlPane에서 추출 (god-file 랫칫).
 // 노드+선분 SVG + ref/author 배지, 브랜치 체크아웃/동기화 툴바 포함.
@@ -175,6 +176,7 @@ export function CommitGraph({
    *  host surface can open one. */
   onShowGitOutput?: () => void;
 }) {
+  const { review, feedback } = usePushReview(project);
   const [commits, setCommits] = useState<GitCommit[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [actionErr, setActionErr] = useState<GitActionFailure | null>(null);
@@ -247,7 +249,7 @@ export function CommitGraph({
     await load();
   };
   const sync = async () => {
-    setActionErr(await syncBranch(project).catch((error: unknown) => actionError("sync", error)));
+    setActionErr(await syncBranch(project, review).catch((error: unknown) => actionError("sync", error)));
     await load();
   };
   /** HEAD(그래프 최상단) 커밋으로 스크롤 */
@@ -292,6 +294,7 @@ export function CommitGraph({
 
   return (
     <div className="flex min-h-[120px] flex-1 flex-col">
+      {feedback}
       {/* Graph toolbar — Figma 374-11505:
           GitBranch(main) / Target·GitBranch·CloudUpload·RefreshCw·Ellipsis
           (the comp's BookMarked repository label is dropped — see below) */}

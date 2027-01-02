@@ -1,3 +1,4 @@
+import { usePushReview } from "@/components/scm/PushReview";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { GitAvailabilityNotice } from "@/components/scm/GitAvailabilityNotice";
@@ -65,6 +66,7 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
     const location = gitPaneLocationFromParams(props.params);
     return location ? repositoryProject(location) : undefined;
   }, [props.params]);
+  const { review, feedback } = usePushReview(project);
   const [info, setInfo] = useState<GitInfo | null>(null);
   const [unreadable, setUnreadable] = useState<GitActionFailure | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -123,7 +125,8 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
 
   const run = (verb: GitVerb) =>
     act(verb, async () => {
-      show(await runGitVerb(project, verb));
+      const result = await runGitVerb(project, verb, review);
+      if (result) show(result);
       await refresh();
     });
 
@@ -134,7 +137,10 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
       show(c);
       if (c.code === 0) {
         setMsg("");
-        if (push) show(await runGitVerb(project, "push"));
+        if (push) {
+          const result = await runGitVerb(project, "push", review);
+          if (result) show(result);
+        }
       }
       await refresh();
     });
@@ -191,6 +197,7 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
         <Btn busy={busy} k="pr" onClick={() => openGitHub(true)} icon={GitPullRequestArrow} label={t("panels.git.createPr")} />
       </div>
 
+      {feedback}
       <div className="min-h-0 flex-1 overflow-auto px-3 py-2">
         <div className="mb-1 text-[11px] font-semibold tracking-wide text-muted-foreground">
           {t("panels.git.changes")} {info ? `(${info.files.length})` : ""}

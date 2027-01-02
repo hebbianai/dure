@@ -40,9 +40,10 @@ import {
 	unansweredFailure,
 } from "./desktopGit";
 
-const ipc = vi.hoisted(() => ({ local: vi.fn(), ssh: vi.fn() }));
+const ipc = vi.hoisted(() => ({ local: vi.fn(), ssh: vi.fn(), warning: vi.fn().mockResolvedValue(null) }));
 vi.mock("@/lib/ipc", () => ({
 	gitExecLocal: ipc.local,
+	gitPushWarning: ipc.warning,
 	sshExecOnce: ipc.ssh,
 	hostToOpts: (host: unknown) => host,
 }));
@@ -198,6 +199,20 @@ describe("a request git never answered", () => {
 		sshHostId: "host-a",
 	} as Project;
 
+	it("reviews on the same SSH host and never reuses a previous answer", async () => {
+		const warning = { visibility: "unknown", commits: ["a".repeat(40)], count: 1 };
+		ipc.warning.mockResolvedValueOnce(warning).mockResolvedValueOnce(warning).mockResolvedValueOnce(warning);
+		ipc.ssh.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+		const review = { ask: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false), published: vi.fn() };
+		await runGitVerb(remote, "push", review);
+		expect(ipc.ssh).toHaveBeenCalledTimes(1);
+		expect(ipc.warning).toHaveBeenCalledWith("/srv/repo", "push", expect.objectContaining({ id: "host-a" }));
+		expect(await runGitVerb(remote, "push", review)).toBeNull();
+		expect(review.ask).toHaveBeenCalledTimes(2);
+		expect(ipc.ssh).toHaveBeenCalledTimes(1);
+		expect(ipc.local).not.toHaveBeenCalled();
+	});
+
 	it("names the Host it couldn't reach and gives the backend's reason", async () => {
 		ipc.ssh.mockRejectedValue(reason);
 
@@ -267,7 +282,9 @@ describe("the git commands each verb runs", () => {
 		["stashPop", ["stash", "pop"]],
 		["undoLastCommit", ["reset", "--soft", "HEAD~1"]],
 	] as const)("%s", async (verb, args) => {
-		expect(await argv(() => runGitVerb(project, verb))).toEqual([args]);
+		const review = { ask: vi.fn().mockResolvedValue(true), published: vi.fn() };
+		expect(await argv(() => runGitVerb(project, verb, review))).toEqual([args]);
+		expect(review.ask).toHaveBeenCalledTimes(verb === "forcePush" ? 1 : 0);
 	});
 
 	it.each([

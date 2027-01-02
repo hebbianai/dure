@@ -11,6 +11,7 @@ import { t } from "@/lib/i18n";
 
 const mocks = vi.hoisted(() => ({
   gitAvailability: vi.fn(),
+  gitPushWarning: vi.fn(),
   gitExec: vi.fn(),
   gitInfo: vi.fn(),
   gitLog: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/ipc/git", async (original) => ({
   ...(await original<object>()),
   gitAvailability: mocks.gitAvailability,
+  gitPushWarning: mocks.gitPushWarning,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(), message: vi.fn() }));
 vi.mock("@/lib/scm/history/git", () => ({
@@ -109,6 +111,7 @@ async function openCommitMenu() {
 
 beforeEach(() => {
   mocks.gitAvailability.mockReset().mockResolvedValue({ status: "available" });
+  mocks.gitPushWarning.mockReset().mockResolvedValue(null);
   mocks.gitExec.mockReset();
   mocks.gitInfo.mockReset();
   mocks.gitLog.mockReset();
@@ -500,4 +503,55 @@ describe("Show Git Output (#1086, #1105)", () => {
 
     expect(await showGitOutputItems()).toEqual([null, null]);
   });
+});
+
+describe("before publishing a commit", () => {
+  for (const source of ["card", "graph", "menu", "force"]) {
+    it.each(["cancel", "push"])(`checks again or cancels from ${source} on %s`, async (choice) => {
+      const first = "a".repeat(40);
+      const added = "b".repeat(40);
+      mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 1, behind: 0, files: [] });
+      mocks.gitPushWarning
+        .mockResolvedValueOnce({ visibility: "public", count: 1, commits: [first] })
+        .mockResolvedValue({ visibility: "public", count: 2, commits: [added, first] });
+      render(<SourceControlPane ctxOverride={focus} />);
+      const card = await cardSyncButton();
+      const calls = (verb: string) => mocks.gitExec.mock.calls.filter(([, args]) => args.includes(verb));
+      const sync = source === "card" || source === "graph";
+      if (sync) {
+        fireEvent.click(source === "card" ? card : screen.getByRole("button", { name: "변경 내용 동기화" }));
+      } else {
+        openMenu(repoOverflow());
+        if (source === "force") {
+          fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.pullPush") }));
+          fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.forcePush.menu") }));
+        } else {
+          fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.push") }));
+        }
+      }
+      const dialog = await screen.findByRole("dialog");
+      expect(mocks.gitPushWarning).toHaveBeenCalledWith("/repo", sync ? "sync" : source === "force" ? "forcePush" : "push", null);
+      expect(dialog.textContent).toContain("aaaaaaa");
+      expect(dialog.textContent).not.toContain(first);
+      if (source === "force") expect(dialog.textContent).toContain("--force-with-lease");
+      expect(calls("pull")).toHaveLength(sync ? 1 : 0);
+      expect(calls("push")).toHaveLength(0);
+      const accept = () => fireEvent.click(screen.getByRole("button", { name: t("scm.push.anyway") }));
+      if (choice === "push") {
+        accept();
+        await waitFor(() => expect(screen.getByRole("dialog").textContent).toContain("bbbbbbb"));
+        expect(calls("push")).toHaveLength(0);
+        accept();
+        await waitFor(() => expect(calls("push")).toHaveLength(1));
+        expect(calls("push")[0][1].includes("--force-with-lease")).toBe(source === "force");
+        expect(mocks.gitPushWarning).toHaveBeenCalledTimes(3);
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(calls("push")).toHaveLength(0);
+        expect(mocks.gitPushWarning).toHaveBeenCalledTimes(1);
+      }
+      expect(calls("pull")).toHaveLength(sync ? 1 : 0);
+    });
+  }
 });
