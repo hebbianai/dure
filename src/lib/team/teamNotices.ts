@@ -46,9 +46,14 @@ export function notDeliveredKey(reason: string): string {
 	return NOT_DELIVERED.get(reason) ?? "team.notDelivered.other";
 }
 
+/** The backend found a private detail in a post one of whose agents works in
+ * a cloud, and kept nothing of it. Another Send of the same words goes. */
+export const PRIVATE_DETAILS = "cloud_task_private";
+
 /** A refusal or limit the host answered a request with → its words. */
 const NOTICE: ReadonlyMap<string, string> = new Map([
 	["denied", "team.notice.denied"],
+	[PRIVATE_DETAILS, "work.cloud.messagePrivate"],
 	["invalid_body.too_long", "team.notice.tooLong"],
 	["too_many_mentions", "team.notice.tooManyMentions"],
 	["files", "team.notice.noFiles"],

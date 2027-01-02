@@ -2773,3 +2773,14 @@ CREATE TABLE IF NOT EXISTS agent_scope_mutations (
     FOREIGN KEY (agent_id, revision)
         REFERENCES agent_scope_revisions(agent_id, revision) ON DELETE CASCADE
 );
+
+-- step 135 -> 136 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_cloud_inputs (
+    interaction_session_id TEXT NOT NULL
+        REFERENCES agent_interaction_sessions(interaction_session_id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL,
+    base_commit TEXT,
+    checked_digest BLOB,
+    omitted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (interaction_session_id, client_message_id)
+);

@@ -89,6 +89,7 @@ export function QuickMessageChatSender({
 	// Files that could not be saved or a send the session gave back, then a
 	// provider's command that did not run, in the composer's own words.
 	const { attachmentError, commandNotice } = send;
+	const refused = send.refusal?.message;
 	const failure = useMemo((): QuickFailure | undefined => {
 		if (attachmentError) {
 			return {
@@ -98,8 +99,9 @@ export function QuickMessageChatSender({
 				...(attachmentError.atMs === undefined ? {} : { atMs: attachmentError.atMs }),
 			};
 		}
-		return commandNotice ? { message: commandNotice } : undefined;
-	}, [attachmentError?.message, attachmentError?.detail, attachmentError?.cause, attachmentError?.atMs, commandNotice]);
+		const message = refused ?? commandNotice;
+		return message ? { message } : undefined;
+	}, [attachmentError?.message, attachmentError?.detail, attachmentError?.cause, attachmentError?.atMs, refused, commandNotice]);
 
 	const { held, heldForWords, unread, inDure, inDurePane, sending } = says;
 	useEffect(() => {

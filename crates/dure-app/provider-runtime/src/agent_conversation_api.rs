@@ -435,6 +435,20 @@ where
         Ok(json!({ "schemaVersion": 1, "read": read }))
     }
 
+    async fn accept_client(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+    ) -> Result<(), AgentConversationApiErrorV1> {
+        intent
+            .validate()
+            .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
+        if let Some(check) = self.service.cloud_messages.get() {
+            check.accept(intent, origin).await?;
+        }
+        Ok(())
+    }
+
     async fn start_turn(
         &self,
         body: &Value,
@@ -442,6 +456,7 @@ where
     ) -> Result<Value, AgentConversationApiErrorV1> {
         let intent: AgentStartTurnIntentV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
+        self.accept_client(&intent, origin).await?;
         let receipt = self.start_turn_intent(&intent, origin).await?;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
@@ -472,6 +487,7 @@ where
     {
         let intent: AgentStartTurnIntentV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
+        self.accept_client(&intent, origin).await?;
         let receipt = self
             .service
             .enqueue_turn(&intent, origin, AgentQueuedInputRouteV1::Sent)
@@ -899,9 +915,7 @@ where
     ) -> Result<Value, AgentConversationApiErrorV1> {
         let intent: AgentStartTurnIntentV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        intent
-            .validate()
-            .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
+        self.accept_client(&intent, origin).await?;
         let commands = self.commands(&intent.interaction_session_id).await?;
         let receipt = self
             .service

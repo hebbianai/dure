@@ -5858,7 +5858,8 @@ pub(crate) async fn latest_failure_on(
             .as_ref()
             .map(|id| id.as_str()),
     )
-    .await?;
+    .await?
+    .map(|(text, _)| text);
     Ok(Some(AgentTimelineFailureV1 {
         item_id: failure.item.item_id,
         created_at_ms: failure.item.created_at_ms,
@@ -5880,7 +5881,7 @@ async fn failed_input_on(
     sequence: i64,
     turn_id: Option<&str>,
     client_message_id: Option<&str>,
-) -> Result<Option<String>, DomainStoreErrorV1> {
+) -> Result<Option<(String, Option<String>)>, DomainStoreErrorV1> {
     let mut before = sequence;
     loop {
         let taken = sqlx::query_as::<_, (String, Option<String>, i64)>(FAILED_INPUT_SQL)
@@ -5900,7 +5901,7 @@ async fn failed_input_on(
         let gone =
             crate::agent_deleted_messages::holds_deleted_on(connection, binding, id, &markdown);
         if !gone.await? {
-            return Ok(Some(markdown));
+            return Ok(Some((markdown, id.map(str::to_owned))));
         }
         before = at;
     }
@@ -5912,7 +5913,7 @@ pub(crate) async fn failed_input_of_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     item_id: &AgentTimelineItemIdV1,
-) -> Result<Option<String>, DomainStoreErrorV1> {
+) -> Result<Option<(String, Option<String>)>, DomainStoreErrorV1> {
     let Some((sequence, turn_id, client_message_id)) =
         sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
             "SELECT sequence, turn_id, client_message_id FROM agent_timeline_rows \

@@ -29,6 +29,22 @@ const NOT_PUT: &str = ": it could not be put on this computer";
 /// (`dure_team::ask::MAX_QUOTED`).
 const MAX_ANSWERED: usize = 200;
 
+/// Separate Dure's instructions and file list from the quoted words of a
+/// Work input the store attributes to the person.
+#[must_use]
+pub fn work_message_parts(text: &str) -> Option<(&str, &str, &str)> {
+    let quoted = instructions(text)?.after;
+    let mut rest = quoted;
+    while rest.starts_with('>') {
+        rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
+    }
+    Some((
+        &text[..text.len() - quoted.len()],
+        &quoted[..quoted.len() - rest.len()],
+        rest,
+    ))
+}
+
 /// What `text` says to a person, when it is a message the person wrote in
 /// Work: their words, with what became of a file that is not on the computer,
 /// or the names of the files when they sent only files. It may be cut anywhere after the instructions. `None` for one that says

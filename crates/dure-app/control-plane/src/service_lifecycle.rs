@@ -958,6 +958,7 @@ async fn prepare_control_plane(
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
         cloud_tasks: Default::default(),
+        work_presses: Default::default(),
         project_redaction_lock: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
@@ -1013,6 +1014,13 @@ async fn prepare_control_plane(
         shutdown: Notify::new(),
     });
 
+    crate::cloud_task::later::install(
+        &state.agent_conversations,
+        &state.store,
+        &state.agent_providers,
+        state.home.clone(),
+        Arc::downgrade(&state),
+    );
     Ok(PreparedControlPlane {
         runtime: ControlPlaneRuntime {
             socket,

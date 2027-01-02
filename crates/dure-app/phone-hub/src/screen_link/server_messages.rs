@@ -274,6 +274,7 @@ impl PersonalBackend for ScreenMessages {
             .map_err(|why| match why {
                 Unanswered::Unsupported => not_served(),
                 Unanswered::MissingCapability => BackendFailure {
+                    private_kinds: None,
                     code: "team_request_invalid".to_string(),
                     message: "The app does not check answers on servers".to_string(),
                 },

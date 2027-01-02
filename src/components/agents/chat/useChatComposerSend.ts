@@ -40,6 +40,7 @@ import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { saveChatSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
 import { dureBackendRefused } from "@/lib/ipc/dureBackend";
+import { privateRefusal, privateRefusalMessage } from "@/lib/work/privateDetails";
 import { track } from "@/lib/ipc/telemetry";
 
 /** How a send ended: the session took the message (`sent`); it kept a send
@@ -247,6 +248,25 @@ export function useChatComposerSend({
 		else onNewConversation?.();
 	};
 
+	/** Puts input the cloud was not given for its private details back into the
+	 * draft, as it was sent, and says so there. It goes to the draft also where
+	 * no composer shows it now. False leaves the input with the session. */
+	const giveBackPrivate = (input: string, cause: unknown, clientMessageId: string) => {
+		const refusal = privateRefusal(cause);
+		if (!refusal) return undefined;
+		let taken = false;
+		updateDraft((current) => {
+			const next = draftWithInput(current, input, clientMessageId, (typed, sent) => `${sent}\n${typed}`);
+			if (!next) return current;
+			taken = true;
+			return {
+				...next,
+				refusal: { ...refusal, ...(chatDraftIsEmpty(current) ? {} : { joined: true }) },
+			};
+		});
+		return taken;
+	};
+
 	/** Sends the draft, or `override` in its place as a command chosen from
 	 * the palette is. Says how the send ended, or nothing where none
 	 * started: a rule refused it, or one of Dure's own commands ran. */
@@ -376,7 +396,10 @@ export function useChatComposerSend({
 			// send as one it could not confirm.
 			let sent: ChatComposerSent = "unconfirmed";
 			try {
-				const giveBack = (returned: string, cause: unknown) => {
+				const giveBack = (returned: string, cause: unknown, clientMessageId = "") => {
+					const back = giveBackPrivate(returned, cause, clientMessageId);
+					if (back) sent = "failed";
+					if (back !== undefined) return back;
 					const shown = authorityRef.current === authority;
 					let taken = false;
 					// Before what was typed since, as an unconfirmed send goes back.
@@ -476,6 +499,12 @@ export function useChatComposerSend({
 			.catch(() => {});
 	};
 	const restoreRetryableTurn = () => returnRetryableTurn();
+	const retryRetryableTurn = () =>
+		void session
+			.retryTurn((input, cause, clientMessageId = "") =>
+				giveBackPrivate(input, cause, clientMessageId) ?? false,
+			)
+			.catch(() => {});
 	// A send still unconfirmed when the provider is known to have exited goes
 	// back to the draft, once per exit, by the same path as "Edit original
 	// message", unless the conversation did take it, which the session looks
@@ -566,5 +595,14 @@ export function useChatComposerSend({
 		editQueuedMessage,
 		/** Returns the send the session keeps unconfirmed to the draft. */
 		restoreRetryableTurn,
+		/** Sends it again under its ID. */
+		retryRetryableTurn,
+		/** Why the cloud was not given the draft, until the draft changes.
+		 * `submit` sends it as it stands, which the backend takes the second
+		 * time, where that is what was refused (`sendAnyway`). */
+		refusal: composed.refusal && {
+			message: privateRefusalMessage(composed.refusal),
+			sendAnyway: !composed.refusal.joined,
+		},
 	};
 }

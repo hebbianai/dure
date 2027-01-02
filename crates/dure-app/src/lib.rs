@@ -434,7 +434,7 @@ pub use session_checkout::{
 };
 pub use work_claim::*;
 pub use work_levels::*;
-pub use work_message::{typed_work_message, work_message_preview};
+pub use work_message::{typed_work_message, work_message_parts, work_message_preview};
 pub use workflow::{
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1, DelegateOncePreparedV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,

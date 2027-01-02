@@ -132,6 +132,27 @@ pub(crate) async fn project_hints(
         .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?;
     if in_cloud {
         result["place"] = json!({"kind":"cloud"});
+        // Keep the typed timeline readable by older clients. As with place,
+        // the hint is beside the page, keyed by the original input ID.
+        if let Some(rows) = result.pointer("/read/page/rows").and_then(Value::as_array)
+            && let Ok(counts) = state
+                .store
+                .cloud_omissions(binding.interaction_session_id.as_str())
+                .await
+            && !counts.is_empty()
+        {
+            let shown: std::collections::HashSet<_> = rows
+                .iter()
+                .filter_map(|row| row.pointer("/item/clientMessageId")?.as_str())
+                .collect();
+            let counts: std::collections::BTreeMap<_, _> = counts
+                .into_iter()
+                .filter(|(id, _)| shown.contains(id.as_str()))
+                .collect();
+            if !counts.is_empty() {
+                result["privateDetailsOmitted"] = json!(counts);
+            }
+        }
     }
     if !state.agent_conversations.stops(&binding, in_cloud) {
         result["stops"] = json!(false);

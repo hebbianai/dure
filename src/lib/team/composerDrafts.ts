@@ -3,6 +3,7 @@
 // goes whenever another conversation or tab shows. In memory only: nobody's
 // unsent words are written to disk.
 import { create } from "zustand";
+import { PRIVATE_DETAILS } from "@/lib/team/teamNotices";
 import type {
 	ConversationKey,
 	TeamDraftFile,
@@ -39,6 +40,15 @@ const isEmpty = (draft: ComposerDraft) =>
 	!draft.sending &&
 	!draft.notice;
 
+/** `next`, without the host's word about private details once it is not the
+ * draft it was said of: another Send would say anew. */
+const withWordOfSameDraft = (held: ComposerDraft | undefined, next: ComposerDraft): ComposerDraft =>
+	next.notice?.reason === PRIVATE_DETAILS &&
+	next.notice === held?.notice &&
+	(next.body !== held.body || next.files !== held.files || next.answers !== held.answers)
+		? { ...next, notice: undefined }
+		: next;
+
 export type DraftPlace = string;
 
 export const draftPlace = (conversation: ConversationKey, threadRoot?: number): DraftPlace =>
@@ -62,7 +72,7 @@ export const useComposerDrafts = create<ComposerDrafts>((set) => {
 	const hold = (place: DraftPlace, next: (draft: ComposerDraft) => ComposerDraft) =>
 		set((state) => {
 			const held = state.drafts.get(place);
-			const draft = next(held ?? EMPTY);
+			const draft = withWordOfSameDraft(held, next(held ?? EMPTY));
 			if (draft === held) return state;
 			const drafts = new Map(state.drafts);
 			if (isEmpty(draft)) drafts.delete(place);

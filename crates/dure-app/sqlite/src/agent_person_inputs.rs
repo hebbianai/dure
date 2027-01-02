@@ -287,3 +287,143 @@ impl crate::SqliteDomainStore {
         Ok((cursor, deliveries))
     }
 }
+
+pub(crate) const CREATE_CLOUD_INPUTS: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_cloud_inputs (
+    interaction_session_id TEXT NOT NULL
+        REFERENCES agent_interaction_sessions(interaction_session_id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL,
+    base_commit TEXT,
+    checked_digest BLOB,
+    omitted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (interaction_session_id, client_message_id)
+)
+"#;
+
+impl SqliteDomainStore {
+    /// Pin the repository comparison to the first launch, even after HEAD moves.
+    pub async fn remember_cloud_base(
+        &self,
+        session: &str,
+        id: &str,
+        commit: &str,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query("INSERT OR IGNORE INTO agent_cloud_inputs (interaction_session_id,client_message_id,base_commit) VALUES (?1,?2,?3)")
+        .bind(session)
+        .bind(id)
+        .bind(commit)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("remember_cloud_base", e))?;
+        Ok(())
+    }
+
+    pub async fn cloud_base(&self, session: &str) -> Result<Option<String>, DomainStoreErrorV1> {
+        sqlx::query_scalar("SELECT base_commit FROM agent_cloud_inputs WHERE interaction_session_id=?1 AND base_commit IS NOT NULL LIMIT 1")
+        .bind(session)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_cloud_base", e))
+    }
+
+    pub async fn cloud_omissions(
+        &self,
+        session: &str,
+    ) -> Result<Vec<(String, i64)>, DomainStoreErrorV1> {
+        sqlx::query_as("SELECT client_message_id,omitted FROM agent_cloud_inputs WHERE interaction_session_id=?1 AND omitted>0")
+        .bind(session)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_cloud_omissions", e))
+    }
+
+    pub async fn cloud_input_mark(
+        &self,
+        session: &str,
+        id: &str,
+    ) -> Result<Option<Vec<u8>>, DomainStoreErrorV1> {
+        sqlx::query_scalar("SELECT checked_digest FROM agent_cloud_inputs WHERE interaction_session_id=?1 AND client_message_id=?2 AND checked_digest IS NOT NULL")
+        .bind(session)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_cloud_input", e))
+    }
+
+    pub async fn mark_cloud_input(
+        &self,
+        session: &str,
+        id: &str,
+        digest: Option<&[u8]>,
+        omitted: i64,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query("INSERT INTO agent_cloud_inputs (interaction_session_id,client_message_id,checked_digest,omitted)
+        VALUES (?1,?2,?3,?4) ON CONFLICT(interaction_session_id,client_message_id) DO UPDATE SET
+        checked_digest=coalesce(excluded.checked_digest,checked_digest), omitted=max(omitted,excluded.omitted)")
+        .bind(session)
+        .bind(id)
+        .bind(digest)
+        .bind(omitted)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("mark_cloud_input", e))?;
+        Ok(())
+    }
+
+    pub async fn cloud_batch(
+        &self,
+        session: &str,
+        id: &str,
+    ) -> Result<Vec<(String, String)>, DomainStoreErrorV1> {
+        sqlx::query_as("WITH batch AS (SELECT provider_receipt_json AS receipt FROM agent_turn_effects
+          WHERE interaction_session_id=?1 AND client_message_id=?2 AND json_type(provider_receipt_json,'$.batchMembers')='array')
+          SELECT ?2,json_extract(receipt,'$.batchPrimaryInput') FROM batch
+          UNION ALL SELECT e.client_message_id,json_extract(e.intent_json,'$.input') FROM batch b,
+          json_each(b.receipt,'$.batchMembers') m JOIN agent_turn_effects e
+          ON e.interaction_session_id=?1 AND e.client_message_id=m.value")
+        .bind(session)
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_cloud_batch", e))
+    }
+
+    /// Only an accepted, unchanged input or the cloud agent's own answer is evidence.
+    pub async fn cloud_already_saw(
+        &self,
+        binding: &dure_app::AgentInteractionBindingV1,
+        value: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_timeline_rows t
+        LEFT JOIN agent_turn_effects e ON e.interaction_session_id=t.interaction_session_id AND e.client_message_id=t.client_message_id
+        LEFT JOIN agent_cloud_inputs c ON c.interaction_session_id=e.interaction_session_id AND c.client_message_id=e.client_message_id
+        WHERE t.interaction_session_id=?1 AND t.timeline_epoch=?2
+        AND t.created_at_ms >= (SELECT recorded_at_ms FROM agent_spawn_events WHERE agent_id=?3 AND sequence=1)
+        AND ((t.item_id GLOB 'user-message-*' AND e.state='accepted' AND coalesce(c.omitted,0)=0)
+          OR json_extract(t.body_json,'$.role')='assistant')
+        AND instr(json_extract(t.body_json,'$.markdown'),?4)>0)")
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(binding.agent_id.as_str())
+        .bind(value)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("cloud_already_saw", e))
+    }
+}
+
+pub(crate) async fn carry_cloud_check(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+    original: &str,
+) -> Result<(), DomainStoreErrorV1> {
+    use sha2::{Digest as _, Sha256};
+    let digest = Sha256::digest(intent.input.as_bytes()).to_vec();
+    sqlx::query("INSERT OR IGNORE INTO agent_cloud_inputs (interaction_session_id,client_message_id,checked_digest)
+        SELECT ?1,?2,?3 WHERE EXISTS (SELECT 1 FROM agent_cloud_inputs
+        WHERE interaction_session_id=?1 AND client_message_id=?4 AND checked_digest=?3 AND omitted=0)
+        OR EXISTS (SELECT 1 FROM agent_person_inputs WHERE interaction_session_id=?1 AND client_message_id=?4)")
+        .bind(intent.interaction_session_id.as_str()).bind(intent.client_message_id.as_str())
+        .bind(digest).bind(original).execute(connection).await.map_err(|e| map_sqlx("carry_cloud_check", e))?;
+    Ok(())
+}

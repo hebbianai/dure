@@ -372,6 +372,9 @@ export interface AgentTimelinePageV1 {
 	place?: { kind: "cloud" };
 	/** Absent unless the Agent's provider refuses every Stop. */
 	stops?: false;
+	/** How many private details Dure took out of a message before its cloud
+	 * got it, by the message's ID. Absent from a backend that does not say. */
+	privateDetailsOmitted?: Readonly<Record<string, number>>;
 	binding: AgentInteractionBindingV1;
 	rows: AgentTimelineRowV1[];
 	liveText: AgentTimelineLiveTextV1[];

@@ -45,6 +45,7 @@ async function fixture() {
 				dataB64: "aW1hZ2U=",
 			})),
 			workMessage: { clientMessageId: "team-mention-1", input: "> 한글\n" },
+			refusal: { kinds: ["email"], joined: true },
 		}));
 	const expected = source.getState().chatDrafts.chat;
 	const request = parseAgentChatDraftMoveRequest({

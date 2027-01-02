@@ -139,21 +139,39 @@ fn searches<'a>(text: &'a str, kind: Kind, value: &'a str) -> impl Iterator<Item
         .chain(std::iter::once(Search::Contents(value)))
 }
 
+fn is_known(text: &str, kind: Kind, value: &str, known: &HashSet<Search<'_>>) -> bool {
+    searches(text, kind, value).any(|search| known.contains(&search))
+}
+
 fn findings(
     text: &str,
     facts: &Facts,
     profile: Option<&ProjectRedactionProfileV1>,
     published: &HashSet<Search<'_>>,
 ) -> Vec<Finding> {
-    candidates(text, facts, profile)
-        .into_iter()
-        .filter_map(|(finding, value)| {
-            let known = value
-                .is_some_and(|v| searches(text, finding.kind, v).any(|s| published.contains(&s)));
-            (!known).then_some(finding)
-        })
-        .take(MAX)
-        .collect()
+    let mut found = Vec::new();
+    for (finding, value) in candidates(text, facts, profile) {
+        if !value.is_some_and(|v| is_known(text, finding.kind, v, published)) {
+            keep(&mut found, finding);
+        }
+    }
+    found
+}
+
+fn keep(found: &mut Vec<Finding>, finding: Finding) {
+    if found.len() == MAX {
+        if found.iter().any(|f| f.kind == finding.kind) {
+            return;
+        }
+        // Keep the first line of every kind even in a long list of repeats.
+        if let Some(i) = (1..MAX)
+            .rev()
+            .find(|&i| found[..i].iter().any(|f| f.kind == found[i].kind))
+        {
+            found.remove(i);
+        }
+    }
+    found.push(finding);
 }
 
 // Never pass a match in argv, capture matching lines, invoke a textconv
@@ -280,32 +298,46 @@ async fn check(
     text: &str,
 ) -> Result<Vec<Finding>, BackendDispatchError> {
     let profile = match project_id {
-        Some(project_id) => crate::project_redaction::read_profile(state, project_id)?,
+        Some(project_id) => crate::project_redaction::read_profile(&state.home, project_id)?,
         None => None,
     };
-    let facts = Facts::read(state).await;
+    let facts = Facts::read(&state.store, &state.agent_providers).await;
     Ok(against_repository(text, &facts, profile.as_ref(), root, provider, LIMIT).await)
 }
 
 pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchError {
-    let cloud = match provider {
-        "codex" => "Codex Cloud",
-        "claude" => "Claude's cloud",
-        "antigravity" => "Antigravity Remote",
-        _ => "the cloud",
-    };
-    let mut message = format!("This task wasn't sent to {cloud}.");
-    // The transport accepts a message of at most 512 bytes. The clients
-    // have all the locations in the structured details.
-    for (i, finding) in findings.iter().take(3).enumerate() {
-        let what = match finding.kind {
+    let mut message = explain("task", provider, findings);
+    message.push_str(" Change the text or start here on this computer.");
+    BackendDispatchError::terminal(CODE)
+        .with_message(&message)
+        .with_details(json!({"findings":findings}))
+}
+
+impl Kind {
+    fn words(self) -> &'static str {
+        match self {
             Kind::HomePath => "a home folder path",
             Kind::Email => "an email address",
             Kind::Login => "a Dure login",
             Kind::PrivateHost => "a private host",
             Kind::Key => "a key or token",
             Kind::ProjectRule => "a project redaction match",
-        };
+        }
+    }
+}
+
+fn explain(subject: &str, provider: &str, findings: &[Finding]) -> String {
+    let cloud = match provider {
+        "codex" => "Codex Cloud",
+        "claude" => "Claude's cloud",
+        "antigravity" => "Antigravity Remote",
+        _ => "the cloud",
+    };
+    let mut message = format!("This {subject} wasn't sent to {cloud}.");
+    // The transport accepts a message of at most 512 bytes. The clients
+    // have all the locations in the structured details.
+    for (i, finding) in findings.iter().take(3).enumerate() {
+        let what = finding.kind.words();
         let line = finding.line;
         message.push_str(&if i == 0 {
             format!(" Line {line} has {what}")
@@ -316,10 +348,8 @@ pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchEr
     if findings.len() > 3 {
         message.push_str(&format!(", and {} more", findings.len() - 3));
     }
-    message.push_str(". Change the text or start here on this computer.");
-    BackendDispatchError::terminal(CODE)
-        .with_message(&message)
-        .with_details(json!({"findings":findings}))
+    message.push('.');
+    message
 }
 
 /// Applies to one start. Only an explicit confirmation can survive a folder
@@ -557,3 +587,5 @@ pub(crate) async fn guard_apply(
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod later;

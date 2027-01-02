@@ -68,6 +68,7 @@ use std::time::{Duration, Instant};
 /// A failed backend request, by the backend's or the transport's code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackendFailure {
+    pub private_kinds: Option<Vec<String>>,
     pub code: String,
     pub message: String,
 }
@@ -77,6 +78,7 @@ impl BackendFailure {
     /// backend's own for a request it gave up on.
     pub fn deadline_exceeded() -> Self {
         Self {
+            private_kinds: None,
             code: "backend_request_deadline_exceeded".to_string(),
             message: "The agent did not answer in time".to_string(),
         }
@@ -86,6 +88,7 @@ impl BackendFailure {
     /// not asked: nothing was done.
     pub fn screen_unreachable() -> Self {
         Self {
+            private_kinds: None,
             code: SCREEN_UNREACHABLE.to_string(),
             message: "This agent is reached only while Dure is open".to_string(),
         }
@@ -669,6 +672,7 @@ impl Asked<'_> {
         origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
         let ended = || BackendFailure {
+            private_kinds: None,
             code: "phone_not_paired".into(),
             message: crate::permission::ENDED.into(),
         };
@@ -1944,17 +1948,22 @@ fn backend_refusal(code: &str) -> Option<AgentChatRefusal> {
         "agent_conversation_request_invalid" => Some(AgentChatRefusal::InvalidRequest),
         "agent_conversation_runtime_unavailable" => Some(AgentChatRefusal::RuntimeUnavailable),
         // Refused before anything was done: the backend is handing over to its
-        // replacement or has no room, or no screen was there to ask. The same
-        // press may be sent again.
-        "recovering" | "backend_busy" | SCREEN_UNREACHABLE => Some(AgentChatRefusal::Unavailable),
-        "agent_conversation_provider_failed" | "agent_conversation_steer_unsupported" => {
-            Some(AgentChatRefusal::Rejected)
+        // replacement or has no room, the project's redaction rules can't be
+        // read, or no screen was there to ask. The same press may be sent again.
+        "recovering" | "backend_busy" | "project_redaction_unreadable" | SCREEN_UNREACHABLE => {
+            Some(AgentChatRefusal::Unavailable)
         }
+        "cloud_task_private"
+        | "agent_conversation_provider_failed"
+        | "agent_conversation_steer_unsupported" => Some(AgentChatRefusal::Rejected),
         _ => None,
     }
 }
 
 fn failure_detail(failure: &BackendFailure) -> String {
+    if failure.code == "cloud_task_private" {
+        return failure.message.clone();
+    }
     format!("{} ({})", failure.message, failure.code)
 }
 
@@ -1976,7 +1985,11 @@ fn read_refusal(failure: BackendFailure) -> Refusal {
 /// — the transport broke, a conflict with an earlier attempt — may have.
 fn write_failure(failure: &BackendFailure) -> HubAgentChatActionResult {
     match backend_refusal(&failure.code) {
-        Some(code) => HubAgentChatActionResult::refused(code, failure_detail(failure)),
+        Some(code) => {
+            let mut result = HubAgentChatActionResult::refused(code, failure_detail(failure));
+            result.private_kinds = failure.private_kinds.clone();
+            result
+        }
         None => HubAgentChatActionResult::unknown(format!(
             "The desktop could not confirm it ({}). Read the conversation before trying again",
             failure.code

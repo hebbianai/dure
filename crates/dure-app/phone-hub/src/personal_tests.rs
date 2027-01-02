@@ -51,6 +51,7 @@ impl Backend {
 
 fn failure(code: &str) -> BackendFailure {
     BackendFailure {
+        private_kinds: None,
         code: code.into(),
         message: "a sentence the phone never sees".into(),
     }
@@ -738,4 +739,21 @@ fn a_part_ends_with_the_piece_that_is_not_taken() {
     let (answer, pieces) = Takes::part(None, 0, "not base64".into());
     let invalid = PersonalOutcome::Failed(PersonalFailure::InvalidRequest);
     assert_eq!((answer, pieces.len()), (invalid, 0));
+}
+
+#[test]
+fn a_private_work_post_returns_only_the_kinds_to_the_phone() {
+    let mut error = failure("cloud_task_private");
+    error.private_kinds = Some(vec!["email".into()]);
+    let backend = Backend::saying(Err(error));
+    let hub = serving(&backend);
+    let post = json!({"do":"post","conversation":"cnv-1","body":"madeupmarker@fictionalmail.dev","clientId":"c-1","readThrough":9});
+    let result = answered(&hub, command(BOX_ID), &post);
+    assert_eq!(
+        result.outcome,
+        PersonalOutcome::Failed(PersonalFailure::InvalidRequest)
+    );
+    let raw = serde_json::to_value(result).unwrap();
+    assert_eq!(raw["private_kinds"], json!(["email"]));
+    assert!(!raw.to_string().contains("madeupmarker"));
 }

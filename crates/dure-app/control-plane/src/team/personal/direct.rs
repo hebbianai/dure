@@ -171,6 +171,14 @@ impl Opened {
         .await
     }
 
+    /// Whether the person's message of this client ID is kept, also after the
+    /// backend has reopened its stores.
+    pub(crate) async fn posted_by_person(&self, client: ClientId) -> Result<bool, PersonalError> {
+        let person = self.person.clone();
+        self.look(move |facts| facts.message_by_client(&person, &client).is_some())
+            .await
+    }
+
     /// The person's message if it still awaits an answer.
     pub(crate) async fn person_message(
         &self,

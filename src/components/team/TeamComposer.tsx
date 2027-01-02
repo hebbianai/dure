@@ -10,6 +10,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
+import { ChatPrivateRefusal } from "@/components/agents/chat/ChatPrivateRefusal";
 import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import {
 	ChatComposerPlace,
@@ -44,7 +45,7 @@ import {
 	type TeamPrincipal,
 	type TeamRefusedChange,
 } from "@/lib/team/teamModel";
-import { draftWarnings, settle } from "@/lib/team/teamNotices";
+import { PRIVATE_DETAILS, draftWarnings, noticeText, settle } from "@/lib/team/teamNotices";
 import { type WorkFileMentionCandidate, insertFileMention } from "@/lib/work/workFileMention";
 
 /** A post this device keeps until the host answers it. */
@@ -323,7 +324,17 @@ export function MessageComposer({
 							{attachError.text}
 						</ChatAlert>
 					)}
-					{notice && (
+					{notice?.reason === PRIVATE_DETAILS ? (
+						<ChatPrivateRefusal
+							message={noticeText(notice)}
+							disabled={sending || !controls.write}
+							onSendAnyway={() => {
+								// The button goes with what it sends.
+								inputRef.current?.focus({ preventScroll: true });
+								void submit();
+							}}
+						/>
+					) : notice && (
 						<ChatAlert
 							tone="warn"
 							role="status"

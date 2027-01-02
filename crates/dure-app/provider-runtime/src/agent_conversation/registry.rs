@@ -19,6 +19,7 @@ use crate::runtime_login_failures::{ReattachFailure, ReattachFailures, WaitsFor}
 
 #[derive(Clone, Debug)]
 pub enum AgentConversationApiErrorV1 {
+    PrivateMessage(crate::backend_dispatch_error::BackendDispatchError),
     RequestInvalid,
     /// Resume could not find the original directory on this host.
     WorkspaceUnavailable,
@@ -69,6 +70,12 @@ impl AgentConversationApiErrorV1 {
             Self::RequestInvalid | Self::WorkspaceUnavailable => {
                 "agent_conversation_request_invalid"
             }
+            Self::PrivateMessage(refusal)
+                if refusal.code == dure_app::PROJECT_REDACTION_UNREADABLE_CODE_V1 =>
+            {
+                dure_app::PROJECT_REDACTION_UNREADABLE_CODE_V1
+            }
+            Self::PrivateMessage(_) => "cloud_task_private",
             Self::NotFound => "agent_conversation_not_found",
             Self::Conflict => "agent_conversation_conflict",
             Self::RuntimeUnavailable => "agent_conversation_runtime_unavailable",

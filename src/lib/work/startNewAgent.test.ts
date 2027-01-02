@@ -279,11 +279,11 @@ describe("New's account preview", () => {
 		const privateTask = () => new DureBackendRequestError("cloud_task_private", example.note, {
 			kind: "operation", disposition: "terminal",
 		}, { findings: [{ kind: "home_path", line: 2 }] });
-		const seen = () => t("work.cloud.checkDetails", { cloud: "Codex Cloud", details: t("work.cloud.detail.home_path", { line: 2 }) });
+		const seen = () => t("work.cloud.checkDetails", { cloud: "Codex Cloud", details: t("work.cloud.detailOnLine", { detail: t("work.cloud.detail.home_path"), line: 2 }) });
 
 		it("has words for every kind of private detail", () => {
 			expect(PRIVATE_KINDS).not.toHaveLength(0);
-			for (const kind of PRIVATE_KINDS) expect(t(`work.cloud.detail.${kind}`, { line: 2 })).not.toContain("work.cloud");
+			for (const kind of PRIVATE_KINDS) expect(t(`work.cloud.detail.${kind}`)).not.toContain("work.cloud");
 		});
 
 		it("says what the cloud would see when a start that can't ask is refused", async () => {

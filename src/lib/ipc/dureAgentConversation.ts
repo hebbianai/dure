@@ -74,6 +74,14 @@ export type AgentInputDeliveryV1 = (typeof DELIVERIES)[number];
 
 type AgentConversationReadRequestV1 = AgentTimelineReadRequestV1;
 
+/** Counts by message ID. What is no count says nothing. */
+function omittedCounts(value: unknown): Record<string, number> | undefined {
+	const counts = Object.entries(record(value) ?? {}).filter(
+		(entry): entry is [string, number] => Number.isSafeInteger(entry[1]) && Number(entry[1]) > 0,
+	);
+	return counts.length ? Object.fromEntries(counts) : undefined;
+}
+
 function readEnvelope(
 	result: Record<string, unknown>,
 	request: AgentTimelineReadRequestV1,
@@ -88,6 +96,8 @@ function readEnvelope(
 			(read.page.place && read.page.binding.providerId === "claude")
 		)
 			read.page.stops = false;
+		const omitted = omittedCounts(result.privateDetailsOmitted);
+		if (omitted) read.page.privateDetailsOmitted = omitted;
 		const login = record(result.failedOn);
 		const credentialId = login?.credentialReferenceId;
 		if (

@@ -865,6 +865,7 @@ impl dure_phone_hub::agent_chat::ChatBackend for Interleaved {
             .block_on(conversations.dispatch_as(operation, &body, form, origin))
             .expect("a conversation operation")
             .map_err(|error| dure_phone_hub::agent_chat::BackendFailure {
+                private_kinds: None,
                 code: error.code().into(),
                 message: "refused".into(),
             })

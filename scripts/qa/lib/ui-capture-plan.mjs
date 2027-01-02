@@ -386,6 +386,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko", "cloud_uses", "cloud_uses-ko", "cloud_uses-narrow", "cloud_uses-narrow-ko"],
     about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, those repositories in Settings, and the ones that use the cloud when possible",
   },
+  "chat-cloud-private": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 480 },
+    scenes: ["cloud_private", "cloud_private_all", "cloud_left_out"].flatMap((scene) =>
+      ["", "-ko", "-narrow", "-narrow-ko"].map((variant) => scene + variant)),
+    about: "A message the cloud was not given for a private detail, back in the composer with why and Send anyway, also with all five kinds, and one Dure delivered without two of its details, in Korean and in a narrow pane",
+  },
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 520 },

@@ -71,6 +71,7 @@ where
             if let Standing::Kept(kept) = self.standing(&intent).await? {
                 return self.answer(&intent, &kept).await;
             }
+            self.accept_client(&intent, origin).await?;
             if self.steer_input(&intent, origin).await? == InputState::Undelivered {
                 // Refused before anything was recorded while a turn runs, or
                 // while the provider is gone.

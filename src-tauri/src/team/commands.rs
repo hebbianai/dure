@@ -674,6 +674,12 @@ impl TeamError {
         Self::code(HOST_ERROR)
     }
 
+    /// A post has a private detail, and a cloud agent would have got it. The
+    /// backend kept nothing of it.
+    pub(crate) fn private_details() -> Self {
+        Self::code("cloud_task_private")
+    }
+
     /// What the window asked for is not one this app takes.
     pub(crate) fn not_allowed() -> Self {
         Self::code(NOT_ALLOWED)

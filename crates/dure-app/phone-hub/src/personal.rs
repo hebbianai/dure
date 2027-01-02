@@ -240,13 +240,22 @@ fn answer<T>(
     asked: Result<T, FrameError>,
     ask: impl FnOnce(&dyn PersonalBackend, &T) -> Result<Value, BackendFailure>,
 ) -> HubPersonalAnswer {
+    let mut kinds = None;
     let answered = backend.and_then(|backend| {
         let asked = asked.map_err(|_| PersonalFailure::InvalidRequest)?;
-        ask(backend, &asked).map_err(|failure| why(&failure))
+        ask(backend, &asked).map_err(|failure| {
+            let reason = why(&failure);
+            kinds = failure.private_kinds;
+            reason
+        })
     });
     match answered {
         Ok(result) => HubPersonalAnswer::result(result),
-        Err(why) => HubPersonalAnswer::failed(why),
+        Err(why) => {
+            let mut answer = HubPersonalAnswer::failed(why);
+            answer.private_kinds = kinds;
+            answer
+        }
     }
 }
 
@@ -291,6 +300,7 @@ fn in_pieces(
     mut take: impl FnMut(u64, String) -> Result<Value, BackendFailure>,
 ) -> Result<Value, BackendFailure> {
     let bytes = STANDARD.decode(data).map_err(|_| BackendFailure {
+        private_kinds: None,
         code: INVALID.to_string(),
         message: "The part is not base64".to_string(),
     })?;
@@ -345,6 +355,7 @@ const NOT_SERVED: &str = "remote_unsupported";
 #[must_use]
 pub fn not_served() -> BackendFailure {
     BackendFailure {
+        private_kinds: None,
         code: NOT_SERVED.to_string(),
         message: "The messages of this box's agents are not served".to_string(),
     }
@@ -353,7 +364,7 @@ pub fn not_served() -> BackendFailure {
 /// What a phone is told of a request the backend gave no result for.
 fn why(failure: &BackendFailure) -> PersonalFailure {
     match failure.code.as_str() {
-        INVALID => PersonalFailure::InvalidRequest,
+        INVALID | "cloud_task_private" => PersonalFailure::InvalidRequest,
         NOT_SERVED => PersonalFailure::RemoteUnsupported,
         "team_upload_lost" => PersonalFailure::UploadLost,
         "team_agent_unknown" => PersonalFailure::AgentUnknown,

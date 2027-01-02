@@ -80,6 +80,8 @@ import {
 } from "@/lib/agents/chat/turnFailureReason";
 import { messageLang, resolveText, t } from "@/lib/i18n";
 import { ITALIC_CLASS } from "@/lib/ui/uprightItalic";
+import { cloudProvider } from "@/lib/work/cloudPlace";
+import type { Provider } from "@/types";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
@@ -241,11 +243,29 @@ function ChatDeletedMessage() {
 	);
 }
 
+/** Under a message Dure delivered to a cloud: that the cloud got it without
+ * some details, which the message here still shows. */
+function LeftOutDetails({ count, cloud, end }: { count: number; cloud?: string; end: boolean }) {
+	return (
+		<p
+			data-slot="private-details-left-out"
+			className={`m-0 mt-1 text-[0.85em] text-muted-foreground ${end ? "text-right" : ""}`}
+		>
+			{t(count === 1 ? "agents.chat.leftOut.one" : "agents.chat.leftOut.other", {
+				cloud: cloud ?? t("agents.chat.leftOut.cloud"),
+				count,
+			})}
+		</p>
+	);
+}
+
 function TimelineRow({
 	projected,
 	dimmed = false,
 	queued = false,
 	unconfirmed = false,
+	leftOut,
+	cloud,
 }: {
 	projected: AgentChatProjectedRow;
 	dimmed?: boolean;
@@ -254,12 +274,17 @@ function TimelineRow({
 	/** Dure's word that a delivery could not be confirmed stands under this
 	 * row (`joinUnconfirmedDeliveries`). */
 	unconfirmed?: boolean;
+	/** How many details Dure took out of this message for the cloud. */
+	leftOut?: number;
+	/** The name of the cloud the agent works in. */
+	cloud?: string;
 }) {
 	const { body, clientMessageId } = projected.timeline.item;
-	const withDelivery = (content: ReactNode) => unconfirmed ? (
+	const withDelivery = (content: ReactNode) => unconfirmed || leftOut ? (
 		<div>
 			{content}
-			<ChatDeliveryUnconfirmed clientMessageId={clientMessageId} />
+			{leftOut && <LeftOutDetails count={leftOut} cloud={cloud} end={body.type === "message"} />}
+			{unconfirmed && <ChatDeliveryUnconfirmed clientMessageId={clientMessageId} />}
 		</div>
 	) : content;
 	switch (body.type) {
@@ -282,7 +307,7 @@ function TimelineRow({
 			return withDelivery(bubble);
 		}
 		case "goal_continuation":
-			return (
+			return withDelivery(
 				<ChatDisclosure
 					disclosureKey={`goal:${projected.key}`}
 					className="text-muted-foreground"
@@ -297,15 +322,15 @@ function TimelineRow({
 					>
 						{body.objective}
 					</p>
-				</ChatDisclosure>
+				</ChatDisclosure>,
 			);
 		case "inbox_wake":
-			return (
+			return withDelivery(
 				<ChatInboxWake
 					agentId={body.agentId}
 					wake={body}
 					rowKey={projected.key}
-				/>
+				/>,
 			);
 		case "conversation_summary":
 			return (
@@ -493,6 +518,8 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item,
 	lastUserKey,
 	unconfirmed,
+	omitted,
+	cloud,
 	shimmerTarget,
 	heldPrompts,
 	actionableFailureItemId,
@@ -500,6 +527,8 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
 	unconfirmed: ReadonlySet<string>;
+	omitted: AgentTimelinePageV1["privateDetailsOmitted"];
+	cloud: string | undefined;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 	/** The running turn's prompts its agent has not taken up yet
 	 * (`waitingPrompts`). */
@@ -542,6 +571,8 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 						heldPrompts.has(segment.row.timeline.item.clientMessageId ?? "")
 					}
 					unconfirmed={unconfirmed.has(segment.row.key)}
+					leftOut={omitted?.[segment.row.timeline.item.clientMessageId ?? ""]}
+					cloud={cloud}
 				/>
 			)}
 			{closesTurn && turn && (
@@ -614,6 +645,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 			),
 		[shimmerTurnClientMessageId, shimmerTurnId, transcript],
 	);
+	const cloud = cloudProvider(page.binding.providerId as Provider)?.name;
 	// Keep the historical React elements stable during live-text-only updates.
 	const history = useMemo<ChatTimelineContent[]>(
 		() =>
@@ -624,6 +656,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 						item={item}
 						lastUserKey={lastUserKey}
 						unconfirmed={unconfirmed}
+						omitted={page.privateDetailsOmitted}
+						cloud={cloud}
 						shimmerTarget={activeTurnRunningTool}
 						heldPrompts={heldPrompts}
 						actionableFailureItemId={actionableFailureItemId}
@@ -634,6 +668,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 			transcript,
 			lastUserKey,
 			unconfirmed,
+			page.privateDetailsOmitted,
+			cloud,
 			activeTurnRunningTool,
 			heldPrompts,
 			actionableFailureItemId,

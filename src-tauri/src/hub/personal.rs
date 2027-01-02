@@ -158,6 +158,7 @@ pub(super) fn failed(code: &str) -> TeamError {
         "team_agent_unknown" => TeamError::hosting("agent_unknown"),
         "team_upload_busy" => TeamError::hosting("upload_busy"),
         "team_upload_lost" => TeamError::hosting("upload_lost"),
+        "cloud_task_private" => TeamError::private_details(),
         "team_operation_unknown"
         | "team_request_invalid"
         | "backend_transport_operation_unsupported"
@@ -232,6 +233,15 @@ mod tests {
         assert_eq!(read, PersonalOperation::Watch);
         assert!(serde_json::from_value::<PersonalOperation>(json!("agents")).is_err());
         assert!(serde_json::from_value::<PersonalOperation>(json!("switch")).is_err());
+    }
+
+    /// Work gives such words back with the reason, and never sends them again
+    /// by itself as it does for a backend out of reach.
+    #[test]
+    fn a_post_kept_from_the_cloud_is_not_an_unreachable_backend() {
+        let post = json!({"command": {"action": {"send": {}}}});
+        let error = failed_for(PersonalOperation::Command, "cloud_task_private", &post);
+        assert_eq!(json!(error), json!({"code": "cloud_task_private"}));
     }
 
     #[test]

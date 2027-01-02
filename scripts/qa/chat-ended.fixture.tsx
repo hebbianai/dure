@@ -21,6 +21,9 @@
 // the changes of a cloud agent's turn are, and `cloud_push_` what Dure asked
 // it to do with them; `cloud_question_` asks whether to bring them here. `cloud_allowed`
 // draws the repositories in Settings that a lasting yes was given for.
+// `cloud_private` gives a message with an email address back to the composer,
+// `cloud_private_all` one with every kind of private detail, and
+// `cloud_left_out` is a message Dure delivered without two of its details.
 // `cloud_lost` is a cloud turn that lost its connection, whose answer Dure
 // asks for, `cloud_answered` the same Chat once it came and
 // `cloud_unanswered` once Dure took its question back.
@@ -56,7 +59,7 @@ import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationCont
 import { beginCloudStepWait, updateCloudStepWait } from "@/lib/agents/chat/cloudStepWait";
 import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import { ensureLangLoaded, langSettingFrom, resolveLang, setLang, t } from "@/lib/i18n";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { DureBackendRequestError, dureBackendInvokeFailure } from "@/lib/ipc/dureBackend";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
@@ -64,6 +67,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { privateDetailRefusal } from "@/test/privateDetailRefusal";
 import type { Agent } from "@/types";
 import "@/index.css";
 
@@ -429,6 +433,27 @@ if (cloud) {
 		row(7, { type: "lifecycle", state: "turn_failed", detail: cloud.reason }, "qa-message"),
 	];
 }
+const PRIVATE: Record<string, { kinds: string[]; text: string } | undefined> = {
+	cloud_private: { kinds: ["email"], text: "Ask nara@example.com which release date works." },
+	cloud_private_all: {
+		kinds: ["home_path", "email", "login", "private_host", "key"],
+		text: "The notes are in /home/nara/release, and nara@example.com knows the login, the computer and the token.",
+	},
+};
+const checked = PRIVATE[scene];
+if (checked) SCENES[scene] = [];
+const leftOut = scene === "cloud_left_out";
+if (leftOut)
+	SCENES[scene] = [
+		row(4, { type: "lifecycle", state: "turn_started", detail: null }, "qa-message"),
+		row(5, {
+			type: "notice",
+			notice: { kind: "child_results", parts: [{ agentId: "windows-tests", name: "windows-tests", outcome: "turn_completed" }], revision: "1" },
+			markdown: "The Windows run failed for nara@example.com. The log is in /home/nara/release/windows.log.",
+		}, "qa-message"),
+		row(6, { type: "message", role: "assistant", markdown: "I am looking into the Windows run." }, "qa-message"),
+		row(7, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message"),
+	];
 const FAILURES = {
 	failed_words: { reason: "provider_error", code: "codex_app_server_error", words: "stream disconnected before completion: the response ended early" },
 	failed_limit: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
@@ -695,10 +720,11 @@ const movesOn = scene === "failed_limit_moves" || scene === "failed_limit_moving
 if (movesOn && base.page) base.page.binding.providerId = "codex";
 if (movedOn && base.page)
 	base.page.binding.executionProfile = { kind: "credential_reference", reference_id: "claude-work", credential_generation: "generation-claude" };
-if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
+if ((cloud || cloudResult || cloudPush || cloudQuestion || lost || checked || leftOut) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
 	if (cloud && !followup) base.page.binding.providerConversationRef = null;
+	if (leftOut) base.page.privateDetailsOmitted = { "qa-message": 2 };
 }
 
 // After the button of a cloud's missing step: Dure looks for it, found another
@@ -798,6 +824,11 @@ function EndedChat() {
 							restore?.(input, refusal);
 							throw refusal;
 						}
+						if (checked) {
+							const refusal = dureBackendInvokeFailure(privateDetailRefusal(checked.kinds), "transport", "common.failed");
+							restore?.(input, refusal);
+							throw refusal;
+						}
 						if (scene !== "refused") return setQueued([...queued, input]);
 						const refusal = new DureBackendRequestError(REFUSED, REFUSED, {
 							kind: "operation",
@@ -813,10 +844,10 @@ function EndedChat() {
 	);
 }
 
-if (!hasTranscript || followup) {
+if (!hasTranscript || followup || checked) {
 	useStore
 		.getState()
-		.updateChatDraft(identity, () => ({ text: followup ? UNREAD : DRAFT, attachments: [] }));
+		.updateChatDraft(identity, () => ({ text: checked?.text ?? (followup ? UNREAD : DRAFT), attachments: [] }));
 }
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
@@ -840,7 +871,7 @@ if (variants.includes("later")) {
 		later.click();
 	}, 100);
 }
-if (scene === "starting" || scene === "refused" || followup) {
+if (scene === "starting" || scene === "refused" || followup || checked) {
 	const timer = setInterval(() => {
 		const send = document.querySelector<HTMLButtonElement>(
 			`button[aria-label="${t("agents.chat.send")}"]`,

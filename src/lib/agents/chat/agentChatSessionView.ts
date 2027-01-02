@@ -21,9 +21,14 @@ export type RestoreRetainedInput = (
 	clientMessageId: string,
 ) => unknown;
 
-/** Puts input the session did not deliver back into a draft, with why. False
- * says the draft did not take it. */
-export type RestoreUnsentInput = (input: string, error: unknown) => unknown;
+/** Puts input the session did not deliver back into a draft, with why, and
+ * the ID it was sent under where the session had retained it. False says the
+ * draft did not take it. */
+export type RestoreUnsentInput = (
+	input: string,
+	error: unknown,
+	clientMessageId?: string,
+) => unknown;
 
 type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 
@@ -226,7 +231,9 @@ interface AgentChatSessionActions {
 		restore?: (input: string) => boolean,
 	): Promise<string>;
 	loadMoreQueued(): Promise<void>;
-	retryTurn(): Promise<void>;
+	/** Sends the retained input again under its ID. Input the backend now
+	 * refuses for a private detail goes back through `restore`, as a send's. */
+	retryTurn(restore?: RestoreUnsentInput): Promise<void>;
 	/** Returns the send kept unconfirmed to its draft. `forExit` names the
 	 * provider's exit a composer returns it for with nobody asking: the
 	 * session does that once per exit, whichever of its composers asks. */

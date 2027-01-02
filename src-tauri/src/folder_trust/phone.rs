@@ -622,6 +622,7 @@ fn question<'a>(held: &'a Value, operation: &str) -> &'a Value {
 
 fn failure(code: String) -> BackendFailure {
     BackendFailure {
+        private_kinds: None,
         message: code.clone(),
         code,
     }

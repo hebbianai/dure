@@ -46,6 +46,7 @@ import {
 	dureBackendRefusedForGood,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { privateRefusal } from "@/lib/work/privateDetails";
 
 interface SubmissionControllerOptions {
 	agentId: string;
@@ -244,6 +245,7 @@ export class AgentChatSubmissionController {
 			const { turn } = retention;
 			const refused = dureBackendRefused(error, RUNTIME_UNAVAILABLE);
 			const cloud = cloudInputRefusal(error, this.snapshot.page);
+			const checked = privateRefusal(error);
 			if (turn && refused)
 				this.update({
 					inputRefusedFor: turn.request.runtime,
@@ -258,7 +260,17 @@ export class AgentChatSubmissionController {
 				(dureBackendRefused(error, "agent_conversation_provider_failed") && dureBackendRefusedForGood(error))
 			);
 			if (!turn) restore?.(input, error);
-			else if ((refused || cloud || rejected) && restore && restore(input, error) !== false) {
+			else if (checked && !restore) {
+				// Nobody here takes it back, and its sender keeps its own words.
+				// Retained, it would be refused again under its ID for good.
+				await this.release(turn);
+			} else if (
+				(refused || cloud || rejected || checked) &&
+				restore &&
+				(checked
+					? restore(input, error, turn.request.clientMessageId)
+					: restore(input, error)) !== false
+			) {
 				this.returnedRefused = agentChatSubmissionKey(turn);
 				await this.release(turn);
 			} else if (this.pendingInputs.has(agentChatSubmissionKey(turn))) {
@@ -635,8 +647,10 @@ export class AgentChatSubmissionController {
 	 * person was told to check the conversation first. What the conversation
 	 * kept is read before the backend is asked, so a turn that ends while
 	 * Retry runs keeps its IDs. So does a cloud agent's (#4205, #4324): its
-	 * cloud may hold a message this conversation does not show. */
-	async retryTurn(): Promise<void> {
+	 * cloud may hold a message this conversation does not show. One refused
+	 * for a private detail never arrived, and is refused under its ID for
+	 * good: it goes back through `restore`, which answers false to leave it. */
+	async retryTurn(restore?: RestoreUnsentInput): Promise<void> {
 		const { routeAuthority } = this.requireConversationAuthority();
 		const turn = this.retryableTurn;
 		if (!turn || this.snapshot.sending)
@@ -657,7 +671,11 @@ export class AgentChatSubmissionController {
 				);
 			}
 		} catch (error) {
-			this.update({ actionError: cloudInputRefusal(error, this.snapshot.page) ?? agentChatErrorMessage(error) });
+			const { input, clientMessageId } = turn.request;
+			if (privateRefusal(error) && restore && restore(input, error, clientMessageId) !== false)
+				await this.release(turn);
+			else
+				this.update({ actionError: cloudInputRefusal(error, this.snapshot.page) ?? agentChatErrorMessage(error) });
 			this.reconnectAfterActionFailure(error);
 			throw error;
 		} finally {

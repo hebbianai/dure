@@ -562,3 +562,7 @@ INSERT INTO agent_scope_revisions (agent_id, revision, record_json)
 VALUES ('agents.agent_id', 1, '{"schemaVersion":1,"agentId":"agents.agent_id","revision":1,"objective":"Own area triage","mayDecide":["Split work into slices"],"mustNotDo":["Merge without green checks"],"ownerQuotes":[{"text":"You own triage for this area","context":"owner chat","recordedAtMs":1699999980000}],"changeNote":"Initial scope","createdAtMs":1699999980000,"updatedAtMs":1699999980000}');
 INSERT INTO agent_scope_mutations (agent_id, idempotency_key, request_json, revision)
 VALUES ('agents.agent_id', 'agent_scope_mutations.idempotency_key', '{"schemaVersion":1,"agentId":"agents.agent_id","expectedRevision":0,"idempotencyKey":"agent_scope_mutations.idempotency_key","objective":"Own area triage","mayDecide":["Split work into slices"],"mustNotDo":["Merge without green checks"],"ownerQuotes":[{"text":"You own triage for this area","context":"owner chat"}],"changeNote":"Initial scope"}', 1);
+
+-- step 135 -> 136
+INSERT INTO agent_cloud_inputs (interaction_session_id, client_message_id, base_commit, checked_digest, omitted)
+VALUES ('agent_interaction_sessions.interaction_session_id', 'cloud-input-136', '0000000000000000000000000000000000000000', zeroblob(32), 2);

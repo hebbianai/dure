@@ -19,8 +19,6 @@ use dure_app::{
 };
 use serde::Serialize;
 
-use crate::ServiceState;
-
 /// Maximum passes for convergence when redacting text (matches `dure_team::redact`).
 const MAX_REDACT_PASSES: usize = 4;
 const MIN_NAME: usize = 6;
@@ -46,21 +44,23 @@ impl Facts {
         }
     }
 
-    pub(crate) async fn read(state: &ServiceState) -> Self {
+    pub(crate) async fn read(
+        store: &crate::SqliteDomainStore,
+        providers: &dure_app::AgentProviderRegistry,
+    ) -> Self {
         let mut facts = Self {
             home: std::env::home_dir().and_then(|p| p.into_os_string().into_string().ok()),
             host: computer_name(),
             ..Self::default()
         };
-        for provider in state.agent_providers.provider_ids() {
-            let Ok(profiles) = state.store.provider_credential_profiles(provider).await else {
+        for provider in providers.provider_ids() {
+            let Ok(profiles) = store.provider_credential_profiles(provider).await else {
                 continue;
             };
             if profiles.is_empty() {
                 continue;
             }
-            let names = state
-                .store
+            let names = store
                 .provider_account_names(provider)
                 .await
                 .unwrap_or_default();
@@ -213,7 +213,7 @@ fn inside_path(before: &str) -> bool {
 }
 
 // How much of `rest` is this computer's own home. Git Bash, Cygwin and WSL write its drive in their own way.
-fn own_home(rest: &str, home: &str) -> Option<usize> {
+pub(crate) fn own_home(rest: &str, home: &str) -> Option<usize> {
     let whole = |len: usize| {
         let tail = rest.get(len..)?;
         (tail.is_empty()

@@ -183,9 +183,9 @@ export function useAgentChatSession(
 			controller
 				? controller.answerCloudQuestion(itemId, message)
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
-		retryTurn: () =>
+		retryTurn: (restore?: RestoreUnsentInput) =>
 			controller
-				? controller.retryTurn()
+				? controller.retryTurn(restore)
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		editRetryableTurn: async (
 			restore: RestoreRetainedInput,

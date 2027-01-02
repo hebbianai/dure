@@ -110,6 +110,7 @@ impl ChatBackend for Scripted {
 
 fn failure(code: &str) -> BackendFailure {
     BackendFailure {
+        private_kinds: None,
         code: code.to_string(),
         message: "refused".to_string(),
     }
@@ -4758,4 +4759,44 @@ fn phone_context_repeats_no_load_on_conversation_changes() {
     assert_eq!(seen.update(Some(load)), LoadUpdate::Same);
     assert_eq!(seen.update(None), LoadUpdate::Changed(None));
     assert_eq!(seen.update(None), LoadUpdate::Same);
+}
+
+#[test]
+fn private_message_is_definitely_refused_with_the_sentence_alone() {
+    let mut error = failure("cloud_task_private");
+    error.message = "Change it, or send it again as it is.".into();
+    error.private_kinds = Some(vec!["email".into()]);
+    let backend = deciding(false, move |body| {
+        if body["turnId"] == "phone-turn-press-1" {
+            Err(error.clone())
+        } else {
+            Ok(decided(
+                body,
+                "started",
+                ("turn", "accepted"),
+                "phone-turn-press-2",
+            ))
+        }
+    });
+    let chats = chats(&backend);
+    let text = "madeupmarker@fictionalmail.dev";
+    let mut answer = serde_json::to_value(send(&chats, "press-1", text)).unwrap();
+    assert_eq!(answer["private_kinds"], json!(["email"]));
+    answer.as_object_mut().unwrap().remove("private_kinds");
+    let older: HubAgentChatActionResult = serde_json::from_value(answer.clone()).unwrap();
+    assert_eq!(older.private_kinds, None);
+    assert_eq!(
+        send(&chats, "press-2", text).delivery,
+        Some(AgentChatDelivery::Started)
+    );
+    assert_eq!(answer["code"], "rejected");
+    assert_eq!(answer["detail"], "Change it, or send it again as it is.");
+}
+
+#[test]
+fn a_message_held_up_by_unreadable_project_rules_was_not_sent() {
+    let backend = deciding(false, |_| Err(failure("project_redaction_unreadable")));
+    let answer = send(&chats(&backend), "press-1", "Go on");
+    assert_eq!(answer.state, AgentChatActionState::Refused);
+    assert_eq!(answer.code, Some(AgentChatRefusal::Unavailable));
 }

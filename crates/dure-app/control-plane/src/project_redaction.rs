@@ -197,11 +197,10 @@ async fn identify_caller_author(
 }
 
 pub(crate) fn read_profile(
-    state: &ServiceState,
+    home: &std::path::Path,
     project_id: &ProjectIdV1,
 ) -> Result<Option<ProjectRedactionProfileV1>, BackendDispatchError> {
-    read_project_redaction(&state.home, project_id)
-        .map_err(|error| unreadable_error(project_id, &error))
+    read_project_redaction(home, project_id).map_err(|error| unreadable_error(project_id, &error))
 }
 
 fn validation_error(code: &str) -> BackendDispatchError {
@@ -243,7 +242,7 @@ fn validation_error(code: &str) -> BackendDispatchError {
 
 pub(crate) async fn get(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
     let body: GetBody = parse(body, |b: &GetBody| b.schema_version)?;
-    let profile = read_profile(state, &body.project_id)?;
+    let profile = read_profile(&state.home, &body.project_id)?;
     Ok(json!({
         "schemaVersion": PROJECT_REDACTION_SCHEMA_VERSION_V1,
         "projectId": body.project_id,
@@ -291,7 +290,7 @@ pub(crate) async fn update(
             }
             dure_app::validate_rule_name(&name).map_err(validation_error)?;
             let now = now_ms().map_err(|_| "backend_clock_invalid")?;
-            let Some(mut profile) = read_profile(state, &body.project_id)? else {
+            let Some(mut profile) = read_profile(&state.home, &body.project_id)? else {
                 return Ok(json!({
                     "schemaVersion": PROJECT_REDACTION_SCHEMA_VERSION_V1,
                     "projectId": body.project_id,
@@ -352,7 +351,7 @@ pub(crate) async fn update(
             if !dure_team::redact::redact(&pattern).found.is_empty() {
                 return Err(validation_error("pattern_looks_like_secret"));
             }
-            let facts = Facts::read(state).await;
+            let facts = Facts::read(&state.store, &state.agent_providers).await;
             if redact_text(&name, &facts, None).counts.total() > 0 {
                 return Err(validation_error("rule_name_looks_like_secret"));
             }
@@ -362,7 +361,7 @@ pub(crate) async fn update(
                 return Err(validation_error("replacement_contains_secret"));
             }
             let now = now_ms().map_err(|_| "backend_clock_invalid")?;
-            let mut profile = read_profile(state, &body.project_id)?
+            let mut profile = read_profile(&state.home, &body.project_id)?
                 .unwrap_or_else(|| ProjectRedactionProfileV1::empty(body.project_id.clone(), now));
             if profile.has_pattern(&name) && author != ProjectRedactionRuleAuthorV1::Person {
                 return Err(person_only_error(
@@ -428,7 +427,7 @@ pub(crate) async fn apply(
     }
     let profile = match &body.project_id {
         Some(project_id) => {
-            let loaded = read_profile(state, project_id)?;
+            let loaded = read_profile(&state.home, project_id)?;
             if loaded.is_none() {
                 ensure_registered_project(state, project_id).await?;
             }
@@ -436,7 +435,7 @@ pub(crate) async fn apply(
         }
         None => None,
     };
-    let facts = Facts::read(state).await;
+    let facts = Facts::read(&state.store, &state.agent_providers).await;
     let redacted = redact_text(&body.text, &facts, profile.as_ref());
     let mut answer = json!({
         "schemaVersion": PROJECT_REDACTION_SCHEMA_VERSION_V1,

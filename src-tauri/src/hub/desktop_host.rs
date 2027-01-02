@@ -333,6 +333,7 @@ pub(crate) fn wait_for<T: Send + 'static>(
     match tauri::async_runtime::block_on(async { tokio::time::timeout(within, work).await }) {
         Ok(Ok(done)) => done,
         Ok(Err(_)) => Err(BackendFailure {
+            private_kinds: None,
             code: "backend_request_worker_failed".to_string(),
             message: "The desktop's request ended early".to_string(),
         }),
@@ -390,6 +391,7 @@ fn transport_failure(
     error: crate::dure_backend_transport::DureBackendTransportError,
 ) -> BackendFailure {
     BackendFailure {
+        private_kinds: None,
         code: error.code().to_string(),
         message: error.message_without_route().to_string(),
     }

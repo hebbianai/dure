@@ -111,6 +111,17 @@ function agreedRow(
 	return sameAsSent(cleared, left) ? right : undefined;
 }
 
+/** A read counts only for the messages whose rows it returned, so what two
+ * reads say stands together, the later one's word first. */
+function omittedTogether(earlier: AgentTimelinePageV1, later: AgentTimelinePageV1) {
+	const [before, after] = [earlier.privateDetailsOmitted, later.privateDetailsOmitted];
+	const privateDetailsOmitted =
+		before && Object.entries(after ?? {}).some(([id, count]) => before[id] !== count)
+			? { ...before, ...after }
+			: (before ?? after);
+	return privateDetailsOmitted ? { privateDetailsOmitted } : {};
+}
+
 /** Prepends one authoritative `before` page without letting the historical
  * read replace a newer live head. `requested` is the snapshot whose oldest
  * cursor formed the request; retaining it closes the seam if an `after` read
@@ -175,6 +186,7 @@ export function convergeAgentChatHistory(
 	}
 	return {
 		...current,
+		...omittedTogether(older, current),
 		binding:
 			older.binding.bindingRevision > current.binding.bindingRevision
 				? older.binding
@@ -239,6 +251,7 @@ export function convergeAgentChatDelta(
 		sameAsSent(current[key], delta[key]) ? current[key] : delta[key];
 	return {
 		...delta,
+		...omittedTogether(current, delta),
 		liveText: kept("liveText"),
 		binding: kept("binding"),
 		pendingRequests: kept("pendingRequests"),

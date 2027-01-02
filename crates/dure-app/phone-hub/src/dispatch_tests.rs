@@ -639,6 +639,7 @@ fn catalog_and_personal_recent_notify_alert_wake_observer_with_pre_read_timestam
 
         fn changes(&self, _within: Duration) -> Result<ChatChanges, BackendFailure> {
             Err(BackendFailure {
+                private_kinds: None,
                 code: "team_not_hosted".into(),
                 message: "unused".into(),
             })

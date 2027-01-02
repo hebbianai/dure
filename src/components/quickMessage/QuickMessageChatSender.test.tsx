@@ -12,7 +12,9 @@ import type {
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
 import type { AgentConversationInvalidationV1, DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { DureBackendRequestError, dureBackendInvokeFailure } from "@/lib/ipc/dureBackend";
+import { privateRefusalMessage } from "@/lib/work/privateDetails";
+import { privateDetailRefusal } from "@/test/privateDetailRefusal";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { installQuickMessageHost } from "@/lib/quickMessage/quickMessageHost";
 import type { QuickTarget } from "@/lib/quickMessage/quickMessageModel";
@@ -577,6 +579,28 @@ describe("QuickMessageChatSender", () => {
 		expect(port()?.row).toBe(chat.row);
 		// What is written stays as the draft, for Resume in Dure.
 		expect(draftText(chat)).toBe("Ship it");
+	});
+
+	it("keeps a message the cloud was not given, says why, and sends it at the next Send", async () => {
+		const { chat, deliverInput } = stage();
+		want(chat);
+		const { submit } = await composer();
+		const text = "Write to kim@example.com";
+		write(chat, text);
+		deliverInput.mockRejectedValueOnce(
+			dureBackendInvokeFailure(privateDetailRefusal(), "transport", "common.failed"),
+		);
+		expect(await sendBy(submit)).toBe("failed");
+		await waitFor(() =>
+			expect(says()).toMatchObject({
+				held: undefined,
+				failure: { message: privateRefusalMessage({ kinds: ["email"] }) },
+			}),
+		);
+		expect(draftText(chat)).toBe(text);
+		expect(await sendBy((port() as QuickPromptPort).submit)).toBe("sent");
+		expect(deliverInput).toHaveBeenCalledTimes(2);
+		expect(says().failure).toBeUndefined();
 	});
 
 	it("stays chosen with Send off, what the session says of it and the way to Dure, for a send it keeps unconfirmed", async () => {

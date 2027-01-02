@@ -1,3 +1,4 @@
+import type { PrivateRefusal } from "@/lib/work/privateDetails";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import type { MovePanelsToDesktopReceipt } from "@/lib/workspace/desktop/desktopPaneMove";
 import type {
@@ -18,12 +19,21 @@ export interface ChatDraftWorkMessage {
 	readonly input: string;
 }
 
+/** The cloud was not given this draft as it stands. */
+interface ChatDraftRefusal extends PrivateRefusal {
+	/** What was refused was joined with words written since, so the draft is
+	 * not the message that a second press sends as it is. */
+	readonly joined?: true;
+}
+
 export interface AgentChatDraft {
 	readonly text: string;
 	readonly attachments: DroppedFilePayload[];
 	/** The draft is this message, taken back from the queue: sending it
 	 * answers to the same Work conversation (`workMessageDraft`). */
 	readonly workMessage?: ChatDraftWorkMessage;
+	/** Goes with the first change of the draft (`updateChatDraft`). */
+	readonly refusal?: ChatDraftRefusal;
 }
 
 export interface PreparedAgentChatDraftTarget {
