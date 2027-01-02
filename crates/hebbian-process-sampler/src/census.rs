@@ -1115,6 +1115,41 @@ mod tests {
         assert_eq!(usage(&table).quiet_key, None);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_live_wait_is_recognized_through_the_load_reader() {
+        use std::process::{Command, Stdio};
+
+        // Give a shell the launcher's name and argument layout. Keep it
+        // waiting on stdin while the sampler reads its real argument vector.
+        let scratch = tempfile::tempdir().unwrap();
+        let launcher = scratch.path().join("node");
+        std::os::unix::fs::symlink("/bin/sh", &launcher).unwrap();
+        let cli = scratch.path().join("a path/dure.mjs");
+        std::fs::create_dir(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "read -r line || exit 0\n").unwrap();
+        let mut child = Command::new(launcher)
+            .arg(cli)
+            .arg("wait")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Exclude any children of tests running in parallel.
+        let (mut listed, _) = listing::list(MAX_PROCESS_RECORDS).unwrap();
+        listed.retain(|process| process.pid == child.id());
+        let source = CountingSource {
+            samples: AtomicUsize::new(0),
+            table: ProcessTable::from_listing(listed, false),
+        };
+        let sampler = SharedSamplerState::new(Duration::ZERO, Arc::new(source));
+        let result = sampler.process_tree_usage(std::process::id());
+        // wait closes stdin so the fixture can finish.
+        assert!(child.wait().unwrap().success());
+        let usage = result.unwrap().unwrap();
+        assert_eq!(usage.process_count, 2);
+        assert_eq!(usage.quiet_key, None);
+    }
+
     #[test]
     fn load_samples_only_request_arguments_for_possible_waits_below_the_root() {
         let mut table = ProcessTable::default();
