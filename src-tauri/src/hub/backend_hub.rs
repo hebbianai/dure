@@ -428,7 +428,7 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         self
     }
 
-    async fn call<T: DeserializeOwned>(
+    pub(super) async fn call<T: DeserializeOwned>(
         &self,
         operation: &'static str,
         body: Value,
