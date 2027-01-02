@@ -1,4 +1,12 @@
 [
+  ["/c/Users/nadia/src /cygdrive/c/Users/linnet/src /d/Users/aster/x", [["home_path",1],["home_path",1],["home_path",1]]],
+  ["请查看/Users/linnet/src ファイルは/home/rosie 从src/a到/home/river/b", [["home_path",1],["home_path",1],["home_path",1]]],
+  ["ssh://box:2222/home/nadia/app.git ssh://box:2222/srv/home/river/app.git box:22/home/rosie", [["home_path",1],["home_path",1],["home_path",1]]],
+  ["https://cedar.dev:8443/home/index http://localhost:3000/app/home/page", []],
+  ["-IC:\\Users\\nadia\\include 路径C:\\Users\\linnet\\src 路径C:/Users/aster/src", [["home_path",1],["home_path",1],["home_path",1]]],
+  ["+/home/nadia/x a.ts\\n/home/linnet/b.ts a.ts\\t/Users/aster/c.ts _/home/river/x_", [["home_path",1],["home_path",1],["home_path",1],["home_path",1]]],
+  ["+src/home/index.tsx __tests__/home/a.test.ts ../../home/page.tsx", []],
+  ["*.garden.internal *.reef.lan .env.local .env*.local", [["private_host",1],["private_host",1]]],
   ["react@19.3.0 actions/checkout@v5.1.0 pkg@1.2.3-beta.1 @scope/pkg@2.0.0", []],
   ["react@19.3.0 alex@3birds.dev actions/checkout@v5.1.0 ivy@v5.1.dev pkg@1.2.3-beta.1 sam@1.2.studio", [["email",1],["email",1],["email",1]]],
   ["ssh://git@github.com/o/r git@github.com:o/r git@orchid.dev", [["email",1]]],

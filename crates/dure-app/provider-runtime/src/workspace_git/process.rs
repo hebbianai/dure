@@ -169,6 +169,8 @@ where
         .env("LC_ALL", "C");
     if no_lazy_fetch {
         command.env("GIT_NO_LAZY_FETCH", "1");
+        // Git before 2.45 doesn't know that variable: no way to a server is left to it.
+        command.env("GIT_ALLOW_PROTOCOL", "none");
     }
     if let Some(payload) = stdin {
         command.input(payload);
