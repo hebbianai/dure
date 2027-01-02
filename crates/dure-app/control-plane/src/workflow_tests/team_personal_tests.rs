@@ -1110,6 +1110,42 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
         json!({ "refused": "invalid_quote", "why": "unverified_origin" })
     );
 
+    // (e) A teammate's forwarded question (`question-org-...`, #5686) posted
+    //     from the signed desktop app carries the teammate's words, not the
+    //     owner's, so it posts unmarked and is refused as a quote.
+    state.storage_inspection.set_test_allow_desktop_caller(true);
+    state
+        .storage_inspection
+        .set_test_signed_desktop_caller(true);
+    let forwarded_post = over_socket(
+        &state,
+        &[TEAM],
+        json!({
+            "schemaVersion": 1,
+            "command": post(
+                &dm,
+                "Teammate question forwarded via Work",
+                "question-org-trial-1-0",
+            ),
+        }),
+    )
+    .await;
+    let forwarded_seq = forwarded_post["reply"]["seq"].as_u64().unwrap();
+    let forwarded_quote = command(
+        &state,
+        Some("agent-lead"),
+        &Command::Quote {
+            conversation: dm.clone(),
+            seq: forwarded_seq,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        forwarded_quote["refused"],
+        json!({ "refused": "invalid_quote", "why": "unverified_origin" })
+    );
+
     // 4. An unverified edit to an already-quoted phone message clears its
     //    verified origin so tampered text can never resolve as a quote.
     state

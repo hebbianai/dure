@@ -191,7 +191,11 @@ impl Host<'_> {
             .facts
             .organization(self.organization)
             .map_or(OrganizationKind::Personal, |org| org.kind);
-        if org_kind == OrganizationKind::Team && message.signed.is_some() {
+        if matches!(
+            org_kind,
+            OrganizationKind::Team | OrganizationKind::AgentQuestions
+        ) && message.signed.is_some()
+        {
             return Ok(None);
         }
         Err(refused("unverified_origin"))
@@ -295,9 +299,12 @@ impl Host<'_> {
             .facts
             .organization(self.organization)
             .map_or(OrganizationKind::Personal, |org| org.kind);
-        let person = (org_kind == OrganizationKind::Team)
-            .then(|| self.facts.person_record(&message.author))
-            .flatten();
+        let person = matches!(
+            org_kind,
+            OrganizationKind::Team | OrganizationKind::AgentQuestions
+        )
+        .then(|| self.facts.person_record(&message.author))
+        .flatten();
 
         let author = QuotedAuthor {
             principal: message.author.clone(),

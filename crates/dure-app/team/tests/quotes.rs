@@ -1222,4 +1222,41 @@ fn only_messages_proved_from_app_or_phone_can_be_quoted() {
         ws.quote(&lead, unverified_a_seq),
         Err(Refusal::InvalidQuote("unverified_origin".into()))
     );
+
+    // A teammate's question forwarded by the signed app into the owner's DM
+    // (`question-org-...`, #5686) carries the teammate's words, not the owner's,
+    // so it must not get a verified person origin and cannot be quoted even
+    // when posted (or later edited) from the signed app.
+    let forwarded_seq = ws.post_with_origin(
+        &person,
+        "Question from a teammate: can you ship this?",
+        Some(PersonOrigin::App),
+        |cmd| {
+            if let Command::Post { client_id, .. } = cmd {
+                *client_id = ClientId::new("question-org-trial-1-0").expect("client id");
+            }
+        },
+    );
+    assert_eq!(
+        ws.quote(&lead, forwarded_seq),
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
+    assert_eq!(
+        ws.host.run_from_person(
+            &ws.policy,
+            &person,
+            &Command::Edit {
+                conversation: ws.lead_dm.clone(),
+                seq: forwarded_seq,
+                body: "Edited forwarded question.".to_string(),
+                signed: None,
+            },
+            PersonOrigin::App,
+        ),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        ws.quote(&lead, forwarded_seq),
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
 }

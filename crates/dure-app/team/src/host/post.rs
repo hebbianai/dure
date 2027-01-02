@@ -148,6 +148,7 @@ impl Draft<'_> {
         self.changes.push(append);
         if self.is_person(&actor.principal)
             && self.caller.acting.is_none()
+            && !super::ask::is_forwarded_question(posting.client_id)
             && let Some(origin) = self.person_origin.filter(|origin| origin.is_verified())
         {
             self.changes.push(Change::SetMessageOrigin {
@@ -428,7 +429,10 @@ impl Draft<'_> {
                 .facts
                 .message_origin(conversation, seq)
                 .is_some_and(crate::conversation::PersonOrigin::is_verified);
-            let origin = if had_verified && self.caller.acting.is_none() {
+            let origin = if had_verified
+                && self.caller.acting.is_none()
+                && !super::ask::is_forwarded_question(&message.client_id)
+            {
                 self.person_origin.filter(|origin| origin.is_verified())
             } else {
                 None
