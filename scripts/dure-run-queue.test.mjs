@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
+import { runDestination } from "../cli/lib/agent-run.mjs";
 import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
 import { BackendTransportError, remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import {
@@ -547,6 +548,22 @@ describe("automatic short-memory waiting (#4858 slice 4)", () => {
     expect(await maybeQueueAgentRun({ now: true }, { runParent: { startedByAgent: true } })).toBe(false);
     expect(await maybeQueueAgentRun({}, { runParent: { startedByAgent: false } })).toBe(false);
     expect(requestBackend).not.toHaveBeenCalled();
+  });
+
+  it("leaves the worktree to the backend when an agent's chosen local start waits for memory", async () => {
+    const backend = queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY]);
+    const requestBackend = vi.fn(async () => ({ result: { queued: true, item: { position: 1, queueId: "queued", title: "Fix" } } }));
+    const opts = parseOpts(["--cloud-if-possible", "Fix"], { run: true });
+    const placeChoice = { destination: { kind: "here", why: { reason: "room" } } };
+    const { worktree } = runDestination(opts, { placeChoice });
+    const report = await enqueueAgentRunWhenMemoryShort({
+      backend, requestBackend, projectPath: "/repo", providerId: "codex", worktree,
+      startedByAgent: true, prompt: "Fix", idempotencyKey: "queued-fix",
+    });
+    expect(report.queued).toBe(true);
+    const { start } = requestBackend.mock.calls[0][1].body;
+    expect(start.idempotencyKey).toBe("queued-fix");
+    expect(start).not.toHaveProperty("worktree");
   });
 
   it("queues the resolved workers only with support for moving their notices", async () => {

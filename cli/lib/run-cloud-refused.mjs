@@ -118,9 +118,10 @@ async function startHere(options, choice, removeAgent, first) {
   }
   const local = { ...opts, cloud: undefined, environmentId: undefined };
   const key = refused ? hereKey(idempotencyKey) : idempotencyKey;
+  const placeChoice = { ...choice, destination: here(why), executionProfile };
   return { next: { ...options, ...await resolveAgentRunInterface({ runtime: opts.runtime, ...app, profile: backend.profile }),
-    idempotencyKey: key, worktree: runDestination(local, { providerId, idempotencyKey: key }).worktree,
-    executionProfile, appSelected: opts.account === undefined, placeChoice: { ...choice, destination: here(why), executionProfile } } };
+    idempotencyKey: key, worktree: runDestination(local, { providerId, idempotencyKey: key, placeChoice }).worktree,
+    executionProfile, appSelected: opts.account === undefined, placeChoice } };
 }
 
 /** `start` with these options, and once more here when the cloud refuses. */

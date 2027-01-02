@@ -61,7 +61,7 @@ describe("a cloud start that Dure chose and the cloud refused", () => {
     Object.assign(answer.refused, { detail: "No workers", alternative: "spare" });
     const { starts, steps } = await run([cloud, answer], { results: [failed("cloud_start_refused"), ok] });
     expect(steps).toEqual(["ask", "start", "ask", "remove agent-cloud", "ask", "start"]);
-    expect(starts[1].worktree.kind).toBe("project_root");
+    expect(starts[1].worktree).toBeUndefined();
     expect(line(starts[1])).toBe("Dure chose this computer: Codex Cloud didn't start this task. Codex said: “No workers”");
   });
 
@@ -69,7 +69,7 @@ describe("a cloud start that Dure chose and the cloud refused", () => {
     const { result, starts, steps } = await run([cloud, refused()], { results: [failed("cloud_usage_limit"), ok] });
     expect(result).toBe(ok);
     expect(steps).toEqual(["ask", "start", "ask", "remove agent-cloud", "ask", "start"]);
-    expect(starts[1]).toMatchObject({ idempotencyKey: "key-1-here", worktree: { kind: "project_root" }, runtime: undefined,
+    expect(starts[1]).toMatchObject({ idempotencyKey: "key-1-here", worktree: undefined, runtime: undefined,
       executionProfile: work, appSelected: true, agentName: "fix", prompt: "Do it" });
     expect(line(starts[1])).toBe("Dure chose this computer: Codex Cloud refused the task, because account “home” reached its limit.");
   });
@@ -78,6 +78,15 @@ describe("a cloud start that Dure chose and the cloud refused", () => {
     const { starts, steps } = await run([refused()], { results: [ok] });
     expect(steps).toEqual(["ask", "ask", "remove agent-cloud", "ask", "start"]);
     expect(starts[0].idempotencyKey).toBe("key-1-here");
+    expect(starts[0].worktree).toBeUndefined();
+  });
+
+  it.each([
+    [["--worktree", "fix"], { kind: "dedicated", branch: "agent/fix" }],
+    [["--no-worktree"], { kind: "project_root" }],
+  ])("keeps the explicit local checkout after refusal with %j", async (flags, worktree) => {
+    const { starts } = await run([cloud, refused()], { flags, results: [failed("cloud_usage_limit"), ok] });
+    expect(starts[1].worktree).toEqual(worktree);
   });
 
   it("starts nothing here when somebody sent the task there again meanwhile", async () => {
@@ -133,7 +142,7 @@ describe("a cloud start that Dure chose and the cloud refused", () => {
       worktree: { kind: "cloud", environmentId: "asenvcfg_work" } });
     // Two references can share a login generation.
     const alias = await run([cloud, limit, limit, { ...other, executionProfile: work }], { results: [failed("cloud_task_limit"), ok] });
-    expect(alias.starts[1].worktree.kind).toBe("project_root");
+    expect(alias.starts[1].worktree).toBeUndefined();
     expect(line(alias.starts[1])).toContain("Codex Cloud can't take more tasks on this login right now.");
     const unknown = await run([cloud], { results: [failed("cloud_task_limit")] });
     expect(unknown.steps).toEqual(["ask", "start", "ask"]);
@@ -238,7 +247,7 @@ describe("a cloud start that Dure chose and the cloud refused", () => {
   it("keeps the key when nothing was planned yet", async () => {
     const { starts } = await run([cloud, { kind: "here", why: { reason: "setup", code: "cloud_cli_old" } }],
       { results: [{ report: { kind: "dure.agent_spawn.error" } }, ok] });
-    expect(starts[1]).toMatchObject({ idempotencyKey: "key-1", worktree: { kind: "project_root" } });
+    expect(starts[1]).toMatchObject({ idempotencyKey: "key-1", worktree: undefined });
     expect(line(starts[1])).toContain("Codex CLI on the backend's computer is too old");
   });
 
