@@ -408,8 +408,9 @@ enum Start {
 impl AlertOwner {
     /// The owner of the hub in `home`. It reads what is recorded there once it
     /// hears that a phone may come ([`Self::tend`]).
+    #[cfg(test)]
     pub(crate) fn new(home: &Path) -> Arc<Self> {
-        Self::with_clock_and_wakes(home, Box::new(now_ms), None)
+        Self::with_clock(home, Box::new(now_ms))
     }
 
     /// Like [`Self::new`], notifying `wakes` whenever an alert reaches a phone

@@ -83,20 +83,6 @@ impl AlertOwner {
         alert: Alert,
         facts: AgentFacts,
         told_by_host: &[String],
-    ) -> Raised {
-        self.raise_notice_with_matter(registry, push, alert, facts, told_by_host, None)
-            .await
-    }
-
-    /// Like [`Self::raise_notice`], recording `matter` in `ReconcileWakes`
-    /// for every phone that returns `Delivery::Delivered`.
-    pub(crate) async fn raise_notice_with_matter(
-        &self,
-        registry: Arc<DeviceRegistry>,
-        push: Arc<PushService>,
-        alert: Alert,
-        facts: AgentFacts,
-        told_by_host: &[String],
         matter: Option<OpenAlert>,
     ) -> Raised {
         if !matches!(alert.occasion, Occasion::Notice(_)) {

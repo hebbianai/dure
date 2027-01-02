@@ -1999,7 +1999,7 @@ async fn raise(
 ) {
     let raised = alerting
         .owner
-        .raise_notice_with_matter(
+        .raise_notice(
             alerting.registry,
             alerting.push,
             alert,
