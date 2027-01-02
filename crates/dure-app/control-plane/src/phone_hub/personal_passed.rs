@@ -67,7 +67,17 @@ pub(crate) async fn pass_due(
             .run(home, Who::Agent(question.agent), command)
             .await?
         {
-            Decided::Done(_) => moved = true,
+            Decided::Done(_) => {
+                moved = true;
+                super::personal_ops::settle_personal_wakes(
+                    state,
+                    opened,
+                    home,
+                    Some(&question.conversation),
+                    None,
+                )
+                .await;
+            }
             // The rules' own words name the conversation.
             Decided::Refused(_) | Decided::RefusedAtHome(_) => {
                 backend_log::record(work_step_failed(

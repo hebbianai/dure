@@ -12,7 +12,7 @@
 //! - **One spacing**: at most one wake per phone every 30 minutes (matching
 //!   the push service's `hubReconciles` refill), honoring `Retry-After` on 429.
 //! - **In-memory only**: forgetting open alerts on restart is acceptable; the
-//!   phone's own foreground/extension reconciliation (Slice 2) covers reopen.
+//!   phone's own foreground/extension reconciliation covers reopen.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -20,7 +20,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use dure_phone_hub::alerts::{Alert, AlertWakeObserver, Approval, Occasion};
+use dure_phone_hub::alerts::{Alert, AlertWakeObserver, Approval, Occasion, Producer};
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::push::{PushService, WakeOutcome, send_reconcile_wake};
 use dure_team::conversation::ConversationKind;
@@ -40,6 +40,9 @@ pub(super) const MAX_COALESCE: Duration = Duration::from_secs(60);
 pub(super) const MIN_SPACING: Duration = Duration::from_secs(30 * 60);
 /// Open alerts older than this are dropped from memory.
 const OPEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Upper bound on `Retry-After` from the push service so a huge or malformed
+/// header can never overflow `Instant` or permanently mute wakes.
+const MAX_RETRY_AFTER: Duration = OPEN_TTL;
 /// Bounded open-alert memory per paired phone.
 const MAX_OPEN_PER_PHONE: usize = 64;
 
@@ -48,6 +51,9 @@ const MAX_OPEN_PER_PHONE: usize = 64;
 pub(crate) enum WaitKind {
     Approval,
     Input,
+    /// Desktop screen maps both input and sign-in alerts onto `PushKind::Input`;
+    /// treat it as settled only when `InputRequired` clears, regardless of login gate.
+    InputOrSignIn,
     SignIn,
     Failure,
 }
@@ -94,7 +100,7 @@ pub(crate) enum OpenAlert {
 impl OpenAlert {
     /// Extracts the trackable matter of an `Alert` raised through
     /// `AlertOwner::raise`, if this computer can observe its settlement.
-    pub(crate) fn from_alert(alert: &Alert) -> Option<Self> {
+    pub(crate) fn from_alert(alert: &Alert, from: Producer) -> Option<Self> {
         let key = alert.about.as_ref()?.key.as_str().to_owned();
         let (terminal_epoch, attention_id) = parse_episode_ids(&alert.event_id, &key);
         match &alert.occasion {
@@ -120,7 +126,10 @@ impl OpenAlert {
             }),
             Occasion::Question => Some(Self::Wait {
                 key,
-                kind: WaitKind::Input,
+                kind: match from {
+                    Producer::Watch => WaitKind::Input,
+                    Producer::Screen => WaitKind::InputOrSignIn,
+                },
                 terminal_epoch,
                 attention_id,
             }),
@@ -168,9 +177,80 @@ pub(crate) struct AgentObservation<'a> {
     pub(crate) lifecycle: AgentRuntimeLifecycle,
     pub(crate) activity: AgentRuntimeActivity,
     pub(crate) attention: AgentRuntimeAttention,
+    pub(crate) signed_out: bool,
+    pub(crate) background_work: bool,
     pub(crate) terminal_epoch: &'a str,
     pub(crate) attention_id: Option<&'a str>,
     pub(crate) at_limit: bool,
+}
+
+/// One in-flight phone answer currently being written to a terminal or Chat
+/// agent, tracked before the write so a concurrent watch observation cannot
+/// schedule a self-wake for the acting phone.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+enum InFlightAnswer {
+    Terminal {
+        session_id: String,
+        attention_id: String,
+        is_approval: bool,
+    },
+    Chat {
+        agent_id: String,
+        request_id: String,
+    },
+}
+
+impl InFlightAnswer {
+    fn matches(&self, alert: &OpenAlert) -> bool {
+        match self {
+            Self::Terminal {
+                session_id,
+                attention_id,
+                is_approval,
+            } => match alert {
+                OpenAlert::TerminalApproval {
+                    key,
+                    attention_id: aid,
+                    ..
+                } if *is_approval => key == session_id && aid == attention_id,
+                OpenAlert::Wait {
+                    key,
+                    kind,
+                    attention_id: aid,
+                    ..
+                } => {
+                    let kind_matches = if *is_approval {
+                        *kind == WaitKind::Approval
+                    } else {
+                        matches!(*kind, WaitKind::Input | WaitKind::InputOrSignIn)
+                    };
+                    let id_matches = aid.as_deref().is_none_or(|id| id == attention_id);
+                    key == session_id && kind_matches && id_matches
+                }
+                _ => false,
+            },
+            Self::Chat {
+                agent_id,
+                request_id,
+            } => match alert {
+                OpenAlert::ChatApproval {
+                    key,
+                    request_id: rid,
+                    ..
+                } => key == agent_id && rid == request_id,
+                OpenAlert::Wait {
+                    key,
+                    kind: WaitKind::Approval | WaitKind::Input | WaitKind::InputOrSignIn,
+                    attention_id: aid,
+                    ..
+                } => {
+                    let id_matches = aid.as_deref().is_none_or(|id| id == request_id);
+                    key == agent_id && id_matches
+                }
+                _ => false,
+            },
+        }
+    }
 }
 
 impl OpenAlert {
@@ -188,7 +268,9 @@ impl OpenAlert {
                     || obs.lifecycle != AgentRuntimeLifecycle::Running
                     || obs.attention != AgentRuntimeAttention::ApprovalRequired
                     || (!obs.terminal_epoch.is_empty() && obs.terminal_epoch != terminal_epoch)
-                    || obs.attention_id != Some(attention_id.as_str())
+                    || obs
+                        .attention_id
+                        .is_some_and(|current| current != attention_id.as_str())
             }
             Self::ChatApproval {
                 key,
@@ -204,7 +286,9 @@ impl OpenAlert {
                     || obs
                         .interaction_session_id
                         .is_some_and(|cur| cur != interaction_session_id)
-                    || obs.attention_id != Some(request_id.as_str())
+                    || obs
+                        .attention_id
+                        .is_some_and(|current| current != request_id.as_str())
             }
             Self::Wait {
                 key,
@@ -234,14 +318,22 @@ impl OpenAlert {
                         epoch_changed
                             || obs.lifecycle != AgentRuntimeLifecycle::Running
                             || obs.attention != AgentRuntimeAttention::InputRequired
+                            || obs.signed_out
+                            || id_changed
+                    }
+                    WaitKind::InputOrSignIn => {
+                        epoch_changed
+                            || obs.lifecycle != AgentRuntimeLifecycle::Running
+                            || obs.attention != AgentRuntimeAttention::InputRequired
                             || id_changed
                     }
                     WaitKind::SignIn => {
                         epoch_changed
                             || obs.lifecycle != AgentRuntimeLifecycle::Running
-                            || obs.attention != AgentRuntimeAttention::AuthRequired
+                            || obs.attention != AgentRuntimeAttention::InputRequired
+                            || !obs.signed_out
                     }
-                    // Matches phone `is_wait_settled`: an exited agent keeps its failure alert.
+                    // Matches phone withdrawal rules: an exited agent keeps its failure alert.
                     WaitKind::Failure => {
                         epoch_changed
                             || (obs.lifecycle == AgentRuntimeLifecycle::Running
@@ -257,6 +349,7 @@ impl OpenAlert {
                 if *waiting {
                     obs.lifecycle == AgentRuntimeLifecycle::Running
                         && obs.activity == AgentRuntimeActivity::Working
+                        && !obs.background_work
                         && obs.attention == AgentRuntimeAttention::None
                 } else {
                     !obs.at_limit
@@ -271,12 +364,11 @@ impl OpenAlert {
         }
     }
 
-    fn settled_by_chat_left(&self, agent_id: &str) -> bool {
+    fn dropped_on_chat_left(&self, agent_id: &str) -> bool {
         match self {
             Self::ChatApproval { key, .. } => key == agent_id,
-            Self::Wait { key, kind, .. } => {
-                key == agent_id && *kind != WaitKind::Failure
-            }
+            Self::Wait { key, .. } => key == agent_id,
+            Self::Limit { key, .. } => key == agent_id,
             _ => false,
         }
     }
@@ -401,6 +493,8 @@ struct PhoneState {
     open: VecDeque<(OpenAlert, Instant)>,
     pending: Option<PendingWake>,
     next_allowed_at: Option<Instant>,
+    /// Counted per target so overlapping calls for the same request balance cleanly.
+    in_flight_answers: HashMap<InFlightAnswer, usize>,
 }
 
 impl PhoneState {
@@ -418,6 +512,12 @@ impl PhoneState {
         while self.open.len() > max {
             self.open.pop_front();
         }
+    }
+
+    fn suppressed_by_in_flight_answer(&self, alert: &OpenAlert) -> bool {
+        self.in_flight_answers
+            .keys()
+            .any(|answer| answer.matches(alert))
     }
 
     fn plan_wake(&mut self, now: Instant, config: Config) {
@@ -457,9 +557,15 @@ enum NextAction {
 pub(crate) struct ReconcileWakes {
     config: Config,
     state: Mutex<WakeState>,
-    changed: Notify,
+    changed: Arc<Notify>,
     sender: Arc<dyn WakeSender>,
     hub_sender: Option<Arc<HubWakeSender>>,
+}
+
+impl Drop for ReconcileWakes {
+    fn drop(&mut self) {
+        self.changed.notify_one();
+    }
 }
 
 impl ReconcileWakes {
@@ -474,7 +580,7 @@ impl ReconcileWakes {
         let wakes = Arc::new(Self {
             config: Config::default(),
             state: Mutex::default(),
-            changed: Notify::new(),
+            changed: Arc::new(Notify::new()),
             sender,
             hub_sender: Some(hub_sender),
         });
@@ -496,7 +602,9 @@ impl ReconcileWakes {
     /// Records that `alert` was actually accepted by the push service
     /// (`Delivery::Delivered`) for each phone in `phones`.
     ///
-    /// Never cancels an existing planned wake (`dure lead` point 2).
+    /// Delivering a new alert never cancels an existing planned wake: the new
+    /// alert may never be displayed or its extension may time out before
+    /// reconciling earlier alerts.
     pub(crate) fn record_delivered(&self, alert: OpenAlert, phones: &[String]) {
         if phones.is_empty() {
             return;
@@ -517,14 +625,50 @@ impl ReconcileWakes {
     }
 
     /// Observes an authoritative agent reading from `watch.rs` and schedules
-    /// wakes for phones whose open alerts are now settled.
+    /// wakes for phones whose open alerts are now settled (skipping any phone
+    /// with an in-flight answer for that exact settled alert).
     pub(crate) fn observe_agent(&self, obs: &AgentObservation<'_>) {
-        self.settle_where(None, |alert| alert.settled_by_agent(obs));
+        let now = Instant::now();
+        let mut planned = false;
+        let mut state = self.state();
+        if state.closed {
+            return;
+        }
+        for phone in state.phones.values_mut() {
+            phone.prune_open(now, self.config.open_ttl);
+            let mut should_wake = false;
+            let mut idx = 0;
+            while idx < phone.open.len() {
+                if phone.open[idx].0.settled_by_agent(obs) {
+                    let (alert, _) = phone.open.remove(idx).expect("index in bounds");
+                    if !phone.suppressed_by_in_flight_answer(&alert) {
+                        should_wake = true;
+                    }
+                } else {
+                    idx += 1;
+                }
+            }
+            if should_wake {
+                phone.plan_wake(now, self.config);
+                planned = true;
+            }
+        }
+        drop(state);
+        if planned {
+            self.changed.notify_one();
+        }
     }
 
-    /// Observes that a local chat agent left the runtime.
+    /// Drops open alerts for a local chat agent that left the runtime without
+    /// planning a wake: when an agent disappears from the catalog, the phone
+    /// fails closed and cannot withdraw its alert anyway.
     pub(crate) fn observe_chat_left(&self, agent_id: &str) {
-        self.settle_where(None, |alert| alert.settled_by_chat_left(agent_id));
+        let mut state = self.state();
+        for phone in state.phones.values_mut() {
+            phone
+                .open
+                .retain(|(alert, _)| !alert.dropped_on_chat_left(agent_id));
+        }
     }
 
     /// Observes that an agent's read mark stood at `read_through` in
@@ -536,9 +680,10 @@ impl ReconcileWakes {
         read_through: u64,
         acting_phone: Option<&str>,
     ) {
-        self.settle_where(acting_phone, |alert| {
-            alert.settled_by_read(agent_id, terminal_epoch, read_through)
-        });
+        self.settle_where(
+            |alert| alert.settled_by_read(agent_id, terminal_epoch, read_through),
+            |device_id, _| acting_phone == Some(device_id),
+        );
     }
 
     /// Whether any phone currently holds an open `Kept` alert for
@@ -549,14 +694,13 @@ impl ReconcileWakes {
         state.phones.values().any(|phone| {
             phone.open.iter().any(|(alert, recorded)| {
                 now.saturating_duration_since(*recorded) < self.config.open_ttl
-                    && matches!(
-                        alert,
-                        OpenAlert::Summary { .. }
-                            | OpenAlert::Kept {
-                                conversation: c,
-                                ..
-                            } if matches!(alert, OpenAlert::Summary { .. }) || c == conversation
-                    )
+                    && match alert {
+                        OpenAlert::Summary { .. } => true,
+                        OpenAlert::Kept {
+                            conversation: c, ..
+                        } => c == conversation,
+                        _ => false,
+                    }
             })
         })
     }
@@ -575,47 +719,57 @@ impl ReconcileWakes {
 
     /// Observes a fresh `Query::Recent { kinds: [Dm], after: None }` snapshot
     /// of this computer's personal workspace and schedules wakes for phones
-    /// other than `acting_phone` whose personal alerts are now settled.
-    pub(crate) fn observe_personal_recent(&self, page: &RecentPage, acting_phone: Option<&str>) {
-        self.settle_where(acting_phone, |alert| alert.settled_by_personal(page));
+    /// whose personal alerts are now settled.
+    ///
+    /// When `acting_phone` acted on `acted_conversation`, only alerts for that
+    /// conversation (or a `Summary` settled by that action) are excluded from
+    /// waking `acting_phone`; unrelated settled conversations still wake it.
+    pub(crate) fn observe_personal_recent(
+        &self,
+        page: &RecentPage,
+        acting_phone: Option<&str>,
+        acted_conversation: Option<&str>,
+    ) {
+        self.settle_where(
+            |alert| alert.settled_by_personal(page),
+            |device_id, alert| {
+                if acting_phone != Some(device_id) {
+                    return false;
+                }
+                match (acted_conversation, alert) {
+                    (Some(acted), OpenAlert::Kept { conversation, .. }) => conversation == acted,
+                    (_, OpenAlert::Summary { .. }) => true,
+                    (None, OpenAlert::Kept { .. }) => true,
+                    _ => false,
+                }
+            },
+        );
     }
 
-    /// Removes the terminal approval or question alert from the phone that
-    /// just answered it (`WrittenToPty`), so the subsequent watch transition
-    /// wakes other phones without waking the acting phone.
-    pub(crate) fn phone_answered_terminal(
-        &self,
-        device_id: &str,
-        session_id: &str,
-        attention_id: &str,
-        is_approval: bool,
-    ) {
+    fn begin_answer(&self, device_id: &str, answer: InFlightAnswer) {
+        let mut state = self.state();
+        if state.closed {
+            return;
+        }
+        let phone = state.phones.entry(device_id.to_owned()).or_default();
+        *phone.in_flight_answers.entry(answer).or_insert(0) += 1;
+    }
+
+    fn finish_answer(&self, device_id: &str, answer: InFlightAnswer, applied: bool) {
         let mut state = self.state();
         let Some(phone) = state.phones.get_mut(device_id) else {
             return;
         };
-        phone.open.retain(|(alert, _)| match alert {
-            OpenAlert::TerminalApproval {
-                key,
-                attention_id: aid,
-                ..
-            } if is_approval => !(key == session_id && aid == attention_id),
-            OpenAlert::Wait {
-                key,
-                kind,
-                attention_id: aid,
-                ..
-            } => {
-                let kind_matches = if is_approval {
-                    *kind == WaitKind::Approval
-                } else {
-                    *kind == WaitKind::Input
-                };
-                let id_matches = aid.as_deref().is_none_or(|id| id == attention_id);
-                !(key == session_id && kind_matches && id_matches)
+        if let Some(count) = phone.in_flight_answers.get_mut(&answer) {
+            if *count <= 1 {
+                phone.in_flight_answers.remove(&answer);
+            } else {
+                *count -= 1;
             }
-            _ => true,
-        });
+        }
+        if applied {
+            phone.open.retain(|(alert, _)| !answer.matches(alert));
+        }
     }
 
     /// Removes a revoked phone's open alerts and cancels any planned wake.
@@ -646,8 +800,8 @@ impl ReconcileWakes {
 
     fn settle_where(
         &self,
-        acting_phone: Option<&str>,
         mut matches: impl FnMut(&OpenAlert) -> bool,
+        mut exclude_wake: impl FnMut(&str, &OpenAlert) -> bool,
     ) {
         let now = Instant::now();
         let mut planned = false;
@@ -657,10 +811,19 @@ impl ReconcileWakes {
         }
         for (device_id, phone) in &mut state.phones {
             phone.prune_open(now, self.config.open_ttl);
-            let before = phone.open.len();
-            phone.open.retain(|(alert, _)| !matches(alert));
-            let settled_any = phone.open.len() < before;
-            if settled_any && acting_phone != Some(device_id.as_str()) {
+            let mut should_wake = false;
+            let mut idx = 0;
+            while idx < phone.open.len() {
+                if matches(&phone.open[idx].0) {
+                    let (alert, _) = phone.open.remove(idx).expect("index in bounds");
+                    if !exclude_wake(device_id.as_str(), &alert) {
+                        should_wake = true;
+                    }
+                } else {
+                    idx += 1;
+                }
+            }
+            if should_wake {
                 phone.plan_wake(now, self.config);
                 planned = true;
             }
@@ -676,10 +839,12 @@ impl ReconcileWakes {
         if state.closed {
             return NextAction::Closed;
         }
+        let WakeState {
+            phones, in_flight, ..
+        } = &mut *state;
         let mut due = Vec::new();
         let mut earliest: Option<Instant> = None;
-        let in_flight = state.in_flight.clone();
-        for (device_id, phone) in &mut state.phones {
+        for (device_id, phone) in phones.iter_mut() {
             if in_flight.contains(device_id) {
                 continue;
             }
@@ -700,7 +865,7 @@ impl ReconcileWakes {
         if !due.is_empty() {
             let mut sends = Vec::with_capacity(due.len());
             for device_id in due {
-                state.in_flight.insert(device_id.clone());
+                in_flight.insert(device_id.clone());
                 sends.push((device_id, next_event_id()));
             }
             return NextAction::Send(sends);
@@ -720,28 +885,30 @@ impl ReconcileWakes {
         if let Some(phone) = state.phones.get_mut(device_id) {
             match outcome {
                 WakeOutcome::Sent | WakeOutcome::UnsupportedKind => {
-                    let allowed = now + self.config.min_spacing;
-                    phone.next_allowed_at = Some(
-                        phone
-                            .next_allowed_at
-                            .map_or(allowed, |prev| prev.max(allowed)),
-                    );
-                    if let Some(pending) = &mut phone.pending {
-                        pending.due_at = pending.due_at.max(allowed);
+                    if let Some(allowed) = now.checked_add(self.config.min_spacing) {
+                        phone.next_allowed_at = Some(
+                            phone
+                                .next_allowed_at
+                                .map_or(allowed, |prev| prev.max(allowed)),
+                        );
+                        if let Some(pending) = &mut phone.pending {
+                            pending.due_at = pending.due_at.max(allowed);
+                        }
                     }
                 }
                 WakeOutcome::RateLimited(retry_after) => {
                     let wait = retry_after
                         .filter(|wait| !wait.is_zero())
-                        .unwrap_or(self.config.min_spacing);
-                    let allowed = now + wait;
-                    phone.next_allowed_at = Some(
-                        phone
-                            .next_allowed_at
-                            .map_or(allowed, |prev| prev.max(allowed)),
-                    );
-                    if let Some(pending) = &mut phone.pending {
-                        pending.due_at = pending.due_at.max(allowed);
+                        .map_or(self.config.min_spacing, |wait| wait.min(MAX_RETRY_AFTER));
+                    if let Some(allowed) = now.checked_add(wait) {
+                        phone.next_allowed_at = Some(
+                            phone
+                                .next_allowed_at
+                                .map_or(allowed, |prev| prev.max(allowed)),
+                        );
+                        if let Some(pending) = &mut phone.pending {
+                            pending.due_at = pending.due_at.max(allowed);
+                        }
                     }
                 }
                 WakeOutcome::Retired => {
@@ -757,10 +924,10 @@ impl ReconcileWakes {
 }
 
 impl AlertWakeObserver for ReconcileWakes {
-    /// The one cancellation rule (`dure lead` point 2): once a phone asks this
-    /// computer for its catalog (from the app or from the notification service
-    /// extension), any planned wake for that phone falls away. Open alerts
-    /// stay tracked so later settlements still plan a fresh wake.
+    /// Once a phone asks this computer for its catalog (from the app or from
+    /// the notification service extension), any planned wake for that phone
+    /// falls away. Still-open alerts stay tracked so later settlements plan a
+    /// fresh wake.
     fn phone_read_catalog(&self, device_id: &str) {
         let mut state = self.state();
         if let Some(phone) = state.phones.get_mut(device_id)
@@ -771,63 +938,102 @@ impl AlertWakeObserver for ReconcileWakes {
         }
     }
 
-    fn phone_answered_chat(&self, device_id: &str, agent_id: &str, request_id: &str) {
-        let mut state = self.state();
-        let Some(phone) = state.phones.get_mut(device_id) else {
-            return;
-        };
-        phone.open.retain(|(alert, _)| match alert {
-            OpenAlert::ChatApproval {
-                key,
-                request_id: rid,
-                ..
-            } => !(key == agent_id && rid == request_id),
-            OpenAlert::Wait {
-                key,
-                kind: WaitKind::Approval | WaitKind::Input,
-                attention_id: aid,
-                ..
-            } => {
-                let id_matches = aid.as_deref().is_none_or(|id| id == request_id);
-                !(key == agent_id && id_matches)
-            }
-            _ => true,
-        });
+    fn begin_terminal_answer(
+        &self,
+        device_id: &str,
+        session_id: &str,
+        attention_id: &str,
+        is_approval: bool,
+    ) {
+        self.begin_answer(
+            device_id,
+            InFlightAnswer::Terminal {
+                session_id: session_id.to_owned(),
+                attention_id: attention_id.to_owned(),
+                is_approval,
+            },
+        );
+    }
+
+    fn finish_terminal_answer(
+        &self,
+        device_id: &str,
+        session_id: &str,
+        attention_id: &str,
+        is_approval: bool,
+        applied: bool,
+    ) {
+        self.finish_answer(
+            device_id,
+            InFlightAnswer::Terminal {
+                session_id: session_id.to_owned(),
+                attention_id: attention_id.to_owned(),
+                is_approval,
+            },
+            applied,
+        );
+    }
+
+    fn begin_chat_answer(&self, device_id: &str, agent_id: &str, request_id: &str) {
+        self.begin_answer(
+            device_id,
+            InFlightAnswer::Chat {
+                agent_id: agent_id.to_owned(),
+                request_id: request_id.to_owned(),
+            },
+        );
+    }
+
+    fn finish_chat_answer(
+        &self,
+        device_id: &str,
+        agent_id: &str,
+        request_id: &str,
+        applied: bool,
+    ) {
+        self.finish_answer(
+            device_id,
+            InFlightAnswer::Chat {
+                agent_id: agent_id.to_owned(),
+                request_id: request_id.to_owned(),
+            },
+            applied,
+        );
     }
 }
 
 fn spawn_scheduler(wakes: &Arc<ReconcileWakes>) {
     let weak: Weak<ReconcileWakes> = Arc::downgrade(wakes);
+    let changed = Arc::clone(&wakes.changed);
     tokio::spawn(async move {
         loop {
-            let Some(wakes) = weak.upgrade() else {
-                return;
-            };
-            let notified = wakes.changed.notified();
+            let notified = changed.notified();
             tokio::pin!(notified);
             // Register before inspecting state so no notification is missed.
             notified.as_mut().enable();
-            match wakes.next_action(Instant::now()) {
+            let action = {
+                let Some(wakes) = weak.upgrade() else {
+                    return;
+                };
+                wakes.next_action(Instant::now())
+            };
+            match action {
                 NextAction::Closed => return,
-                NextAction::Idle => {
-                    drop(wakes);
-                    notified.await;
-                }
+                NextAction::Idle => notified.await,
                 NextAction::WaitUntil(deadline) => {
-                    drop(wakes);
                     tokio::select! {
                         () = tokio::time::sleep_until(deadline) => {}
                         () = notified => {}
                     }
                 }
                 NextAction::Send(sends) => {
+                    let Some(wakes) = weak.upgrade() else {
+                        return;
+                    };
                     for (device_id, event_id) in sends {
                         let wakes = Arc::clone(&wakes);
                         tokio::spawn(async move {
-                            let outcome = wakes
-                                .sender
-                                .send(device_id.clone(), event_id)
-                                .await;
+                            let outcome = wakes.sender.send(device_id.clone(), event_id).await;
                             wakes.finish_send(&device_id, outcome, Instant::now());
                         });
                     }
@@ -893,7 +1099,7 @@ mod tests {
         let wakes = Arc::new(ReconcileWakes {
             config: Config::default(),
             state: Mutex::default(),
-            changed: Notify::new(),
+            changed: Arc::new(Notify::new()),
             sender,
             hub_sender: None,
         });
@@ -931,8 +1137,7 @@ mod tests {
                         at_ms: 1,
                         author: dure_team::id::PrincipalId::new("p-1").unwrap(),
                         text: "hi".into(),
-                        deleted: false,
-                        has_attachments: false,
+                        files: 0,
                     }),
                     messages_withdrawn: false,
                     messages_received: false,
@@ -949,6 +1154,22 @@ mod tests {
         }
     }
 
+    fn obs<'a>(key: &'a str) -> AgentObservation<'a> {
+        AgentObservation {
+            key,
+            is_chat: false,
+            interaction_session_id: None,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Working,
+            attention: AgentRuntimeAttention::None,
+            signed_out: false,
+            background_work: false,
+            terminal_epoch: "ep-1",
+            attention_id: None,
+            at_limit: false,
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn debounce_coalesces_bursts_capped_at_60s_and_spaces_wakes_by_30_minutes() {
         let sender = ScriptedSender::new([WakeOutcome::Sent, WakeOutcome::Sent]);
@@ -958,17 +1179,14 @@ mod tests {
             wakes.record_delivered(answer(&format!("a-{i}"), "ep-1", 1), &["p1".into()]);
         }
 
-        // First settlement schedules wake at +20s.
         wakes.observe_agent_read("a-1", "ep-1", 1, None);
         step(Duration::from_secs(15)).await;
         assert!(sender.take().is_empty());
 
-        // Second settlement at t=15s pushes due_at to t=35s.
         wakes.observe_agent_read("a-2", "ep-1", 1, None);
         step(Duration::from_secs(15)).await; // t=30s
         assert!(sender.take().is_empty());
 
-        // Third at t=30s pushes to t=50s; fourth at t=45s caps at t=60s.
         wakes.observe_agent_read("a-3", "ep-1", 1, None);
         step(Duration::from_secs(15)).await; // t=45s
         wakes.observe_agent_read("a-4", "ep-1", 1, None);
@@ -1004,7 +1222,7 @@ mod tests {
         wakes.observe_agent_read("a-1", "ep-1", 1, None);
         step(Duration::from_secs(10)).await;
 
-        // Delivering a new alert MUST NOT cancel the planned wake (dure lead point 2).
+        // Delivering a new alert must not cancel the planned wake.
         wakes.record_delivered(answer("a-2", "ep-1", 1), &["p1".into()]);
         step(Duration::from_secs(10)).await;
         assert_eq!(sender.take().len(), 1);
@@ -1017,7 +1235,7 @@ mod tests {
         step(Duration::from_secs(60)).await;
         assert!(sender.take().is_empty());
 
-        // Catalog read does NOT forget still-open alerts.
+        // Catalog read does not forget still-open alerts.
         wakes.record_delivered(answer("a-3", "ep-1", 1), &["p1".into()]);
         wakes.phone_read_catalog("p1");
         wakes.observe_agent_read("a-3", "ep-1", 1, None);
@@ -1028,20 +1246,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn honors_retry_after_on_429_and_never_retries_on_its_own() {
+    async fn honors_and_clamps_retry_after_on_429_without_retrying_on_its_own() {
         let sender = ScriptedSender::new([
             WakeOutcome::RateLimited(Some(Duration::from_secs(3600))),
             WakeOutcome::Refused,
-            WakeOutcome::UnsupportedKind,
-            WakeOutcome::Sent,
         ]);
         let wakes = test_wakes(Arc::clone(&sender));
 
         wakes.record_delivered(answer("a-1", "ep-1", 1), &["p1".into()]);
         wakes.record_delivered(answer("a-2", "ep-1", 1), &["p1".into()]);
-        wakes.record_delivered(answer("a-3", "ep-1", 1), &["p1".into()]);
 
-        // First wake returns 429 Retry-After: 3600s.
         wakes.observe_agent_read("a-1", "ep-1", 1, None);
         step(Duration::from_secs(20)).await;
         assert_eq!(sender.take().len(), 1);
@@ -1050,16 +1264,16 @@ mod tests {
         step(Duration::from_secs(2 * 3600)).await;
         assert!(sender.take().is_empty());
 
-        // Next settlement plans a wake; push service returns Refused -> still no auto-retry.
+        // Next settlement plans a wake; Refused still produces no auto-retry.
         wakes.observe_agent_read("a-2", "ep-1", 1, None);
         step(Duration::from_secs(20)).await;
         assert_eq!(sender.take().len(), 1);
         step(Duration::from_secs(3600)).await;
         assert!(sender.take().is_empty());
 
-        // Check retry_after actually delays a subsequent settlement within the 429 window.
+        // Huge Retry-After (u64::MAX secs) never panics and is clamped to MAX_RETRY_AFTER (24h).
         let sender2 = ScriptedSender::new([
-            WakeOutcome::RateLimited(Some(Duration::from_secs(3600))),
+            WakeOutcome::RateLimited(Some(Duration::from_secs(u64::MAX))),
             WakeOutcome::Sent,
         ]);
         let wakes2 = test_wakes(Arc::clone(&sender2));
@@ -1070,7 +1284,7 @@ mod tests {
         assert_eq!(sender2.take().len(), 1);
 
         wakes2.observe_agent_read("b-2", "ep-1", 1, None);
-        step(Duration::from_secs(3599)).await;
+        step(MAX_RETRY_AFTER - Duration::from_secs(1)).await;
         assert!(sender2.take().is_empty());
         step(Duration::from_secs(1)).await;
         assert_eq!(sender2.take().len(), 1);
@@ -1080,7 +1294,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn excludes_acting_phone_for_read_personal_and_approval_answers() {
+    async fn excludes_acting_phone_even_when_watch_observes_before_answer_returns() {
         let sender = ScriptedSender::new([WakeOutcome::Sent, WakeOutcome::Sent, WakeOutcome::Sent]);
         let wakes = test_wakes(Arc::clone(&sender));
         let both = vec!["p1".to_string(), "p2".to_string()];
@@ -1093,7 +1307,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "p2");
 
-        // 2. Terminal approval answered by p2 wakes p1 only once watch sees state change.
+        // 2. Terminal approval answered by p2: watch observes transition BEFORE finish_terminal_answer.
         step(MIN_SPACING).await;
         wakes.record_delivered(
             OpenAlert::TerminalApproval {
@@ -1103,24 +1317,16 @@ mod tests {
             },
             &both,
         );
-        wakes.phone_answered_terminal("p2", "sess-1", "att-1", true);
-        wakes.observe_agent(&AgentObservation {
-            key: "sess-1",
-            is_chat: false,
-            interaction_session_id: None,
-            lifecycle: AgentRuntimeLifecycle::Running,
-            activity: AgentRuntimeActivity::Working,
-            attention: AgentRuntimeAttention::None,
-            terminal_epoch: "ep-1",
-            attention_id: None,
-            at_limit: false,
-        });
+        wakes.begin_terminal_answer("p2", "sess-1", "att-1", true);
+        // Concurrent watch pass sees working state before p2's request finishes!
+        wakes.observe_agent(&obs("sess-1"));
+        wakes.finish_terminal_answer("p2", "sess-1", "att-1", true, true);
         step(Duration::from_secs(20)).await;
         let sent = sender.take();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "p1");
 
-        // 3. Chat approval answered by p1 wakes p2 only once watch sees state change.
+        // 3. Chat approval answered by p1: refused press lifts suppression so desktop settle wakes p1.
         step(MIN_SPACING).await;
         wakes.record_delivered(
             OpenAlert::ChatApproval {
@@ -1128,31 +1334,29 @@ mod tests {
                 interaction_session_id: "int-1".into(),
                 request_id: "req-1".into(),
             },
-            &both,
+            &["p1".into()],
         );
-        wakes.phone_answered_chat("p1", "chat-1", "req-1");
+        wakes.begin_chat_answer("p1", "chat-1", "req-1");
+        wakes.finish_chat_answer("p1", "chat-1", "req-1", false);
         wakes.observe_agent(&AgentObservation {
-            key: "chat-1",
             is_chat: true,
             interaction_session_id: Some("int-1"),
-            lifecycle: AgentRuntimeLifecycle::Running,
-            activity: AgentRuntimeActivity::Working,
-            attention: AgentRuntimeAttention::None,
             terminal_epoch: "int-1:tl-1",
-            attention_id: None,
-            at_limit: false,
+            ..obs("chat-1")
         });
         step(Duration::from_secs(20)).await;
         let sent = sender.take();
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0, "p2");
+        assert_eq!(sent[0].0, "p1");
 
         wakes.close();
     }
 
     #[tokio::test(start_paused = true)]
-    async fn personal_kept_waits_for_open_question_and_summary_waits_for_all_dms() {
-        let sender = ScriptedSender::new([WakeOutcome::Sent, WakeOutcome::Sent]);
+    async fn personal_kept_waits_for_question_summary_waits_for_all_dms_and_unrelated_dm_wakes_acting_phone()
+    {
+        let sender =
+            ScriptedSender::new([WakeOutcome::Sent, WakeOutcome::Sent, WakeOutcome::Sent]);
         let wakes = test_wakes(Arc::clone(&sender));
 
         wakes.record_delivered(
@@ -1162,13 +1366,37 @@ mod tests {
             },
             &["p1".into()],
         );
-        // Read through 3, but asking=1 -> still open, no wake!
-        wakes.observe_personal_recent(&dm_page(vec![("c-1", 3, 3, 0, 1)], false), None);
+        // Read through 3, but asking=1 -> still open, no wake.
+        wakes.observe_personal_recent(&dm_page(vec![("c-1", 3, 3, 0, 1)], false), None, Some("c-1"));
         step(Duration::from_secs(30)).await;
         assert!(sender.take().is_empty());
 
-        // Question answered (asking=0) -> wakes!
-        wakes.observe_personal_recent(&dm_page(vec![("c-1", 4, 4, 0, 0)], false), None);
+        // Question answered (asking=0) -> wakes.
+        wakes.observe_personal_recent(&dm_page(vec![("c-1", 4, 4, 0, 0)], false), None, Some("c-1"));
+        step(Duration::from_secs(20)).await;
+        assert_eq!(sender.take().len(), 1);
+
+        // Acting phone reads c-1, while unrelated c-2 also settled -> p1 still wakes for c-2!
+        step(MIN_SPACING).await;
+        wakes.record_delivered(
+            OpenAlert::Kept {
+                conversation: "c-1".into(),
+                seq: 5,
+            },
+            &["p1".into()],
+        );
+        wakes.record_delivered(
+            OpenAlert::Kept {
+                conversation: "c-2".into(),
+                seq: 2,
+            },
+            &["p1".into()],
+        );
+        wakes.observe_personal_recent(
+            &dm_page(vec![("c-1", 5, 5, 0, 0), ("c-2", 2, 2, 0, 0)], false),
+            Some("p1"),
+            Some("c-1"),
+        );
         step(Duration::from_secs(20)).await;
         assert_eq!(sender.take().len(), 1);
 
@@ -1177,30 +1405,30 @@ mod tests {
         wakes.record_delivered(
             OpenAlert::Summary {
                 conversation: "c-1".into(),
-                seq: 5,
+                seq: 6,
             },
             &["p1".into()],
         );
-        // Another DM still unread -> no wake.
         wakes.observe_personal_recent(
-            &dm_page(vec![("c-1", 5, 5, 0, 0), ("c-2", 2, 1, 1, 0)], false),
+            &dm_page(vec![("c-1", 6, 6, 0, 0), ("c-2", 3, 2, 1, 0)], false),
             None,
+            Some("c-1"),
         );
         step(Duration::from_secs(30)).await;
         assert!(sender.take().is_empty());
 
-        // Incomplete page (has_next=true) -> no wake.
         wakes.observe_personal_recent(
-            &dm_page(vec![("c-1", 5, 5, 0, 0), ("c-2", 2, 2, 0, 0)], true),
+            &dm_page(vec![("c-1", 6, 6, 0, 0), ("c-2", 3, 3, 0, 0)], true),
             None,
+            Some("c-2"),
         );
         step(Duration::from_secs(30)).await;
         assert!(sender.take().is_empty());
 
-        // Complete page, all settled -> wakes!
         wakes.observe_personal_recent(
-            &dm_page(vec![("c-1", 5, 5, 0, 0), ("c-2", 2, 2, 0, 0)], false),
+            &dm_page(vec![("c-1", 6, 6, 0, 0), ("c-2", 3, 3, 0, 0)], false),
             None,
+            Some("c-2"),
         );
         step(Duration::from_secs(20)).await;
         assert_eq!(sender.take().len(), 1);
@@ -1209,50 +1437,85 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn failure_alert_stays_open_on_exit_and_limit_respects_waiting_flag() {
-        let sender = ScriptedSender::new([WakeOutcome::Sent, WakeOutcome::Sent]);
+    async fn sign_in_input_background_work_and_missing_attention_id_match_phone_rules() {
+        let sender = ScriptedSender::new([WakeOutcome::Sent; 4]);
         let wakes = test_wakes(Arc::clone(&sender));
 
+        // 1. TerminalApproval stays open when observation omits attention_id while still blocked.
         wakes.record_delivered(
-            OpenAlert::Wait {
-                key: "sess-f".into(),
-                kind: WaitKind::Failure,
-                terminal_epoch: Some("ep-1".into()),
-                attention_id: Some("err-1".into()),
+            OpenAlert::TerminalApproval {
+                key: "sess-a".into(),
+                terminal_epoch: "ep-1".into(),
+                attention_id: "att-1".into(),
             },
             &["p1".into()],
         );
-        // Agent exits: failure alert stays on phone -> no wake.
         wakes.observe_agent(&AgentObservation {
-            key: "sess-f",
-            is_chat: false,
-            interaction_session_id: None,
-            lifecycle: AgentRuntimeLifecycle::Exited,
-            activity: AgentRuntimeActivity::Waiting,
-            attention: AgentRuntimeAttention::None,
-            terminal_epoch: "ep-1",
+            attention: AgentRuntimeAttention::ApprovalRequired,
             attention_id: None,
-            at_limit: false,
+            ..obs("sess-a")
         });
         step(Duration::from_secs(30)).await;
         assert!(sender.take().is_empty());
 
-        // Agent resumes running without error -> settles failure!
+        // 2. WaitKind::SignIn stays open while InputRequired + signed_out, settles when signed_out clears.
+        wakes.record_delivered(
+            OpenAlert::Wait {
+                key: "sess-s".into(),
+                kind: WaitKind::SignIn,
+                terminal_epoch: Some("ep-1".into()),
+                attention_id: Some("login-1".into()),
+            },
+            &["p1".into()],
+        );
         wakes.observe_agent(&AgentObservation {
-            key: "sess-f",
-            is_chat: false,
-            interaction_session_id: None,
-            lifecycle: AgentRuntimeLifecycle::Running,
-            activity: AgentRuntimeActivity::Working,
-            attention: AgentRuntimeAttention::None,
-            terminal_epoch: "ep-1",
-            attention_id: None,
-            at_limit: false,
+            attention: AgentRuntimeAttention::InputRequired,
+            signed_out: true,
+            attention_id: Some("login-1"),
+            ..obs("sess-s")
+        });
+        step(Duration::from_secs(30)).await;
+        assert!(sender.take().is_empty());
+
+        // Screen-raised InputOrSignIn stays open while InputRequired + signed_out.
+        wakes.record_delivered(
+            OpenAlert::Wait {
+                key: "sess-s".into(),
+                kind: WaitKind::InputOrSignIn,
+                terminal_epoch: Some("ep-1".into()),
+                attention_id: Some("login-1".into()),
+            },
+            &["p1".into()],
+        );
+        wakes.observe_agent(&AgentObservation {
+            attention: AgentRuntimeAttention::InputRequired,
+            signed_out: true,
+            attention_id: Some("login-1"),
+            ..obs("sess-s")
+        });
+        step(Duration::from_secs(30)).await;
+        assert!(sender.take().is_empty());
+
+        // Watch-raised Input settles if agent is now signed_out (matching phone rules).
+        wakes.record_delivered(
+            OpenAlert::Wait {
+                key: "sess-q".into(),
+                kind: WaitKind::Input,
+                terminal_epoch: Some("ep-1".into()),
+                attention_id: Some("q-1".into()),
+            },
+            &["p1".into()],
+        );
+        wakes.observe_agent(&AgentObservation {
+            attention: AgentRuntimeAttention::InputRequired,
+            signed_out: true,
+            attention_id: Some("login-2"),
+            ..obs("sess-q")
         });
         step(Duration::from_secs(20)).await;
         assert_eq!(sender.take().len(), 1);
 
-        // Limit with waiting=true stays open while resting, settles only when working.
+        // 3. Limit with waiting=true stays open during background_work, settles only on foreground work.
         step(MIN_SPACING).await;
         wakes.record_delivered(
             OpenAlert::Limit {
@@ -1262,30 +1525,35 @@ mod tests {
             &["p1".into()],
         );
         wakes.observe_agent(&AgentObservation {
-            key: "sess-l",
-            is_chat: false,
-            interaction_session_id: None,
-            lifecycle: AgentRuntimeLifecycle::Running,
-            activity: AgentRuntimeActivity::Waiting,
-            attention: AgentRuntimeAttention::None,
-            terminal_epoch: "ep-1",
-            attention_id: None,
-            at_limit: false,
+            background_work: true,
+            ..obs("sess-l")
         });
         step(Duration::from_secs(30)).await;
         assert!(sender.take().is_empty());
 
+        wakes.observe_agent(&obs("sess-l"));
+        step(Duration::from_secs(20)).await;
+        assert_eq!(sender.take().len(), 1);
+
+        // 4. Failure stays open on exit, settles when running without error/limit.
+        step(MIN_SPACING).await;
+        wakes.record_delivered(
+            OpenAlert::Wait {
+                key: "sess-f".into(),
+                kind: WaitKind::Failure,
+                terminal_epoch: Some("ep-1".into()),
+                attention_id: Some("err-1".into()),
+            },
+            &["p1".into()],
+        );
         wakes.observe_agent(&AgentObservation {
-            key: "sess-l",
-            is_chat: false,
-            interaction_session_id: None,
-            lifecycle: AgentRuntimeLifecycle::Running,
-            activity: AgentRuntimeActivity::Working,
-            attention: AgentRuntimeAttention::None,
-            terminal_epoch: "ep-1",
-            attention_id: None,
-            at_limit: false,
+            lifecycle: AgentRuntimeLifecycle::Exited,
+            ..obs("sess-f")
         });
+        step(Duration::from_secs(30)).await;
+        assert!(sender.take().is_empty());
+
+        wakes.observe_agent(&obs("sess-f"));
         step(Duration::from_secs(20)).await;
         assert_eq!(sender.take().len(), 1);
 

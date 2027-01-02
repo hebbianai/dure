@@ -17,9 +17,48 @@ pub trait AlertWakeObserver: Send + Sync {
     /// (from the app or the notification service extension).
     fn phone_read_catalog(&self, _device_id: &str) {}
 
-    /// The phone `device_id` just answered a Chat permission or question on
-    /// this computer (`Done`).
-    fn phone_answered_chat(&self, _device_id: &str, _agent_id: &str, _request_id: &str) {}
+    /// Marks that `device_id` is answering a terminal approval or question
+    /// before the write reaches the PTY so a concurrent watch transition does
+    /// not schedule a self-wake.
+    fn begin_terminal_answer(
+        &self,
+        _device_id: &str,
+        _session_id: &str,
+        _attention_id: &str,
+        _is_approval: bool,
+    ) {
+    }
+
+    /// Completes an in-flight terminal answer from `device_id`. When `applied`
+    /// is true (`WrittenToPty`), removes the matching open alert from
+    /// `device_id`; when false, lifts suppression so later settlements still
+    /// wake `device_id`.
+    fn finish_terminal_answer(
+        &self,
+        _device_id: &str,
+        _session_id: &str,
+        _attention_id: &str,
+        _is_approval: bool,
+        _applied: bool,
+    ) {
+    }
+
+    /// Marks that `device_id` is answering a Chat permission or question
+    /// before the write hits the backend so a concurrent feed notification
+    /// does not schedule a self-wake.
+    fn begin_chat_answer(&self, _device_id: &str, _agent_id: &str, _request_id: &str) {}
+
+    /// Completes an in-flight Chat answer from `device_id`. When `applied` is
+    /// true (`Done`), removes the matching open alert from `device_id`; when
+    /// false, lifts suppression.
+    fn finish_chat_answer(
+        &self,
+        _device_id: &str,
+        _agent_id: &str,
+        _request_id: &str,
+        _applied: bool,
+    ) {
+    }
 }
 
 /// The longest event id an alert may have, as the push service takes it.

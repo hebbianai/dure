@@ -334,6 +334,43 @@ pub(crate) fn answer_request_for_device(
 ) -> Option<Result<Vec<u8>, FrameError>> {
     let shows_chat_diffs = takes.chat_diffs;
     let admit = |box_id: &str| admitted(sink, route(box_id));
+    struct ChatAnswerGuard<'a> {
+        wakes: &'a dyn crate::alerts::AlertWakeObserver,
+        device_id: &'a str,
+        agent_id: &'a str,
+        request_id: &'a str,
+        finished: bool,
+    }
+    impl<'a> ChatAnswerGuard<'a> {
+        fn begin(
+            wakes: &'a dyn crate::alerts::AlertWakeObserver,
+            device_id: &'a str,
+            agent_id: &'a str,
+            request_id: &'a str,
+        ) -> Self {
+            wakes.begin_chat_answer(device_id, agent_id, request_id);
+            Self {
+                wakes,
+                device_id,
+                agent_id,
+                request_id,
+                finished: false,
+            }
+        }
+        fn finish(mut self, applied: bool) {
+            self.finished = true;
+            self.wakes
+                .finish_chat_answer(self.device_id, self.agent_id, self.request_id, applied);
+        }
+    }
+    impl Drop for ChatAnswerGuard<'_> {
+        fn drop(&mut self) {
+            if !self.finished {
+                self.wakes
+                    .finish_chat_answer(self.device_id, self.agent_id, self.request_id, false);
+            }
+        }
+    }
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
         let is_send = matches!(
             action,
@@ -343,6 +380,11 @@ pub(crate) fn answer_request_for_device(
             ChatAction::Answer { request_id, .. } => Some(request_id),
             _ => None,
         };
+        let mut answer_guard = answered_request_id
+            .filter(|_| !device_id.is_empty() && route(box_id) == BoxRoute::Local)
+            .and_then(|request_id| {
+                alert_wakes.map(|wakes| ChatAnswerGuard::begin(wakes, device_id, agent_id, request_id))
+            });
         let result = match admit(box_id) {
             Ok(_) if !valid_action_id(action_id) => HubAgentChatActionResult::refused(
                 AgentChatRefusal::InvalidRequest,
@@ -351,6 +393,9 @@ pub(crate) fn answer_request_for_device(
             Ok(sink) => sink.act(agent_id, action_id, action, permission),
             Err((code, detail)) => HubAgentChatActionResult::refused(code, detail),
         };
+        if let Some(guard) = answer_guard.take() {
+            guard.finish(result.state == dure_hub_protocol::agent_chat::AgentChatActionState::Done);
+        }
         if is_send
             && matches!(
                 result.state,
@@ -360,13 +405,6 @@ pub(crate) fn answer_request_for_device(
             && let Some(notices) = notices
         {
             notices.activity().record_prompt(agent_id);
-        }
-        if let Some(request_id) = answered_request_id
-            && result.state == dure_hub_protocol::agent_chat::AgentChatActionState::Done
-            && !device_id.is_empty()
-            && let Some(wakes) = alert_wakes
-        {
-            wakes.phone_answered_chat(device_id, agent_id, request_id);
         }
         encode_action(&result)
     };

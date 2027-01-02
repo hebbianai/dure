@@ -207,7 +207,11 @@ pub(super) async fn serve_for(
                     | Command::Post { conversation, .. }
                     | Command::Delete { conversation, .. }
                     | Command::Moderate { conversation, .. },
-                ) => Some(conversation.clone()),
+                ) => Some((conversation.clone(), acting_phone)),
+                (
+                    Who::Agent(_),
+                    Command::SetAsk { conversation, .. } | Command::Delete { conversation, .. },
+                ) => Some((conversation.clone(), None)),
                 _ => None,
             };
             let mut command = request.command;
@@ -298,8 +302,8 @@ pub(super) async fn serve_for(
             if let (Some((conversation, seq)), Decided::Done(_)) = (read_on_desktop, &ran) {
                 state.phone_hub.notices.read_on_desktop(&conversation, seq);
             }
-            if let (Some(conversation), Decided::Done(_)) = (settled_personal, &ran) {
-                settle_personal_wakes(state, &opened, &home, Some(&conversation), acting_phone)
+            if let (Some((conversation, acted_phone)), Decided::Done(_)) = (settled_personal, &ran) {
+                settle_personal_wakes(state, &opened, &home, Some(&conversation), acted_phone)
                     .await;
             }
             Ok(decided(
@@ -748,7 +752,7 @@ async fn withdraw_questions_of(
 /// Checks whether personal alerts held by paired phones settled after a
 /// workspace change, avoiding any query when no phone holds an open personal
 /// alert.
-async fn settle_personal_wakes(
+pub(super) async fn settle_personal_wakes(
     state: &ServiceState,
     opened: &Opened,
     home: &HomeId,
@@ -774,7 +778,11 @@ async fn settle_personal_wakes(
         present: BTreeSet::new(),
     };
     if let Ok(Decided::Done(Answer::Recent(page))) = opened.ask(home, person, query).await {
-        wakes.observe_personal_recent(&page, acting_phone);
+        wakes.observe_personal_recent(
+            &page,
+            acting_phone,
+            conversation.map(dure_team::id::ResourceId::as_str),
+        );
     }
 }
 

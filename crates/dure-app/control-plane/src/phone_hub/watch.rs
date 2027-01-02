@@ -658,9 +658,16 @@ impl Watch {
             lifecycle: shown.reading.lifecycle,
             activity: shown.reading.activity,
             attention: shown.reading.attention,
+            signed_out: shown.reading.startup_gate
+                == Some(hmux_session_protocol::AgentStartupGate::Login),
+            background_work: shown.reading.background_work,
             terminal_epoch: &shown.reading.terminal_epoch,
             attention_id: shown.reading.attention_id.as_deref(),
-            at_limit: limit != L::None,
+            at_limit: limit != L::None
+                || shown
+                    .reading
+                    .turn_failure
+                    .is_some_and(hmux_session_protocol::AgentTurnFailure::is_provider_limit),
         });
         let runtime = shown.runtime();
         let owner = &alerting.owner;

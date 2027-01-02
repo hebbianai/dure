@@ -4,7 +4,6 @@
 
 use super::alerts::AlertOwner;
 use super::chats::BackendChats;
-use super::reconcile_wakes::ReconcileWakes;
 use crate::HmuxToolchainIdentity;
 use crate::backend_log::{
     self,
@@ -101,7 +100,6 @@ impl LocalBox for BackendBox {
 pub(super) struct NudgedConversations<S> {
     pub(super) sink: S,
     pub(super) owner: Arc<AlertOwner>,
-    pub(super) wakes: Arc<ReconcileWakes>,
     pub(super) nudges: Nudges,
 }
 
@@ -159,14 +157,6 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
     }
 
     fn answered(&self, answer: PhoneAnswered<'_>) {
-        if answer.state == AgentPromptState::WrittenToPty && !answer.device_id.is_empty() {
-            self.wakes.phone_answered_terminal(
-                answer.device_id,
-                answer.session_id,
-                answer.attention_id,
-                answer.kind == AnsweredKind::Approval,
-            );
-        }
         backend_log::record(phone_answered(
             PhoneId::of(answer.device_id),
             SessionId::of(answer.session_id),

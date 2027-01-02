@@ -49,6 +49,9 @@ pub const RECORD_ENV: &str = "DURE_QA_PUSH_RECORD";
 const RECORDED_SERVICE: &str = "https://push.qa.invalid/";
 
 static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+/// At most this many background wakes may be in flight at once, leaving the
+/// remaining transport slots free for user-facing alerts.
+static WAKE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// The signed event is identifiers only: what the agent asked or said stays
 /// on this computer, which the phone asks over its paired channel.
@@ -832,11 +835,14 @@ pub async fn send_reconcile_wake(
     if event_id.is_empty() || event_id.len() > 512 || !push.configured() {
         return WakeOutcome::Skipped;
     }
+    let Ok(wake_slot) = WAKE_SLOTS.acquire().await else {
+        return WakeOutcome::Skipped;
+    };
     let Ok(slot) = SEND_SLOTS.acquire().await else {
         return WakeOutcome::Skipped;
     };
     tokio::task::spawn_blocking(move || {
-        let _slot = slot;
+        let (_wake_slot, _slot) = (wake_slot, slot);
         deliver_reconcile_v2(&registry, &push, &device_id, &event_id)
     })
     .await

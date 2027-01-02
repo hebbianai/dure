@@ -668,7 +668,7 @@ impl AlertOwner {
         };
         self.note_told(&event_id, &delivered);
         if let Some(wakes) = &self.wakes
-            && let Some(open) = OpenAlert::from_alert(&alert)
+            && let Some(open) = OpenAlert::from_alert(&alert, from)
         {
             let reached: Vec<String> = delivered
                 .iter()

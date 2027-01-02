@@ -189,8 +189,8 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
 
   // The alert itself, for a sender already allowed to reach this token.
   // Concurrent copies of one event share one APNs call and one charge.
-  async function deliverOnce({ hub, subscription, eventId, id, buckets, send }) {
-    const key = createHash("sha256").update(`${hub}\0${subscription.environment}\0${subscription.token}\0${eventId}`).digest("hex");
+  async function deliverOnce({ scope, hub, subscription, eventId, id, buckets, send }) {
+    const key = createHash("sha256").update(`${scope}\0${hub}\0${subscription.environment}\0${subscription.token}\0${eventId}`).digest("hex");
     for (const [receipt, at] of receipts) if (now() - at > RECEIPT_MS) receipts.delete(receipt);
     if (receipts.has(key)) return answer(200, "duplicate");
     if (!pending.has(key)) {
@@ -232,7 +232,7 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
       [perToken, id, options],
       ...(version === 2 ? [[perComputer, `${id}\0${hub}`, options]] : []),
     ];
-    return deliverOnce({ hub, subscription, eventId: event.eventId, id, buckets, send: () => sender.send(message, hub) });
+    return deliverOnce({ scope: "alert", hub, subscription, eventId: event.eventId, id, buckets, send: () => sender.send(message, hub) });
   }
 
   // Silent background wake on v2 only (#5689). Separate from `deliverAlert` so
@@ -245,7 +245,7 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
       [limits.tokenReconcilesDay, id],
       [limits.hubReconciles, `${id}\0${hub}`],
     ];
-    return deliverOnce({ hub, subscription, eventId: event.eventId, id, buckets, send: () => sender.reconcile(subscription, hub) });
+    return deliverOnce({ scope: "reconcile", hub, subscription, eventId: event.eventId, id, buckets, send: () => sender.reconcile(subscription, hub) });
   }
 
   async function v1(operation, { hub, signed, message }, { subscription }) {

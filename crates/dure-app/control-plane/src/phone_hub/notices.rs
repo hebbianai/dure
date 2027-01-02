@@ -1685,12 +1685,15 @@ async fn alert_within_answer(
     let matter = if relayed.is_some() {
         None
     } else if let Some(limit) = &event.limit {
-        sender.map(|s| OpenAlert::Limit {
-            key: s.key.clone(),
-            waiting: limit
-                .phone_facts()
-                .is_some_and(|facts| facts.waiting.is_some_and(|n| n > 0)),
+        (limit.group_count().is_none()).then(|| {
+            sender.map(|s| OpenAlert::Limit {
+                key: s.key.clone(),
+                waiting: limit
+                    .phone_facts()
+                    .is_some_and(|facts| facts.waiting.is_some_and(|n| n > 0)),
+            })
         })
+        .flatten()
     } else if let (Some(sender), Some(turn)) = (sender, &turn) {
         Some(OpenAlert::Answer {
             agent_id: sender.agent_id.as_str().to_owned(),
@@ -1698,7 +1701,7 @@ async fn alert_within_answer(
             turns: turn.turns,
         })
     } else if let Some(kept) = &event.kept {
-        if event.summary_count.is_some() {
+        if event.summary_count.is_some_and(|n| n > 1) {
             Some(OpenAlert::Summary {
                 conversation: kept.conversation.as_str().to_owned(),
                 seq: kept.seq,

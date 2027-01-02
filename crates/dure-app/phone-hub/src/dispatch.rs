@@ -856,9 +856,18 @@ pub(super) fn serve(
             choice,
             shown,
         } => {
+            let route = hub.box_route(&box_id);
+            let mut answer_guard = (route == conversation::BoxRoute::Local
+                && !device.device_id.is_empty())
+            .then(|| {
+                hub.alert_wakes.map(|wakes| {
+                    TerminalAnswerGuard::begin(wakes, &device.device_id, &session_id, &attention_id, true)
+                })
+            })
+            .flatten();
             let result = conversation::answer_approval(
                 hub.conversations,
-                hub.box_route(&box_id),
+                route,
                 conversation::ApprovalAnswerRequest {
                     workspace_id,
                     session_id: session_id.clone(),
@@ -869,6 +878,12 @@ pub(super) fn serve(
                 },
                 &hub.permission,
             );
+            if let Some(guard) = answer_guard.take() {
+                guard.finish(
+                    result.state
+                        == dure_hub_protocol::conversation::AgentPromptState::WrittenToPty,
+                );
+            }
             let answered = conversation::PhoneAnswered {
                 device_id: &device.device_id,
                 session_id: &session_id,
@@ -887,9 +902,18 @@ pub(super) fn serve(
             question,
             option,
         } => {
+            let route = hub.box_route(&box_id);
+            let mut answer_guard = (route == conversation::BoxRoute::Local
+                && !device.device_id.is_empty())
+            .then(|| {
+                hub.alert_wakes.map(|wakes| {
+                    TerminalAnswerGuard::begin(wakes, &device.device_id, &session_id, &attention_id, false)
+                })
+            })
+            .flatten();
             let result = conversation::answer_question(
                 hub.conversations,
-                hub.box_route(&box_id),
+                route,
                 conversation::QuestionAnswerRequest {
                     workspace_id,
                     session_id: session_id.clone(),
@@ -900,6 +924,12 @@ pub(super) fn serve(
                 },
                 &hub.permission,
             );
+            if let Some(guard) = answer_guard.take() {
+                guard.finish(
+                    result.state
+                        == dure_hub_protocol::conversation::AgentPromptState::WrittenToPty,
+                );
+            }
             let answered = conversation::PhoneAnswered {
                 device_id: &device.device_id,
                 session_id: &session_id,
@@ -1160,6 +1190,61 @@ fn write_launch(out: &mut impl Write, result: &HubStartAgentResult) {
         dure_hub_protocol::start_agent::encode(result),
         "launch_result",
     );
+}
+
+/// Releases terminal answer wake suppression even if `answer_*` unwinds.
+struct TerminalAnswerGuard<'a> {
+    wakes: &'a dyn crate::alerts::AlertWakeObserver,
+    device_id: &'a str,
+    session_id: &'a str,
+    attention_id: &'a str,
+    is_approval: bool,
+    finished: bool,
+}
+
+impl<'a> TerminalAnswerGuard<'a> {
+    fn begin(
+        wakes: &'a dyn crate::alerts::AlertWakeObserver,
+        device_id: &'a str,
+        session_id: &'a str,
+        attention_id: &'a str,
+        is_approval: bool,
+    ) -> Self {
+        wakes.begin_terminal_answer(device_id, session_id, attention_id, is_approval);
+        Self {
+            wakes,
+            device_id,
+            session_id,
+            attention_id,
+            is_approval,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self, applied: bool) {
+        self.finished = true;
+        self.wakes.finish_terminal_answer(
+            self.device_id,
+            self.session_id,
+            self.attention_id,
+            self.is_approval,
+            applied,
+        );
+    }
+}
+
+impl Drop for TerminalAnswerGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.wakes.finish_terminal_answer(
+                self.device_id,
+                self.session_id,
+                self.attention_id,
+                self.is_approval,
+                false,
+            );
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1875,7 +1875,6 @@ impl PhoneHubService {
                 .reading_attachments_in(self.attachments.clone())
                 .naming_wakes_from(inbox),
             owner: Arc::clone(&hosting.alerts),
-            wakes: Arc::clone(&hosting.wakes),
             nudges: self.nudges.clone(),
         }))
         .observing_alert_wakes(Arc::clone(&hosting.wakes))

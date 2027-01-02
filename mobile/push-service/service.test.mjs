@@ -1228,3 +1228,60 @@ test("v2: background reconcile wake uses its own APNs function, bypasses approva
   now.advance(30 * 60_000);
   assert.equal((await post("/v2/send", v2(now, "send", grant, { subscription: sub, event: { kind: "reconcile", eventId: "reconcile.4" } }))).status, 202);
 });
+
+test("v2: reconcile enforces per-token hourly and daily caps across hubs and handles 410/502", async () => {
+  const now = clock();
+  let nextResult = { status: "accepted" };
+  const nonces = [];
+  const sender = {
+    async send() { return { status: "accepted" }; },
+    async reconcile() { return nextResult; },
+    async challenge(_, payload) { nonces.push(payload.nonce); return { status: "accepted" }; },
+  };
+  const post = await service({ sender, now });
+  const phone = phoneKey();
+  const sub = subscriptionOf();
+  const grantA = grantFor(phone, now, { hub: hubA.hub, subscription: sub });
+  await post("/v2/register", v2(now, "register", grantA, { subscription: sub }));
+  const provedA = grantFor(phone, now, { hub: hubA.hub, subscription: sub, nonce: nonces[0] });
+  assert.equal((await post("/v2/register", v2(now, "register", provedA, { subscription: sub }))).status, 200);
+  const grantB = grantFor(phone, now, { by: hubB, subscription: sub });
+  assert.equal((await post("/v2/register", v2(now, "register", grantB, { by: hubB, subscription: sub }))).status, 200);
+
+  // Per-token hourly cap is 3 across hubs (2 from hubA, 1 from hubB -> 4th from hubB gets 429).
+  assert.equal((await post("/v2/send", v2(now, "send", grantA, { subscription: sub, event: { kind: "reconcile", eventId: "rh-1" } }))).status, 202);
+  assert.equal((await post("/v2/send", v2(now, "send", grantA, { subscription: sub, event: { kind: "reconcile", eventId: "rh-2" } }))).status, 202);
+  assert.equal((await post("/v2/send", v2(now, "send", grantB, { by: hubB, subscription: sub, event: { kind: "reconcile", eventId: "rh-3" } }))).status, 202);
+  const hourLimited = await post("/v2/send", v2(now, "send", grantB, { by: hubB, subscription: sub, event: { kind: "reconcile", eventId: "rh-4" } }));
+  assert.equal(hourLimited.status, 429);
+  assert.equal(hourLimited.retryAfter, "1200");
+
+  // Advance 30 minutes between wakes so both hubReconciles (refill 30m) and
+  // tokenReconcilesHour (refill 20m) are always available; draining the 24/day
+  // bucket (refill 1h) must eventually hit tokenReconcilesDay (429).
+  let dayLimited;
+  for (let i = 4; i <= 60; i++) {
+    now.advance(30 * 60_000);
+    const res = await post("/v2/send", v2(now, "send", grantA, { subscription: sub, event: { kind: "reconcile", eventId: `rd-${i}` } }));
+    if (res.status === 429) {
+      dayLimited = res;
+      break;
+    }
+    assert.equal(res.status, 202, `day wake ${i}`);
+  }
+  assert.ok(dayLimited, "expected per-token daily limit 429");
+  assert.equal(dayLimited.body.status, "rate_limited");
+  assert.ok(Number(dayLimited.retryAfter) > 0 && Number(dayLimited.retryAfter) <= 3600);
+
+  // 502 unavailable does not drop the binding.
+  nextResult = { status: "unavailable" };
+  now.advance(24 * 60 * 60_000);
+  const freshGrantA = grantFor(phone, now, { hub: hubA.hub, subscription: sub });
+  assert.equal((await post("/v2/send", v2(now, "send", freshGrantA, { subscription: sub, event: { kind: "reconcile", eventId: "r-502" } }))).status, 502);
+
+  // 410 unregistered drops the binding so subsequent sends are refused (403).
+  nextResult = { status: "unregistered" };
+  assert.equal((await post("/v2/send", v2(now, "send", freshGrantA, { subscription: sub, event: { kind: "reconcile", eventId: "r-410" } }))).status, 410);
+  nextResult = { status: "accepted" };
+  assert.equal((await post("/v2/send", v2(now, "send", freshGrantA, { subscription: sub, event: { kind: "reconcile", eventId: "r-after-410" } }))).status, 403);
+});
