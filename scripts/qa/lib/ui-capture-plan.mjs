@@ -151,7 +151,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "git-push": {
     page: "scripts/qa/git-push.fixture.html",
     viewport: { width: 760, height: 520 },
-    scenes: ["public", "unknown", "internal", "force", "force-checking"].flatMap((state) => [state + "-en", state + "-ko"]),
+    scenes: ["public", "unknown", "unchecked", "unchecked-many", "internal", "force", "force-checking"].flatMap((state) => [state + "-en", state + "-ko"]),
     about: "Email address review before push and force push, and the notice after an internal push",
   },
   "phone-access": {
