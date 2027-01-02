@@ -155,6 +155,14 @@ struct Results {
     grants: BTreeMap<(String, String), Grant>,
 }
 
+impl Results {
+    /// A submitted key needs record's acknowledgement. Without a submission,
+    /// the invitation's existing Hmux record decides.
+    fn key_pending(&self, phone: &PairedDevice) -> bool {
+        phone.server_key.is_some() && !self.confirmed.contains_key(&phone.device_id)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Work {
     choice: Mutex<Option<Choice>>,
@@ -963,9 +971,10 @@ impl Work {
             if phone.servers.refused || results.conflicts.contains(id) {
                 return Ok(AccessOutcome::KeyConflict);
             }
-            // Without a submission, the invitation's existing Hmux record
-            // still decides. A submitted key needs record's acknowledgement.
-            if phone.server_key.is_some() && !results.confirmed.contains_key(id) {
+            if results.key_pending(phone) {
+                drop(results);
+                // The press brings the next try forward.
+                self.changed();
                 return Ok(AccessOutcome::KeyPending);
             }
         }
@@ -1054,7 +1063,13 @@ impl InventoryReport {
             .into_iter()
             .map(|h| (h.id, h.destination_sha256))
             .collect();
+        let phones = registry()
+            .and_then(|registry| registry.list(None).map_err(|_| ()))
+            .unwrap_or_default();
         for phone in devices {
+            phone.key_pending = phones
+                .iter()
+                .any(|p| p.device_id == phone.device_id && state.servers.results().key_pending(p));
             for server in &mut phone.hosts {
                 if let Some(digest) = digests.get(&server.id) {
                     server.grant = state

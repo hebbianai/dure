@@ -400,6 +400,16 @@ export interface PhoneAccess {
 		unmanaged: boolean;
 		grant?: "adding" | "failed" | AccessOutcome;
 	}[];
+	/** The phone sent a key that this computer hasn't confirmed as recorded. */
+	keyPending?: boolean;
+}
+
+export interface PhoneAccessList {
+	devices: PhoneAccess[];
+	/** Null while the backend doesn't answer. */
+	serverKeys?: boolean | null;
+	/** The phone whose invitation still runs: it may be getting its key. */
+	inviting?: string;
 }
 
 export type AccessOutcome =
@@ -408,7 +418,7 @@ export type AccessOutcome =
 	| "removing" | "keyPending" | "keyConflict";
 
 export const mobilePairingAccess = () =>
-	invoke<PhoneAccess[] | { devices: PhoneAccess[]; serverKeys?: boolean | null }>("mobile_pairing_access");
+	invoke<PhoneAccess[] | PhoneAccessList>("mobile_pairing_access");
 export const mobilePairingSetAccess = (deviceId: string, hostId: string, enabled: boolean) =>
 	invoke<AccessOutcome>("mobile_pairing_set_access", { deviceId, hostId, enabled });
 export const onMobilePairingAccess = (callback: (phonesChanged: boolean) => void) =>

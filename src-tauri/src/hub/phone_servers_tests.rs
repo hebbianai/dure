@@ -963,6 +963,36 @@ fn switches_only_guard_grants_and_undo_one_overtaken_by_removal() {
 }
 
 #[test]
+fn a_refused_on_brings_the_waiting_record_forward() {
+    let f = Fake::new();
+    let work = Work::default();
+    f.state().no_answer = true;
+    f.turn(&work);
+    f.state().no_answer = false;
+    let now = Instant::now();
+    let look = || work.run(&f, &f, &f.codes(), &f.removed(), || now);
+    assert!(look().is_err());
+    assert_eq!(f.state().attempts.len(), 1);
+    let removed = f.removed();
+    let on = || {
+        work.switch(
+            PHONE,
+            true,
+            &removed,
+            || f.phones(),
+            |_| Ok(AccessOutcome::Added),
+        )
+    };
+    let pending = || work.results().key_pending(&f.phones().unwrap()[0]);
+    assert!(matches!(on(), Ok(AccessOutcome::KeyPending)));
+    assert!(pending());
+    look().unwrap();
+    assert_eq!(f.state().attempts.len(), 2);
+    assert!(!pending());
+    assert!(matches!(on(), Ok(AccessOutcome::Added)));
+}
+
+#[test]
 fn removal_also_undoes_a_grant_whose_receipt_was_lost() {
     let f = Fake::new();
     let work = Work::default();

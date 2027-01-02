@@ -144,9 +144,13 @@ impl PairingProcess {
     /// Whether the pairing started for `device_id` still runs: it may be giving
     /// its phone a key.
     pub(crate) fn runs_for(&self, device_id: &str) -> bool {
+        self.inviting().as_deref() == Some(device_id)
+    }
+
+    /// The device whose pairing runs now.
+    fn inviting(&self) -> Option<String> {
         let guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
-        let running = guard.as_ref();
-        running.is_some_and(|running| running.device_id.as_deref() == Some(device_id))
+        guard.as_ref().and_then(|running| running.device_id.clone())
     }
 
     fn stop_if(&self, which: impl FnOnce(&Running) -> bool) -> bool {
@@ -210,6 +214,9 @@ pub async fn mobile_pairing_supports_host_ids(app: tauri::AppHandle) -> Result<b
 pub struct PhoneAccess {
     pub(crate) device_id: String,
     pub(crate) hosts: Vec<ServerAccess>,
+    /// The phone sent a key that this computer hasn't confirmed as recorded.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) key_pending: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -283,12 +290,17 @@ struct AccessReport {
 pub struct AccessList {
     devices: Vec<PhoneAccess>,
     server_keys: Option<bool>,
+    /// The phone whose invitation still runs: it may be getting its key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inviting: Option<String>,
 }
 
 /// Reads the projection only. No SSH probes or public keys go to the WebView.
 #[tauri::command]
 pub async fn mobile_pairing_access(app: tauri::AppHandle) -> Result<AccessList, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        // Before the records: one that ends in between is read again.
+        let inviting = app.state::<PairingProcess>().inviting();
         let (mut command, record) = access_command(&app, "access")?;
         let AccessReport {
             mut devices,
@@ -302,6 +314,7 @@ pub async fn mobile_pairing_access(app: tauri::AppHandle) -> Result<AccessList, 
         Ok(AccessList {
             devices,
             server_keys,
+            inviting,
         })
     })
     .await
@@ -1080,6 +1093,7 @@ mod tests {
         let list = AccessList {
             devices: report.devices,
             server_keys: Some(true),
+            inviting: None,
         };
         assert_eq!(
             serde_json::to_value(list).unwrap(),
@@ -1534,11 +1548,13 @@ mod tests {
         let process = waiting_for(Some("device_new"));
         assert!(!process.stop_for("device_old"));
         assert!(process.runs_for("device_new") && !process.runs_for("device_old"));
+        assert_eq!(process.inviting().as_deref(), Some("device_new"));
         assert!(process.running.lock().unwrap().is_some());
         assert!(process.stop_for("device_new"));
         assert!(process.running.lock().unwrap().is_none());
         assert!(!process.stop_for("device_new"));
         assert!(!process.runs_for("device_new"));
+        assert_eq!(process.inviting(), None);
     }
 
     #[test]

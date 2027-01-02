@@ -335,6 +335,14 @@ describe("deviceAccessLine", () => {
 		expect(deviceAccessLine(earlier, false, null)).toBe("settings.mobile.access.noKey");
 	});
 
+	it("gives no advice but a conflict while the phone's invitation runs", () => {
+		for (const phone of [earlier, opened, waiting]) {
+			expect(deviceAccessLine(phone, false, true, true)).toBeUndefined();
+		}
+		expect(deviceAccessLine({ ...opened, servers: { refused: true } }, false, true, true))
+			.toBe("settings.mobile.access.keyConflict");
+	});
+
 	it("keeps the old advice without local recording support", () => {
 		const host = { ...opened, known_as: { computer: "desktop", device_id: "two" } };
 		expect(deviceAccessLine(host, false, true)).toBe("settings.mobile.access.noKey");

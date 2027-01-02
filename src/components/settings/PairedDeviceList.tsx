@@ -14,6 +14,7 @@ import {
 	type AccessOutcome,
 	type PairedDevice,
 	type PhoneAccess,
+	type PhoneAccessList,
 	mobilePairingAccess,
 	mobilePairingSetAccess,
 	onMobilePairingAccess,
@@ -134,7 +135,7 @@ export function DeviceRow({
 	);
 }
 
-type Listing = { devices: PhoneAccess[]; serverKeys?: boolean | null } | "update" | "failed";
+type Listing = PhoneAccessList | "update" | "failed";
 
 /** Read all phone records together. A late read cannot undo a newer one. */
 function useAccess(
@@ -173,6 +174,7 @@ function AccessRow({
 	server,
 	access,
 	conflict,
+	keyPending,
 	disabled,
 	read,
 }: {
@@ -180,6 +182,7 @@ function AccessRow({
 	server: ReturnType<typeof pairingServerLabels>[number];
 	access: PhoneAccess["hosts"][number];
 	conflict: boolean;
+	keyPending: boolean;
 	disabled: boolean;
 	read: () => Promise<void>;
 }) {
@@ -212,7 +215,8 @@ function AccessRow({
 	// Another window can finish a failed request. A retry must never
 	// become the opposite change when the registry refreshes.
 	const grant = access.grant;
-	const changeResult = reply ?? (grant && grant !== "adding" ? { enabled: true, outcome: grant } : undefined);
+	const settled = reply?.outcome === "keyPending" && !keyPending;
+	const changeResult = (settled ? undefined : reply) ?? (grant && grant !== "adding" ? { enabled: true, outcome: grant } : undefined);
 	const outcome = unconfirmed || changeResult?.enabled !== installed || changeResult?.outcome === "connectionsPending"
 		? changeResult?.outcome : undefined;
 	const uncertain = outcome === "unreachable" || outcome === "failed";
@@ -230,7 +234,7 @@ function AccessRow({
 	// Remove already tries a removal again; only an unfinished On needs both.
 	const removable = doubt && !stuck && !refused;
 	const retry = !refused && !(conflict && again)
-		&& (stuck || ((unconfirmed || uncertain || outcome === "notSent") && !(removable && !again)));
+		&& (stuck || ((unconfirmed || uncertain || outcome === "notSent" || outcome === "keyPending") && !(removable && !again)));
 	let message: string | undefined;
 	if (running) message = undefined;
 	else if (outcome === "removing") message = t("settings.mobile.devices.revoking");
@@ -354,8 +358,10 @@ export function DeviceList({
 			<ul className="flex list-none flex-col rounded-xl border border-border">
 				{devices.map((device) => {
 					const report = typeof listing === "object" ? listing : undefined;
-					const records = report?.devices.find((phone) => phone.deviceId === device.device_id)?.hosts;
-					const line = deviceAccessLine(device, !!records, report?.serverKeys === undefined ? false : report.serverKeys);
+					const phone = report?.devices.find(({ deviceId }) => deviceId === device.device_id);
+					const records = phone?.hosts;
+					const serverKeys = report?.serverKeys === undefined ? false : report.serverKeys;
+					const line = deviceAccessLine(device, !!records, serverKeys, report?.inviting === device.device_id);
 					return (
 						<li key={device.device_id} className="border-b border-border px-4 py-3.5 last:border-b-0">
 							<div className="flex items-center gap-3">
@@ -378,6 +384,7 @@ export function DeviceList({
 												server={server}
 												access={access}
 												conflict={line === "settings.mobile.access.keyConflict"}
+												keyPending={phone?.keyPending === true}
 												disabled={revoking !== undefined}
 												read={read}
 											/>

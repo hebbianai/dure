@@ -371,12 +371,18 @@ export function deviceAlertLine(
 
 /** Only this computer's hub and a recording Hmux can act on a phone's submission.
  * `serverKeys` is null while the backend doesn't answer: a phone that
- * redeemed a code then gets no advice, least of all to pair again. */
-export function deviceAccessLine(device: PairedDevice, recorded: boolean, serverKeys: boolean | null) {
+ * redeemed a code then gets no advice, least of all to pair again. Nor does
+ * one whose invitation still runs, since that may be giving it a key. */
+export function deviceAccessLine(
+	device: PairedDevice,
+	recorded: boolean,
+	serverKeys: boolean | null,
+	inviting = false,
+) {
 	const { redeemed, servers } = device;
 	const supported = serverKeys && !device.known_as;
 	if (supported && servers?.refused) return "settings.mobile.access.keyConflict";
-	if (recorded) return undefined;
+	if (recorded || inviting) return undefined;
 	if (serverKeys === null && redeemed && !device.known_as) return undefined;
 	if (!supported || !redeemed) return "settings.mobile.access.noKey";
 	if (servers?.source) return undefined;
