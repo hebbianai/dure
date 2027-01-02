@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChoiceGroup } from "@/components/team/TeamChoices";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
@@ -7,7 +7,35 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
 import type { TeamMessage, TeamOutcome } from "@/lib/team/teamModel";
+import { privateAnswerFindings, type PrivateFindingNotice } from "@/lib/work/cloudPlace";
 import { answerWarning, teammateName, teammateQuestion, teammateQuote, visibleTeammateText } from "@/lib/work/teammateText";
+
+/** Check the editable lines only, after a pause in typing. A slow or older
+ * backend leaves the local hints in place. No check ever sends a reply. */
+function useAnswerCheck(draft: string | undefined) {
+	const [checked, setChecked] = useState<{ draft: string; findings: PrivateFindingNotice[] }>();
+	useEffect(() => {
+		if (!draft?.trim()) return;
+		let current = true;
+		const finish = (findings: PrivateFindingNotice[]) => {
+			if (!current) return;
+			current = false;
+			clearTimeout(deadline);
+			setChecked({ draft, findings });
+		};
+		const deadline = setTimeout(() => finish([]), 2_000);
+		const pause = setTimeout(() => void privateAnswerFindings(draft).then(finish), 150);
+		return () => {
+			current = false;
+			clearTimeout(pause);
+			clearTimeout(deadline);
+			// Undoing an edit must wait for its own check, too.
+			setChecked(undefined);
+		};
+	}, [draft]);
+	const findings = checked?.draft === draft ? checked?.findings : undefined;
+	return { checking: !!draft?.trim() && !findings, warning: draft && answerWarning(draft, findings) };
+}
 
 /** Mounted per question. Only the owner can move words in either direction.
  * A late agent answer leaves a reply that the owner started alone. */
@@ -40,7 +68,7 @@ export function WorkTeammateQuestion({
 	const draft = reviewing ? edited ?? visibleTeammateText(words) : own;
 	const source = reviewing ? t("work.teammate.source", { agent }) : undefined;
 	const outgoing = source ? `${source}\n${draft}` : draft;
-	const warning = draft && answerWarning(draft);
+	const { checking, warning } = useAnswerCheck(draft);
 	const reply = t("work.teammate.reply", { name });
 	return (
 		<section
@@ -80,9 +108,10 @@ export function WorkTeammateQuestion({
 				</div>
 			))}
 			{notice && <TeamInlineNotice notice={notice} />}
-			<ChoiceGroup label={reply} offered={[prompt, agent, asked, words, own !== undefined]}>
+			<ChoiceGroup label={reply} offered={[prompt, agent, asked, words, outgoing, warning]}>
 				{outgoing !== undefined ? (
-					<Button type="button" size="xs" wrap disabled={busy || !draft?.trim()} onClick={() => void run(() => onSend(outgoing))}>
+					<Button type="button" size="xs" wrap aria-busy={checking || undefined}
+						disabled={busy || checking || !draft?.trim()} onClick={() => void run(() => onSend(outgoing))}>
 						{t("work.teammate.send", { name })}
 					</Button>
 				) : !asked && (
