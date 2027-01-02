@@ -70,12 +70,19 @@ function WhatsNewGroup({ area, entries }: { area: WhatsNewArea; entries: readonl
 	);
 }
 
-/** What changed for this person since the version they had before. The line
- * after an update and Settings show the same list. Nothing in a build without one. */
-export function WhatsNewList({ version }: { version: string }) {
-	const whatsNew = useWhatsNew(version, true);
-	if (!whatsNew?.listed) return null;
-	const { since, entries } = whatsNew;
+/** What `version` changes since the one a person had, or has. */
+export function WhatsNewEntries({
+	version,
+	since,
+	entries,
+	className,
+}: {
+	version: string;
+	since?: string;
+	entries: readonly WhatsNewEntry[];
+	/** How high the list may get, where that differs. */
+	className?: string;
+}) {
 	const empty = since
 		? t("platform.whatsNew.onlyInternalSince", { version: since })
 		: t("platform.whatsNew.onlyInternal", { version });
@@ -87,7 +94,12 @@ export function WhatsNewList({ version }: { version: string }) {
 			{entries.length > 0 && (
 				// Inset, so that the scrolling edge cuts no focus ring, and faded over
 				// its end, which shows that the list goes on.
-				<div className="-mx-2 mt-3 flex max-h-[min(28rem,60vh)] flex-col gap-4 overflow-y-auto px-2 pt-0.5 pb-5 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_20px),transparent)]">
+				<div
+					className={cn(
+						"-mx-2 mt-3 flex max-h-[min(28rem,60vh)] flex-col gap-4 overflow-y-auto px-2 pt-0.5 pb-5 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_20px),transparent)]",
+						className,
+					)}
+				>
 					{whatsNewByArea(entries).map((group) => (
 						<WhatsNewGroup key={group.area} {...group} />
 					))}
@@ -97,25 +109,38 @@ export function WhatsNewList({ version }: { version: string }) {
 	);
 }
 
+/** What changed for this person since the version they had before. The line
+ * after an update and Settings show the same list. Nothing in a build without one. */
+export function WhatsNewList({ version }: { version: string }) {
+	const whatsNew = useWhatsNew(version, true);
+	return whatsNew?.listed ? <WhatsNewEntries version={version} {...whatsNew} /> : null;
+}
+
 /** The list above the line that offers it, as wide as the notice corner.
  * `children` draws that line around the button that opens the list, with a
  * `Popover.Anchor` in it. */
 export function WhatsNewPopover({
-	version,
+	list,
 	label,
+	stays = false,
 	open,
 	onOpenChange,
 	children,
 }: {
-	version: string;
+	list: ReactNode;
 	label: string;
+	/** Whether the line, and the button in it, is still there after the list. */
+	stays?: boolean;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	children: (button: ReactNode) => ReactNode;
 }) {
-	// The line ends with its list, and the button goes with it: the keyboard
-	// returns to where the person was before.
+	// A line that ends with its list takes the button with it: the keyboard
+	// then returns to where the person was before.
 	const before = useRef<Element | null>(null);
+	// From a line that stays, only the keyboard goes back to the button: after
+	// a click, typing goes on where it was.
+	const byKeyboard = useRef(false);
 	return (
 		<Popover.Root open={open} onOpenChange={onOpenChange}>
 			{children(
@@ -124,6 +149,12 @@ export function WhatsNewPopover({
 						size="xs"
 						variant="ghost"
 						className="text-meta font-normal"
+						onPointerDown={() => {
+							byKeyboard.current = false;
+						}}
+						onKeyDown={() => {
+							byKeyboard.current = true;
+						}}
 						onFocus={(event) => {
 							before.current = event.relatedTarget;
 						}}
@@ -146,6 +177,7 @@ export function WhatsNewPopover({
 						keepPointerOpenFocusOnSurface(event);
 					}}
 					onCloseAutoFocus={(event) => {
+						if (stays && byKeyboard.current) return;
 						event.preventDefault();
 						// A press elsewhere has already said where to go on.
 						if (document.activeElement && document.activeElement !== document.body) return;
@@ -156,7 +188,7 @@ export function WhatsNewPopover({
 						"z-[110] w-[min(24rem,calc(100vw-2.5rem))] origin-(--radix-popover-content-transform-origin) rounded-lg px-4 pt-4 pb-1 shadow-menu inset-ring-1 inset-ring-glass-menu-hairline outline-none duration-150 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none motion-reduce:transform-none motion-reduce:duration-0",
 					)}
 				>
-					<WhatsNewList version={version} />
+					{list}
 				</Popover.Content>
 			</Popover.Portal>
 		</Popover.Root>

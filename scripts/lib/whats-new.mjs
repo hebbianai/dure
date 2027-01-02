@@ -12,6 +12,8 @@ import { compareVersions, isReleaseTag, parseVersion } from "./release-version.m
 // What the list holds at most. Somebody who was away longer sees the newest.
 const DAYS = 30;
 const BYTES = 256 * 1024;
+/** What the update feed carries of it: every app reads that file each hour. */
+export const FEED_BYTES = 64 * 1024;
 const SENTENCE_LENGTH = 240;
 const PAGE_ENTRIES = 20;
 
@@ -94,7 +96,9 @@ function sentence(text) {
     .replace(/(?:(?:^|\s+)(?:and|before|after|since|from|see|in|of|for|with))*(?:^|\s+)#\d+\b/gi, "")
     .trim()
     .replace(/([^.])\.$/, "$1");
-  const short = plain.length > SENTENCE_LENGTH ? `${plain.slice(0, SENTENCE_LENGTH - 1).trimEnd()}…` : plain;
+  // A cut can leave half of a character behind, such as an emoji.
+  const cut = (plain.length > SENTENCE_LENGTH ? plain.slice(0, SENTENCE_LENGTH - 1) : plain).replace(/\p{Cs}/gu, "").trimEnd();
+  const short = plain.length > SENTENCE_LENGTH ? `${cut}…` : cut;
   // A name such as iPhone or macOS keeps its own spelling.
   return /^[a-z]+[A-Z]/.test(short) ? short : short.replace(/^./u, (letter) => letter.toUpperCase());
 }
@@ -208,6 +212,15 @@ export function collectWhatsNew({ bytes = BYTES, log = console.warn, ...source }
     log(`What's new: no list, ${error instanceof Error ? error.message : error}`);
     return [];
   }
+}
+
+/** Whether a feed may carry `value`. Only what every reader needs: an earlier
+ * or later release may know other areas and fields, and its feed must stay
+ * readable. Half a character makes the whole file unreadable for the app. */
+export function isWhatsNewList(value) {
+  return Array.isArray(value) && value.every((entry) =>
+    typeof entry?.version === "string" && Number.isSafeInteger(entry.pr) &&
+    typeof entry.area === "string" && typeof entry.text === "string" && entry.text.isWellFormed());
 }
 
 /** Fills the app's empty list, src/lib/updates/whatsNewEntries.ts, while a

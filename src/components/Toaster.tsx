@@ -21,7 +21,7 @@ import {
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { LocalNetworkNotice } from "@/components/settings/LocalNetworkNotice";
 import { SignInExpiryNotice } from "@/components/settings/SignInExpiryNotice";
-import { WhatsNewPopover } from "@/components/settings/WhatsNewList";
+import { WhatsNewEntries, WhatsNewList, WhatsNewPopover } from "@/components/settings/WhatsNewList";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { useLocalNetworkNotice } from "@/lib/settings/useLocalNetworkNotice";
 import { useSignInExpiryNotice } from "@/lib/usage/useSignInExpiryNotice";
@@ -189,7 +189,7 @@ function VersionLine({
   anchor?: typeof Popover.Anchor | "div";
 }) {
   return (
-    <CornerNotice className="w-fit max-w-[min(24rem,calc(100vw-2.5rem))]">
+    <CornerNotice className="w-fit max-w-[min(26rem,calc(100vw-2.5rem))]">
       <Anchor>
         <Alert
           ref={line.observe}
@@ -260,11 +260,16 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const covered = modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk || signInExpiry;
   const held = !visible || covered;
   const installedLine = useState<InstalledLine>({ listOpen: false, saidAt: 0 });
-  const reminder = useAppUpdateReminder(mainWindow, updates, installedLine[0], held);
+  const reminder = useAppUpdateReminder(mainWindow, updates, installedLine[0], { visible, covered });
   // What an update brought, unless a newer version is ready.
   const installed = useInstalledUpdate(mainWindow, { visible, covered, ready: reminder !== null }, installedLine);
   const versionLine = reminder ?? installed.line;
   const versionLineHere = reminder !== null || installed.takesCorner;
+  const install = reminder && (
+    <Button size="xs" variant="ghost" className="text-meta font-normal" onClick={reminder.run}>
+      {reminder.label}
+    </Button>
+  );
   return (
     <>
       <RestartPreparationNotice />
@@ -340,18 +345,21 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       ) : null}
       {mainWindow && (
         <div aria-live={versionLine?.silent ? "off" : "polite"} aria-relevant="additions">
-          {reminder ? (
-            <VersionLine
-              key="ready"
-              line={reminder}
-              action={
-                <Button size="xs" variant="ghost" className="text-meta font-normal" onClick={reminder.run}>
-                  {reminder.label}
-                </Button>
-              }
-            />
+          {reminder?.list ? (
+            <WhatsNewPopover
+              key="ready-list"
+              label={t("platform.whatsNew.title")}
+              list={<WhatsNewEntries version={reminder.version} since={reminder.list.since} entries={reminder.list.entries} />}
+              stays
+              open={reminder.list.open}
+              onOpenChange={reminder.list.onOpenChange}
+            >
+              {(button) => <VersionLine line={reminder} anchor={Popover.Anchor} action={<>{button}{install}</>} />}
+            </WhatsNewPopover>
+          ) : reminder ? (
+            <VersionLine key="ready" line={reminder} action={install} />
           ) : installed.line?.list ? (
-            <WhatsNewPopover version={installed.line.version} label={installed.line.label} {...installed.line.list}>
+            <WhatsNewPopover list={<WhatsNewList version={installed.line.version} />} label={installed.line.label} {...installed.line.list}>
               {(button) => <VersionLine line={installed.line} anchor={Popover.Anchor} action={button} />}
             </WhatsNewPopover>
           ) : (

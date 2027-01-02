@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import type { MouseEvent } from "react";
+import { WhatsNewEntries } from "@/components/settings/WhatsNewList";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -51,7 +52,16 @@ export function UpdateNoticeCard({
 					</IconButton>
 				) : null}
 			</div>
-			{notice.details ? (
+			{notice.appRelease?.whatsNew ? (
+				// It names both versions, which is all that the details say.
+				<Disclosure className="mt-3" label={t("platform.whatsNew.title")}>
+					<WhatsNewEntries
+						version={notice.appRelease.version}
+						{...notice.appRelease.whatsNew}
+						className="max-h-[min(20rem,35vh)]"
+					/>
+				</Disclosure>
+			) : notice.details ? (
 				<Disclosure className="mt-3" label={t("common.details")}>
 					<p className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">
 						{resolveText(notice.details)}
