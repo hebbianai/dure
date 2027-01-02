@@ -54,7 +54,7 @@ export function UpdateNoticeCard({
 			</div>
 			{notice.appRelease?.whatsNew ? (
 				// It names both versions, which is all that the details say.
-				<Disclosure className="mt-3" label={t("platform.whatsNew.title")}>
+				<Disclosure defaultOpen className="mt-3" label={t("platform.whatsNew.title")}>
 					<WhatsNewEntries
 						version={notice.appRelease.version}
 						{...notice.appRelease.whatsNew}

@@ -546,6 +546,8 @@ it("has the same list in the update card", () => {
 	offerWithList([change]);
 	render(<Toaster />);
 	act(() => openUpdateCard());
-	expect(screen.getByText("What's new").closest("details")?.textContent).toContain(change.text);
+	const list = screen.getByText("What's new").closest("details");
+	expect(list?.open).toBe(true);
+	expect(list?.textContent).toContain(change.text);
 	expect(screen.queryByText("Details")).toBeNull();
 });

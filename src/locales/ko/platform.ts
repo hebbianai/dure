@@ -8,7 +8,7 @@ export const platform: Record<string, string> = {
 	"platform.whatsNew.onlyInternal": "{version}에는 내부 변경만 있습니다.",
 	"platform.whatsNew.area.commandLine": "명령줄",
 	"platform.whatsNew.area.elsewhere": "기타",
-	"platform.updater.versionReady": "Dure {version}을 사용할 수 있습니다.",
+	"platform.updater.versionReady": "Dure {version} 버전이 준비되었습니다.",
 	"platform.externalOpen.failed": "링크를 열지 못했습니다: {error}",
 	"platform.updater.updateAvailable": "업데이트 가능",
 	"platform.updater.restartImpact": "원할 때 다시 시작하세요. 보내지 않은 글은 사라지고, 저장하지 않은 파일 편집은 남습니다.",
