@@ -1,6 +1,7 @@
 export const common: Record<string, string> = {
 	"common.gitForWindowsMissing": "O Git for Windows não foi encontrado, instale-o para executar este comando.",
 	"common.backend.thisComputer": "Este computador",
+	"common.backend.updatingData": "Atualizando dados…",
 
 	"common.closePane": "Fechar painel",
 	"common.accountSwitchAfterFirstMessage": "Você pode trocar de conta depois que a primeira mensagem iniciar a conversa.",

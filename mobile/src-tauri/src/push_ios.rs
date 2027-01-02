@@ -1,7 +1,8 @@
-//! Adds only the two public UIApplicationDelegate APNs callbacks that Tao
-//! does not implement. Existing delegate methods are never replaced. A
-//! future owner of these callbacks must be integrated explicitly instead of
-//! being silently overridden.
+//! Adds only the three public UIApplicationDelegate APNs callbacks that Tao
+//! does not implement (registration token, registration failure, and silent
+//! remote-notification background wakes). Existing delegate methods are never
+//! replaced. A future owner of these callbacks must be integrated explicitly
+//! instead of being silently overridden.
 //!
 //! Responses to remote alerts are the one notification-center callback this
 //! module owns. The notification plugin's delegate drops every push-triggered
@@ -30,7 +31,7 @@ use objc2_foundation::{
     NSArray, NSBundle, NSData, NSDictionary, NSError, NSJSONReadingOptions, NSJSONSerialization,
     NSJSONWritingOptions, NSString,
 };
-use objc2_ui_kit::UIApplication;
+use objc2_ui_kit::{UIApplication, UIBackgroundFetchResult};
 use objc2_user_notifications::{
     UNMutableNotificationContent, UNNotification, UNNotificationContent,
     UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
@@ -43,6 +44,8 @@ use tauri::Manager;
 type Registration = Result<ApnsToken, String>;
 static PENDING: Mutex<Option<mpsc::SyncSender<Registration>>> = Mutex::new(None);
 static CALLBACKS: OnceLock<Result<(), String>> = OnceLock::new();
+static BACKGROUND_CALLBACK: OnceLock<Result<(), String>> = OnceLock::new();
+static BACKGROUND_APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
 extern "C" {
     fn class_addMethod(
@@ -105,6 +108,117 @@ fn install_callbacks(application: &UIApplication) -> Result<(), String> {
                     || !class_addMethod(class, failure, failure_imp, c"v@:@@".as_ptr())
                 {
                     return Err("Could not install APNs registration callbacks".into());
+                }
+            }
+            Ok(())
+        })
+        .clone()
+}
+
+/// Heap copy of UIKit's `fetchCompletionHandler` block, invoked only on the
+/// main queue via [`crate::foreground::run_on_main_queue`].
+struct SendFetchBlock(RcBlock<dyn Fn(UIBackgroundFetchResult)>);
+
+// SAFETY: a heap copy of UIKit's completion block; it is only ever invoked on
+// the main queue.
+unsafe impl Send for SendFetchBlock {}
+
+impl SendFetchBlock {
+    fn call(self, result: UIBackgroundFetchResult) {
+        self.0.call((result,));
+    }
+}
+
+/// Ensures UIKit's `fetchCompletionHandler` is called exactly once on the main
+/// queue, falling back to `Failed` if the task drops early or panics.
+struct FetchCompletion(Option<SendFetchBlock>);
+
+impl FetchCompletion {
+    fn new(block: *const DynBlock<dyn Fn(UIBackgroundFetchResult)>) -> Option<Self> {
+        // SAFETY: UIKit passes a valid block pointer (or null, guarded here).
+        unsafe { block.as_ref() }.map(|block| Self(Some(SendFetchBlock(block.copy()))))
+    }
+
+    fn finish(mut self, result: UIBackgroundFetchResult) {
+        if let Some(block) = self.0.take() {
+            crate::foreground::run_on_main_queue(move || block.call(result));
+        }
+    }
+}
+
+impl Drop for FetchCompletion {
+    fn drop(&mut self) {
+        if let Some(block) = self.0.take() {
+            crate::foreground::run_on_main_queue(move || {
+                block.call(UIBackgroundFetchResult::Failed);
+            });
+        }
+    }
+}
+
+unsafe extern "C" fn received_remote(
+    _: *mut AnyObject,
+    _: Sel,
+    _: *mut AnyObject,
+    user_info: *const NSDictionary,
+    completion: *const DynBlock<dyn Fn(UIBackgroundFetchResult)>,
+) {
+    let hub_id = user_info
+        .as_ref()
+        .and_then(json_from_dictionary)
+        .and_then(|bytes| crate::alert_withdrawal::reconcile_hub_from_payload(&bytes));
+    let Some((hub_id, app)) = hub_id.zip(BACKGROUND_APP.get().cloned()) else {
+        if let Some(completion) = completion.as_ref() {
+            completion.call((UIBackgroundFetchResult::NoData,));
+        }
+        return;
+    };
+    let Some(completion) = FetchCompletion::new(completion) else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let outcome = crate::alert_withdrawal::reconcile_background_wake(&app, &hub_id).await;
+        let result = match outcome {
+            crate::alert_withdrawal::BackgroundWakeOutcome::NewData => {
+                UIBackgroundFetchResult::NewData
+            }
+            crate::alert_withdrawal::BackgroundWakeOutcome::NoData => {
+                UIBackgroundFetchResult::NoData
+            }
+            crate::alert_withdrawal::BackgroundWakeOutcome::Failed => {
+                UIBackgroundFetchResult::Failed
+            }
+        };
+        completion.finish(result);
+    });
+}
+
+/// Installs `application:didReceiveRemoteNotification:fetchCompletionHandler:`
+/// on Tao's `AppDelegate` class before `UIApplicationMain` runs so cold
+/// background wakes run natively without waiting for a scene or WebView (#5689).
+pub fn install_background_push_callback(app: &tauri::AppHandle) -> Result<(), String> {
+    let _ = BACKGROUND_APP.set(app.clone());
+    BACKGROUND_CALLBACK
+        .get_or_init(|| {
+            let class =
+                AnyClass::get(c"AppDelegate").ok_or("Tao's AppDelegate class is unavailable")?;
+            let remote = sel!(application:didReceiveRemoteNotification:fetchCompletionHandler:);
+            if class.instance_method(remote).is_some() {
+                return Err("Background remote-notification callback already has an owner".into());
+            }
+            unsafe {
+                let imp = std::mem::transmute::<
+                    unsafe extern "C" fn(
+                        *mut AnyObject,
+                        Sel,
+                        *mut AnyObject,
+                        *const NSDictionary,
+                        *const DynBlock<dyn Fn(UIBackgroundFetchResult)>,
+                    ),
+                    unsafe extern "C" fn(),
+                >(received_remote);
+                if !class_addMethod(class, remote, imp, c"v@:@@@?".as_ptr()) {
+                    return Err("Could not install background remote-notification callback".into());
                 }
             }
             Ok(())
@@ -255,7 +369,7 @@ define_class!(
             // The system waits for an answer or reply: the handler is called
             // once it landed or failed.
             if let Some(choice) = crate::push::action_choice(&id) {
-                let settle = settle(app, Completion(completion.copy()));
+                let settle = settle(Completion(completion.copy()));
                 let shown = request.content().body().to_string();
                 let category = request.content().categoryIdentifier().to_string();
                 crate::push::answer_from_alert(app, &payload, category, shown, choice, settle);
@@ -266,7 +380,7 @@ define_class!(
                     .downcast_ref::<UNTextInputNotificationResponse>()
                     .map(|typed| typed.userText().to_string())
                     .unwrap_or_default();
-                let settle = settle(app, Completion(completion.copy()));
+                let settle = settle(Completion(completion.copy()));
                 let title = request.content().title().to_string();
                 crate::push::reply_from_alert(
                     app,
@@ -313,15 +427,14 @@ impl Completion {
     }
 }
 
-/// Ends the system's wait for an alert action, on the main thread, after
-/// telling the person when the answer or reply did not land.
-fn settle(
-    app: &tauri::AppHandle,
-    completion: Completion,
-) -> impl FnOnce(Option<FailureNotice>) + Send + 'static {
-    let main = app.clone();
+/// Ends the system's wait for an alert action, on the main queue, after
+/// telling the person when the answer or reply did not land. Uses libSystem's
+/// GCD main queue (`foreground::run_on_main_queue`) rather than Tao's
+/// `run_on_main_thread` so actions fired while suspended without an active
+/// scene still complete reliably (#5689).
+fn settle(completion: Completion) -> impl FnOnce(Option<FailureNotice>) + Send + 'static {
     move |notice| {
-        let _ = main.run_on_main_thread(move || {
+        crate::foreground::run_on_main_queue(move || {
             if let Some(notice) = notice {
                 post_notice(&notice);
             }
@@ -381,7 +494,11 @@ fn post_notice(notice: &FailureNotice) {
 /// The alert's payload as the relay sent it: APNs hands it over as `userInfo`.
 fn payload(content: &UNNotificationContent) -> Option<Vec<u8>> {
     let info = content.userInfo();
-    let object: &AnyObject = &info;
+    json_from_dictionary(&info)
+}
+
+fn json_from_dictionary(info: &NSDictionary) -> Option<Vec<u8>> {
+    let object: &AnyObject = info;
     // SAFETY: `isValidJSONObject` is asked first, so serializing cannot raise.
     unsafe {
         if !NSJSONSerialization::isValidJSONObject(object) {
@@ -396,8 +513,10 @@ fn payload(content: &UNNotificationContent) -> Option<Vec<u8>> {
 static RESPONSES: OnceLock<Result<(), String>> = OnceLock::new();
 
 /// Puts [`PushResponses`] in front of the notification plugin's delegate.
-/// Runs in app setup, inside launch, so the tap that launched the app is not
-/// missed; the plugin set its delegate when it was registered, before that.
+/// Runs right after `tauri::Builder::build()` (after `tauri_plugin_notification`
+/// installed its delegate and before `UIApplicationMain`), so lock-screen alert
+/// actions and taps are never dropped even if a cold background wake launched
+/// the process before any `UIScene` connected (#5689).
 pub fn install_response_delegate(app: &tauri::AppHandle) -> Result<(), String> {
     RESPONSES
         .get_or_init(|| {

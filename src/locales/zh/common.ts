@@ -1,6 +1,7 @@
 export const common: Record<string, string> = {
 	"common.gitForWindowsMissing": "未找到 Git for Windows，请先安装它再运行此命令。",
 	"common.backend.thisComputer": "此电脑",
+	"common.backend.updatingData": "正在更新数据…",
 
 	"common.closePane": "关闭窗格",
 	"common.accountSwitchAfterFirstMessage": "发送第一条消息开始对话后，即可切换账户。",

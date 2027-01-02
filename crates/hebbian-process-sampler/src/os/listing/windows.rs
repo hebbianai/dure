@@ -40,11 +40,12 @@ fn forget_ended_parents(listed: &mut [Listed]) {
 
 /// One of this user's live processes, as its command: the program by its file
 /// name, as its path may hold spaces, then its arguments.
-pub(super) fn command_line(pid: u32) -> Option<String> {
+pub(super) fn command_line(pid: u32) -> Option<(String, Option<crate::DureWait>)> {
     let mut arguments = process_argv(pid)?;
+    let wait = crate::DureWait::from_argv(&arguments);
     let program = arguments.first_mut()?;
     *program = program_name(program).to_owned();
-    Some(arguments.join(" "))
+    Some((arguments.join(" "), wait))
 }
 
 fn program_name(path: &str) -> &str {
@@ -159,7 +160,7 @@ mod tests {
         assert_eq!(own.start_time, process_start_time(own.pid));
         assert!(own.start_time.is_some());
         assert!(listed.iter().any(|process| process.pid == own.parent_pid));
-        let command = command_line(own.pid).unwrap();
+        let (command, _) = command_line(own.pid).unwrap();
         assert!(command.starts_with(&own.name), "{command} {}", own.name);
         assert_eq!(list(3).unwrap().len(), 3);
     }

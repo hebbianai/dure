@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	agentOnScreen,
 	createSeenResults,
@@ -242,5 +242,58 @@ describe("telling the computer what was seen", () => {
 		seen.look(home);
 		expect(heard).toEqual([keyOf("a"), keyOf("a"), keyOf("b"), keyOf("b")]);
 		seen.dispose();
+	});
+
+	it("looks once when SHOWN_SETTLE_MS ends after returning to an open agent screen, and cancels on hide or dispose", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(now);
+		const heard: string[] = [];
+		const page = fakePage();
+		const seen = createSeenResults(memory(), Date.now, page, (key) =>
+			heard.push(key),
+		);
+		try {
+			seen.look(agent("a"));
+			vi.advanceTimersByTime(10_000);
+			page.set("hidden");
+			heard.length = 0;
+
+			// Returning with agent A already up: nothing fires inside SHOWN_SETTLE_MS,
+			// then one look fires when the settle window ends even with no new list.
+			vi.advanceTimersByTime(60_000);
+			page.set("visible");
+			vi.advanceTimersByTime(SHOWN_SETTLE_MS - 1);
+			expect(heard).toEqual([]);
+			expect(seen.current().get(keyOf("a"))).toBe(now + 10_000);
+
+			vi.advanceTimersByTime(1);
+			expect(heard).toEqual([keyOf("a")]);
+			expect(seen.current().get(keyOf("a"))).toBe(Date.now());
+
+			// Hiding inside SHOWN_SETTLE_MS cancels the timer and marks nothing.
+			vi.advanceTimersByTime(5_000);
+			page.set("hidden");
+			const hiddenAt = Date.now();
+			heard.length = 0;
+			vi.advanceTimersByTime(60_000);
+			page.set("visible");
+			vi.advanceTimersByTime(SHOWN_SETTLE_MS / 2);
+			page.set("hidden");
+			vi.advanceTimersByTime(SHOWN_SETTLE_MS * 2);
+			expect(heard).toEqual([]);
+			expect(seen.current().get(keyOf("a"))).toBe(hiddenAt);
+
+			// Disposing inside SHOWN_SETTLE_MS also cancels the timer.
+			vi.advanceTimersByTime(60_000);
+			page.set("visible");
+			vi.advanceTimersByTime(SHOWN_SETTLE_MS / 2);
+			seen.dispose();
+			vi.advanceTimersByTime(SHOWN_SETTLE_MS * 2);
+			expect(heard).toEqual([]);
+			expect(seen.current().get(keyOf("a"))).toBe(hiddenAt);
+		} finally {
+			seen.dispose();
+			vi.useRealTimers();
+		}
 	});
 });
