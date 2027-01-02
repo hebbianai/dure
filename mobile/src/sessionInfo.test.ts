@@ -4,7 +4,7 @@ import { recoveryText } from "./agentRowText";
 import type { CensusRow } from "./census";
 import { t } from "./i18n";
 import { createHomeListing } from "./homeListing";
-import type { HubProbeSession } from "./ipc";
+import type { HubProbeSession, ServerRow } from "./ipc";
 import {
   type SessionInfoFact,
   sessionInfoFacts,
@@ -66,8 +66,9 @@ describe("sessionInfoFacts", () => {
       keyAsks: [{ host_id: "build", host_label: "build", name: "example", key_type: "ssh", fingerprint: "", since: "", plain: false, asked_by: null }],
       folderQuestions: [{ operation_id: "op", agent_name: "Dev", provider_id: "p", folder: "/project", server: { id: "build", name: "build" } }],
     };
-    const row = {
-      id: "second", computer_id: "build", granted_by: [listed.hubId], paired: true,
+    const row: ServerRow = {
+      id: "second", computer_id: "build", granted_by: [listed.hubId, "studio"], paired: true,
+      display_hub_id: listed.hubId,
       label: "build", display_label: "build · 맥북", host: "example", port: 22, username: "dev",
       host_key_fingerprint: "", attach_key_confinement: "", has_list_key: false, has_attach_key: true,
     };
@@ -82,11 +83,19 @@ describe("sessionInfoFacts", () => {
       const [hub] = home.current().hubs;
       expect(hub.keyAsks?.[0]).toMatchObject({ host_id: "build", host_label: row.display_label });
       expect(hub.folderQuestions?.[0].server).toEqual({ id: "build", name: row.display_label });
-      expect(where("direct")).toBe(t("sessionInfo.computerSsh", { computer: row.display_label }));
+      expect(where("direct")).toBe(t("sessionInfo.computerSsh", { computer: "build · 맥북" }));
+      row.display_hub_id = "studio";
+      row.display_label = "build · Studio";
+      expect(where("through")).toBe(t("sessionInfo.computerVia", { computer: row.display_label, hub: listed.hubLabel }));
+      delete row.display_hub_id;
       row.label = "Mine";
       row.display_label = "Mine";
       expect(where("through")).toContain("Mine");
       expect(where("direct")).toBe(t("sessionInfo.computerSsh", { computer: "Mine" }));
+      // A person's own label can end with the same words as a computer name.
+      row.label = "Mine · 맥북";
+      row.display_label = row.label;
+      expect(where("through")).toBe(t("sessionInfo.computerVia", { computer: row.label, hub: listed.hubLabel }));
     } finally {
       home.dispose();
     }

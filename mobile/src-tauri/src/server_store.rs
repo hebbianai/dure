@@ -160,6 +160,12 @@ pub struct ServerDocument {
     pub servers: Vec<ServerEntry>,
 }
 
+/// A display name and the computer it already names, if any.
+pub(crate) struct ServerLabel {
+    pub text: String,
+    pub hub_id: Option<String>,
+}
+
 impl ServerDocument {
     #[must_use]
     pub fn empty() -> Self {
@@ -175,29 +181,28 @@ impl ServerDocument {
         &self,
         row: &ServerEntry,
         hubs: &[crate::hub_store::HubEntry],
-    ) -> String {
+    ) -> ServerLabel {
         if self
             .servers
             .iter()
             .any(|other| other.id != row.id && other.label == row.label)
         {
-            let first = hubs
+            // Use the first named grant in stored hub order, independent of
+            // the order of grants or the sorting in Settings.
+            if let Some(hub) = hubs
                 .iter()
-                .filter(|hub| row.granted_by.contains(&hub.id))
-                .map(|hub| hub.box_label.trim())
-                .filter(|name| !name.is_empty())
-                // Same case-insensitive order and spelling tie-break as sortHubs.
-                .min_by(|a, b| {
-                    a.to_lowercase()
-                        .encode_utf16()
-                        .cmp(b.to_lowercase().encode_utf16())
-                        .then_with(|| a.encode_utf16().cmp(b.encode_utf16()))
-                });
-            if let Some(name) = first {
-                return format!("{} · {name}", row.label);
+                .find(|hub| row.granted_by.contains(&hub.id) && !hub.box_label.trim().is_empty())
+            {
+                return ServerLabel {
+                    text: format!("{} · {}", row.label, hub.box_label.trim()),
+                    hub_id: Some(hub.id.clone()),
+                };
             }
         }
-        row.label.clone()
+        ServerLabel {
+            text: row.label.clone(),
+            hub_id: None,
+        }
     }
 
     /// Resolve before writing a key. Matching the account first lets a grant
@@ -208,15 +213,14 @@ impl ServerDocument {
             .servers
             .iter()
             .filter(|row| row.computer_id() == entry.id);
-        // An anonymous invitation can only own an anonymous row. Lists
-        // never claim one, even when its account happens to match.
-        let mut granted = named
-            .clone()
-            .filter(|row| !entry.granted_by.is_empty() && !row.granted_by.is_empty());
-        let held = granted
+        let held = named
             .clone()
             .find(|row| row.is_same_account(entry))
-            .or_else(|| granted.find(|row| row.granted_by == entry.granted_by))
+            .or_else(|| {
+                named
+                    .clone()
+                    .find(|row| row.granted_by.len() == 1 && row.granted_by == entry.granted_by)
+            })
             .or_else(|| named.find(|row| !row.paired || invitation && row.granted_by.is_empty()));
 
         let occupied = |id: &str| self.servers.iter().any(|row| row.id == id);
@@ -659,7 +663,7 @@ pub fn take_back(
 pub(crate) fn take_back_where(
     document: &mut ServerDocument,
     computer: &str,
-    last_computer: bool,
+    include_unattributed: bool,
     withdraw: impl Fn(&ServerEntry) -> bool,
 ) -> Vec<String> {
     let mut gone = Vec::new();
@@ -669,7 +673,8 @@ pub(crate) fn take_back_where(
         }
         let unknown = entry.granted_by.is_empty();
         entry.granted_by.retain(|granted| granted != computer);
-        let goes = entry.paired && entry.granted_by.is_empty() && (!unknown || last_computer);
+        let goes =
+            entry.paired && entry.granted_by.is_empty() && (!unknown || include_unattributed);
         if goes {
             gone.push(entry.id.clone());
         }
@@ -999,16 +1004,15 @@ mod tests {
     }
 
     #[test]
-    fn only_twins_name_the_first_listed_granting_computer() {
+    fn only_twins_name_the_first_granting_computer_in_storage_order() {
         let mut servers = ServerDocument::empty();
         let mut first = granted(&["studio"]);
         first.label = "build".into();
-        let mut second = granted(&["travel", "mac", "lower"]);
+        let mut second = granted(&["mac", "travel"]);
         second.id = "second".into();
         second.label = "build".into();
         let hubs: Vec<crate::hub_store::HubEntry> = [
-            ("travel", "여행"),
-            ("lower", "macbook pro"),
+            ("travel", "Travel"),
             ("studio", " Studio Mac "),
             ("mac", "MacBook Pro"),
         ]
@@ -1020,21 +1024,31 @@ mod tests {
         })
         .into();
         servers.servers.push(first);
-        assert_eq!(servers.display_label(&servers.servers[0], &hubs), "build");
+        let single = servers.display_label(&servers.servers[0], &hubs);
+        assert_eq!(single.text, "build");
+        assert!(single.hub_id.is_none());
         servers.servers.push(second);
         assert_eq!(
-            servers.display_label(&servers.servers[0], &hubs),
+            servers.display_label(&servers.servers[0], &hubs).text,
             "build · Studio Mac"
         );
+        let shared = servers.display_label(&servers.servers[1], &hubs);
+        assert_eq!(shared.text, "build · Travel");
+        assert_eq!(shared.hub_id.as_deref(), Some("travel"));
         assert_eq!(
-            servers.display_label(&servers.servers[1], &hubs),
-            "build · MacBook Pro"
+            servers.display_label(&servers.servers[0], &[]).text,
+            "build"
         );
-        assert_eq!(servers.display_label(&servers.servers[0], &[]), "build");
         servers.servers[1].label = "Mine".into();
         servers.servers[1].label_given = true;
-        assert_eq!(servers.display_label(&servers.servers[0], &hubs), "build");
-        assert_eq!(servers.display_label(&servers.servers[1], &hubs), "Mine");
+        assert_eq!(
+            servers.display_label(&servers.servers[0], &hubs).text,
+            "build"
+        );
+        assert_eq!(
+            servers.display_label(&servers.servers[1], &hubs).text,
+            "Mine"
+        );
     }
 
     #[test]
@@ -1117,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_keeps_the_grant_and_an_offline_pairing_cannot_replace_it() {
+    fn an_edit_keeps_who_granted_a_server_and_a_pairing_without_a_computer_does_not() {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("servers.json");
         adopt(&path, vec![granted(&["laptop"])]).expect("pair with the laptop");
@@ -1129,10 +1143,7 @@ mod tests {
         assert_eq!(edited[0].granted_by, ["laptop"]);
 
         let repaired = adopt(&path, vec![paired_entry("box")]).expect("pair offline");
-        assert_eq!(repaired.servers.len(), 2);
-        assert_eq!(repaired.servers[0], edited[0]);
-        assert!(repaired.servers[1].granted_by.is_empty());
-        assert_ne!(repaired.servers[1].id, "box");
+        assert_eq!(repaired.servers, [paired_entry("box")]);
     }
 
     /// Every phone in use has a list without `granted_by`, and released builds

@@ -105,13 +105,10 @@ export function forgetQuestion(hub: HubRow | undefined): {
  * 자리를 바꾸지 않도록 id까지 내려가서 결정한다.
  */
 export function sortHubs(hubs: readonly HubRow[]): HubRow[] {
-  // Native alerts and server names have to pick this same first computer.
-  // Compare UTF-16 units after folding case, then the original spelling.
-  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   return [...hubs].sort((left, right) => {
-    const a = hubTitle(left);
-    const b = hubTitle(right);
-    return compare(a.toLowerCase(), b.toLowerCase()) || compare(a, b) || left.id.localeCompare(right.id, "ko");
+    const byTitle = hubTitle(left).localeCompare(hubTitle(right), "ko");
+    if (byTitle !== 0) return byTitle;
+    return left.id.localeCompare(right.id, "ko");
   });
 }
 

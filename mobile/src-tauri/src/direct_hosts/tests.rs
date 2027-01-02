@@ -407,18 +407,79 @@ fn a_server_set_up_again_takes_its_new_host_key_once_both_computers_list_it() {
 }
 
 #[test]
+fn a_list_claims_an_unattributed_pairing_for_the_same_account() {
+    let phone = Phone::new();
+    let mut stored = pairing::to_entry(&build().into(), None);
+    stored.label = "Mine".into();
+    stored.label_given = true;
+    server_store::upsert(&phone.servers(), stored.clone()).unwrap();
+    phone.list("one", &[build()]);
+    stored.granted_by.push("one".into());
+    assert!(identity_store::has_key(
+        &phone.keys(),
+        &stored.id,
+        KeyRole::Attach
+    ));
+    assert_eq!(phone.saved(), [stored]);
+}
+
+#[test]
+fn a_list_claims_the_matching_unattributed_second_row_and_its_key() {
+    let phone = Phone::new();
+    phone.list("one", &[build()]);
+    let mut rows = server_store::adopt(
+        &phone.servers(),
+        vec![pairing::to_entry(&theirs().into(), None)],
+    )
+    .unwrap()
+    .servers;
+    assert_eq!(rows.len(), 2);
+    assert!(rows[1].granted_by.is_empty());
+    assert!(!identity_store::has_key(
+        &phone.keys(),
+        &rows[1].id,
+        KeyRole::Attach
+    ));
+    phone.list("two", &[theirs()]);
+    rows[1].granted_by.push("two".into());
+    assert_eq!(phone.saved(), rows);
+    for row in rows {
+        assert!(identity_store::has_key(
+            &phone.keys(),
+            &row.id,
+            KeyRole::Attach
+        ));
+    }
+}
+
+#[test]
 fn a_paired_server_with_no_computer_on_record_keeps_its_account() {
     let phone = Phone::new();
     let stored = pairing::to_entry(&build().into(), None);
     server_store::upsert(&phone.servers(), stored.clone()).unwrap();
-    phone.list("one", &[build()]);
-    assert_eq!(phone.saved().len(), 2);
     phone.list("one", &[theirs()]);
     let rows = phone.saved();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], stored);
     assert_eq!(rows[1].granted_by, ["one"]);
     assert_eq!(rows[1].username, theirs().user);
+
+    // An account match comes before the row this computer alone granted.
+    phone.list("one", &[build()]);
+    assert_eq!(
+        phone.saved(),
+        [pairing::to_entry(&build().into(), Some("one"))]
+    );
+    assert!(identity_store::has_key(
+        &phone.keys(),
+        &stored.id,
+        KeyRole::Attach
+    ));
+    assert!(!identity_store::has_key(
+        &phone.keys(),
+        &rows[1].id,
+        KeyRole::Attach
+    ));
 }
 
 #[test]

@@ -42,12 +42,6 @@ describe("hubTitle", () => {
 });
 
 describe("sortHubs", () => {
-  it("uses the native server label order for computers with mixed scripts and case", () => {
-    const names = ["여행", "studio", "Studio", "MacBook Pro"];
-    expect(sortHubs(names.map(box_label => hub({ box_label }))).map(row => row.box_label))
-      .toEqual(["MacBook Pro", "Studio", "studio", "여행"]);
-  });
-
   it("이름순으로 정렬한다", () => {
     const sorted = sortHubs([hub({ box_label: "서버" }), hub({ box_label: "맥북" })]);
     expect(sorted.map((row) => row.box_label)).toEqual(["맥북", "서버"]);

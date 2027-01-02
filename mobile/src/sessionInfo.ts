@@ -260,7 +260,7 @@ function computer(row: UnifiedRow): string {
   } else {
     const name = source.session.box_label.trim();
     where = !name || name === source.hubLabel ? source.hubLabel
-      : name.endsWith(` · ${source.hubLabel}`) ? name
+      : source.session.boxLabelHubId === source.hubId ? name
       : t("sessionInfo.computerVia", { computer: name, hub: source.hubLabel });
   }
   return source.reachable ? where : t("sessionInfo.computerOffline", { computer: where });

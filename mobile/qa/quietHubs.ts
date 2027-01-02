@@ -28,6 +28,7 @@ export function twinServers() {
 		granted_by: [hub.id],
 		label: "build",
 		display_label: `build · ${hub.box_label}`,
+		display_hub_id: hub.id,
 		host: `${hub.id}.example`,
 		port: 22,
 		username: "dev",

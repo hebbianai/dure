@@ -20,7 +20,6 @@ import { formatEndpoint, serverForBox, serverName } from "./servers";
 export interface SheetComputer {
   readonly id: string;
   readonly label: string;
-  readonly qualified?: boolean;
   /** It answers now. */
   readonly connected: boolean;
   /** A server: the ID of the paired computer above it, which brings its agents. */
@@ -45,7 +44,6 @@ export interface ComputersState {
  * while its computer does and its last read did. */
 export function sheetComputers(state: ComputersState): SheetComputer[] {
   const places = state.places ?? [];
-  const listed = new Set<string>();
   const asOf = (connected: boolean, place: PlaceReach | undefined) =>
     !connected && place?.readAtMs !== undefined ? { asOfMs: place.readAtMs } : {};
   return [
@@ -57,14 +55,13 @@ export function sheetComputers(state: ComputersState): SheetComputer[] {
         .map((place): SheetComputer => {
           const answers = connected && place.reachable;
           const row = serverForBox(state.servers, hub.id, placeOf(place.id).boxId);
-          if (row) listed.add(row.id);
-          return { id: place.id, ...(row ? serverTitle(row) : { label: place.label }), connected: answers, via: hub.id, ...asOf(answers, place) };
+          return { id: place.id, label: row ? serverName(row) : place.label, connected: answers, via: hub.id, ...asOf(answers, place) };
         });
       const own = places.find((place) => place.id === hub.id);
       return [{ id: hub.id, label: hubListLabel(hub), connected, ...asOf(connected, own) }, ...servers];
     }),
-    ...state.servers.filter(row => !listed.has(row.id)).map((server) => ({
-      id: server.id, ...serverTitle(server), connected: !hostDown(state, server.id),
+    ...state.servers.map((server) => ({
+      id: server.id, label: serverName(server), connected: !hostDown(state, server.id),
     })),
   ];
 }
@@ -99,18 +96,9 @@ export function hostDown(state: Pick<ComputersState, "hostChecks" | "reports">, 
   return check ? !check.reachable : report !== undefined && report.outcome.state !== "listed";
 }
 
-function serverTitle(row: ServerRow) {
-  const label = serverName(row);
-  return { label, ...(label !== row.label && { qualified: true }) };
-}
-
-/** Computers shows its grants. Hosts also shows manual and unattributed rows. */
-export function hostItems(state: Pick<ComputersState, "hubs" | "servers" | "hostChecks" | "reports">, grantedOnly = false) {
-  const rows = grantedOnly
-    ? state.servers.filter(server => state.hubs.some(hub => server.granted_by?.includes(hub.id)))
-    : state.servers;
-  return rows.map(server => ({
-    id: server.id, ...serverTitle(server), endpoint: formatEndpoint(server), disconnected: hostDown(state, server.id),
+export function hostItems(state: Pick<ComputersState, "servers" | "hostChecks" | "reports">) {
+  return state.servers.map(server => ({
+    id: server.id, label: serverName(server), endpoint: formatEndpoint(server), disconnected: hostDown(state, server.id),
   }));
 }
 
@@ -133,11 +121,9 @@ export function renderComputersSheet(
     for (const computer of computers) {
       const item = element("li", `computers-sheet__computer${computer.via ? " computers-sheet__computer--server" : ""}`);
       item.dataset.id = computer.id;
-      const label = element("span", "computers-sheet__label", computer.label);
-      if (computer.qualified) label.classList.add("server-name--qualified");
       item.append(
         element("span", `computers-sheet__dot${computer.connected ? " computers-sheet__dot--on" : ""}`),
-        label,
+        element("span", "computers-sheet__label", computer.label),
         element("span", "computers-sheet__state", state(computer, nowMs)),
       );
       list.append(item);

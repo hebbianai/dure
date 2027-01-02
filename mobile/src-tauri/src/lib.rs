@@ -238,6 +238,8 @@ pub struct ServerRow {
     pub entry: ServerEntry,
     /// Only for display. The edit form reads the stored label.
     pub display_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_hub_id: Option<String>,
     pub has_attach_key: bool,
     pub has_list_key: bool,
 }
@@ -356,11 +358,15 @@ fn server_rows(path: &Path, keys: &Path, document: &ServerDocument) -> Vec<Serve
     document
         .servers
         .iter()
-        .map(|entry| ServerRow {
-            has_attach_key: identity_store::has_key(keys, &entry.id, KeyRole::Attach),
-            has_list_key: identity_store::has_key(keys, &entry.id, KeyRole::List),
-            display_label: document.display_label(entry, &hubs.hubs),
-            entry: entry.clone(),
+        .map(|entry| {
+            let label = document.display_label(entry, &hubs.hubs);
+            ServerRow {
+                has_attach_key: identity_store::has_key(keys, &entry.id, KeyRole::Attach),
+                has_list_key: identity_store::has_key(keys, &entry.id, KeyRole::List),
+                display_label: label.text,
+                display_hub_id: label.hub_id,
+                entry: entry.clone(),
+            }
         })
         .collect()
 }
@@ -914,7 +920,7 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
             .filter(|entry| !coverage.covers(entry))
             .map(|entry| CensusTarget {
                 server_id: entry.id.clone(),
-                server_label: servers.display_label(entry, &hubs.hubs),
+                server_label: servers.display_label(entry, &hubs.hubs).text,
             })
             .collect()
     };
@@ -3755,12 +3761,12 @@ fn adopt_pairing(
     let mut changes =
         server_store::adopt_into(&mut document, entries, server_store::Source::Invitation)?;
     if let Some(computer) = computer {
-        // An older pairing kept the computer's own box. Its reserved ID
-        // belongs to this grant only within this computer's inventory.
+        // Older pairings also kept the computer's own box before grants
+        // were recorded. Keep any box another computer still grants.
         changes.gone.extend(server_store::take_back_where(
             &mut document,
             computer,
-            false,
+            true,
             |row| row.computer_id() == hub_personal::OWN_BOX,
         ));
     }
@@ -4128,7 +4134,14 @@ mod tests {
             "username":"dev", "paired":true, "granted_by":["one"]
         }))
         .unwrap();
-        server_store::adopt(&path, vec![entry.clone()]).unwrap();
+        let unknown = ServerEntry {
+            username: "old".into(),
+            granted_by: vec![],
+            ..entry.clone()
+        };
+        let saved = server_store::adopt(&path, vec![entry.clone(), unknown]).unwrap();
+        assert_eq!(saved.servers.len(), 2);
+        store_attach_keys(&keys, &saved.servers, &device).unwrap();
         let other = ServerEntry {
             label: "Desktop".into(),
             host: "desktop.example".into(),
@@ -4137,8 +4150,23 @@ mod tests {
         };
         adopt_pairing(&path, &keys, vec![other], &device, Some("two")).unwrap();
         assert_eq!(server_store::load(&path).unwrap().servers, [entry]);
+        assert!(identity_store::has_key(
+            &keys,
+            &saved.servers[0].id,
+            KeyRole::Attach
+        ));
+        assert!(!identity_store::has_key(
+            &keys,
+            &saved.servers[1].id,
+            KeyRole::Attach
+        ));
         adopt_pairing(&path, &keys, vec![], &device, Some("one")).unwrap();
         assert!(server_store::load(&path).unwrap().servers.is_empty());
+        assert!(!identity_store::has_key(
+            &keys,
+            &saved.servers[0].id,
+            KeyRole::Attach
+        ));
     }
 
     #[test]

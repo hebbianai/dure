@@ -1397,11 +1397,10 @@ export function startApp(root: HTMLElement): () => void {
         const computers = state.screen;
         view.append(
           renderComputerListScreen(
-            { computers: computerListItems(state.hubs, state.hubErrors), hosts: hostItems(state, true) },
+            { computers: computerListItems(state.hubs, state.hubErrors) },
             {
               back: nativeBack.bind(() => setState({ screen: { kind: "settings" } })),
               forget: (id) => setState({ screen: { kind: "computers", forget: { id, busy: false } } }),
-              open: (id) => openHostDetail(id, { kind: "computers" }),
               pair: () => void startScan(),
             },
           ),

@@ -149,11 +149,13 @@ function namedListing(hub: HubSessions, servers: readonly ServerRow[]): HubSessi
 		sessions: hub.sessions.map(session => {
 			const presentation = session.presentation;
 			const box = session.runs_on ?? session.box_id;
-			const label = name(box);
-			return label ? {
-				...session, box_label: label,
+			const row = serverForBox(servers, hub.hubId, box);
+			if (!row) return session;
+			const label = serverName(row);
+			return {
+				...session, box_label: label, boxLabelHubId: row.display_hub_id,
 				...(presentation?.hostId === box && { presentation: { ...presentation, hostLabel: label } }),
-			} : session;
+			};
 		}),
 		boxes: hub.boxes?.map(box => ({ ...box, box_label: name(box.box_id) ?? box.box_label })),
 		keyAsks: hub.keyAsks?.map(ask => ({ ...ask, host_label: name(ask.host_id) ?? ask.host_label })),

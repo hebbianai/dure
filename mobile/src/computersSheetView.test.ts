@@ -1,7 +1,7 @@
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { describe, expect, it } from "vitest";
 import { type ComputersState, footComputers, hostItems, renderComputersSheet, sheetComputers } from "./computersSheetView";
-import { renderComputerListScreen } from "./hostSettingsView";
+import { renderHostListScreen } from "./hostSettingsView";
 import { currentLanguage, t } from "./i18n";
 import type { HubRow, ServerRow } from "./ipc";
 import type { PlaceReach } from "./personalInbox";
@@ -39,17 +39,37 @@ const rows = (computers: ReturnType<typeof sheetComputers>) =>
 	computers.map(({ label, connected, via, asOfMs }) => [label, connected, via, asOfMs]);
 
 describe("the computers sheet", () => {
-	it("opens the second server from Settings with its phone ID", () => {
-		const row = { ...host("second", "build"), paired: true, granted_by: ["h1"], display_label: "build · Studio Mac" };
+	it("shows both names in Settings Hosts and opens the second server with its phone ID", () => {
+		const first = { ...host("build", "build"), paired: true, granted_by: ["h1"], display_label: "build · MacBook" };
+		const row = { ...first, id: "second", computer_id: "build", granted_by: ["h2"], display_label: "build · Studio Mac" };
 		let opened: string | undefined;
-		const screen = renderComputerListScreen(
-			{ computers: [], hosts: hostItems(state({ servers: [row] }), true) },
-			{ back() {}, forget() {}, pair() {}, open(id) { opened = id; } },
+		const screen = renderHostListScreen(
+			{ hosts: hostItems(state({ servers: [first, row] })) },
+			{ back() {}, add() {}, open(id) { opened = id; } },
 		);
-		const button = screen.querySelector<HTMLButtonElement>(".host-settings__list-row")!;
+		const buttons = screen.querySelectorAll<HTMLButtonElement>(".host-settings__list-row");
+		expect(buttons).toHaveLength(2);
+		expect(buttons[0].textContent).toContain(first.display_label);
+		const button = buttons[1];
 		expect(button.textContent).toContain("build · Studio Mac");
 		button.click();
 		expect(opened).toBe(row.id);
+	});
+
+	it("keeps the connected SSH row when the computer listing the same server is offline", () => {
+		const server = { ...host("second", "build"), paired: true, computer_id: "build", granted_by: ["h1"], display_label: "build · MacBook" };
+		const computers = sheetComputers(state({
+			servers: [server],
+			hubSessions: { h1: { reachable: false } },
+			places: [place(placeId("h1", "build"), "build", false)],
+			hostChecks: { second: { reachable: true } },
+		}));
+		expect(rows(computers)).toEqual([
+			["MacBook", false, undefined, undefined],
+			["build · MacBook", false, "h1", READ],
+			["build · MacBook", true, undefined, undefined],
+		]);
+		expect(computers[2].id).toBe(server.id);
 	});
 
 	it("shows both build names, including a shared server, but keeps a phone rename and a lone name bare", () => {

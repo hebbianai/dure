@@ -10032,6 +10032,14 @@ describe("설정 › 컴퓨터", () => {
     return root;
   }
 
+  it("keeps servers granted by a paired computer out of Settings Computers", async () => {
+    const granted = { ...serverRow(), granted_by: [HUB_ID] };
+    serverRows = [granted];
+    const root = await openComputers();
+    const names = [...root.querySelectorAll(".host-settings__row-name")].map(row => row.textContent);
+    expect(names).toEqual(["맥북", "작업실"]);
+  });
+
   it("설정의 컴퓨터 행은 호스트 위에 서고 짝지은 컴퓨터를 요약한다", async () => {
     const root = await launch();
     pick(root, ".work-foot__settings").click();

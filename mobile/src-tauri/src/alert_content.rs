@@ -120,7 +120,7 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
                 crate::server_store::load(&root.join(crate::server_store::STORE_FILE))
             {
                 if let Some(row) = notice_server(&servers, entry, name) {
-                    *name = servers.display_label(row, &hubs.hubs);
+                    *name = servers.display_label(row, &hubs.hubs).text;
                 }
             }
         }
