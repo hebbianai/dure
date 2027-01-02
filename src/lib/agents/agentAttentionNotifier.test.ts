@@ -1181,10 +1181,10 @@ describe("agent messages (dure notify)", () => {
     mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Codex", projectId: "project-a" }];
     mocks.storeState.notifyPrefs = { enabled: true, agentMessage: true };
     mocks.notifyPrefs.mockReturnValue({ enabled: true, approvalRequired: true, agentExited: true, suppressWhenVisible: false });
-    mocks.attentionState = { displayStates: { "agent-a": "error" } };
+    mocks.attentionState = { episodes: {}, displayStates: { "agent-a": "error" } };
     mocks.ownsLimit.mockImplementation(async () => {
       // Failure resolved while ownsLimit IPC was in flight.
-      mocks.attentionState = { displayStates: { "agent-a": "working" } };
+      mocks.attentionState = { episodes: { "agent-a": 1 }, displayStates: { "agent-a": "working" } };
       return false;
     });
 
@@ -1198,6 +1198,7 @@ describe("agent messages (dure notify)", () => {
       }, { episodes: {} });
       await Promise.resolve();
       await Promise.resolve();
+      expect(mocks.ownsLimit).toHaveBeenCalledTimes(1);
       expect(mocks.systemNotify).not.toHaveBeenCalled();
     } finally {
       stop();

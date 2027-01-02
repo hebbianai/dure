@@ -1290,7 +1290,8 @@ it("tells the person once, only when a worker's lead left its request open for a
 });
 
 it("withdraws an agent's desktop alert once its approval settles, and keeps it while disconnected (#5689)", async () => {
-	const { client, connections } = fakeClient(() => working);
+	let snapshot = working;
+	const { client, connections } = fakeClient(() => snapshot);
 	const stopWatch = installAgentAttentionWatch();
 	const stopNotifier = installAgentAttentionNotifier();
 	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
@@ -1301,7 +1302,7 @@ it("withdraws an agent's desktop alert once its approval settles, and keeps it w
 	});
 	await flushMicrotasks();
 
-	connections[0].emit({
+	snapshot = {
 		...working,
 		revision: "2",
 		observedThroughOutputSeq: "12",
@@ -1309,7 +1310,8 @@ it("withdraws an agent's desktop alert once its approval settles, and keeps it w
 		attention: "approval_required",
 		attentionId: "approval-1",
 		source: "provider_event",
-	});
+	};
+	connections[0].emit(snapshot);
 	await flushMicrotasks();
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
 	const eventId = `hmux:${agent.sessionId}:${working.terminalEpoch}:attention:approval-1`;
@@ -1321,22 +1323,21 @@ it("withdraws an agent's desktop alert once its approval settles, and keeps it w
 	expect(mocks.systemWithdraw).not.toHaveBeenCalled();
 
 	// Disconnecting leaves state unknown: the alert stays.
-	connections[0].close();
+	connections[0].disconnect();
 	await flushMicrotasks();
 	expect(useAgentAttention.getState().displayStates[agent.id]).toBe("unknown");
 	expect(mocks.systemWithdraw).not.toHaveBeenCalled();
 
 	// Reconnecting with the approval answered withdraws the exact alert.
-	await vi.advanceTimersByTimeAsync(5_000);
-	await flushMicrotasks();
-	connections[connections.length - 1].emit({
+	snapshot = {
 		...working,
 		revision: "3",
 		observedThroughOutputSeq: "13",
 		activity: "working",
 		attention: "none",
 		source: "provider_event",
-	});
+	};
+	await vi.advanceTimersByTimeAsync(1_000);
 	await flushMicrotasks();
 	expect(mocks.systemWithdraw).toHaveBeenCalledTimes(1);
 	expect(mocks.systemWithdraw).toHaveBeenCalledWith([eventId]);
