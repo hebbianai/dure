@@ -193,6 +193,7 @@
 		"project_accounts.set": "project_accounts.signed.v1",
 		"phone_hub.team_link": "phone_hub.v1",
 		"phone_hub.team_list": "phone_hub.v1",
+		"phone_hub.team_protect": "phone_hub.v1",
 		"phone_hub.team_seal": "phone_hub.v1",
 		"phone_hub.team_unfreeze": "phone_hub.v1",
 		"phone_hub.withdraw_code": "phone_hub.v1",

@@ -199,9 +199,10 @@ dure-code-signature = { path = "../crates/dure-app/code-signature" }
 dure-dictation = { path = "../crates/dure-app/dictation", features = ["helper"] }
 tar = "0.4"
 block2 = "0.6"
-# A team key is added to the keychain and never updated, and the build's own
-# signature decides its keystore class (`src/team/keystore.rs`).
+# The protected team store names its access group and accessibility on SecItem calls.
+core-foundation = "0.10"
 security-framework = "3"
+security-framework-sys = { version = "2", features = ["OSX_10_15"] }
 mac-notification-sys = "0.6.15"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [

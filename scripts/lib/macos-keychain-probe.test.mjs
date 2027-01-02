@@ -68,11 +68,11 @@ describe("the hosted temporary item", () => {
 		expect(hostedRunner({})).toBe(false);
 	});
 
-	test("the launch checks still pass when the extra probe cannot compile", () => {
+	test.each(["github-hosted", "self-hosted"])("the item check gates hosted releases (%s)", (runner) => {
 		const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "dure-probe-test-"));
 		const reportItem = vi.fn();
 		vi.stubEnv("GITHUB_ACTIONS", "true");
-		vi.stubEnv("RUNNER_ENVIRONMENT", "github-hosted");
+		vi.stubEnv("RUNNER_ENVIRONMENT", runner);
 		const compiles = [];
 		try {
 			const problems = runProbeCases(releaseCases(group), {
@@ -93,9 +93,15 @@ describe("the hosted temporary item", () => {
 					return answer("");
 				},
 			});
-			expect(problems).toEqual([]);
-			expect(compiles).toEqual([[".c", undefined], [".m", 30_000]]);
-			expect(reportItem).toHaveBeenCalledWith(expect.objectContaining({ passed: false }));
+			if (runner === "github-hosted") {
+				expect(problems).toEqual(["the temporary team keychain item check failed"]);
+				expect(compiles).toEqual([[".c", undefined], [".m", 30_000]]);
+				expect(reportItem).toHaveBeenCalledWith(expect.objectContaining({ passed: false }));
+			} else {
+				expect(problems).toEqual([]);
+				expect(compiles).toEqual([[".c", undefined]]);
+				expect(reportItem).not.toHaveBeenCalled();
+			}
 		} finally {
 			vi.unstubAllEnvs();
 			fs.rmSync(workDir, { recursive: true, force: true });
