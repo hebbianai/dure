@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dure_app::AgentIdV1;
-use dure_hub_protocol::notice::{NoticeReply, check_notice_text, is_unseen_character};
+use dure_hub_protocol::notice::{NoticeReply, NoticeTurn, check_notice_text, is_unseen_character};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::beginning;
 use dure_team::host::RECENT_TEXT_CHARACTERS;
@@ -28,7 +28,7 @@ use super::{Clock, On, Shown};
 use crate::agent_final_response::turn::{self, Completed};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::phone_hub::notice_record::opaque;
-use crate::phone_hub::notices::{AnswerTurn, Sender, alert_answer, resolve};
+use crate::phone_hub::notices::{Sender, alert_answer, resolve};
 use crate::phone_hub::personal_ops;
 use crate::phone_hub::personal_replies::answers_a_work_message;
 use crate::{BackendDispatchError, ServiceState};
@@ -126,7 +126,7 @@ impl Shown {
     // Capture the turn count at the same moment as `reply_target`, in the
     // same count as `AgentReadMarkV1` (`<interaction session>:<timeline epoch>`
     // for a Chat, never from a later reading).
-    pub(super) fn answer_turn(&self, turns: u64) -> Option<AnswerTurn> {
+    pub(super) fn answer_turn(&self, turns: u64) -> Option<NoticeTurn> {
         if turns == 0 {
             return None;
         }
@@ -137,10 +137,11 @@ impl Shown {
                 chat.timeline_epoch.as_str(),
             ),
         };
-        (!terminal_epoch.is_empty()).then_some(AnswerTurn {
+        let turn = NoticeTurn {
             terminal_epoch,
             turns,
-        })
+        };
+        turn.is_valid().then_some(turn)
     }
 }
 
@@ -253,7 +254,7 @@ impl AnswerAlerts {
 
 struct Look {
     reply: Option<(String, NoticeReply)>,
-    answer_turn: Option<(String, AnswerTurn)>,
+    answer_turn: Option<(String, NoticeTurn)>,
     state: Arc<ServiceState>,
     agent: AgentIdV1,
     /// Whether the turn was counted while the agent was watched, not before.
@@ -389,7 +390,7 @@ async fn alert(
     turn: &Completed,
     now: i64,
     reply: Option<&(String, NoticeReply)>,
-    answer_turn: Option<&(String, AnswerTurn)>,
+    answer_turn: Option<&(String, NoticeTurn)>,
 ) -> bool {
     let record = &state.phone_hub.notices.record;
     let since = record.answers_since(now).await;

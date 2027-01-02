@@ -9,7 +9,8 @@ use crate::hub_conversation;
 use crate::CommandError;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::{
-    self, HubPersonalAnswer, PersonalCommand, PersonalFailure, PersonalOutcome, PersonalQuery,
+    self, HubPersonalAnswer, PersonalCommand, PersonalFailure, PersonalKind, PersonalOutcome,
+    PersonalQuery,
 };
 use serde::Deserialize;
 use std::future::Future;
@@ -192,10 +193,23 @@ pub async fn hub_personal_query(
     id: String,
     input: PersonalQueryInput,
 ) -> Result<PersonalOutcome, CommandError> {
-    hub_conversation::exchange(&app, &id, move |stream, token| {
+    let recent_first_page = match &input.query {
+        PersonalQuery::Recent { kinds, after, .. }
+            if input.box_id == OWN_BOX && kinds.contains(&PersonalKind::Dm) =>
+        {
+            Some(after.is_none())
+        }
+        _ => None,
+    };
+    let result = hub_conversation::exchange(&app, &id, move |stream, token| {
         query_on_stream(stream, token, input)
     })
-    .await
+    .await;
+    if let (Some(first_page), Ok(PersonalOutcome::Result(document))) = (recent_first_page, &result)
+    {
+        crate::alert_withdrawal::reconcile_from_personal(id, document, first_page);
+    }
+    result
 }
 
 /// Answer, mark read, or open the conversation with an agent.
@@ -205,10 +219,23 @@ pub async fn hub_personal_command(
     id: String,
     input: PersonalCommandInput,
 ) -> Result<PersonalOutcome, CommandError> {
-    hub_conversation::exchange(&app, &id, move |stream, token| {
+    let reconciles_personal = input.box_id == OWN_BOX
+        && matches!(
+            input.command,
+            PersonalCommand::MarkRead { .. } | PersonalCommand::Post { .. }
+        );
+    let result = hub_conversation::exchange(&app, &id, move |stream, token| {
         command_on_stream(stream, token, input)
     })
-    .await
+    .await;
+    if reconciles_personal {
+        if let Ok(PersonalOutcome::Result(document)) = &result {
+            if document.get("refused").is_none() {
+                crate::alert_withdrawal::reconcile_personal_hub(&app, id);
+            }
+        }
+    }
+    result
 }
 
 #[cfg(test)]

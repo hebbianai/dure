@@ -26,6 +26,7 @@ use crate::{
         alert_title, allows_once, chat_line, chat_permission, first_line, notice_body,
         request_line, whole_request,
     },
+    alert_withdrawal::{AlertMatter, DeliveredAlert, ProbeSnapshot, WaitKind, WireDeliveredAlert},
     hub_store,
     limit_alert::wall_time,
     push::{alerted_request, AlertActions},
@@ -69,6 +70,14 @@ pub struct AlertText {
     /// stack, the newest on top with how many more there are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// Stored beside `dure` in `userInfo` so later reconciliation can judge
+    /// whether this exact alert is settled (#5689).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matter: Option<AlertMatter>,
+    /// Identifiers of previously delivered alerts from the same computer that
+    /// this connection's fresh state proved settled (#5689).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdraw: Vec<String>,
 }
 
 /// The category of an alert with no actions: the system knows none by it.
@@ -91,10 +100,25 @@ const DELIVERY_UNCONFIRMED_WORDS: &str =
 /// an older relay, alerts kept generic, an unknown computer or agent, or a
 /// computer that did not answer.
 pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
-    read_before(payload, root, Instant::now() + ANSWER_BUDGET)
+    read_with_delivered_before(payload, &[], root, Instant::now() + ANSWER_BUDGET)
 }
 
-fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertText> {
+/// Like [`read`], also judging previously `delivered` remote alerts from the
+/// same computer against the fresh state already fetched for this alert.
+pub fn read_with_delivered(
+    payload: &[u8],
+    delivered: &[DeliveredAlert],
+    root: &Path,
+) -> Option<AlertText> {
+    read_with_delivered_before(payload, delivered, root, Instant::now() + ANSWER_BUDGET)
+}
+
+fn read_with_delivered_before(
+    payload: &[u8],
+    delivered: &[DeliveredAlert],
+    root: &Path,
+    deadline: Instant,
+) -> Option<AlertText> {
     let context = PushAlertContext::from_payload(payload);
     let command = command_notice(&context);
     let hub = match command {
@@ -136,11 +160,11 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
         .sessions
         .iter()
         .find(|row| row.session.session_id == session.as_str())?;
-    if kind == PushKind::Message {
+    let mut fetched_chat_pages = std::collections::HashMap::new();
+    let mut text = if kind == PushKind::Message {
         let said = message_said(&context, &actions, notice_from_computer);
-        return message_alert(&probe, row, &context, generic, said);
-    }
-    if let Some(alerted) = &context.chat_approval {
+        message_alert(&probe, row, &context, generic, said)?
+    } else if let Some(alerted) = &context.chat_approval {
         let page = row
             .agent_chat
             .then(|| chat_page(entry, row, deadline))
@@ -158,38 +182,125 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
             None if row.agent_chat && page.is_none() => PUSH_CHAT_APPROVAL_CATEGORY,
             None => NO_ACTIONS,
         };
+        if let Some(page) = page {
+            fetched_chat_pages.insert(row.session.session_id.clone(), page);
+        }
         let mut text = compose(&probe, row, None, generic, line)?;
         text.category = Some(category);
-        return Some(text);
-    }
-    let detail = match kind {
-        // An alert of a terminal's request or turn, whose agent moved to a
-        // Chat meanwhile, is not about what stands in the Chat now.
-        PushKind::Approval | PushKind::Input | PushKind::Done
-            if row.agent_chat && context.approval.is_none() && context.reply.is_none() =>
-        {
-            chat_page(entry, row, deadline).and_then(|page| chat_detail(row, kind, &page))
+        text
+    } else if kind == PushKind::Failure {
+        let turn_failed = first_line(&actions.turn_failed)?;
+        let body = first_line(&actions.delivery_unconfirmed)
+            .filter(|_| {
+                row.agent_chat
+                    && context.approval.is_none()
+                    && context.reply.is_none()
+                    && chat_delivery_unconfirmed(entry, row, deadline)
+            })
+            .unwrap_or(turn_failed);
+        let mut text = alert_saying(&probe, row, None, None, body)?;
+        if context.approval.is_none() {
+            text.matter = wait_matter(row, PushKind::Failure, None);
         }
-        PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
-        PushKind::Done if row.conversation && Instant::now() < deadline => {
-            final_response(entry, row).as_deref().and_then(answer_line)
+        text
+    } else {
+        let mut chat_question_id = None;
+        let detail = match kind {
+            // An alert of a terminal's request or turn, whose agent moved to a
+            // Chat meanwhile, is not about what stands in the Chat now.
+            PushKind::Approval | PushKind::Input | PushKind::Done
+                if row.agent_chat && context.approval.is_none() && context.reply.is_none() =>
+            {
+                let page = chat_page(entry, row, deadline);
+                let detail = page.as_ref().and_then(|page| {
+                    if kind == PushKind::Input && page.provider_id == row.session.provider_id {
+                        if let [pending] = page.pending.as_slice() {
+                            if matches!(pending.kind, AgentChatPendingKind::Question { .. }) {
+                                chat_question_id = Some(pending.request_id.clone());
+                            }
+                        }
+                    }
+                    chat_detail(row, kind, page)
+                });
+                if let Some(page) = page {
+                    fetched_chat_pages.insert(row.session.session_id.clone(), page);
+                }
+                detail
+            }
+            PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
+            PushKind::Done if row.conversation && Instant::now() < deadline => {
+                final_response(entry, row).as_deref().and_then(answer_line)
+            }
+            PushKind::Input => question_line(row),
+            PushKind::Done | PushKind::Failure | PushKind::Message => None,
+        };
+        let mut text = compose(&probe, row, context.approval.as_ref(), generic, detail)?;
+        if context.approval.is_none() {
+            text.matter = wait_matter(row, kind, chat_question_id);
         }
-        PushKind::Failure => {
-            let turn_failed = first_line(&actions.turn_failed)?;
-            let body = first_line(&actions.delivery_unconfirmed)
-                .filter(|_| {
-                    row.agent_chat
-                        && context.approval.is_none()
-                        && context.reply.is_none()
-                        && chat_delivery_unconfirmed(entry, row, deadline)
-                })
-                .unwrap_or(turn_failed);
-            return alert_saying(&probe, row, None, None, body);
-        }
-        PushKind::Input => question_line(row),
-        PushKind::Done | PushKind::Message => None,
+        text
     };
-    compose(&probe, row, context.approval.as_ref(), generic, detail)
+    if !delivered.is_empty() {
+        if let Some(snapshot) = ProbeSnapshot::from_probe(&probe) {
+            text.withdraw = crate::alert_withdrawal::reconcile_hub_with_probe(
+                entry,
+                &snapshot,
+                delivered,
+                fetched_chat_pages,
+                deadline,
+            );
+        }
+    }
+    Some(text)
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn wait_matter(
+    row: &HubProbeSession,
+    kind: PushKind,
+    chat_question_id: Option<String>,
+) -> Option<AlertMatter> {
+    let presentation = row.presentation.as_ref();
+    let terminal_epoch = (!row.agent_chat)
+        .then(|| non_empty(&row.session.terminal_epoch))
+        .flatten();
+    match kind {
+        PushKind::Approval => Some(AlertMatter::Wait {
+            wait: WaitKind::Approval,
+            terminal_epoch,
+            attention_id: presentation
+                .and_then(|p| p.approval.as_ref())
+                .map(|a| a.attention_id.clone()),
+        }),
+        PushKind::Input => {
+            if presentation.is_some_and(|p| p.signed_out == Some(true)) {
+                Some(AlertMatter::Wait {
+                    wait: WaitKind::SignIn,
+                    terminal_epoch,
+                    attention_id: None,
+                })
+            } else {
+                Some(AlertMatter::Wait {
+                    wait: WaitKind::Input,
+                    terminal_epoch,
+                    attention_id: chat_question_id.or_else(|| {
+                        presentation
+                            .and_then(|p| p.question.as_ref())
+                            .map(|q| q.attention_id.clone())
+                    }),
+                })
+            }
+        }
+        PushKind::Failure => Some(AlertMatter::Wait {
+            wait: WaitKind::Failure,
+            terminal_epoch,
+            attention_id: None,
+        }),
+        PushKind::Done | PushKind::Message => None,
+    }
 }
 
 /// Read only the newest page, with what remains of the alert's time after
@@ -491,6 +602,8 @@ fn command_alert(answer: HubNoticeAnswer, actions: &AlertActions) -> Option<Aler
         category: None,
         reply: None,
         thread: None,
+        matter: None,
+        withdraw: Vec::new(),
     })
 }
 
@@ -501,6 +614,7 @@ struct MessageText {
     group_title: Option<String>,
     subtitle: Option<String>,
     body: String,
+    matter: Option<AlertMatter>,
 }
 
 /// The text of a message alert: the words of the notice it
@@ -512,16 +626,48 @@ fn message_said(
 ) -> Option<MessageText> {
     let (notice, session) = context.notice.as_ref().zip(context.session.as_ref())?;
     let mut answer = ask(notice.as_str())?;
+    let is_direct = matches!(answer.status, NoticeStatus::Found { server: None, .. });
     let takes_reply = answer.summary_count.is_none()
         && answer.limit_count.is_none()
         && answer.limit_facts.is_none()
         && context.approval.is_none()
         && context.reply.is_none();
-    let reply = answer.reply.take().filter(|_| {
-        takes_reply
-            && is_answer_notice(notice.as_str())
-            && matches!(answer.status, NoticeStatus::Found { server: None, .. })
-    });
+    let reply = answer
+        .reply
+        .take()
+        .filter(|_| takes_reply && is_answer_notice(notice.as_str()) && is_direct);
+    let matter = if !is_direct || context.opens_work() {
+        None
+    } else if let Some(turn) = answer.turn.take().filter(|_| {
+        is_answer_notice(notice.as_str())
+            && answer.summary_count.is_none()
+            && answer.limit_count.is_none()
+            && answer.limit_facts.is_none()
+    }) {
+        Some(AlertMatter::Answer {
+            terminal_epoch: turn.terminal_epoch,
+            turns: turn.turns,
+            agent_id: None,
+        })
+    } else if let Some((conversation, seq)) = context.message() {
+        if answer.summary_count.is_some_and(|n| n > 1) {
+            Some(AlertMatter::Summary {
+                conversation: conversation.to_string(),
+                seq,
+            })
+        } else {
+            Some(AlertMatter::Kept {
+                conversation: conversation.to_string(),
+                seq,
+            })
+        }
+    } else if answer.limit_count.is_none() {
+        answer.limit_facts.as_ref().map(|facts| AlertMatter::Limit {
+            waiting: facts.waiting.unwrap_or(0) > 0,
+        })
+    } else {
+        None
+    };
     let group_title = if context.opens_work() {
         split_group_title(&mut answer, actions)
     } else {
@@ -538,6 +684,7 @@ fn message_said(
         group_title,
         subtitle,
         body,
+        matter,
     })
 }
 
@@ -596,6 +743,8 @@ fn message_alert(
                 category: None,
                 reply: None,
                 thread: None,
+                matter: None,
+                withdraw: Vec::new(),
             }),
             None => alert_saying(probe, row, None, words.subtitle, words.body),
         };
@@ -605,6 +754,28 @@ fn message_alert(
         .as_mut()
         .and_then(|words| words.reply.take())
         .filter(|target| crate::push::takes_answer_reply(row, target));
+    let matter = said.as_mut().and_then(|words| match words.matter.take()? {
+        AlertMatter::Answer {
+            terminal_epoch,
+            turns,
+            ..
+        } => {
+            let agent_id = row
+                .presentation
+                .as_ref()
+                .and_then(|p| p.agent_id.clone())
+                .or_else(|| row.agent_chat.then(|| row.session.session_id.clone()));
+            Some(AlertMatter::Answer {
+                terminal_epoch,
+                turns,
+                agent_id,
+            })
+        }
+        kept @ (AlertMatter::Kept { .. } | AlertMatter::Summary { .. }) => {
+            talk.is_some().then_some(kept)
+        }
+        other => Some(other),
+    });
     let category = (reply.is_some()
         || (talk.is_some() && said.as_ref().is_some_and(|words| words.takes_reply)))
     .then_some(PUSH_REPLY_CATEGORY);
@@ -613,6 +784,7 @@ fn message_alert(
         category,
         reply,
         thread: talk.map(|(conversation, _)| conversation.to_string()),
+        matter,
         ..alert_saying(probe, row, None, subtitle, body)?
     })
 }
@@ -694,6 +866,8 @@ fn alert_saying(
         category,
         reply: None,
         thread: None,
+        matter: None,
+        withdraw: Vec::new(),
     })
 }
 
@@ -784,11 +958,64 @@ fn answer_line(text: &str) -> Option<String> {
         })
 }
 
-/// The notification service extension's one call (`NotificationService.m`),
-/// on a background queue for each alert that arrives: the alert's whole
-/// JSON payload in, its new text out as a JSON [`AlertText`] the caller
-/// releases with [`dure_alert_text_free`], or null to keep the alert as
-/// delivered.
+fn parse_wire_delivered(bytes: &[u8]) -> Option<Vec<DeliveredAlert>> {
+    let items: Vec<serde_json::Value> = serde_json::from_slice(bytes).ok()?;
+    Some(
+        items
+            .into_iter()
+            .filter_map(|item| {
+                serde_json::from_value::<WireDeliveredAlert>(item)
+                    .ok()?
+                    .into_delivered()
+            })
+            .collect(),
+    )
+}
+
+/// The notification service extension's call (`NotificationService.m`), on a
+/// background queue for each alert that arrives: the arriving alert's whole
+/// JSON payload plus an optional JSON array of previously delivered remote
+/// alerts in, its new text and settled alert identifiers out as a JSON
+/// [`AlertText`] released with [`dure_alert_text_free`], or null to keep the
+/// alert as delivered.
+///
+/// # Safety
+/// `payload` is null or points to `length` readable bytes; `delivered` is null
+/// or points to `delivered_length` readable bytes.
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub unsafe extern "C" fn dure_alert_content(
+    payload: *const u8,
+    length: usize,
+    delivered: *const u8,
+    delivered_length: usize,
+) -> *mut std::ffi::c_char {
+    if payload.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the caller passes `length` readable bytes at `payload`.
+    let payload = unsafe { std::slice::from_raw_parts(payload, length) };
+    let delivered_bytes = if delivered.is_null() || delivered_length == 0 {
+        None
+    } else {
+        // SAFETY: the caller passes `delivered_length` readable bytes at `delivered`.
+        Some(unsafe { std::slice::from_raw_parts(delivered, delivered_length) })
+    };
+    // Nothing unwinds into the extension: a panic keeps the alert as it is.
+    std::panic::catch_unwind(|| {
+        let existing = delivered_bytes
+            .and_then(parse_wire_delivered)
+            .unwrap_or_default();
+        let text = read_with_delivered(payload, &existing, &crate::shared_config::shared_root()?)?;
+        std::ffi::CString::new(serde_json::to_string(&text).ok()?).ok()
+    })
+    .ok()
+    .flatten()
+    .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
+}
+
+/// Compatibility entry point delegating to [`dure_alert_content`] with no
+/// previously delivered alerts.
 ///
 /// # Safety
 /// `payload` is null or points to `length` readable bytes.
@@ -798,19 +1025,7 @@ pub unsafe extern "C" fn dure_alert_text(
     payload: *const u8,
     length: usize,
 ) -> *mut std::ffi::c_char {
-    if payload.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: the caller passes `length` readable bytes at `payload`.
-    let payload = unsafe { std::slice::from_raw_parts(payload, length) };
-    // Nothing unwinds into the extension: a panic keeps the alert as it is.
-    std::panic::catch_unwind(|| {
-        let text = read(payload, &crate::shared_config::shared_root()?)?;
-        std::ffi::CString::new(serde_json::to_string(&text).ok()?).ok()
-    })
-    .ok()
-    .flatten()
-    .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
+    unsafe { dure_alert_content(payload, length, std::ptr::null(), 0) }
 }
 
 /// Releases a text [`dure_alert_text`] returned.
@@ -956,6 +1171,8 @@ pub(super) mod tests {
                 category: None,
                 reply: None,
                 thread: None,
+                matter: None,
+                withdraw: Vec::new(),
             })
         );
         // A newer approval than the alerted one is not what its actions answer.
@@ -1044,6 +1261,8 @@ pub(super) mod tests {
             category,
             reply: None,
             thread: None,
+            matter: None,
+            withdraw: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(text(Some(PUSH_WHOLE_APPROVAL_CATEGORY))).unwrap(),
@@ -1153,6 +1372,7 @@ pub(super) mod tests {
             limit_count: None,
             limit_facts: None,
             reply: None,
+            turn: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,
@@ -1191,6 +1411,8 @@ pub(super) mod tests {
                 category: None,
                 reply: None,
                 thread: None,
+                matter: None,
+                withdraw: Vec::new(),
             })
         );
     }
@@ -1231,6 +1453,8 @@ pub(super) mod tests {
                     category: None,
                     reply: None,
                     thread: None,
+                    matter: None,
+                    withdraw: Vec::new(),
                 })
             );
         }
@@ -1251,6 +1475,7 @@ pub(super) mod tests {
             limit_count: None,
             limit_facts: None,
             reply: None,
+            turn: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,
@@ -1293,7 +1518,8 @@ pub(super) mod tests {
                 takes_reply: true,
                 group_title: None,
                 subtitle: None,
-                body: "Tests pass.".into()
+                body: "Tests pass.".into(),
+                matter: None,
             })
         );
         assert_eq!(asked.borrow().as_slice(), ["n.7f3a".to_string()]);
@@ -1459,6 +1685,7 @@ pub(super) mod tests {
                 group_title: None,
                 subtitle: None,
                 body: words.to_string(),
+                matter: None,
             });
             let text = message_alert(&probe, &probe.sessions[0], &context, generic, said).unwrap();
             assert_eq!(text.title, "Fix the login");
@@ -1508,9 +1735,17 @@ pub(super) mod tests {
         }))
         .unwrap();
         let context = PushAlertContext::from_payload(&payload);
-        for (answer, body, category) in [
-            (HubNoticeAnswer::gone(), generic, None),
-            (found("A or B?", None), "A or B?", Some(PUSH_REPLY_CATEGORY)),
+        for (answer, body, category, matter) in [
+            (HubNoticeAnswer::gone(), generic, None, None),
+            (
+                found("A or B?", None),
+                "A or B?",
+                Some(PUSH_REPLY_CATEGORY),
+                Some(AlertMatter::Kept {
+                    conversation: "cnv-0b".into(),
+                    seq: 7,
+                }),
+            ),
         ] {
             let said = message_said(&context, &message_actions(""), |id| {
                 assert_eq!(id, "cnv-0b:7");
@@ -1527,6 +1762,8 @@ pub(super) mod tests {
                     category,
                     reply: None,
                     thread: Some("cnv-0b".into()),
+                    matter,
+                    withdraw: Vec::new(),
                 })
             );
         }
@@ -1556,6 +1793,8 @@ pub(super) mod tests {
                 category: None,
                 reply: None,
                 thread: None,
+                matter: None,
+                withdraw: Vec::new(),
             })
         );
         assert_eq!(approval_detail(&probe.sessions[0], None, MORE), None);
@@ -2769,6 +3008,8 @@ pub(super) mod tests {
                     category: None,
                     reply: None,
                     thread: None,
+                    matter: None,
+                    withdraw: Vec::new(),
                 })
             );
             assert_eq!(served.join().unwrap(), ["notice n.7f3a".to_string()]);
@@ -3132,6 +3373,8 @@ pub(super) mod tests {
                     category: None,
                     reply: None,
                     thread: None,
+                    matter: None,
+                    withdraw: Vec::new(),
                 })
             );
             assert_eq!(
@@ -3203,6 +3446,8 @@ pub(super) mod tests {
                 category: None,
                 reply: None,
                 thread: None,
+                matter: None,
+                withdraw: Vec::new(),
             })
         );
         assert_eq!(
@@ -3292,5 +3537,225 @@ pub(super) mod tests {
             }
         ));
         assert_eq!(served.join().unwrap(), ["catalog", "transcript"]);
+    }
+
+    #[test]
+    fn alert_matter_covers_answer_turns_kept_summary_limit_and_waits() {
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub");
+        let answer_id = format!("t.{}", "a".repeat(32));
+
+        // Direct answer notice with turn records Answer matter + agent_id.
+        let mut presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            agent_id: Some("agent-term".into()),
+            ..SessionPresentation::default()
+        };
+        let mut p = probe(vec![entry(
+            "managed_1",
+            Some("Build"),
+            presentation.clone(),
+        )]);
+        p.personal = true;
+        let payload = serde_json::to_vec(&json!({
+            "dure": { "session": "managed_1", "kind": "message", "hub": hub, "notice": answer_id }
+        }))
+        .unwrap();
+        let context = PushAlertContext::from_payload(&payload);
+        let answer =
+            found("All green.", None).with_turn(Some(dure_hub_protocol::notice::NoticeTurn {
+                terminal_epoch: "epoch-7".into(),
+                turns: 3,
+            }));
+        let said = message_said(&context, &message_actions("via {server}"), |_| Some(answer));
+        let text = message_alert(&p, &p.sessions[0], &context, "Generic".into(), said).unwrap();
+        assert_eq!(
+            text.matter,
+            Some(AlertMatter::Answer {
+                terminal_epoch: "epoch-7".into(),
+                turns: 3,
+                agent_id: Some("agent-term".into()),
+            })
+        );
+
+        // Relayed notice never emits Answer matter.
+        let relayed = found("All green.", Some("Build box")).with_turn(Some(
+            dure_hub_protocol::notice::NoticeTurn {
+                terminal_epoch: "epoch-7".into(),
+                turns: 3,
+            },
+        ));
+        let said = message_said(&context, &message_actions("via {server}"), |_| {
+            Some(relayed)
+        });
+        let text = message_alert(&p, &p.sessions[0], &context, "Generic".into(), said).unwrap();
+        assert_eq!(text.matter, None);
+
+        // Work summary (> 1) records Summary matter.
+        let msg_payload = serde_json::to_vec(&json!({
+            "dure": { "session": "managed_1", "kind": "message", "hub": hub, "notice": "cnv-1:4" }
+        }))
+        .unwrap();
+        let msg_ctx = PushAlertContext::from_payload(&msg_payload);
+        let mut summary = found("2 new messages in Work", None);
+        summary.summary_count = Some(2);
+        let said = message_said(&msg_ctx, &message_actions(""), |_| Some(summary));
+        let text = message_alert(&p, &p.sessions[0], &msg_ctx, "Generic".into(), said).unwrap();
+        assert_eq!(
+            text.matter,
+            Some(AlertMatter::Summary {
+                conversation: "cnv-1".into(),
+                seq: 4,
+            })
+        );
+
+        // Single-agent direct limit records Limit matter (waiting true/false).
+        let lim_payload = serde_json::to_vec(&json!({
+            "dure": { "session": "managed_1", "kind": "message", "hub": hub, "notice": format!("n.{}", "b".repeat(32)) }
+        }))
+        .unwrap();
+        let lim_ctx = PushAlertContext::from_payload(&lim_payload);
+        let mut lim = found("This agent stopped. Weekly limit.", None);
+        lim.limit_facts = dure_hub_protocol::notice::LimitFacts::new(
+            "Work",
+            "weekly",
+            None,
+            Some(1_800_000_000_000),
+            Some(1),
+        );
+        let said = message_said(&lim_ctx, &message_actions(""), |_| Some(lim));
+        let text = message_alert(&p, &p.sessions[0], &lim_ctx, "Generic".into(), said).unwrap();
+        assert_eq!(text.matter, Some(AlertMatter::Limit { waiting: true }));
+
+        // Non-structured waits produce Wait matter (Input vs SignIn vs Failure).
+        presentation.signed_out = Some(true);
+        let signed_out_probe = probe(vec![entry("managed_1", Some("Build"), presentation)]);
+        assert_eq!(
+            wait_matter(&signed_out_probe.sessions[0], PushKind::Input, None),
+            Some(AlertMatter::Wait {
+                wait: WaitKind::SignIn,
+                terminal_epoch: Some("7".into()),
+                attention_id: None,
+            })
+        );
+        assert_eq!(
+            wait_matter(&signed_out_probe.sessions[0], PushKind::Failure, None),
+            Some(AlertMatter::Wait {
+                wait: WaitKind::Failure,
+                terminal_epoch: Some("7".into()),
+                attention_id: None,
+            })
+        );
+    }
+
+    #[test]
+    fn read_with_delivered_withdraws_settled_alerts_on_same_hub_only() {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            display_state: Some("waiting".into()),
+            read: Some(dure_hub_protocol::catalog::SessionRead {
+                terminal_epoch: "7".into(),
+                turns: 2,
+                read_through: Some(1),
+            }),
+            ..SessionPresentation::default()
+        };
+        let row = entry("managed_1", Some("Fix the login"), presentation);
+        let catalog = HubCatalog {
+            boxes: Vec::new(),
+            held_hosts: false,
+            needs_server_key: false,
+            direct_hosts: None,
+            changes: None,
+            hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
+            sessions: vec![row],
+            unreachable: Vec::new(),
+            layout: None,
+            push_registration: None,
+            chat_sessions: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
+        };
+        let notice_id = format!("t.{}", "e".repeat(32));
+        let answer =
+            found("Turn two done.", None).with_turn(Some(dure_hub_protocol::notice::NoticeTurn {
+                terminal_epoch: "7".into(),
+                turns: 2,
+            }));
+        let (relay, hub, served) =
+            computer_behind_a_relay(serde_json::to_value(catalog).unwrap(), answer, 2);
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay, &hub, true);
+        let other_hub = dure_hub_protocol::fingerprint::of_der(b"other-hub");
+
+        let wire = serde_json::to_vec(&json!([
+            {
+                "identifier": "settled-turn-1",
+                "userInfo": {
+                    "dure": { "hub": hub, "session": "managed_1", "kind": "message", "notice": format!("t.{}", "1".repeat(32)) },
+                    "alertMatter": { "kind": "answer", "terminalEpoch": "7", "turns": 1 }
+                }
+            },
+            {
+                "identifier": "unread-turn-2",
+                "userInfo": {
+                    "dure": { "hub": hub, "session": "managed_1", "kind": "message", "notice": format!("t.{}", "2".repeat(32)) },
+                    "alertMatter": { "kind": "answer", "terminalEpoch": "7", "turns": 2 }
+                }
+            },
+            {
+                "identifier": "other-hub-alert",
+                "userInfo": {
+                    "dure": { "hub": other_hub, "session": "managed_1", "kind": "message", "notice": format!("t.{}", "3".repeat(32)) },
+                    "alertMatter": { "kind": "answer", "terminalEpoch": "7", "turns": 1 }
+                }
+            },
+            {
+                "identifier": "dure.notice.99",
+                "userInfo": {
+                    "dure": { "hub": hub, "session": "managed_1", "kind": "message", "notice": format!("t.{}", "4".repeat(32)) },
+                    "alertMatter": { "kind": "answer", "terminalEpoch": "7", "turns": 1 }
+                }
+            }
+        ]))
+        .unwrap();
+        let delivered = parse_wire_delivered(&wire).unwrap();
+        assert_eq!(delivered.len(), 3, "dure.notice.* skipped on wire parse");
+
+        let incoming = serde_json::to_vec(&json!({
+            "aps": { "alert": { "title": "Dure", "body": "An agent sent you a message." }, "mutable-content": 1 },
+            "dure": { "session": "managed_1", "kind": "message", "hub": hub, "notice": notice_id }
+        }))
+        .unwrap();
+        let text = read_with_delivered(&incoming, &delivered, root.path()).unwrap();
+        assert_eq!(text.withdraw, vec!["settled-turn-1"]);
+        assert_eq!(
+            text.matter,
+            Some(AlertMatter::Answer {
+                terminal_epoch: "7".into(),
+                turns: 2,
+                agent_id: None,
+            })
+        );
+        assert_eq!(
+            served.join().unwrap(),
+            ["catalog".to_owned(), format!("notice {notice_id}")]
+        );
+    }
+
+    #[test]
+    fn extension_records_alert_matter_without_previews_and_withdraws_settled_ids() {
+        let source = include_str!("../gen/apple/NotificationService/NotificationService.m");
+        assert!(source.contains("dure_alert_content("));
+        assert!(source.contains("getDeliveredNotificationsWithCompletionHandler:"));
+        assert!(source.contains("removeDeliveredNotificationsWithIdentifiers:withdraw"));
+        assert!(source.contains("info[@\"alertMatter\"] = text[@\"matter\"]"));
+        assert!(source.contains("[identifier hasPrefix:@\"dure.notice.\"]"));
+        assert!(source.contains("[identifier isEqualToString:incomingId]"));
     }
 }

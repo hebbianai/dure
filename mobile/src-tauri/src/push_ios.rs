@@ -27,7 +27,7 @@ use objc2::{
     sel, AnyThread, ClassType, DefinedClass, MainThreadMarker,
 };
 use objc2_foundation::{
-    NSBundle, NSData, NSDictionary, NSError, NSJSONReadingOptions, NSJSONSerialization,
+    NSArray, NSBundle, NSData, NSDictionary, NSError, NSJSONReadingOptions, NSJSONSerialization,
     NSJSONWritingOptions, NSString,
 };
 use objc2_ui_kit::UIApplication;
@@ -415,4 +415,62 @@ pub fn install_response_delegate(app: &tauri::AppHandle) -> Result<(), String> {
             Ok(())
         })
         .clone()
+}
+
+/// Lists remote alerts currently shown in Notification Center, skipping local
+/// alerts and our own failure notices (`dure.notice.*`).
+pub async fn delivered_remote_alerts() -> Vec<crate::alert_withdrawal::DeliveredAlert> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let sender = Mutex::new(Some(sender));
+    let block = RcBlock::new(
+        move |notifications: std::ptr::NonNull<NSArray<UNNotification>>| {
+            // SAFETY: iOS passes a valid non-null `NSArray<UNNotification>` to
+            // the completion handler.
+            let list = unsafe { notifications.as_ref() };
+            let items = list
+                .to_vec()
+                .into_iter()
+                .filter_map(|notification| {
+                    let request = notification.request();
+                    if !is_remote(&request) || is_notice(&request) {
+                        return None;
+                    }
+                    let identifier = request.identifier().to_string();
+                    let payload = payload(&request.content())?;
+                    Some(crate::alert_withdrawal::DeliveredAlert {
+                        identifier,
+                        payload,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if let Some(sender) = sender.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = sender.send(items);
+            }
+        },
+    );
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getDeliveredNotificationsWithCompletionHandler(&block);
+    tauri::async_runtime::spawn_blocking(move || {
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Removes previously delivered remote alerts by their Notification Center
+/// identifiers, never touching our local failure notices (`dure.notice.*`).
+pub fn remove_delivered_alerts(identifiers: &[String]) {
+    let ids: Vec<Retained<NSString>> = identifiers
+        .iter()
+        .filter(|id| !id.is_empty() && !id.starts_with(NOTICE_PREFIX))
+        .map(|id| NSString::from_str(id))
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let array = NSArray::from_retained_slice(&ids);
+    UNUserNotificationCenter::currentNotificationCenter()
+        .removeDeliveredNotificationsWithIdentifiers(&array);
 }

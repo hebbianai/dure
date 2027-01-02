@@ -323,6 +323,49 @@ fn readable_reply<'de, D: Deserializer<'de>>(
     serde_json::Value::deserialize(deserializer).map(|value| serde_json::from_value(value).ok())
 }
 
+/// The longest turn-count epoch accepted on [`NoticeTurn`], matching
+/// `MAX_AGENT_READ_MARK_EPOCH_BYTES`.
+const MAX_TURN_EPOCH_BYTES: usize = 512;
+
+/// The highest turn count accepted on [`NoticeTurn`], matching
+/// `MAX_AGENT_READ_THROUGH` (every client reads it as a JSON number).
+const MAX_TURN_COUNT: u64 = (1 << 53) - 1;
+
+/// The exact turn an answer alert (`t.*`) was raised for, in the same count
+/// as `SessionRead` / `AgentReadMarkV1` (#5689): the Host's `terminal_epoch`
+/// for a terminal, or `<interaction session>:<timeline epoch>` for a Chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NoticeTurn {
+    pub terminal_epoch: String,
+    pub turns: u64,
+}
+
+impl NoticeTurn {
+    /// Whether this turn count is well-formed and comparable against a read mark.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.terminal_epoch.trim().is_empty()
+            && self.terminal_epoch.len() <= MAX_TURN_EPOCH_BYTES
+            && !self
+                .terminal_epoch
+                .chars()
+                .any(|c| c.is_control() || is_unseen_character(c))
+            && (1..=MAX_TURN_COUNT).contains(&self.turns)
+    }
+}
+
+/// An unreadable turn costs only this field, leaving the notice intact.
+fn readable_turn<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NoticeTurn>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(|value| {
+        serde_json::from_value::<NoticeTurn>(value)
+            .ok()
+            .filter(NoticeTurn::is_valid)
+    })
+}
+
 /// Only an answer to the person's own input uses this notice id.
 #[must_use]
 pub fn is_answer_notice(id: &str) -> bool {
@@ -340,6 +383,15 @@ pub struct HubNoticeAnswer {
         skip_serializing_if = "Option::is_none"
     )]
     pub reply: Option<NoticeReply>,
+    /// The exact turn an answer alert (`t.*`) was raised for, in the same
+    /// count as `SessionRead` (#5689). Older phones ignore it; unreadable
+    /// values cost only this field.
+    #[serde(
+        default,
+        deserialize_with = "readable_turn",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub turn: Option<NoticeTurn>,
     /// A Work summary. Older phones show the English text in `status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_count: Option<u32>,
@@ -407,6 +459,7 @@ impl HubNoticeAnswer {
             limit_count: None,
             limit_facts: None,
             reply: None,
+            turn: None,
             status: NoticeStatus::Found {
                 text,
                 server,
@@ -425,6 +478,7 @@ impl HubNoticeAnswer {
             limit_count: None,
             limit_facts: None,
             reply: None,
+            turn: None,
             status: NoticeStatus::Found {
                 text,
                 server: Some(server),
@@ -441,8 +495,37 @@ impl HubNoticeAnswer {
             limit_count: None,
             limit_facts: None,
             reply: None,
+            turn: None,
             status: NoticeStatus::Gone,
         }
+    }
+
+    /// This answer with the turn count of its agent's answer, unless the
+    /// notice was relayed from another server, the turn is invalid, or no room
+    /// is left in one frame: the notice itself always goes out.
+    #[must_use]
+    pub fn with_turn(mut self, turn: Option<NoticeTurn>) -> Self {
+        self.turn = turn.filter(NoticeTurn::is_valid);
+        if !self.turn_holds() || encode(&self).is_err() {
+            self.turn = None;
+        }
+        self
+    }
+
+    /// Whether the turn, if any, belongs to this computer's own agent.
+    fn turn_holds(&self) -> bool {
+        let Some(turn) = &self.turn else {
+            return true;
+        };
+        turn.is_valid()
+            && matches!(
+                &self.status,
+                NoticeStatus::Found {
+                    server: None,
+                    key: Some(_),
+                    ..
+                }
+            )
     }
 
     /// This answer with the facts of its limit, unless its text and count say
@@ -511,9 +594,12 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     {
         return Err(FrameError::Malformed("The notice names nobody"));
     }
-    // The text says the same, so facts that can't be true cost only themselves.
+    // The text says the same, so facts or a turn that can't apply cost only themselves.
     if !answer.limit_facts_hold() {
         answer.limit_facts = None;
+    }
+    if !answer.turn_holds() {
+        answer.turn = None;
     }
     Ok(answer)
 }
@@ -571,6 +657,73 @@ mod tests {
             assert_eq!(read(&mut framed(&wire).as_slice()).unwrap(), original);
         }
         assert_eq!(read(&mut framed(&old).as_slice()).unwrap(), original);
+    }
+
+    #[test]
+    fn answer_turn_is_optional_for_both_generations_and_unreadable_costs_only_turn() {
+        #[derive(Deserialize)]
+        struct Old {
+            hub_notice_version: u16,
+            #[serde(default)]
+            reply: Option<NoticeReply>,
+            #[serde(flatten)]
+            status: NoticeStatus,
+        }
+        let original = HubNoticeAnswer::found("Done".into(), None, "agent".into());
+        let old = serde_json::to_value(&original).unwrap();
+        assert!(old.get("turn").is_none());
+
+        for turn in [
+            NoticeTurn {
+                terminal_epoch: "epoch-1".into(),
+                turns: 2,
+            },
+            NoticeTurn {
+                terminal_epoch: "person-chat:person-timeline".into(),
+                turns: 14,
+            },
+        ] {
+            let with_turn = original.clone().with_turn(Some(turn.clone()));
+            assert_eq!(with_turn.turn, Some(turn));
+            let bytes = encode(&with_turn).unwrap();
+            let current = read(&mut bytes.as_slice()).unwrap();
+            assert_eq!(current, with_turn);
+            let payload =
+                frame::read_bytes(&mut bytes.as_slice(), MAX_NOTICE_ANSWER_BYTES).unwrap();
+            let previous: Old = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(previous.hub_notice_version, 1);
+            assert_eq!(previous.reply, None);
+            assert!(previous.status == original.status);
+        }
+
+        // Unreadable or invalid values drop only `turn` and keep the notice.
+        for invalid in [
+            serde_json::json!({"terminalEpoch": "", "turns": 1}),
+            serde_json::json!({"terminalEpoch": "   ", "turns": 1}),
+            serde_json::json!({"terminalEpoch": "bad\nepoch", "turns": 1}),
+            serde_json::json!({"terminalEpoch": "a".repeat(513), "turns": 1}),
+            serde_json::json!({"terminalEpoch": "epoch-1", "turns": 0}),
+            serde_json::json!({"terminalEpoch": "epoch-1", "turns": (1_u64 << 53)}),
+            serde_json::json!({"terminalEpoch": "epoch-1", "turns": 1, "extra": true}),
+            serde_json::json!("not an object"),
+        ] {
+            let mut wire = old.clone();
+            wire["turn"] = invalid;
+            assert_eq!(read(&mut framed(&wire).as_slice()).unwrap(), original);
+        }
+
+        // Relayed server notices never keep a turn count.
+        let relayed = HubNoticeAnswer::found("Done".into(), Some("build box".into()), "a".into());
+        let mut wire = serde_json::to_value(&relayed).unwrap();
+        wire["turn"] = serde_json::json!({"terminalEpoch": "epoch-1", "turns": 1});
+        assert_eq!(read(&mut framed(&wire).as_slice()).unwrap(), relayed);
+        assert_eq!(
+            relayed.clone().with_turn(Some(NoticeTurn {
+                terminal_epoch: "epoch-1".into(),
+                turns: 1,
+            })),
+            relayed
+        );
     }
 
     /// The answers a computer sends, as stored JSON, and what a phone reads:
@@ -761,6 +914,7 @@ mod tests {
             limit_count: None,
             limit_facts: None,
             reply: None,
+            turn: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,

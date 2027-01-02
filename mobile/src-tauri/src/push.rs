@@ -592,10 +592,26 @@ pub fn answer_from_alert(
                 return done(FailureNotice::about(&context, words.failed));
             }
             let app = app.clone();
+            let settled_agent_id = session.as_str().to_owned();
+            let settled_interaction = press.approval.interaction_session_id.as_str().to_owned();
+            let settled_request = press.approval.request_id.as_str().to_owned();
             tauri::async_runtime::spawn(async move {
                 let check = prepare_chat_alert(app.clone(), hub.clone(), session, press);
                 let result =
                     background_chat(deadline, check, || crate::hub_target(&app, &hub).ok()).await;
+                if result.is_ok() {
+                    crate::alert_withdrawal::withdraw_local(
+                        hub.clone(),
+                        crate::alert_withdrawal::LocalSettlement {
+                            chat_answer: Some(crate::alert_withdrawal::LocalChatAnswer {
+                                agent_id: settled_agent_id,
+                                interaction_session_id: Some(settled_interaction),
+                                request_id: settled_request,
+                            }),
+                            ..crate::alert_withdrawal::LocalSettlement::default()
+                        },
+                    );
+                }
                 done(result.err().and_then(|why| {
                     let body = match why {
                         ChatNotice::Unconfirmed => words.unconfirmed,
@@ -1403,6 +1419,14 @@ pub fn push_activations(
     channel: Channel<PushActivation>,
 ) {
     activations.listen(Box::new(move |activation| channel.send(activation).is_ok()));
+}
+
+/// Reconciles delivered remote alerts on this phone against each paired
+/// computer that still has shown alerts (#5689). Makes zero network calls when
+/// no remote alerts stand.
+#[tauri::command]
+pub async fn push_reconcile_delivered_alerts(app: tauri::AppHandle) {
+    crate::alert_withdrawal::reconcile_all_delivered(&app).await;
 }
 
 /// How long forgetting a computer waits for it to hear that alerts stop.
