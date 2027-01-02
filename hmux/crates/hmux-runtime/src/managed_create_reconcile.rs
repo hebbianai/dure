@@ -58,7 +58,12 @@ enum StartedReconcileResolution {
 pub(crate) fn broker() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let response = match read_managed_create_reconcile_request(&mut io::stdin()) {
         Ok(request) => match LocalSessionCatalog::from_environment() {
-            Ok(catalog) => reconcile(catalog.discovery_root(), &request),
+            Ok(catalog) => {
+                let root = catalog.discovery_root();
+                answer(reconcile_inner(root, &request, |host| {
+                    super::managed_starting_generation::ready_receipt(root, &request, host)
+                }))
+            }
             Err(error) => ManagedCreateReconcileBrokerResponse::authority_unavailable(
                 AUTHORITY_UNAVAILABLE_CODE,
                 error.to_string(),

@@ -427,7 +427,7 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
             return admission_failure(error, durable_effect);
         }
 
-        pause_after_successor_persist_for_test();
+        pause_for_test("HMUX_TEST_MANAGED_CREATE_ADVANCE_PAUSE_MARKER");
         inject_advance_fault("after_successor_persist_before_target_create");
         current_request = prepared.target;
         current_edge_created_by_call = reserved_after_terminal || successor_intent.1;
@@ -467,12 +467,12 @@ fn inject_advance_fault(point: &str) {
 fn inject_advance_fault(_point: &str) {}
 
 #[cfg(debug_assertions)]
-fn pause_after_successor_persist_for_test() {
+pub(super) fn pause_for_test(marker_variable: &str) {
     use std::fs::OpenOptions;
     use std::io::Write;
     use std::time::{Duration, Instant};
 
-    let Some(marker) = std::env::var_os("HMUX_TEST_MANAGED_CREATE_ADVANCE_PAUSE_MARKER") else {
+    let Some(marker) = std::env::var_os(marker_variable) else {
         return;
     };
     let marker = std::path::PathBuf::from(marker);
@@ -502,7 +502,7 @@ fn pause_after_successor_persist_for_test() {
 }
 
 #[cfg(not(debug_assertions))]
-fn pause_after_successor_persist_for_test() {}
+pub(super) fn pause_for_test(_marker_variable: &str) {}
 
 /// A successor created for another launch policy that never runs again is
 /// passed through: the advance continues from it under the current policy. It

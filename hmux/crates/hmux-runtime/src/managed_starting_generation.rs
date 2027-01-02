@@ -374,6 +374,67 @@ fn exited_retirement(
     }
 }
 
+/// A late broker and a reconciler can both finish the launch. The ledger
+/// accepts only the first receipt for the same generation. Never infer its
+/// permissions or required capabilities from the new launcher's request.
+pub(crate) fn ready_receipt(
+    root: &Path,
+    identity: &ManagedCreateReconcileRequest,
+    host: &ProcessDescriptor,
+) -> Result<Option<hmux_runtime_contract::ManagedCreateReceipt>, String> {
+    use hmux_host::local_protocol::lists_capability;
+    use hmux_runtime_contract::{ManagedCreateOutcome, ManagedCreateReceipt};
+
+    let Some(launch) = managed_create_ledger::launched_generation_evidence(root, identity)? else {
+        return Ok(None);
+    };
+    let (Some(generation), Some(policy)) = (launch.starting_generation(), &launch.receipt_policy)
+    else {
+        return Ok(None);
+    };
+    let discovery = DiscoveryRoot::open(root).map_err(|error| error.to_string())?;
+    let ready = match discovery
+        .find_current_manifest_by_session(identity.workspace_id(), identity.session_id())
+    {
+        Ok(found) => match found.manifest {
+            DiscoveryManifest::Ready(ready) => ready,
+            _ => return Ok(None),
+        },
+        Err(DiscoveryError::SessionNotFound | DiscoveryError::StaleDiscovery { .. }) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let common = &ready.common;
+    if launch.host_process() != host
+        || generation.idempotency_key() != identity.idempotency_key()
+        || generation.conversation_identity() != launch.conversation_identity()
+        || !common_matches_checkpoint(common, identity, generation, Some(&policy.provider_id))
+        || ready.terminal_epoch != generation.generation_fence().terminal_epoch()
+        || ready.provider_process.process_id != generation.provider_process().process_id
+        || ready.provider_process.start_marker != generation.provider_process().start_marker
+        || ready.endpoint != *generation.endpoint()
+        || ready.capability_token != generation.capability_token()
+        || !policy.required_host_capabilities.iter().all(|capability| {
+            lists_capability(SessionClass::Managed, &common.capabilities, capability)
+        })
+    {
+        return Err("managed create Ready generation differs from the released launch".into());
+    }
+    ManagedCreateReceipt::new(
+        identity.idempotency_key(),
+        identity.session_id(),
+        identity.workspace_id(),
+        &policy.provider_id,
+        policy.permission_mode,
+        root,
+        ManagedCreateOutcome::Reused,
+    )
+    .and_then(|receipt| receipt.with_generation_fence(generation.generation_fence().clone()))
+    .map(Some)
+    .map_err(|error| error.to_string())
+}
+
 fn common_matches_checkpoint(
     common: &ManifestCommon,
     identity: &ManagedCreateReconcileRequest,

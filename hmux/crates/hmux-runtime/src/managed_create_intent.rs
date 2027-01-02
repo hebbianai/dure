@@ -222,8 +222,8 @@ impl ManagedCreateIntentGuard {
         self.reservation.mark_spawn_reserved(host_process)
     }
 
-    pub(crate) fn release_with_barrier_proof(&mut self) -> Result<(), String> {
-        self.reservation.release_with_barrier_proof()
+    pub(crate) fn release_request(&mut self, request: &ManagedCreateRequest) -> Result<(), String> {
+        self.reservation.release_request(request)
     }
 
     #[cfg(unix)]
@@ -494,7 +494,9 @@ mod tests {
         };
         guard.checkpoint_pre_spawn_absence().unwrap();
         guard.mark_spawn_reserved(process()).unwrap();
-        guard.release_with_barrier_proof().unwrap();
+        guard
+            .release_request(&conversation_request("create-1", "session-1"))
+            .unwrap();
         let expected = receipt(root.path());
         guard.complete(&expected).unwrap();
         drop(guard);
@@ -603,7 +605,7 @@ mod tests {
         };
         guard.checkpoint_pre_spawn_absence().unwrap();
         guard.mark_spawn_reserved(process()).unwrap();
-        guard.release_with_barrier_proof().unwrap();
+        guard.release_request(&request("codex")).unwrap();
         let expected = receipt(root.path());
         guard.complete(&expected).unwrap();
         drop(guard);

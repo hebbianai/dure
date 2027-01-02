@@ -428,3 +428,56 @@ fn concurrent_exact_completions_converge_on_the_first_canonical_receipt() {
     assert_eq!(reuser.complete(reused.clone()).unwrap(), reused);
     assert_eq!(creator.complete(created).unwrap(), reused);
 }
+
+#[test]
+fn an_older_shard_rewrite_preserves_both_ways_to_complete_a_release() {
+    let root = secure_root();
+    let launch =
+        ManagedCreateReconcileRequest::new("create-1", "session-1", "workspace-1").unwrap();
+    let request = ManagedCreateRequest::new(
+        launch.idempotency_key(),
+        launch.session_id(),
+        launch.workspace_id(),
+        "codex",
+        PermissionMode::Default,
+        root.path(),
+        vec!["provider".into()],
+        24,
+        80,
+    )
+    .unwrap();
+    let ManagedCreateLedgerState::Prepared(mut broker) =
+        reserve_request(root.path(), &request, ManagedCreateLineageAdmission::Root).unwrap()
+    else {
+        panic!("first launch")
+    };
+    broker.checkpoint_pre_spawn_absence().unwrap();
+    broker.mark_spawn_reserved(process(101)).unwrap();
+    broker.release_request(&request).unwrap();
+
+    // Older writers reserialize every record without newer optional fields.
+    let mut stored = read_shard_or_default(&broker.shard_path).unwrap();
+    let record = stored.records.get_mut(&broker.record_key).unwrap();
+    let value = serde_json::to_value(&*record).unwrap();
+    assert!(value.get("receipt_policy").is_none());
+    assert!(value.get("receiptPolicy").is_none());
+    *record = serde_json::from_value(value).unwrap();
+    write_shard(&broker.directory, &broker.shard_path, &stored).unwrap();
+    checkpoint_starting_generation_exact(
+        root.path(),
+        "workspace-1",
+        "session-1",
+        "create-1",
+        starting_generation_fixture(202),
+    )
+    .unwrap();
+    let evidence = launched_generation_evidence(root.path(), &launch)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        evidence.receipt_policy.unwrap().permission_mode,
+        request.permission_mode()
+    );
+    let receipt = create_receipt(root.path(), "terminal-1");
+    assert_eq!(broker.complete(receipt.clone()).unwrap(), receipt);
+}

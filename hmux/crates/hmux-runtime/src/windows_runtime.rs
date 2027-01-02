@@ -577,7 +577,7 @@ fn launch_managed_with_lineage(
     };
     spawn_host_after_preflight(&packet, |host_process| {
         intent.mark_spawn_reserved(host_process)?;
-        intent.release_with_barrier_proof()?;
+        intent.release_request(&request)?;
         Ok(())
     })?;
     let receipt = managed_receipt(
