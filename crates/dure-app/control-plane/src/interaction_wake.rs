@@ -24,6 +24,7 @@ mod digest;
 mod host_watch;
 mod person;
 mod unread;
+pub(crate) mod unread_alert;
 pub(crate) mod work;
 
 pub(crate) use host_watch::{QueuedWakeWatch, SessionWatchKey};
@@ -804,6 +805,7 @@ pub(crate) async fn retry_loop(state: Arc<ServiceState>) {
         .agent_runtime_changes
         .feed_with_coalesce(Duration::ZERO);
     let mut attempted = HashMap::new();
+    let mut unread_alerts = unread_alert::UnreadAlertTracker::default();
     let mut synced_startup = false;
     let mut deadline = None;
     loop {
@@ -840,6 +842,7 @@ pub(crate) async fn retry_loop(state: Arc<ServiceState>) {
             WakeTrigger::Poll => {
                 retry_queued_wakes(&state, now, &mut attempted).await;
                 sync_watched_sessions(&state, now, false).await;
+                unread_alert::maybe_check(&state, now, &mut unread_alerts).await;
             }
             WakeTrigger::Flush => {
                 let sessions = state.wake_watch.take_flush_due();
