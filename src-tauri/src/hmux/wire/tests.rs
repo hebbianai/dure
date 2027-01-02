@@ -107,6 +107,7 @@ fn runtime_state(attention: AgentRuntimeAttention) -> AgentRuntimeStateDescripto
         attention,
         attention_since_unix_ms: None,
         compacting_since_unix_ms: None,
+        quiet_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         progress: None,
@@ -468,6 +469,18 @@ fn agent_runtime_state_projection_says_when_a_question_takes_answers() {
         serde_json::json!({ "questions": [], "takesAnswers": true })
     );
     assert_eq!(projected(false), serde_json::json!({ "questions": [] }));
+}
+
+#[test]
+fn a_quiet_foreground_turn_keeps_the_host_clock_without_provider_progress() {
+    let state = AgentRuntimeStateDescriptor {
+        activity: AgentRuntimeActivity::Working,
+        quiet_since_unix_ms: Some(1_700_000_000_000),
+        ..runtime_state(AgentRuntimeAttention::None)
+    };
+    let wire = serde_json::to_value(project_agent_runtime_state(state)).unwrap();
+    assert_eq!(wire["quietSinceUnixMs"], 1_700_000_000_000_u64);
+    assert!(wire.get("progress").is_none());
 }
 
 #[test]

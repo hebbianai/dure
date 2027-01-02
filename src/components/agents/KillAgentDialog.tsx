@@ -20,6 +20,11 @@ import { InsetPanel } from "@/components/ui/inset-panel";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import {
+	type AgentRemovalChat,
+	agentRemovalChatWarning,
+	readAgentRemovalChat,
+} from "@/lib/agents/agentRemovalChat";
 import { retainedNewAgentFolder, sameAgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
 import {
 	agentRemovalRegistrationIdentity,
@@ -37,8 +42,11 @@ import {
 	prepareAgentRemoval,
 } from "@/lib/agents/resourceLifecycle";
 import { t } from "@/lib/i18n";
+import { isTauri } from "@/lib/ipc/core";
+import { showAgentDraft } from "@/lib/workspace/window/mountedPaneWindow";
 import { gitStatus } from "@/lib/ipc";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
+import { openAgentInWork } from "@/lib/work/openWorkConversation";
 import { useStore } from "@/store";
 import { type Agent, PROVIDERS } from "@/types";
 
@@ -90,11 +98,54 @@ function removalSteps(preview: AgentRemovalPreview): RemovalStep[] {
 function removalConfirmation(agent: Agent) {
   const state = useStore.getState();
   return {
-    agent,
+    agents: [agent],
     worktree: agent.canonicalSpawn ? null : planAgentWorktreeRemoval(
       agent, state.projects.find((project) => project.id === agent.projectId),
     ),
   };
+}
+
+function useRemovalChats(agents: readonly Agent[]) {
+	const [read, setRead] = useState<{
+		agents: readonly Agent[];
+		chats: (AgentRemovalChat | undefined)[];
+	}>();
+	const hasChats = useStore((state) => isTauri() || agents.some(({ id, interactionProfile }) => interactionProfile || state.chatDrafts[id]));
+	useEffect(() => {
+		if (!hasChats) return;
+		let cancelled = false;
+		Promise.all(agents.map(readAgentRemovalChat)).then((chats) => {
+			if (!cancelled) setRead({ agents, chats });
+		});
+		return () => { cancelled = true; };
+	}, [agents, hasChats]);
+	const chats = read?.agents === agents ? read.chats : undefined;
+	const held = useStore((state) => agents.some(({ id, interactionProfile }) => {
+		const notice = state.agentRuntimeRepair[id];
+		return notice && "conversationHolderSessionId" in notice &&
+			notice.routeAuthority.profileId === interactionProfile?.backendProfileId;
+	}));
+	return {
+		reading: hasChats && !chats,
+		keepWorktree: held || chats?.some((chat) => chat?.keepWorktree),
+		warnings: chats?.flatMap((chat, index) => {
+			const text = chat && agentRemovalChatWarning(chat);
+			return text ? [{ agent: agents[index], text, draftWindow: chat?.draftWindow }] : [];
+		}),
+		async stillCurrent(deletingWorktree: boolean, steps: readonly RemovalStep[]) {
+			if (!chats) return !hasChats;
+			const current = await Promise.all(agents.map((candidate) =>
+				steps.some((step) => step.kind === "agent" && step.agent.id === candidate.id && step.status === "completed")
+					? undefined : readAgentRemovalChat(candidate),
+			));
+			if (current.every((chat, index) =>
+				chat?.queued === chats[index]?.queued && chat?.draft === chats[index]?.draft &&
+				!(deletingWorktree && chat?.keepWorktree),
+			)) return true;
+			setRead({ agents, chats: current });
+			return false;
+		},
+	};
 }
 
 export function KillAgentDialog({
@@ -109,7 +160,12 @@ export function KillAgentDialog({
   const [confirmation, setConfirmation] = useState(() =>
     removalConfirmation(agent),
   );
-  const { agent: confirmedAgent, worktree } = confirmation;
+	const [confirmationPreview, setConfirmationPreview] =
+		useState<AgentRemovalPreview | null>(null);
+	const [confirmedAgent] = confirmation.agents;
+	const affected = confirmationPreview?.agents ?? confirmation.agents;
+	const { reading, keepWorktree, warnings, stillCurrent } = useRemovalChats(affected);
+	const worktree = reading || keepWorktree ? null : confirmation.worktree;
   const expectedIdentity = agentRemovalRegistrationIdentity(confirmedAgent);
   const keptFolder = retainedNewAgentFolder(confirmedAgent.worktreePath, Boolean(worktree));
 	const initialRemovalPreview: AgentRemovalPreview | null = worktree
@@ -124,8 +180,6 @@ export function KillAgentDialog({
   const [completed, setCompleted] = useState(false);
   const [steps, setSteps] = useState<RemovalStep[]>([]);
   const [error, setError] = useState<string | null>(null);
-	const [confirmationPreview, setConfirmationPreview] =
-		useState<AgentRemovalPreview | null>(null);
   const operationRef = useRef<PreparedAgentRemoval | null>(null);
 	const displayedRemovalPreview = confirmationPreview ?? initialRemovalPreview;
   // 미커밋 변경 수 — null: 조회 중, "unknown": 확인 불가(원격·오류)
@@ -152,31 +206,53 @@ export function KillAgentDialog({
     };
   }, [worktreePath, worktreeKind]);
 
+	// A row's context menu can ask about a Chat that wasn't open.
+	const cancel = () => {
+		onClose();
+		if (steps.length || !warnings?.length) return;
+		const { agent: source, draftWindow } = warnings.find(({ agent }) => agent.id === confirmedAgent.id) ?? warnings[0];
+		const current = useStore.getState().agents.find(({ id }) => id === source.id);
+		if (current && sameAgentRemovalTarget(current, agentRemovalRegistrationIdentity(source))) {
+			if (!draftWindow) void openAgentInWork(current);
+			else void showAgentDraft(draftWindow, current.id, current.sessionId)
+				.then((shown) => shown ? undefined : openAgentInWork(current))
+				.catch(() => openAgentInWork(current));
+		}
+	};
+
   const confirm = async () => {
     setBusy(true);
     setCompleted(false);
     setError(null);
     try {
       let operation = operationRef.current;
+			if (keepWorktree && operation?.preview.worktree && !steps.length) operation = null;
       if (!operation) {
         operation = await prepareAgentRemoval(agent.id, {
 					deleteWorktree: Boolean(worktree) && deleteWorktree,
 					expectedIdentity,
         });
         operationRef.current = operation;
-				if (deleteWorktree) {
+				if (worktree && deleteWorktree) {
 					const confirmedScope = displayedRemovalPreview;
-					setConfirmationPreview(operation.preview);
 					if (
 						confirmedScope &&
 						!sameAgentRemovalPreview(confirmedScope, operation.preview)
 					) {
+						setConfirmationPreview(operation.preview);
 						setError(t("agents.remove.confirmationUpdated"));
 						return;
-      }
+					}
 				}
 			}
-			if (steps.length === 0) setSteps(removalSteps(operation.preview));
+			if (!(await stillCurrent(Boolean(operation.preview.worktree), steps))) {
+				setError(t("agents.remove.confirmationUpdated"));
+				return;
+			}
+			if (steps.length === 0) {
+				if (operation.preview.worktreeAlreadyAbsent) setConfirmationPreview(operation.preview);
+				setSteps(removalSteps(operation.preview));
+			}
       await executeAgentRemoval(operation, {
         onProgress: (progress) => {
           const key = progressKey(progress);
@@ -243,6 +319,12 @@ export function KillAgentDialog({
       >
         <DialogHeader>
           <DialogTitle>{t("common.removeAgent")}</DialogTitle>
+					{!completed && warnings?.map(({ agent: candidate, text }) => (
+						<p key={candidate.id} role="alert" className="text-sm text-foreground">
+							{affected.length > 1 && <strong className="block">{agentDisplayName(candidate)}</strong>}
+							{text}
+						</p>
+					))}
           <DialogDescription>
             {t("agents.remove.confirmDescription", {
               name: agentDisplayName(confirmedAgent),
@@ -267,7 +349,7 @@ export function KillAgentDialog({
                 checked={deleteWorktree}
 								onCheckedChange={(checked) => {
 									setDeleteWorktree(checked);
-									if (!checked && steps.length === 0) {
+									if (steps.length === 0) {
 										operationRef.current = null;
 										setConfirmationPreview(null);
 										setError(null);
@@ -404,10 +486,12 @@ export function KillAgentDialog({
         ) : (
           <DialogActionFooter
             cancelLabel={t("common.cancel")}
-            onCancel={onClose}
+            onCancel={cancel}
             confirmLabel={t("common.remove")}
             busyLabel={t("common.removing")}
             busy={busy}
+            disabled={reading}
+            icon={reading && <DureLoader decorative />}
             variant="destructive"
             onConfirm={confirm}
           />

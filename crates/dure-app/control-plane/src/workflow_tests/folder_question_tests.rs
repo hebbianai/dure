@@ -397,7 +397,6 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_folder_decline_is_a_failure_only_after_the_answer() {
     let Untrusting {
         _root,
@@ -428,7 +427,6 @@ async fn phone_folder_decline_is_a_failure_only_after_the_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_folder_removal_requires_the_declined_run_at_that_time_and_never_appends() {
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::hello::HubRequest;

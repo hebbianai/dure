@@ -448,7 +448,7 @@ describe("a pull request that closes (#2866)", () => {
   // would still take their turn for hosted runners. A run started by the
   // close joins the pull request's concurrency group, which cancels the one still
   // going, and itself runs no job.
-  const pullRequestWorkflows = ["public-repository.yml", "windows-desktop.yml", "linux-desktop.yml"].map((file) => [
+  const pullRequestWorkflows = ["public-repository.yml", "windows-desktop.yml", "linux-desktop.yml", "macos-shared-app.yml"].map((file) => [
     file,
     parse(readFileSync(resolve(repositoryRoot, ".github/workflows", file), "utf8")),
   ]);

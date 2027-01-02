@@ -1,3 +1,4 @@
+import { usePushReview } from "@/components/scm/PushReview";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Titled } from "@/components/ui/tooltip";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -76,6 +77,7 @@ function RepoCard({
   onSelectFile?: (project: Project, path: string) => void;
   onShowGitOutput?: () => void;
 }) {
+  const { review, feedback } = usePushReview(project);
   const [info, setInfo] = useState<GitInfo | null>(null);
   const [msg, setMsg] = useState("");
   useUnsentText(msg.trim() !== "");
@@ -140,7 +142,7 @@ function RepoCard({
   const undoLast = () =>
     run("undo", async () => actionFailure("undo", await runGitVerb(project, "undoLastCommit")));
 
-  const sync = () => run("sync", () => syncBranch(project));
+  const sync = () => run("sync", () => syncBranch(project, review));
 
   /** An action's own failure first; otherwise why the status couldn't be read. */
   const note = err ?? readErr;
@@ -210,6 +212,7 @@ function RepoCard({
                   버튼은 쪼개져 있지 않다. 초안 메시지를 아는 건 이 카드뿐이라
                   항목은 여기서 만들어 넘긴다. */}
               <GitActionsMenu
+                review={review}
                 project={project}
                 onDone={() => void refresh()}
                 onShowGitOutput={onShowGitOutput}
@@ -382,6 +385,7 @@ function RepoCard({
       {note && <GitFailureNote failure={note} hostId={project.sshHostId} className="px-4 pb-1" />}
       </>
       )}
+      {feedback}
     </div>
   );
 }

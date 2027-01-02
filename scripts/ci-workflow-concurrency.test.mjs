@@ -68,6 +68,7 @@ describe("CI workflow concurrency", () => {
     expect(workflows.filter(([, workflow]) => workflow.on?.pull_request).map(([file]) => file).sort()).toEqual([
       "dependabot-cargo-lockfiles.yml",
       "linux-desktop.yml",
+      "macos-shared-app.yml",
       "public-repository.yml",
       "windows-desktop.yml",
     ]);

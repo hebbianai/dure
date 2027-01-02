@@ -16,6 +16,7 @@
 //! person (a closed set of reasons on the phone, git's own words on the
 //! desktop) stays with the caller too.
 
+pub mod addresses;
 mod commits;
 // The control plane's tests write their fixtures the same way.
 #[cfg(all(test, unix))]
@@ -23,6 +24,7 @@ mod commits;
 mod fixture_executable;
 pub mod forge;
 mod numstat;
+pub mod push;
 mod reader;
 mod revision;
 

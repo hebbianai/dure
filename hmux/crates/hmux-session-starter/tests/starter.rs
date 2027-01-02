@@ -111,6 +111,14 @@ fn starter() {
             assert!(!no_other_process_counted());
             return;
         }
+        Some("drop-and-serve") => {
+            let service = std::env::var(SERVICE).unwrap();
+            hmux_session_starter::drop_inherited_files().unwrap();
+            // Reject the asker (matching `caller::may_ask` on an unsigned test
+            // binary) so `serve` returns `Ok(())` without exec'ing `launchctl`.
+            let _ = hmux_session_starter::serve(&service, |_| false, no_other_process_counted);
+            return;
+        }
         Some("null-stdio") => {
             hmux_session_starter::drop_inherited_files().unwrap();
             // SAFETY: `/dev/null` is a C string and `stat` structs are zero-initialized.
@@ -393,10 +401,14 @@ fn an_inherited_file_is_closed_before_the_starter_asks() {
     } else {
         100
     };
+    let test_exe = std::env::current_exe().unwrap();
     let pid = spawn_disclaimed_program(
-        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-session-starter")),
-        &[desk.name()],
-        &[],
+        &test_exe,
+        &["--exact", "starter", "--nocapture", "--test-threads=1"],
+        &[
+            (MODE, "drop-and-serve".into()),
+            (SERVICE, desk.name().into()),
+        ],
         &[
             (extra_write.as_raw_fd(), inherited_fd),
             (out_write.as_raw_fd(), libc::STDOUT_FILENO),
@@ -412,9 +424,18 @@ fn an_inherited_file_is_closed_before_the_starter_asks() {
                 return false;
             }
             // Both inherited descriptors are already closed while the starter
-            // is still alive and asking for its order.
+            // is still alive and asking for its order. Drain any libtest banner
+            // written to stdout before `starter()` ran and require EOF (not
+            // WouldBlock) on both pipes.
             assert_eq!((&extra_read).read(&mut [0; 1]).unwrap(), 0);
-            assert_eq!((&out_read).read(&mut [0; 1]).unwrap(), 0);
+            let mut buf = [0u8; 256];
+            loop {
+                match (&out_read).read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(error) => panic!("stdout was not closed before asking: {error}"),
+                }
+            }
             true
         },
         soon(),
@@ -434,4 +455,73 @@ fn an_inherited_file_is_closed_before_the_starter_asks() {
     .wait()
     .unwrap();
     assert!(stdio.success());
+}
+
+#[test]
+fn unsigned_shared_executable_refuses_starter_mode_even_with_service_arg() {
+    let desk = Desk::open().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_hmux-session-starter"))
+        .arg(desk.name())
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "unsigned shared executable must not enter starter mode"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("dure:"),
+        "expected loader error on stderr, got: {stderr}"
+    );
+}
+
+#[test]
+fn shared_executable_loads_and_runs_bundled_app_library() {
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().join("Dure.app");
+    let macos = app.join("Contents/MacOS");
+    let frameworks = app.join("Contents/Frameworks");
+    std::fs::create_dir_all(&macos).unwrap();
+    std::fs::create_dir_all(&frameworks).unwrap();
+
+    let exe = macos.join("dure");
+    std::fs::copy(env!("CARGO_BIN_EXE_hmux-session-starter"), &exe).unwrap();
+
+    let marker = root.path().join("ran.txt");
+    let source = root.path().join("stub_app.c");
+    std::fs::write(
+        &source,
+        "#include <stdio.h>\n#include <stdlib.h>\n\
+         void dure_app_run(void) {\n\
+           const char *p = getenv(\"DURE_TEST_MARKER\");\n\
+           if (!p) exit(91);\n\
+           FILE *f = fopen(p, \"wb\");\n\
+           if (!f) exit(92);\n\
+           fputs(\"ok\", f);\n\
+           fclose(f);\n\
+         }\n",
+    )
+    .unwrap();
+    let dylib = frameworks.join(hmux_session_starter::app_loader::APP_LIBRARY_NAME);
+    let compile = Command::new("/usr/bin/clang")
+        .args(["-dynamiclib", "-o"])
+        .arg(&dylib)
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(
+        compile.success(),
+        "failed to compile stub libdure_app.dylib"
+    );
+
+    let output = Command::new(&exe)
+        .env("DURE_TEST_MARKER", &marker)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "shared executable failed to run bundled dylib: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ok");
 }

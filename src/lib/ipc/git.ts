@@ -73,6 +73,19 @@ export async function gitAvailability(host: SshHostConfig | null): Promise<GitAv
 export const gitExecLocal = (path: string, args: string[]) =>
 	invoke<ExecResult>("git_exec", { path, args });
 
+export type PushMode = "push" | "forcePush" | "sync";
+
+export interface PushWarning {
+	visibility: "public" | "unknown" | "internal";
+	count: number;
+	commits: string[];
+}
+
+export const gitPushWarning = (path: string, mode: PushMode, host: SshHostConfig | null) =>
+	invoke<PushWarning | null>("git_push_warning", {
+		path, mode, opts: host ? hostToOpts(host) : null,
+	});
+
 /** Timeout-bounded variant of gitExecLocal — for best-effort subcommands
  *  (e.g. a default-branch fetch/probe) that must never block the caller
  *  indefinitely. On timeout the backend returns the fixed

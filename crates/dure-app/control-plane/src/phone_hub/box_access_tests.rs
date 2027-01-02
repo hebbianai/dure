@@ -7,7 +7,6 @@ use super::*;
 
 /// What the screen knows of its servers and no phone, status or kept sidebar
 /// may say.
-#[cfg(unix)]
 const PRIVATE: [&str; 8] = [
     "gate.invalid",
     "gatekeeper",
@@ -21,7 +20,6 @@ const PRIVATE: [&str; 8] = [
 
 /// A sidebar with a server that signs in with a key at `host`, and one that
 /// signs in with a password.
-#[cfg(unix)]
 fn servers(host: &str) -> SidebarLayout {
     serde_json::from_value(json!({
         "placements": {}, "desktop_order": [format!("Work at {}", host.len())],
@@ -49,7 +47,6 @@ fn file(dure_home: &Path) -> PathBuf {
 }
 
 /// Publish `sidebar` from `screen` and wait until the hub took it.
-#[cfg(unix)]
 async fn publish(service: &PhoneHubService, screen: &Attachment, sidebar: SidebarLayout) {
     let order = sidebar.desktop_order.clone();
     screen.publish_layout(sidebar);
@@ -82,7 +79,6 @@ async fn off(service: &PhoneHubService) -> Result<Value, BackendDispatchError> {
 /// The hub keeps how to reach a server in its own file alone: not a password
 /// server's address, and no stored password's name. It outlives the screen and
 /// this backend.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn how_servers_are_reached_is_kept_and_told_to_nobody() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -144,7 +140,6 @@ async fn how_servers_are_reached_is_kept_and_told_to_nobody() {
 }
 
 /// A server that moved is kept at its new address alone.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_moved_is_kept_at_its_new_address() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -161,7 +156,6 @@ async fn a_server_that_moved_is_kept_at_its_new_address() {
 
 /// Turning the hub off deletes it, and what the attached screen publishes
 /// meanwhile is not kept. The sidebar, which says no address, is.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn turning_the_hub_off_ends_what_is_kept_of_servers() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -189,10 +183,6 @@ async fn turning_the_hub_off_ends_what_is_kept_of_servers() {
 /// The hub is off also when the file can't be deleted, and the person hears
 /// that something stayed. Trying again deletes it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_file_that_stays_is_said_when_the_hub_is_turned_off() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -217,7 +207,6 @@ async fn a_file_that_stays_is_said_when_the_hub_is_turned_off() {
 
 /// A home that broke keeps its folder: turning the hub off deletes the file
 /// there, and starting over does before the folder is set aside.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broken_home_is_left_without_how_servers_are_reached() {
     let start_over = json!({ "schemaVersion": 1, "ownerChannel": "stable" });
@@ -253,10 +242,6 @@ async fn a_broken_home_is_left_without_how_servers_are_reached() {
 /// Turning the hub off is kept also where its home broke since it was last
 /// read: once that is put right, the hub is still off.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_hub_turned_off_as_its_home_broke_stays_off() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -275,7 +260,6 @@ async fn a_hub_turned_off_as_its_home_broke_stays_off() {
 /// It is there for a phone alone. It goes with the last one, from memory too,
 /// while the sidebar and the hub itself stay, and nothing the app publishes
 /// after that is kept.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn it_goes_with_the_last_phone() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -284,16 +268,15 @@ async fn it_goes_with_the_last_phone() {
     publish(&service, &screen, servers("gate.invalid")).await;
     assert!(!file(dure_home.path()).exists(), "no phone is paired");
 
-    let pair = json!({ "schemaVersion": 1, "label": "phone" });
-    let first = operation(&service, PAIR, pair.clone()).await;
-    let last = operation(&service, PAIR, pair).await;
+    let first = Phone::pair(&service).await;
+    let last = Phone::pair(&service).await;
     publish(&service, &screen, servers("moved.gate.example")).await;
     assert!(file(dure_home.path()).exists());
     let boxes = service.kept_boxes().await.unwrap();
 
-    device(&service, REVOKE, &first["deviceId"]).await;
+    device(&service, REVOKE, &json!(first.field("deviceId"))).await;
     assert!(file(dure_home.path()).exists(), "a phone is left");
-    let revoked = device(&service, REVOKE, &last["deviceId"]).await;
+    let revoked = device(&service, REVOKE, &json!(last.field("deviceId"))).await;
     assert_eq!(revoked["revoked"], true);
     assert!(boxes.value().is_empty());
     assert!(!file(dure_home.path()).exists());
@@ -305,7 +288,6 @@ async fn it_goes_with_the_last_phone() {
 
 /// A code somebody may still redeem counts as a phone. It ends when the code
 /// is taken back, and when it runs out with nobody asking the hub anything.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn it_goes_with_the_last_code_nobody_redeemed() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -339,19 +321,14 @@ async fn it_goes_with_the_last_code_nobody_redeemed() {
 /// Removing the last phone works also when the file can't be deleted, and the
 /// hub deletes it as soon as it can, at the next start too.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_last_phone_goes_though_the_file_stays() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
-    let pair = json!({ "schemaVersion": 1, "label": "phone" });
-    let phone = operation(&service, PAIR, pair).await;
+    let phone = Phone::pair(&service).await;
     let stuck = file(dure_home.path());
     std::fs::create_dir(&stuck).unwrap();
 
-    let revoked = device(&service, REVOKE, &phone["deviceId"]).await;
+    let revoked = device(&service, REVOKE, &json!(phone.field("deviceId"))).await;
     assert_eq!(revoked["revoked"], true);
     let boxes = service.kept_boxes().await.unwrap();
     {
@@ -378,7 +355,7 @@ async fn the_last_phone_goes_though_the_file_stays() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn a_full_hosts_own_hub_keeps_none() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -408,7 +385,6 @@ async fn a_full_hosts_own_hub_keeps_none() {
 
 /// Once the app is gone the hub reaches a server itself, by what is kept of it at
 /// that moment, and says why it can't. A phone reads nothing of how.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_is_the_hubs_own_to_reach_once_the_app_is_gone() {
     let dure_home = tempfile::tempdir().unwrap();

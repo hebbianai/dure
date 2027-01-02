@@ -225,6 +225,23 @@ impl CliEditor {
     }
 }
 
+impl TerminalReplay {
+    /// Compare the visible transcript at load-sampling pace, keeping no
+    /// text. For unrecognized or large screens count every write.
+    pub(super) fn drawn_transcript(&self) -> Option<u64> {
+        let (rows, cols) = self.terminal.size();
+        if !self.program_status.drawn_work()
+            || self.program_status.turn_state() != Some(ProgramStatusState::Working)
+            || usize::from(rows) * usize::from(cols) > 32_768
+        {
+            return None;
+        }
+        let (provider, editor) = self.drawn_editor()?;
+        let (_, top) = editor.with_top(self)?;
+        turn_rows::working_transcript(provider, top, |row| row_text(self, row))
+    }
+}
+
 fn preview(text: &str, limit: usize) -> String {
     let units = text.encode_utf16().take(limit).collect::<Vec<_>>();
     String::from_utf16_lossy(&units).trim_end().to_owned()

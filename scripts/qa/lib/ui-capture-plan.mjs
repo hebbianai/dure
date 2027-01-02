@@ -148,6 +148,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "git-push": {
+    page: "scripts/qa/git-push.fixture.html",
+    viewport: { width: 760, height: 520 },
+    scenes: ["public", "unknown", "internal", "force", "force-checking"].flatMap((state) => [state + "-en", state + "-ko"]),
+    about: "Email address review before push and force push, and the notice after an internal push",
+  },
+  "phone-access": {
+    page: "scripts/qa/phone-access.fixture.html",
+    viewport: { width: 720, height: 900 },
+    scenes: ["en", "ko"],
+    about: "Settings → Phone, waiting for a key, earlier pairings, conflicts and per-server access",
+  },
   "pane-restart": {
     page: "scripts/qa/one-interface.fixture.html",
     viewport: { width: 920, height: 800 },
@@ -640,6 +652,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 760 },
     scenes: ["menu-title", "menu-row", "menu-plan", "menu-stop", "menu-wait", "menu-project"].flatMap((state) => [state, `${state}-ko`]),
     about: "A Chat at rest that another provider can go on with: its logins from the title's and the row's menu, why it can't go in Plan, and the questions before a move stops its work, or waits for its end, or leaves the project's accounts",
+  },
+  "work-quiet": {
+    page: "scripts/qa/work-heavy-turn.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["quiet"],
+    about: "A foreground turn with no terminal output and little CPU use for over an hour",
   },
   "work-heavy-turn": {
     page: "scripts/qa/work-heavy-turn.fixture.html",

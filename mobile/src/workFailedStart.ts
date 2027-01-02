@@ -37,9 +37,17 @@ export function showRemoval(
 ): void {
 	const target = state.removeConfirm;
 	if (target) {
-		const cancel = back(() => { if (!target.busy) setState({ removeConfirm: undefined }); });
-		const confirm = () => {
+		const close = back(() => {
+			if (!target.busy) setState({ removeConfirm: undefined });
+		});
+		const cancel = () => {
 			if (target.busy) return;
+			close();
+			if (target.unsent) target.openChat?.();
+		};
+		const confirm = async () => {
+			if (target.busy) return;
+			if (target.recheck && !(await target.recheck())) return;
 			setState({ removeConfirm: { ...target, busy: true } });
 			void remover.remove(target);
 		};

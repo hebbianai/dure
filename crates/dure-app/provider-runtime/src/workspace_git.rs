@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 
 mod checkout;
 mod cloud_branch;
-pub use cloud_branch::personal_address;
 pub(crate) mod destination;
 mod existing_checkout;
 pub(crate) mod process;

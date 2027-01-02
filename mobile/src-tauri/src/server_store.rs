@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 /// an older build reads past them, and an entry without them has a meaning of
 /// its own.
 pub const STORE_VERSION: u32 = 3;
+pub(crate) const STORE_FILE: &str = "servers.json";
 
 /// How confined the phone's attach key is on the server, as reported by the
 /// laptop that installed it.
@@ -83,6 +84,9 @@ pub struct ServerEntry {
     /// Stable identity for the entry, chosen by the client that created it.
     /// Not the hostname: a user may keep two accounts on one box.
     pub id: String,
+    /// The ID in a computer's lists, only when the phone needed a separate row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_id: Option<String>,
     /// User-facing name. Free text.
     pub label: String,
     pub host: String,
@@ -156,6 +160,12 @@ pub struct ServerDocument {
     pub servers: Vec<ServerEntry>,
 }
 
+/// A display name and the computer it already names, if any.
+pub(crate) struct ServerLabel {
+    pub text: String,
+    pub hub_id: Option<String>,
+}
+
 impl ServerDocument {
     #[must_use]
     pub fn empty() -> Self {
@@ -164,7 +174,83 @@ impl ServerDocument {
             servers: Vec::new(),
         }
     }
+
+    /// Only the presentation carries the computer name. In particular an edit
+    /// always starts with the bare label, even while a twin exists.
+    pub(crate) fn display_label(
+        &self,
+        row: &ServerEntry,
+        hubs: &[crate::hub_store::HubEntry],
+    ) -> ServerLabel {
+        if self
+            .servers
+            .iter()
+            .any(|other| other.id != row.id && other.label == row.label)
+        {
+            // Use the first named grant in stored hub order, independent of
+            // the order of grants or the sorting in Settings.
+            if let Some(hub) = hubs
+                .iter()
+                .find(|hub| row.granted_by.contains(&hub.id) && !hub.box_label.trim().is_empty())
+            {
+                return ServerLabel {
+                    text: format!("{} · {}", row.label, hub.box_label.trim()),
+                    hub_id: Some(hub.id.clone()),
+                };
+            }
+        }
+        ServerLabel {
+            text: row.label.clone(),
+            hub_id: None,
+        }
+    }
+
+    /// Resolve before writing a key. Matching the account first lets a grant
+    /// join any existing row, including a second one under the same alias.
+    fn resolve(&self, entry: &mut ServerEntry, source: Source) -> Option<&ServerEntry> {
+        let invitation = matches!(source, Source::Invitation);
+        let mut named = self
+            .servers
+            .iter()
+            .filter(|row| row.computer_id() == entry.id);
+        let held = named
+            .clone()
+            .find(|row| row.is_same_account(entry))
+            .or_else(|| {
+                named
+                    .clone()
+                    .find(|row| row.granted_by.len() == 1 && row.granted_by == entry.granted_by)
+            })
+            .or_else(|| named.find(|row| !row.paired || invitation && row.granted_by.is_empty()));
+
+        let occupied = |id: &str| self.servers.iter().any(|row| row.id == id);
+        let id = if let Some(row) = held {
+            row.id.clone()
+        } else if !entry.id.starts_with(ROW_PREFIX) && !occupied(&entry.id) {
+            return None;
+        } else {
+            // Reserve the namespace even for a wire ID that looks exactly
+            // like a phone ID. Never displace an existing row or its key.
+            let mut slot = 1;
+            loop {
+                let candidate = format!("{ROW_PREFIX}{slot}:{}", entry.id);
+                if !occupied(&candidate) {
+                    break candidate;
+                }
+                slot += 1;
+            }
+        };
+        if id != entry.id {
+            entry.computer_id = Some(std::mem::replace(&mut entry.id, id));
+        }
+        held
+    }
 }
+
+// Phone additions use UUIDs and SSH aliases use host-ssh-config-… . The
+// suffix is reversible even if a previous build drops the optional field.
+// identity_store hashes the entire string, so no part becomes a path.
+const ROW_PREFIX: &str = "dure:mobile:";
 
 #[derive(Debug)]
 pub enum ServerStoreError {
@@ -214,6 +300,10 @@ impl std::fmt::Display for ServerStoreError {
 impl std::error::Error for ServerStoreError {}
 
 impl ServerEntry {
+    pub(crate) fn computer_id(&self) -> &str {
+        self.computer_id.as_deref().unwrap_or(&self.id)
+    }
+
     /// An ID can come from an alias that two computers use for different
     /// servers, so only the account says whether two rows are the same one.
     pub(crate) fn is_same_account(&self, held: &ServerEntry) -> bool {
@@ -300,7 +390,7 @@ pub fn load(path: &Path) -> Result<ServerDocument, ServerStoreError> {
         }
     };
 
-    let document: ServerDocument =
+    let mut document: ServerDocument =
         serde_json::from_slice(&bytes).map_err(|error| ServerStoreError::Unreadable {
             detail: error.to_string(),
         })?;
@@ -313,6 +403,16 @@ pub fn load(path: &Path) -> Result<ServerDocument, ServerStoreError> {
     }
 
     validate_document(&document)?;
+    for row in &mut document.servers {
+        if row.paired && row.computer_id.is_none() {
+            row.computer_id = row
+                .id
+                .strip_prefix(ROW_PREFIX)
+                .and_then(|id| id.split_once(':'))
+                .filter(|(slot, original)| slot.parse::<usize>().is_ok() && !original.is_empty())
+                .map(|(_, original)| original.to_owned());
+        }
+    }
     Ok(document)
 }
 
@@ -358,6 +458,7 @@ pub fn upsert(path: &Path, entry: ServerEntry) -> Result<ServerDocument, ServerS
             let granted_by = std::mem::take(&mut held.granted_by);
             let label_given = held.label_given || entry.label_given;
             *held = ServerEntry {
+                computer_id: held.computer_id.take(),
                 granted_by,
                 label_given,
                 ..entry
@@ -385,6 +486,7 @@ pub fn save_edit(
     match document.servers.iter_mut().find(|held| held.id == entry.id) {
         Some(held) => {
             let granted_by = std::mem::take(&mut held.granted_by);
+            entry.computer_id.clone_from(&held.computer_id);
             match label_edit {
                 LabelEdit::Keep => {
                     entry.label.clone_from(&held.label);
@@ -419,38 +521,77 @@ pub fn save_edit(
 
 /// Takes a paired inventory into the list, in one save.
 ///
-/// Upsert by id. Each inventory speaks only for the servers it names.
+/// Each inventory speaks only for the servers it names.
 /// Withdrawing one computer's grants is a separate step.
 ///
 /// One save for the whole batch, not one per server, so a failure part-way
 /// leaves the previous list whole rather than half the inventory.
 pub fn adopt(path: &Path, incoming: Vec<ServerEntry>) -> Result<ServerDocument, ServerStoreError> {
     let mut document = load(path)?;
-    adopt_into(&mut document, incoming)?;
+    adopt_into(&mut document, incoming, Source::Invitation)?;
     save(path, &document)?;
     Ok(document)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    Invitation,
+    FirstList,
+    List,
+}
+
+#[derive(Default)]
+pub(crate) struct Changes {
+    pub incoming: Vec<ServerEntry>,
+    pub gone: Vec<String>,
+}
+
 /// Apply a batch to a loaded document so withdrawals can share the same save.
+/// Return the actual phone rows for key storage and pairing feedback.
 pub(crate) fn adopt_into(
     document: &mut ServerDocument,
     incoming: Vec<ServerEntry>,
-) -> Result<(), ServerStoreError> {
+    source: Source,
+) -> Result<Changes, ServerStoreError> {
     for entry in &incoming {
         entry.validate()?;
     }
+    let mut changes = Changes::default();
     for mut entry in incoming {
-        match document.servers.iter_mut().find(|held| held.id == entry.id) {
-            Some(held) => {
-                entry.join_grants(held);
-                entry.keep_given_label(held);
-                *held = entry;
+        let computer = entry.granted_by.first().cloned();
+        if let Some(held) = document.resolve(&mut entry, source) {
+            if !matches!(source, Source::Invitation) && !held.paired {
+                continue;
             }
-            None => document.servers.push(entry),
+            if matches!(source, Source::FirstList)
+                && computer
+                    .as_ref()
+                    .is_some_and(|id| held.granted_by.contains(id))
+            {
+                continue;
+            }
+            entry.join_grants(held);
+            entry.keep_given_label(held);
         }
+        // The grant may have moved off a shared account, or onto a row
+        // another computer already granted. Only one row keeps it.
+        if let Some(computer) = computer {
+            changes
+                .gone
+                .extend(take_back_where(document, &computer, false, |row| {
+                    row.id != entry.id && row.computer_id() == entry.computer_id()
+                }));
+        }
+        match document.servers.iter_mut().find(|held| held.id == entry.id) {
+            Some(held) => *held = entry.clone(),
+            None => document.servers.push(entry.clone()),
+        }
+        changes.incoming.push(entry);
     }
-    document.version = STORE_VERSION;
-    Ok(())
+    if !changes.incoming.is_empty() {
+        document.version = STORE_VERSION;
+    }
+    Ok(changes)
 }
 
 fn box_label_for<'a>(server: &ServerEntry, boxes: &'a [HubBox]) -> Option<&'a str> {
@@ -522,7 +663,7 @@ pub fn take_back(
 pub(crate) fn take_back_where(
     document: &mut ServerDocument,
     computer: &str,
-    last_computer: bool,
+    include_unattributed: bool,
     withdraw: impl Fn(&ServerEntry) -> bool,
 ) -> Vec<String> {
     let mut gone = Vec::new();
@@ -532,7 +673,8 @@ pub(crate) fn take_back_where(
         }
         let unknown = entry.granted_by.is_empty();
         entry.granted_by.retain(|granted| granted != computer);
-        let goes = entry.paired && entry.granted_by.is_empty() && (!unknown || last_computer);
+        let goes =
+            entry.paired && entry.granted_by.is_empty() && (!unknown || include_unattributed);
         if goes {
             gone.push(entry.id.clone());
         }
@@ -577,6 +719,7 @@ mod tests {
     fn entry(id: &str) -> ServerEntry {
         ServerEntry {
             id: id.to_string(),
+            computer_id: None,
             label: "작업 서버".to_string(),
             host: "box.example".to_string(),
             port: 22,
@@ -860,6 +1003,97 @@ mod tests {
         assert_eq!(document.servers, [entry("typed-by-hand")]);
     }
 
+    #[test]
+    fn only_twins_name_the_first_granting_computer_in_storage_order() {
+        let mut servers = ServerDocument::empty();
+        let mut first = granted(&["studio"]);
+        first.label = "build".into();
+        let mut second = granted(&["mac", "travel"]);
+        second.id = "second".into();
+        second.label = "build".into();
+        let hubs: Vec<crate::hub_store::HubEntry> = [
+            ("travel", "Travel"),
+            ("studio", " Studio Mac "),
+            ("mac", "MacBook Pro"),
+        ]
+        .map(|(id, name)| {
+            serde_json::from_value(serde_json::json!({
+                "id":id, "box_label":name, "endpoint":"example:1", "fingerprint":id, "token":""
+            }))
+            .unwrap()
+        })
+        .into();
+        servers.servers.push(first);
+        let single = servers.display_label(&servers.servers[0], &hubs);
+        assert_eq!(single.text, "build");
+        assert!(single.hub_id.is_none());
+        servers.servers.push(second);
+        assert_eq!(
+            servers.display_label(&servers.servers[0], &hubs).text,
+            "build · Studio Mac"
+        );
+        let shared = servers.display_label(&servers.servers[1], &hubs);
+        assert_eq!(shared.text, "build · Travel");
+        assert_eq!(shared.hub_id.as_deref(), Some("travel"));
+        assert_eq!(
+            servers.display_label(&servers.servers[0], &[]).text,
+            "build"
+        );
+        servers.servers[1].label = "Mine".into();
+        servers.servers[1].label_given = true;
+        assert_eq!(
+            servers.display_label(&servers.servers[0], &hubs).text,
+            "build"
+        );
+        assert_eq!(
+            servers.display_label(&servers.servers[1], &hubs).text,
+            "Mine"
+        );
+    }
+
+    #[test]
+    fn a_second_invitation_keeps_its_row_across_pairings_and_account_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("servers.json");
+        let first = granted(&["laptop"]);
+        adopt(&path, vec![first.clone()]).unwrap();
+        let mut second = granted(&["desktop"]);
+        second.username = "another".into();
+        let rows = adopt(&path, vec![second.clone()]).unwrap().servers;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], first);
+        assert_ne!(rows[1].id, first.id);
+        let id = &rows[1].id;
+        for user in ["another", "new"] {
+            second.username = user.into();
+            let paired = adopt(&path, vec![second.clone()]).unwrap().servers;
+            assert_eq!(paired.len(), 2);
+            assert_eq!(paired[0], first);
+            assert_eq!(&paired[1].id, id);
+            assert_eq!(paired[1].username, user);
+        }
+        let mut alias = granted(&["laptop"]);
+        alias.id = id.clone();
+        let with_alias = adopt(&path, vec![alias]).unwrap().servers;
+        assert_eq!(with_alias.len(), 3);
+        assert_eq!(with_alias[1].granted_by, ["desktop"]);
+    }
+
+    #[test]
+    fn an_invitation_can_update_a_manual_or_unattributed_row() {
+        for stored in [entry("box"), paired_entry("box")] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("servers.json");
+            upsert(&path, stored).unwrap();
+            let mut incoming = granted(&["desktop"]);
+            incoming.username = "another".into();
+            assert_eq!(
+                adopt(&path, vec![incoming.clone()]).unwrap().servers,
+                [incoming]
+            );
+        }
+    }
+
     /// Two computers with the same alias in `~/.ssh/config` grant one row.
     #[test]
     fn a_server_two_computers_grant_records_both() {
@@ -883,13 +1117,17 @@ mod tests {
             host_key_fingerprint: "SHA256:another".to_string(),
             ..granted(&["desktop"])
         };
-        assert_eq!(pair(elsewhere.clone()), [elsewhere]);
+        let split = pair(elsewhere.clone());
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0], granted(&["laptop"]));
+        assert_eq!(split[1].granted_by, ["desktop"]);
+        assert!(split[1].is_same_account(&elsewhere));
         let account = ServerEntry {
             host_key_fingerprint: "SHA256:another".to_string(),
             username: "another".to_string(),
             ..granted(&["laptop"])
         };
-        assert_eq!(pair(account.clone()), [account]);
+        assert_eq!(pair(account.clone()), [account, split[1].clone()]);
     }
 
     #[test]

@@ -67,6 +67,7 @@ mod presented_media;
 mod local_directories;
 mod ghx;
 mod git_checkout_instance;
+mod git_push;
 mod gitx;
 mod git_availability;
 mod git_repository;
@@ -2193,6 +2194,14 @@ fn listen_for_reopen(app: &tauri::AppHandle, name: &str) {
     });
 }
 
+/// Entry point loaded from `Contents/Frameworks/libdure_app.dylib` by the
+/// shared macOS executable (#4060). A panic crossing `extern "C"` aborts.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+pub extern "C" fn dure_app_run() {
+    run();
+}
+
 pub fn run() {
     #[cfg(target_os = "macos")]
     dure_backend_client::standard_streams::drop_sockets();
@@ -2621,6 +2630,7 @@ pub fn run() {
             git_availability::git_availability,
             git_repository::local_repository_status,
             git_exec,
+            git_push::git_push_warning,
             git_exec_bounded,
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,

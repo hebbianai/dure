@@ -19,6 +19,7 @@ import "./confirmDialog.css";
 
 import { element } from "./dom";
 import { t } from "./i18n";
+import type { RequestPresses } from "./requestPress";
 
 export interface ConfirmDialogModel {
   readonly title: string;
@@ -30,6 +31,10 @@ export interface ConfirmDialogModel {
   readonly confirmLabel: string;
   /** What is asked for loses nothing: the button isn't coloured as a danger. */
   readonly plain?: boolean;
+  /** Wait for the consequences before allowing confirmation. Cancel stays available. */
+  readonly checking?: boolean;
+  /** A warning just appeared and moved the button under the person's finger. */
+  readonly presses?: RequestPresses;
   /** The work is already running; both buttons refuse further presses. */
   readonly busy?: boolean;
 }
@@ -56,7 +61,7 @@ export function renderConfirmDialog(
     "aria-describedby",
     model.lead ? `${LEAD_ID} ${DESCRIPTION_ID}` : DESCRIPTION_ID,
   );
-  overlay.setAttribute("aria-busy", String(busy));
+  overlay.setAttribute("aria-busy", String(busy || model.checking === true));
 
   const panel = element("div", "confirm-dialog__panel");
   const title = element("h2", "confirm-dialog__title", model.title);
@@ -80,8 +85,12 @@ export function renderConfirmDialog(
     model.confirmLabel,
   );
   confirm.type = "button";
-  confirm.disabled = busy;
-  confirm.addEventListener("click", actions.confirm);
+  const disabled = busy || model.checking === true;
+  if (model.presses) model.presses.wire(confirm, "confirm", () => disabled, actions.confirm);
+  else {
+    confirm.disabled = disabled;
+    confirm.addEventListener("click", actions.confirm);
+  }
 
   overlay.addEventListener("keydown", (event) => {
     if (busy) return;
@@ -91,7 +100,10 @@ export function renderConfirmDialog(
       return;
     }
     if (event.key !== "Tab") return;
-    if (event.shiftKey && document.activeElement === cancel) {
+    if (confirm.disabled) {
+      event.preventDefault();
+      cancel.focus();
+    } else if (event.shiftKey && document.activeElement === cancel) {
       event.preventDefault();
       confirm.focus();
     } else if (!event.shiftKey && document.activeElement === confirm) {

@@ -39,7 +39,7 @@ fn a_change_a_busy_program_or_an_unread_load_keeps_the_first_step() {
             ..STEADY
         },
         Inspection {
-            cpu_percent: Some(IDLE_CPU_PERCENT),
+            cpu_percent: Some(ProcessLoadObservation::IDLE_CPU_PERCENT),
             ..STEADY
         },
         Inspection {

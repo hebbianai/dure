@@ -8,6 +8,7 @@ import type {
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationTypes";
 import { sentences, t } from "@/lib/i18n";
+import { shortCommitIds } from "@/lib/scm/commitIds";
 
 /** dure_app::AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1 */
 const CLOUD_RESULT_EVIDENCE_KIND = "cloud_result";
@@ -138,8 +139,7 @@ function addressWarning(value: unknown): string | undefined {
 		!commits.every((id) => typeof id === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id))
 	) return;
 	// Three show which commits it is about. The agent that started the task has them all.
-	const named = commits.slice(0, 3);
-	const ids = named.map((id) => id.slice(0, 8)).join(", ") + (count > named.length ? ", …" : "");
+	const ids = shortCommitIds(commits, count);
 	return sentences([
 		t(count === 1 ? "agents.chat.cloudAddress.one" : "agents.chat.cloudAddress.many", { count, ids }),
 		t(ADDRESS_AUDIENCE[audience]),

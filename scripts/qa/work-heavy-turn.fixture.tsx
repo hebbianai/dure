@@ -1,6 +1,6 @@
 // Work waiting line and Settings › Agents limit for `dure turn` (#4860),
 // over the canned backend of `pnpm ui:capture`.
-// `?scene=` picks: `empty`, `few`, `many`, `narrow`, `few-ko`,
+// `?scene=` picks: `quiet`, `empty`, `few`, `many`, `narrow`, `few-ko`,
 // `settings-auto`, `settings-busy`, `settings-limit`, `settings-auto-ko`.
 import { createRoot } from "react-dom/client";
 import { HeavyTurnLimitSetting } from "@/components/settings/HeavyTurnLimitSetting";
@@ -103,11 +103,11 @@ if (baseScene.startsWith("settings-")) {
 	const NAMES =
 		baseScene === "many"
 			? ["cargo-tests", "frontend-build", "mobile-vitest", "python-suite", "release-check", "deploy-approval"]
-			: ["cargo-tests", "release-notes", "search-speed"];
+			: [baseScene === "quiet" ? "test-run" : "cargo-tests", "release-notes", "search-speed"];
 
 	const TALKS = NAMES.map((name, at) => ({
 		name,
-		minutes: 2 + at * 5,
+		minutes: baseScene === "quiet" && at === 0 ? 105 : 2 + at * 5,
 		body: [
 			"Running the workspace tests now.",
 			"Updating the release notes for the new turn queue.",
@@ -203,7 +203,7 @@ if (baseScene.startsWith("settings-")) {
 	);
 
 	const heavyTurnWaits: Record<string, HeavyTurnWait> =
-		baseScene === "empty"
+		baseScene === "empty" || baseScene === "quiet"
 			? {}
 			: baseScene === "many"
 				? {
@@ -244,6 +244,7 @@ if (baseScene.startsWith("settings-")) {
 					attention: displayStates[id] === "blocked" ? "approval_required" : "none",
 					source: "provider_event",
 					turnCompletedCount: "1",
+					...(baseScene === "quiet" && id === agents[0].id && { quietSinceUnixMs: NOW - 83 * MINUTE }),
 				} as const,
 			]),
 		),

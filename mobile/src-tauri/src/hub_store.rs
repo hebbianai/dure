@@ -228,8 +228,8 @@ fn load_with(
     Ok(document)
 }
 
-/// The document as the file holds it.
-fn read_file(path: &Path) -> Result<HubDocument, HubStoreError> {
+/// Read just the document, without asking the credential store for tokens.
+pub(crate) fn read_file(path: &Path) -> Result<HubDocument, HubStoreError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HubDocument::default()),

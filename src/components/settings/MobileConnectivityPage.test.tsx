@@ -35,9 +35,9 @@ const {
 				redeemable_for_ms: 300_000,
 			}),
 		),
-		mobilePairingAccess: vi.fn(async () => [] as PhoneAccess[]),
+		mobilePairingAccess: vi.fn(async () => [] as PhoneAccess[] | PhoneAccessList),
 		mobilePairingSetAccess: vi.fn<() => Promise<string>>(),
-		onMobilePairingAccess: vi.fn(async (_read: () => void) => () => {}),
+		onMobilePairingAccess: vi.fn(async (_read: (phonesChanged?: boolean) => void) => () => {}),
 		mobilePairingSupportsHostIds: vi.fn(async () => true),
 		mobilePairingNetworks: vi.fn(async () => [
 			{ address: "100.64.1.2", interface: "utun3", tailnet: true },
@@ -83,11 +83,10 @@ vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 }));
 
 import type { HubHostState } from "@/lib/hub/hostState";
-import type { PhoneAccess, PairedDevice, PushServiceInUse } from "@/lib/ipc";
+import type { PhoneAccess, PhoneAccessList, PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { settingsEnglishTranslations as english } from "@/locales/en/settings";
 import { useStore } from "@/store";
-import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
 
 /** The phone has now redeemed the code. Run the next scheduled list read. */
@@ -119,14 +118,6 @@ afterEach(() => {
 	hubConnectionOn.mockResolvedValue(true);
 	hubPushService.mockReset();
 	hubPushService.mockResolvedValue({ kind: "official" });
-});
-
-it("says on Windows that no phone can connect yet, and offers no pairing (#1954)", async () => {
-	setDesktopPlatform("windows");
-	const { container } = render(<MobileConnectivityPage />);
-	await vi.waitFor(() => expect(container.textContent).toContain(t("settings.hubRelay.notOnWindows")));
-	expect(screen.queryByRole("button", { name: t("settings.mobile.install.pairCta") })).toBeNull();
-	expect(screen.queryByText(t("settings.mobile.subtitle"))).toBeNull();
 });
 
 describe("Direct server access for a paired phone", () => {
@@ -338,6 +329,112 @@ describe("Direct server access for a paired phone", () => {
 		expect(english["settings.mobile.access.identityChanged"]).toBe(
 			"This server's identity changed. If you reinstalled it, pair this phone again.",
 		);
+	});
+
+	it("keeps an old Host's advice and other phone lines intact", async () => {
+		useStore.setState({ sshHosts: hosts });
+		hubDevices.mockResolvedValue([{
+			device_id: "one", label: "Pixel", redeemed: { at_ms: 1, connected: true },
+			alerts: { state: "off" }, answers_allowed: false,
+		}]);
+		mobilePairingAccess.mockResolvedValue([]);
+		render(<MobileConnectivityPage />);
+		await screen.findByText(t("settings.mobile.access.noKey"));
+		expect(screen.getByText(t("settings.mobile.devices.alerts.off"))).toBeTruthy();
+		expect(screen.getByText(t("settings.mobile.answers.waiting"))).toBeTruthy();
+		expect(screen.queryByRole("switch")).toBeNull();
+	});
+
+	it("updates the advice when the hub learns of a conflict while Settings is open", async () => {
+		useStore.setState({ sshHosts: hosts });
+		const phone = { device_id: "one", label: "Pixel", redeemed: { at_ms: 1, connected: false } };
+		hubDevices.mockResolvedValue([phone]);
+		mobilePairingAccess.mockResolvedValue({ serverKeys: true, devices: [] });
+		render(<MobileConnectivityPage />);
+		await screen.findByText(t("settings.mobile.access.openPhone"));
+		hubDevices.mockResolvedValue([{ ...phone, servers: { refused: true } }]);
+		await act(async () => onMobilePairingAccess.mock.calls[0][0](true));
+		await screen.findByText(t("settings.mobile.access.keyConflict"));
+		expect(screen.queryByText(t("settings.mobile.access.openPhone"))).toBeNull();
+	});
+
+	it("asks for an update only after the phone's invitation ended without a key", async () => {
+		useStore.setState({ sshHosts: hosts });
+		hubDevices.mockResolvedValue([{ device_id: "one", label: "Pixel", redeemed: { at_ms: 1, connected: true } }]);
+		mobilePairingAccess.mockResolvedValue({ serverKeys: true, devices: [], inviting: "one" });
+		render(<MobileConnectivityPage />);
+		await screen.findByText("Pixel");
+		await waitFor(() => expect(mobilePairingAccess).toHaveBeenCalled());
+		await act(async () => {});
+		expect(screen.queryByText(t("settings.mobile.access.updatePhone"))).toBeNull();
+		mobilePairingAccess.mockResolvedValue({ serverKeys: true, devices: [] });
+		await act(async () => onMobilePairingAccess.mock.lastCall?.[0](false));
+		await screen.findByText(t("settings.mobile.access.updatePhone"));
+	});
+
+	it("offers another try for a key that isn't recorded yet, and drops the sentence once it is", async () => {
+		const [phone] = listed([]);
+		mobilePairingAccess.mockResolvedValue({ serverKeys: true, devices: [{ ...phone, keyPending: true }] });
+		mobilePairingSetAccess.mockResolvedValue("keyPending");
+		open();
+		const toggle = await build();
+		const row = within(toggle.closest("li")!);
+		fireEvent.click(toggle);
+		await row.findByText(t("settings.mobile.access.keyPending"));
+		fireEvent.click(row.getByRole("button", { name: t("common.retry") }));
+		await waitFor(() => expect(mobilePairingSetAccess).toHaveBeenCalledTimes(2));
+		await row.findByText(t("settings.mobile.access.keyPending"));
+		mobilePairingAccess.mockResolvedValue({ serverKeys: true, devices: [phone] });
+		await act(async () => onMobilePairingAccess.mock.lastCall?.[0](false));
+		await waitFor(() => expect(row.queryByText(t("settings.mobile.access.keyPending"))).toBeNull());
+		mobilePairingSetAccess.mockResolvedValue("added");
+		mobilePairingAccess.mockResolvedValue({ serverKeys: true, devices: listed(["build"]) });
+		fireEvent.click(toggle);
+		await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+		expect(mobilePairingSetAccess.mock.calls).toEqual(Array(3).fill(["one", "build", true]));
+	});
+
+	it("keeps the reason for a refused On where this computer can't record the key", async () => {
+		mobilePairingAccess.mockResolvedValue({ serverKeys: false, devices: listed([]) });
+		mobilePairingSetAccess.mockResolvedValue("keyPending");
+		open();
+		const toggle = await build();
+		fireEvent.click(toggle);
+		await within(toggle.closest("li")!).findByText(t("settings.mobile.access.keyPending"));
+		await act(async () => onMobilePairingAccess.mock.lastCall?.[0](false));
+		expect(within(toggle.closest("li")!).getByText(t("settings.mobile.access.keyPending"))).toBeTruthy();
+	});
+
+	it("shows a conflict once above the switches and still permits Off", async () => {
+		useStore.setState({ sshHosts: hosts });
+		hubDevices.mockResolvedValue([{ device_id: "one", label: "Pixel", servers: { refused: true } }]);
+		mobilePairingAccess.mockResolvedValue({ serverKeys: true, devices: listed(["build"]) });
+		render(<MobileConnectivityPage />);
+		const toggle = await build();
+		expect(screen.getAllByText(t("settings.mobile.access.keyConflict"))).toHaveLength(1);
+		fireEvent.click(toggle);
+		await waitFor(() => expect(mobilePairingSetAccess).toHaveBeenCalledWith("one", "build", false));
+	});
+
+	it("shows a background grant and its retry only at its own switch", async () => {
+		const records: PhoneAccess[] = listed([]);
+		const [buildRow, studio] = records[0].hosts;
+		buildRow.grant = "adding";
+		studio.grant = "notSent";
+		mobilePairingAccess.mockResolvedValue({ serverKeys: true, devices: records });
+		open();
+		const toggle = await build();
+		expect(toggle.getAttribute("aria-busy")).toBe("true");
+		expect(within(toggle.closest("li")!).getByText(t("settings.mobile.access.adding"))).toBeTruthy();
+		expect(screen.getAllByText(t("settings.mobile.access.notSent"))).toHaveLength(1);
+		const failed = screen.getByRole("switch", { name: "Lab dev@studio.example" });
+		mobilePairingSetAccess.mockResolvedValueOnce("added");
+		mobilePairingAccess.mockResolvedValue(listed(["build", "studio"]));
+		fireEvent.click(within(failed.closest("li")!).getByRole("button", { name: t("common.retry") }));
+		await waitFor(() => expect(failed.getAttribute("aria-checked")).toBe("true"));
+		expect(mobilePairingSetAccess.mock.calls).toEqual([["one", "studio", true]]);
+		expect(screen.queryByText(t("settings.mobile.access.notSent"))).toBeNull();
+		expect(screen.queryByText(t("settings.mobile.access.adding"))).toBeNull();
 	});
 
 	it("does not ask for keys without servers", async () => {

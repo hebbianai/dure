@@ -38,11 +38,11 @@ fn dev() -> AppFacts {
     }
 }
 
-/// `phone_hub.status` of a backend with both features.
+/// `phone_hub.status` of a backend with every needed feature.
 fn status(home: &str, owner: Option<&str>) -> BackendStatus {
     serde_json::from_value(json!({
         "schemaVersion": 1,
-        "features": ["host.v1", "screen.v1", "later.v1"],
+        "features": ([NEEDED, &["later.v1"]].concat()),
         "home": home,
         "detail": (home == "broken").then_some("a file is missing"),
         "fingerprint": null,
@@ -62,17 +62,15 @@ fn says(status: BackendStatus) -> BackendHub {
 /// Rows 1 and 2. A backend that cannot host, or cannot take a screen, turns the
 /// phones off with its notice, also before the move: nothing else hosts them.
 #[test]
-fn a_backend_that_cannot_do_both_turns_the_phones_off_with_its_notice() {
+fn a_backend_that_lacks_one_turns_the_phones_off_with_its_notice() {
     let without = |missing: &str| {
         let mut status = status("absent", None);
         status.features.retain(|feature| feature != missing);
         says(status)
     };
-    for backend in [
-        BackendHub::Undeclared,
-        without("host.v1"),
-        without("screen.v1"),
-    ] {
+    assert_eq!(NEEDED.contains(&ON_WINDOWS), cfg!(windows));
+    let lacking = NEEDED.iter().map(|feature| without(feature));
+    for backend in lacking.chain([BackendHub::Undeclared]) {
         for app in [app(), never_on(), dev(), handed_over()] {
             assert_eq!(
                 decide(&app, &backend),

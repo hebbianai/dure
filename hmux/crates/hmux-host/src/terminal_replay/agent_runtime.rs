@@ -997,6 +997,10 @@ impl TerminalReplay {
         if current.program_status == program_status
             && current.held_prompts == held_prompts
             && current.fresh_prompt == fresh_prompt
+            && !self.agent_runtime_state().is_some_and(|published| {
+                published.attention == AgentRuntimeAttention::None
+                    && published.quiet_since_unix_ms != self.quiet_since(now)
+            })
             && !self.compaction_changed()
             && !self.limit_menu_changed()
             && !wait_changes

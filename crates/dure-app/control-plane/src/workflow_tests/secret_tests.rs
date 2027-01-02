@@ -1120,7 +1120,6 @@ async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn secret_alert_names_the_card_but_its_notice_has_no_words() {
     let (_root, mut state) = backend().await;
     let alert = state.phone_hub.message_reader().await;

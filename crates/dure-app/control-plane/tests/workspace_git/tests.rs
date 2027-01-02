@@ -9,14 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[test]
-fn cloud_prompts_share_the_commit_address_rule_before_excluding_examples() {
-    assert!(!personal_address("123+moonbird@users.noreply.github.com"));
-    assert!(!personal_address("NoReply@OpenAI.com"));
-    // The task's reserved-domain exception does not apply to actual Git authors.
-    assert!(personal_address("moonbird@example.org"));
-}
-
-#[test]
 fn checkout_failure_detail_remains_bounded_single_line_evidence() {
     let failure = WorkspaceFailure::with_detail(
         "worktree_git_failed",

@@ -204,12 +204,14 @@ pub(crate) const FEATURES: [&str; 9] = [
     "screen.v1",
     "alerts.v1",
     "one_time_codes.v1",
-    "host_hub.v1",
+    HOST_HUB,
     "host_off.v1",
     "held_mutes.v1",
     live_states::FEATURE,
     "server_key.v1",
 ];
+
+const HOST_HUB: &str = "host_hub.v1";
 
 /// Listed beside [`FEATURES`] where the person may turn team chat on or off
 /// ([`team_switch`]): the app shows the switch only then.
@@ -229,6 +231,11 @@ pub(crate) const TEAM_HOST: &str = "team_host.v1";
 /// What `phone_hub.status` lists now.
 fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
+    if cfg!(windows) {
+        // `requested_owner` refuses a hub of the computer's own there.
+        features.retain(|feature| *feature != HOST_HUB);
+        features.push(dure_phone_hub::app_host::ON_WINDOWS);
+    }
     if notices_on {
         features.extend([
             notices::FEATURE,
@@ -286,12 +293,8 @@ const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
 /// whose app says so itself.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
 
-/// Whether phones can come to this computer. On Windows the hub's files and its
-/// tests aren't ready yet (#1954). Only a hub that was turned on has an identity
-/// and dials the relay, so both are refused there. The person's own workspace
-/// is hosted beside it and needs neither.
-const PHONES: bool = cfg!(not(windows));
-/// Refused where [`PHONES`] can't come yet. Also Codex's answer there.
+/// Refused: a hub of the computer's own on Windows. Another computer turns that
+/// one on over SSH, which Windows doesn't take yet (#1954).
 const UNSUPPORTED_ON_WINDOWS: &str = "unsupported_on_windows";
 
 /// The operations this service answers.
@@ -712,8 +715,6 @@ impl Hosting {
     fn link_wanted(&self) -> bool {
         let still = |until: Option<Instant>| until.is_some_and(|until| Instant::now() < until);
         let may_come = match self.state {
-            // Also not for a home that was copied here from another computer.
-            _ if !PHONES => return false,
             HomeState::Absent => return false,
             // Nothing is started there, and it had no phone (`tend_link`).
             HomeState::Broken(_) => self.codes.any_open(),
@@ -1139,13 +1140,8 @@ impl PhoneHubService {
             STATUS => {
                 expect_schema(body)?;
                 self.open_home(hosting);
-                if PHONES {
-                    hosting.screen.listen();
-                }
+                hosting.screen.listen();
                 Ok(status(hosting, &self.push))
-            }
-            ENABLE | START_OVER if !PHONES => {
-                Err(BackendDispatchError::from(UNSUPPORTED_ON_WINDOWS))
             }
             ENABLE => self.enable(hosting, body).await,
             DISABLE => {
@@ -1611,9 +1607,7 @@ impl PhoneHubService {
         let (kept, switch) = (Arc::clone(&hosting.kept), hosting.kept_switch());
         let _ = tokio::task::spawn_blocking(move || kept.follow(switch)).await;
         self.open_home(&mut hosting);
-        if PHONES {
-            hosting.screen.listen();
-        }
+        hosting.screen.listen();
         self.refresh_team(&mut hosting).await;
         let mut hosted = self.hosting.lock().await;
         self.hold_readers(Some(&hosting));
@@ -1656,6 +1650,9 @@ impl PhoneHubService {
         }
         if matches!(hosting.state, HomeState::Absent) {
             let adopted = match (&owner, request.app_data.as_deref()) {
+                // No app on Windows ever hosted a hub, so a list of phones in its
+                // folder came from elsewhere, with tokens that would let them in.
+                _ if cfg!(windows) => Adoption::NothingToMove,
                 (HomeOwner::App(channel), Some(app_data)) => self
                     .home
                     .adopt(&hosting.lock, Path::new(app_data), channel)
@@ -2076,6 +2073,9 @@ fn computer(hosting: &Hosting, identity: &HostedIdentity) -> Value {
 fn requested_owner(channel: Option<String>, host: bool) -> Result<HomeOwner, BackendDispatchError> {
     match (channel, host) {
         (Some(channel), false) => HomeOwner::app(channel),
+        (None, true) if cfg!(windows) => {
+            return Err(BackendDispatchError::from(UNSUPPORTED_ON_WINDOWS));
+        }
         (None, true) => Some(HomeOwner::Host),
         _ => None,
     }

@@ -268,7 +268,7 @@ fn emails<'a>(line: &'a str, mut found: impl FnMut(&'a str)) {
             continue;
         }
         let value = &line[at - local.len()..at + 1 + domain.len()];
-        if dure_provider_runtime::workspace_git::personal_address(value) {
+        if dure_source_control::addresses::is_personal(value) {
             found(value);
         }
     }

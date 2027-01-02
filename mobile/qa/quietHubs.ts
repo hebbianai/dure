@@ -1,5 +1,5 @@
 import { HUB_COMPUTER_OFFLINE } from "../src/hubQuiet";
-import type { HubRow } from "../src/ipc";
+import type { HubRow, ServerRow } from "../src/ipc";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const row = (id: string, box_label: string, quietDays?: number): HubRow => ({
@@ -18,6 +18,28 @@ const ROWS = {
 	},
 	long: row("long", "Recording studio Mac mini on the second floor", 4),
 } satisfies Record<string, HubRow>;
+
+/** The native listing of two computers using the same SSH alias. */
+export function twinServers() {
+	const hubs = [row("studio", "Studio Mac"), ROWS.working];
+	const servers = hubs.map((hub, index): ServerRow => ({
+		id: index ? "dure:mobile:1:build" : "build",
+		...(index ? { computer_id: "build" } : {}),
+		granted_by: [hub.id],
+		label: "build",
+		display_label: `build · ${hub.box_label}`,
+		display_hub_id: hub.id,
+		host: `${hub.id}.example`,
+		port: 22,
+		username: "dev",
+		paired: true,
+		host_key_fingerprint: "",
+		attach_key_confinement: "forced_command",
+		has_attach_key: true,
+		has_list_key: false,
+	}));
+	return { hubs, servers, hostChecks: {}, hubSessions: { studio: { reachable: true }, working: { reachable: true } } };
+}
 
 /** Paired computers and their last errors: all but `working` have not answered for days (#2537). */
 export function quietHubs(names: readonly (keyof typeof ROWS)[]) {

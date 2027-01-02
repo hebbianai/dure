@@ -168,6 +168,10 @@ pub struct AgentRuntimeStateDescriptor {
     /// Older Hosts omit it and older readers ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting_since_unix_ms: Option<u64>,
+    /// Start of prolonged foreground silence with little process activity,
+    /// on the Host clock. Presentation only. Older Hosts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since_unix_ms: Option<u64>,
     pub source: AgentRuntimeStateSource,
     pub turn_completed_count: String,
     /// Whether the most recently completed turn (`turn_completed_count`) was
@@ -743,6 +747,7 @@ pub fn project_agent_runtime_state(
         attention: projection.attention,
         attention_since_unix_ms: projection.attention_since_unix_ms,
         compacting_since_unix_ms: projection.compacting_since_unix_ms,
+        quiet_since_unix_ms: projection.quiet_since_unix_ms,
         attention_id: projection.attention_id,
         source,
         turn_completed_count: projection.turn_completed_count.to_string(),
@@ -1333,6 +1338,7 @@ mod tests {
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: None,
             source: HostAgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -1398,6 +1404,7 @@ mod tests {
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: Some("inferred-input".into()),
             source: HostAgentRuntimeStateSource::TerminalInference,
             turn_completed_count: 0,
@@ -1666,6 +1673,7 @@ mod tests {
             attention: hmux_session_protocol::AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: None,
             source: hmux_session_protocol::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,

@@ -1479,7 +1479,6 @@ async fn wait_for_chat_rest(activity: AgentActivityEvidence) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_context_reconnect_and_late_presses_keep_the_new_request() {
     use crate::workflow_tests::phone_hub_chat_tests::{hosted, send_to};
     use dure_hub_protocol::agent_chat::{AgentChatDelivery, HubAgentChatWatchEvent};

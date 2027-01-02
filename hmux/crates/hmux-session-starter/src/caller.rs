@@ -6,7 +6,10 @@
 
 use std::ffi::c_void;
 
-use dure_code_signature::{AuditToken, hardened, meets, released};
+use dure_code_signature::{
+    AuditToken, hardened, meets, released, released_starter,
+    self_meets_hardened_without_entitlements,
+};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::task::task_info;
 use mach2::task_info::{TASK_AUDIT_TOKEN, TASK_AUDIT_TOKEN_COUNT};
@@ -14,6 +17,7 @@ use mach2::traps::mach_task_self;
 
 const DURE: &str = released!("io.hebbian.ade");
 const DURES_TEAM: &str = released!();
+const RELEASED_STARTER: &str = released_starter!();
 /// `PROC_UID_ONLY` from `<sys/proc_info.h>`.
 const PROC_UID_ONLY: u32 = 4;
 const PROCESS_CENSUS_SLACK: usize = 64;
@@ -21,6 +25,14 @@ const PROCESS_CENSUS_ATTEMPTS: usize = 4;
 
 pub fn may_ask(asker: &AuditToken) -> bool {
     is(asker, DURES_TEAM) && responsible_for(asker).is_some_and(|program| is(&program, DURE))
+}
+
+/// Whether this running process itself is the released, hardened,
+/// entitlement-free session starter.
+pub fn is_released_starter_self() -> bool {
+    RELEASED_STARTER
+        .parse()
+        .is_ok_and(|requirement| self_meets_hardened_without_entitlements(&requirement))
 }
 
 /// Whether this starter is responsible for itself and macOS counts no other

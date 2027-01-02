@@ -29,6 +29,7 @@ import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } f
 import { createPersonalInbox } from "./personalInbox";
 import { keepWorkChoices, keptWorkChoices, unconfirmedTalks } from "./personalKept";
 import { agentPlace, personalPlaces } from "./personalPlaces";
+import { serverForBox, serverName } from "./servers";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
@@ -136,6 +137,35 @@ interface ListingState {
 	readonly lastConversation?: LastConversation;
 }
 
+/** Keep the computer's identifiers intact for replies and session commands. */
+function namedListing(hub: HubSessions, servers: readonly ServerRow[]): HubSessions {
+	if (!servers.some(row => row.granted_by?.includes(hub.hubId))) return hub;
+	const name = (id: string) => {
+		const row = serverForBox(servers, hub.hubId, id);
+		return row && serverName(row);
+	};
+	return {
+		...hub,
+		sessions: hub.sessions.map(session => {
+			const presentation = session.presentation;
+			const box = session.runs_on ?? session.box_id;
+			const row = serverForBox(servers, hub.hubId, box);
+			if (!row) return session;
+			const label = serverName(row);
+			return {
+				...session, box_label: label, boxLabelHubId: row.display_hub_id,
+				...(presentation?.hostId === box && { presentation: { ...presentation, hostLabel: label } }),
+			};
+		}),
+		boxes: hub.boxes?.map(box => ({ ...box, box_label: name(box.box_id) ?? box.box_label })),
+		keyAsks: hub.keyAsks?.map(ask => ({ ...ask, host_label: name(ask.host_id) ?? ask.host_label })),
+		folderQuestions: hub.folderQuestions?.map(question => {
+			const server = question.server;
+			return server ? { ...question, server: { ...server, name: name(server.id) ?? server.name } } : question;
+		}),
+	};
+}
+
 /** @param said is told that a computer's agents said something, or that what
  * they said was read. */
 export function createHomeListing(
@@ -203,14 +233,19 @@ export function createHomeListing(
 	});
 	const current = () => {
 		const { reports, serverListings, hubs, servers, hubSessions, hubLayouts, lastConversation } = state();
-		const listings = Object.values(hubSessions);
+		// Project fresh phone names onto both routes, including cached sessions.
+		// Keep the computer's box IDs for commands and conversation keys.
+		const listings = Object.values(hubSessions).map(hub => namedListing(hub, servers));
+		const names = new Map(servers.map(row => [row.id, serverName(row)]));
 		const held = heldAccounts(hubs, servers, listings, hubTitle);
 		const said = oneOfEachAccount(inbox.sources(), held.hubs);
 		// Read here, where every draw of the list passes: once it leads no
 		// longer, it doesn't lead again.
 		first = leadingTalk(first, lastConversation, said);
 		const sources = {
-			census: reports ? mergeSessions(reports, serverListings) : [],
+			census: reports ? mergeSessions(reports, serverListings).map(row => ({
+				...row, serverLabel: names.get(row.serverId) ?? row.serverLabel,
+			})) : [],
 			hubs: listings,
 			held,
 			arranged: arrangements.current(),
@@ -364,7 +399,7 @@ export function createHomeListing(
 			arrangements.keep(arrangementsOf(now), state().hubs);
 			const { hubs, hubSessions, hubErrors } = state();
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
-			const places = personalPlaces(paired, hubSessions, now.held.boxes);
+			const places = personalPlaces(paired, Object.fromEntries(now.hubs.map(hub => [hub.hubId, hub])), now.held.boxes);
 			inbox.observe(places, hubSessions, hubErrors);
 			if (readQueue) workQueue?.observe(Object.values(hubSessions), hubErrors);
 			messages.observe(places, hubSessions, hubErrors, now.held.hubs, now.said);

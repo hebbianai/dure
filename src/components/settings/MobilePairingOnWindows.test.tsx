@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** Settings → Phone on Windows, once its backend turns the hub on (#1954). */
+/** Settings → Phone on Windows (#1954). */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PairedDevice } from "@/lib/ipc";
@@ -27,10 +27,6 @@ const ipc = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/ipc", () => ipc);
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
-vi.mock("@/lib/settings/mobilePairing", async (original) => ({
-	...(await original<typeof import("@/lib/settings/mobilePairing")>()),
-	PHONES_ON_WINDOWS: true,
-}));
 
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
@@ -60,7 +56,7 @@ beforeEach(() => {
 	ipc.hubConnectionOn.mockResolvedValue(true);
 	ipc.hubPushService.mockResolvedValue({ kind: "official" });
 	ipc.homeDir.mockResolvedValue("C:\\Users\\dev");
-	ipc.mobilePairingNetworks.mockRejectedValue("Dure can't connect a phone on Windows yet");
+	ipc.mobilePairingNetworks.mockRejectedValue("On Windows, a phone reaches Dure through the relay only");
 	ipc.mobilePairingQr.mockResolvedValue({ size: 1, modules: [true] });
 	ipc.hubPairingOffer.mockResolvedValue({
 		payload: "dure-hub:4?o=a",
@@ -89,6 +85,19 @@ it("goes straight to a one-time code, though the person has servers", async () =
 	expect(screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") })).not.toBeNull();
 	expect(ipc.mobilePairingNetworks).not.toHaveBeenCalled();
 	expect(ipc.mobilePairingSupportsHostIds).not.toHaveBeenCalled();
+});
+
+it("offers no code while an older backend runs, and names the way out", async () => {
+	ipc.hubHostState.mockResolvedValue({ route: "backend", notice: { cause: "backend_unsupported" } });
+	render(<MobileConnectivityPage />);
+	await settle();
+	expect(text("settings.mobile.connection.backendUnsupported")).not.toBeNull();
+	expect(screen.queryByRole("button", { name: t("settings.mobile.install.pairCta") })).toBeNull();
+	ipc.hubHostAct.mockResolvedValue(undefined);
+	fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.connection.useThisAppsBackend") }));
+	await settle();
+	expect(ipc.hubHostAct.mock.calls[0]?.[0]).toBe("use_this_apps_backend");
+	expect(ipc.hubPairingOffer).not.toHaveBeenCalled();
 });
 
 it("says why no code could be drawn, and tries again", async () => {

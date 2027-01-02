@@ -37,6 +37,44 @@ use crate::Budget;
 mod head_pull_requests;
 mod host;
 
+pub fn github_repository(origin: &str) -> Option<&str> {
+    let name = [
+        "https://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| origin.strip_prefix(prefix))?
+    .trim_end_matches('/');
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    valid_github_name(name).then_some(name)
+}
+
+pub fn valid_github_name(name: &str) -> bool {
+    let Some((owner, repo)) = name.split_once('/') else {
+        return false;
+    };
+    [owner, repo].into_iter().all(|s| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    })
+}
+
+/// The repository endpoint answers both a push review and a cloud launch.
+pub fn repository_arguments(path: &str) -> [&str; 6] {
+    [
+        "api",
+        "--hostname",
+        "github.com",
+        path,
+        "--jq",
+        "[.visibility, .permissions.push] | @tsv",
+    ]
+}
+
 pub use host::repository_host;
 
 pub use head_pull_requests::{

@@ -1,14 +1,31 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
+import { onSpaceWindowRequest } from "./spaceWindow";
 import {
 	type PaneWindowCollector,
+	agentDraftWindow,
+	installMountedPaneWindowReporter,
 	resolveMountedPaneWindow,
 	revalidateMountedPaneWindow,
+	showAgentDraft,
 } from "./mountedPaneWindow";
 
 const native = vi.hoisted(() => ({
 	mounts: vi.fn(),
+	listen: vi.fn(),
+	emit: vi.fn(),
+	open: vi.fn(),
 	moving: new Set<string>(),
+}));
+vi.mock("@/lib/work/openWorkConversation", () => ({ openAgentInWork: native.open }));
+vi.mock("@/lib/platform/tauriBridge", async (original) => ({
+	...(await original<typeof import("@/lib/platform/tauriBridge")>()),
+	listenWhenReady: native.listen,
+}));
+vi.mock("@tauri-apps/api/event", async (original) => ({
+	...(await original<typeof import("@tauri-apps/api/event")>()),
+	emitTo: native.emit,
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
 	getCurrentWebviewWindow: () => ({ label: "main" }),
@@ -31,7 +48,7 @@ function sample(windowLabel: string, active = true) {
 	};
 }
 function collector(
-	observations: ReturnType<typeof sample>[],
+	observations: ReturnType<PaneWindowCollector["readLocal"]>[],
 	missing = false,
 ): PaneWindowCollector {
 	let listener: ((payload: unknown) => void) | undefined;
@@ -65,6 +82,48 @@ beforeEach(() => {
 });
 afterEach(() => {
 	vi.useRealTimers();
+});
+
+it("checks the other window for unsent work even when its Chat is not mounted", async () => {
+	const main = { ...sample("main"), hasDraft: false };
+	const remote = { ...sample("win-100-2"), paneId: undefined, agentId: "chat", mounts: [] };
+	const read = (hasDraft?: boolean) => agentDraftWindow("chat", collector([
+		main, { ...remote, hasDraft },
+	]));
+	await expect(read(true)).resolves.toBe("win-100-2");
+	await expect(read(false)).resolves.toBeUndefined();
+	await expect(read()).resolves.toBeNull();
+});
+
+it("selects the matching draft in Work with no mounted pane and never sends its text back", async () => {
+	const agent = agentFixture({ id: "chat", sessionId: "first" });
+	const { agents, chatDrafts } = useStore.getState();
+	useStore.setState({ agents: [agent], chatDrafts: { chat: { draft: { text: "Private", attachments: [] } } } });
+	native.mounts.mockReturnValue([]);
+	native.emit.mockResolvedValue(undefined);
+	native.listen.mockResolvedValue(() => {});
+	try {
+		const stop = await installMountedPaneWindowReporter();
+		const receive = native.listen.mock.lastCall?.[1];
+		const query = { agentId: agent.id, requestId: "read", replyWindowLabel: "win-100-2" };
+		receive({ payload: query });
+		receive({ payload: { ...query, showDraftForSession: "replacement" } });
+		expect(native.open).not.toHaveBeenCalled();
+		receive({ payload: { ...query, showDraftForSession: agent.sessionId } });
+		expect(native.open).toHaveBeenCalledExactlyOnceWith(agent);
+		expect(JSON.stringify(native.emit.mock.calls)).not.toContain("Private");
+		stop();
+	} finally {
+		useStore.setState({ agents, chatDrafts });
+	}
+});
+
+it("selects the Agent pane in a popout with no Work tab", async () => {
+	const requested = vi.fn();
+	const stop = onSpaceWindowRequest(requested);
+	await expect(showAgentDraft("win-popout-held", "chat", "first")).resolves.toBe(true);
+	stop();
+	expect(requested).toHaveBeenCalledWith({ spaceId: "held", action: { kind: "open-agent", agentId: "chat" } });
 });
 
 it("resolves the active mounted pane in another window without assuming main owns it", async () => {

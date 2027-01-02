@@ -26,7 +26,6 @@ async fn until(what: &str, mut reached: impl AsyncFnMut() -> bool) {
 /// the replaced backend kept the lock for as long as it ran, and the current
 /// one waited behind it for good.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_replaced_backend_still_holding_the_hub_lock_lets_the_current_one_host() {
     let (_root, replaced) = goal_runtime_fixture().await;
     let replaced = Arc::new(replaced);

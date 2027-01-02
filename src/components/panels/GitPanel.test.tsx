@@ -143,3 +143,73 @@ describe("Git panel for a checkout (#1105)", () => {
 		expect(mocks.gitInfo).not.toHaveBeenCalled();
 	});
 });
+
+describe("Git panel push review", () => {
+  for (const commit of [false, true]) {
+    it.each(["cancel", "push"])(`checks before pushing (commit first: ${commit}) on %s`, async (choice) => {
+      let checks = 0;
+      const commits = ["1", "2", "3", "4"].map((char) => char.repeat(40));
+      mocks.invoke.mockImplementation(async (command: string) => {
+        if (command !== "git_push_warning") return { status: "available" };
+        checks++;
+        return { visibility: "unknown", count: 4, commits: checks === 1 ? commits : [...commits.slice(0, 3), "5".repeat(40)] };
+      });
+      render(<GitPanel {...props} />);
+      await screen.findByText(t("panels.git.cleanWorkingTree"));
+      if (commit) fireEvent.change(screen.getByPlaceholderText(t("panels.git.commitMessagePlaceholder")), { target: { value: "work" } });
+      fireEvent.click(screen.getByRole("button", { name: commit ? t("panels.git.commitAndPush") : "Push" }));
+      const calls = (verb: string) => mocks.gitExec.mock.calls.filter(([, args]) => args.includes(verb));
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain(t("scm.push.unknown"));
+      expect(dialog.textContent).toContain("3333333");
+      expect(dialog.textContent).not.toContain("4444444");
+      expect(calls("commit")).toHaveLength(commit ? 1 : 0);
+      expect(calls("push")).toHaveLength(0);
+      const accept = () => fireEvent.click(screen.getByRole("button", { name: t("scm.push.anyway") }));
+      if (choice === "push") {
+        accept();
+        await waitFor(() => expect(checks).toBe(2));
+        expect(calls("push")).toHaveLength(0);
+        accept();
+        await waitFor(() => expect(calls("push")).toHaveLength(1));
+        expect(checks).toBe(3);
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(calls("push")).toHaveLength(0);
+      }
+      expect(calls("commit")).toHaveLength(commit ? 1 : 0);
+    });
+  }
+
+  it("shows the company notice only after a successful internal push", async () => {
+    mocks.invoke.mockImplementation(async (command: string) => command === "git_push_warning"
+      ? { visibility: "internal", count: 1, commits: ["a".repeat(40)] }
+      : { status: "available" });
+    let finish!: (value: unknown) => void;
+    mocks.gitExec.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    render(<GitPanel {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Push" }));
+    await waitFor(() => expect(mocks.gitExec).toHaveBeenCalled());
+    const notice = t("scm.push.internalOne", { count: 1, ids: "aaaaaaaa" });
+    expect(screen.queryByText(notice)).toBeNull();
+    finish({ code: 0, stdout: "", stderr: "" });
+    expect(await screen.findByText(notice)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+it("dismisses a late question when the pane changes repository", async () => {
+  let finish!: (value: unknown) => void;
+  mocks.invoke.mockImplementation(async (command: string) => command === "git_push_warning"
+    ? new Promise((resolve) => { finish = resolve; })
+    : { status: "available" });
+  const { rerender } = render(<GitPanel {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Push" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  rerender(<GitPanel {...paneProps({ path: "/work/other", source: "local" })} />);
+  finish({ visibility: "public", count: 1, commits: ["a".repeat(40)] });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Push" })).toHaveProperty("disabled", false));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(mocks.gitExec).not.toHaveBeenCalled();
+});

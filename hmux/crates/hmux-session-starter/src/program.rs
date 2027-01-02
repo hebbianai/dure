@@ -21,7 +21,10 @@ pub fn drop_inherited_files() -> io::Result<()> {
         if descriptor <= libc::STDERR_FILENO {
             continue;
         }
-        // SAFETY: the starter owns no file above stderr when it begins.
+        // SAFETY: the starter owns no file of its own above stderr when this
+        // runs; closing inherited descriptors (and any left open by the
+        // startup signature check in Security) leaves the process clean before
+        // it asks Dure for an order.
         if unsafe { libc::close(descriptor) } == -1 {
             let error = io::Error::last_os_error();
             if !matches!(error.raw_os_error(), Some(libc::EBADF | libc::EINTR)) {
