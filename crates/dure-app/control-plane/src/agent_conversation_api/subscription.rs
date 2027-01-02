@@ -307,14 +307,11 @@ where
                     timeout(REQUEST_DEADLINE, open(Arc::clone(&state), request.body)).await;
                 drop(permit);
                 match opened {
-                    Err(_) => {
-                        crate::log_request_deadline_exceeded(&request.operation, started.elapsed());
-                        error(json!({
-                            "code": "backend_request_deadline_exceeded",
-                            "message": "backend request deadline exceeded",
-                            "details": { "disposition": "retry_same" }
-                        }))
-                    }
+                    Err(_) => error(backend_error_body(crate::request_deadline_exceeded(
+                        &request.operation,
+                        started.elapsed(),
+                        None,
+                    ))),
                     Ok(Err(failure)) => error(backend_error_body(failure)),
                     Ok(Ok((result, None))) => ok(result),
                     Ok(Ok((result, Some(opened)))) => match slots.try_acquire_owned() {

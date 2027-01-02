@@ -1,5 +1,7 @@
 use super::*;
+use crate::backend_log::event::RequestStep as Step;
 use crate::managed_rehost_recovery::{PendingNativeRehost, pending_native_rehost};
+use crate::request_execution::during;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(
@@ -134,16 +136,23 @@ pub(crate) async fn inspect(
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
         return Err("agent_runtime_inspect_request_invalid".into());
     }
-    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    let observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
-    inspect_observed(state, body.agent_id, observed).await
+    let _agent_guard = during(
+        Step::AgentLock,
+        state.agent_operations.acquire(&body.agent_id),
+    )
+    .await;
+    inspect_locked(state, body.agent_id).await
 }
 
-async fn inspect_observed(
+async fn inspect_locked(
     state: &ServiceState,
     agent_id: AgentIdV1,
-    observed: crate::agent_runtime_projection::AgentRuntimeObservedV1,
 ) -> Result<AgentRuntimeInspectObservationV1, String> {
+    let observed = during(
+        Step::RuntimeSnapshot,
+        crate::agent_runtime_projection::read_locked(state, &agent_id),
+    )
+    .await?;
     let resting_since_ms = observed.resting_since_ms();
     match observed {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Unmanaged => {
@@ -161,7 +170,7 @@ async fn inspect_observed(
                 source: AgentRuntimeSourceSnapshotV1::from(&close.intent.source),
                 closed_by: owner,
                 continued_in: if owner.admits_successor() {
-                    held_wake::continued_in(state, &close).await
+                    during(Step::Continuation, held_wake::continued_in(state, &close)).await
                 } else {
                     None
                 },
@@ -179,7 +188,11 @@ async fn inspect_observed(
             schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
             agent_id,
             resting_since_ms,
-            holder: held_wake::holder(state, &transition).await,
+            holder: during(
+                Step::ConversationHolder,
+                held_wake::holder(state, &transition),
+            )
+            .await,
             operation_id: transition.intent.operation_id,
             stage: transition.state,
             journal_revision: transition.journal_revision,
@@ -200,11 +213,17 @@ async fn inspect_observed(
             schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
             pending_native_rehost: match authority.as_ref() {
                 dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-                    pending_native_rehost(state, authority).await
+                    during(Step::RehostJournal, pending_native_rehost(state, authority)).await
                 }
                 dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
             },
-            receipt: Box::new(stable_runtime_receipt(state, &selection, &authority).await?),
+            receipt: Box::new(
+                during(
+                    Step::RuntimeReceipt,
+                    stable_runtime_receipt(state, &selection, &authority),
+                )
+                .await?,
+            ),
         }),
     }
 }
@@ -217,7 +236,11 @@ pub(crate) async fn inspect_projection(
         return Err("agent_runtime_projection_inspect_request_invalid".into());
     }
     let mut projection = {
-        let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+        let _agent_guard = during(
+            Step::AgentLock,
+            state.agent_operations.acquire(&body.agent_id),
+        )
+        .await;
         inspect_projection_locked(state, body.agent_id).await?
     };
     // Never wait on other Hosts while holding the Agent's operation lock.
@@ -232,9 +255,12 @@ pub(crate) async fn inspect_projection(
         receipt.resume_from_preference = state
             .resume_choices
             .notice(&receipt.agent_id, &authority.terminal_epoch);
-        *superseded_by = crate::host_pass::superseded(state, &receipt.provider_id, Some(authority))
-            .await
-            .remove(receipt.agent_id.as_str());
+        *superseded_by = during(
+            Step::SharedConversation,
+            crate::host_pass::superseded(state, &receipt.provider_id, Some(authority)),
+        )
+        .await
+        .remove(receipt.agent_id.as_str());
     }
     Ok(projection)
 }
@@ -244,8 +270,12 @@ pub(super) async fn inspect_projection_locked(
     state: &ServiceState,
     agent_id: AgentIdV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, String> {
-    let observed = crate::agent_runtime_projection::read_locked(state, &agent_id).await?;
-    project_inspection(state, inspect_observed(state, agent_id, observed).await?).await
+    let inspection = inspect_locked(state, agent_id).await?;
+    during(
+        Step::ProjectionContext,
+        project_inspection(state, inspection),
+    )
+    .await
 }
 
 async fn project_inspection(
