@@ -232,6 +232,20 @@ impl SystemRefusal for TeamHostError {
 }
 
 impl TeamHost {
+    pub(crate) fn protected(&self) -> bool {
+        self.home.protected()
+    }
+
+    /// A status refresh verifies the directory, without recreating it,
+    /// syncing it or dropping connections while everything is intact.
+    pub(crate) fn needs_protection(&self) -> bool {
+        !self.protected() || self.closed() || !matches!(self.home.parent(), Ok(Some(_)))
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.stores().is_none()
+    }
+
     /// Hosts the organizations kept in `home` for as long as `lock` is held,
     /// once it has a route.
     pub(crate) fn open(home: TeamHome, _lock: &HostLock, clock: Clock) -> Self {

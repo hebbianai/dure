@@ -32,6 +32,7 @@ mod tests;
 mod upload;
 
 pub use error::StoreError;
+pub use file::sealed_name;
 pub use home::{HomeRecords, StartMessage};
 pub use store::{
     Ports, SecretEnd, SecretNotice, SecretOffer, SecretUse, SecretWait, Stored, TeamStore,

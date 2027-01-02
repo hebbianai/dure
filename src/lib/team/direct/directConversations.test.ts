@@ -1295,6 +1295,57 @@ describe("the conversations with the person's agents", () => {
 		expect(told.size).toBe(0);
 	});
 
+	it("keeps watching while hidden when a background watcher holds it, and stops once released", async () => {
+		const here = backend("local", [{ conversation: "a", atMs: 10, unread: 1 }]);
+		const seen = false;
+		const told = new Set<() => void>();
+		const { made } = list(
+			{ local: here },
+			{
+				visibility: {
+					visible: () => seen,
+					onChange: (listener) => {
+						told.add(listener);
+						return () => told.delete(listener);
+					},
+				},
+			},
+		);
+		made.setSources(sources("local"));
+		const stopVisible = made.watch();
+		await settle();
+		expect(here.status).not.toHaveBeenCalled();
+		expect(made.readProgress("local")).toEqual({ started: 0, completed: 0 });
+
+		// A pending kept desktop alert holds a background watch even while hidden.
+		const stopBg = made.watch({ background: true });
+		await settle();
+		expect(made.getState().rows).toHaveLength(1);
+		expect(made.getState().rows[0].unread).toBe(1);
+		expect(made.readProgress("local")).toEqual({ started: 1, completed: 1 });
+
+		// Local heardReadMark does not advance backend readProgress.
+		made.heardReadMark("local", "a", 1);
+		expect(made.readProgress("local")).toEqual({ started: 1, completed: 1 });
+
+		// A read on another device wakes the watch and updates rows while still hidden.
+		here.rows = [{ conversation: "a", atMs: 10, unread: 0 }];
+		await here.tell();
+		await settle();
+		expect(made.getState().rows[0].unread).toBe(0);
+		expect(made.readProgress("local")).toEqual({ started: 2, completed: 2 });
+
+		// Releasing the background watch stops polling while hidden.
+		stopBg();
+		const held = here.held;
+		await here.tell();
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(here.held).toBe(held);
+
+		stopVisible();
+		expect(told.size).toBe(0);
+	});
+
 	it("say where an answer did not go out", async () => {
 		const build = backend("build", [{ conversation: "c", atMs: 20 }, { conversation: "d", atMs: 10 }]);
 		const { made, keepers } = list({ build });

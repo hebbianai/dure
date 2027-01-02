@@ -512,6 +512,7 @@ export const team: Record<string, string> = {
 	"team.flows.hosting.startOver": "Les coéquipiers de {names} perdent l’accès à cet ordinateur et ne peuvent revenir qu’après une nouvelle invitation.",
 	"team.notice.lastOwner": "Un espace de travail a besoin d’un propriétaire. Invitez un autre propriétaire avant que celui-ci ne parte.",
 	"team.flows.settings.soleOwner": "Vous êtes le seul propriétaire. Pour partir, invitez d’abord un autre propriétaire.",
+	"team.flows.settings.trialWorkspace": "« {name} » a été créé pendant l’essai et cette version ne peut pas l’ouvrir. Pour continuer, créez un nouvel espace de travail et invitez à nouveau ses membres.",
 	"team.alert.inChannel": "{name} dans #{channel}",
 	"team.alert.mentioned": "Vous a mentionné",
 	"team.alert.messaged": "Vous a envoyé un message",

@@ -1059,7 +1059,7 @@ impl TeamState {
             #[cfg(test)]
             Root::At(root) => root.clone(),
         };
-        let keystore = Keystore::for_app_root(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
+        let keystore = Keystore::for_teams(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
         let organizations = Organizations::new(&root, keystore);
         let made = Arc::new(Device {
             client: DeviceClient::switched(organizations.clone(), self.switch.clone())

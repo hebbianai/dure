@@ -103,6 +103,7 @@ function computer(first: { on: boolean; joined?: boolean; hosts?: boolean }) {
 				throw { code: "team_hosting_failed", because: "update" };
 			case "plugin:team|joins":
 			case "hub_team_forgettable":
+			case "hub_team_trial_workspaces":
 			case "hub_devices":
 				return [];
 			default:
@@ -254,6 +255,13 @@ describe("a window on Channels", () => {
 });
 
 describe("the switch in Settings", () => {
+	it("does not ask for trial workspace names at window startup", async () => {
+		computer({ on: true, joined: false });
+		await open({ settings: false });
+		expect(mocks.invoke).toHaveBeenCalledWith("hub_team_space");
+		expect(mocks.invoke).not.toHaveBeenCalledWith("hub_team_trial_workspaces");
+	});
+
 	it("asks on a computer that hosts, also before its list came or where it can't be read", async () => {
 		for (const unlisted of ["slow", "failed"] as const) {
 			const here = computer({ on: true, hosts: true });

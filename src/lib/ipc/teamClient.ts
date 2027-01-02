@@ -19,8 +19,9 @@ import {
 	type TeamRefused,
 } from "@/lib/team/client/contract";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
+import { record, text } from "@/lib/team/client/wireReaders";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
-import type { TeamOutcome } from "@/lib/team/teamModel";
+import type { OrganizationId, TeamOutcome } from "@/lib/team/teamModel";
 import type { TeamSpaceStatus } from "@/lib/team/teamSpaceSource";
 
 /** The least time between a watch that ended and the next (the device
@@ -40,11 +41,6 @@ async function settled<T, R>(request: Promise<T>, read: (value: T) => R): Promis
 		return readTeamError(error);
 	}
 }
-
-const record = (value: unknown): Record<string, unknown> | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: undefined;
 
 /** A workspace as the device lists it, when it reads as one. */
 function readWorkspace(value: unknown): JoinedWorkspace | undefined {
@@ -185,6 +181,31 @@ export function createTauriTeamClient(): TeamClient {
  * then (a call left pending while the backend comes up) is one the hub
  * could not answer. */
 export const HUB_TEAM_SPACE_ANSWER_MS = 30_000;
+
+export interface TrialWorkspace {
+	organizationId: OrganizationId;
+	name: string | null;
+}
+
+/** Only Settings → Workspaces asks for these names. An older app or a
+ * refusal leaves nothing to show. Prefer a known name for each workspace. */
+export async function hubTeamTrialWorkspaces(): Promise<TrialWorkspace[]> {
+	let entries: unknown;
+	try {
+		entries = await invoke<unknown>("hub_team_trial_workspaces");
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(entries)) return [];
+	const byId = new Map<OrganizationId, TrialWorkspace>();
+	for (const entry of entries) {
+		const { organizationId, name } = record(entry) ?? {};
+		if (!text(organizationId) || !organizationId.trim()) continue;
+		if ((name !== null && !text(name)) || byId.get(organizationId)?.name) continue;
+		byId.set(organizationId, { organizationId, name: name?.trim() || null });
+	}
+	return [...byId.values()];
+}
 
 /** What the team space reads of this computer's phone hub: whether the
  * switch is offered here, whether the team link may start, and how many

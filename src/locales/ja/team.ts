@@ -512,6 +512,7 @@ export const team: Record<string, string> = {
 	"team.flows.hosting.startOver": "{names} のチームメイトはこのコンピュータに接続できなくなり、招待し直されるまで戻れません。",
 	"team.notice.lastOwner": "ワークスペースにはオーナーが必要です。このオーナーが抜ける前に、別のオーナーを招待してください。",
 	"team.flows.settings.soleOwner": "あなたが唯一のオーナーです。退出するには、先に別のオーナーを招待してください。",
+	"team.flows.settings.trialWorkspace": "「{name}」は試用期間中に作成されたため、このバージョンでは開けません。続けるには、新しいワークスペースを作成してメンバーを再度招待してください。",
 	"team.alert.inChannel": "{name}（#{channel}）",
 	"team.alert.mentioned": "あなたをメンションしました",
 	"team.alert.messaged": "メッセージを送信しました",
