@@ -34,8 +34,10 @@ smoke="$here/macos-package-smoke.sh"
 session_check="$here/macos-release-session-check.mjs"
 evidence=${DURE_MACOS_SMOKE_EVIDENCE:-}
 # The work directory is named in no command line of this script, so stopping
-# the processes that name it never reaches this script or its caller.
-work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/dure-launch-check.XXXXXX")" && pwd -P)
+# the processes that name it never reaches this script or its caller. Anchor it
+# under /tmp so macOS Unix sockets (104-byte sun_path) under HOME and TMPDIR
+# stay short even when the caller's TMPDIR is a long /var/folders/... path.
+work=$(cd "$(mktemp -d /tmp/dlc.XXXXXX)" && pwd -P)
 mount="$work/mount"
 
 cleanup() {
