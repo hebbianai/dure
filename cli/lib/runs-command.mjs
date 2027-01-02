@@ -72,8 +72,14 @@ export const RUNS_OPTIONS = Object.freeze({
 });
 
 export function parseRunsOptions(args) {
-  const scopeArgs = extractScopeArgs(args);
-  if (scopeArgs !== null) return parseRunScopeOptions(scopeArgs);
+  const extracted = extractScopeArgs(args, RUNS_OPTIONS);
+  if (extracted?.scopeArgs) return parseRunScopeOptions(extracted.scopeArgs);
+  if (extracted?.stray) {
+    throw Object.assign(
+      new Error(runsUsage({ [extracted.stray]: true }, ["scope"], SWITCH_VALUES)),
+      { code: "runs_request_invalid" },
+    );
+  }
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: RUNS_OPTIONS });
   const unreadable = () => Object.assign(new Error(runsUsage(values, positionals, SWITCH_VALUES)), { code: "runs_request_invalid" });
   if (positionals[0] === "scope") throw unreadable();

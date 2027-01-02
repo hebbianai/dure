@@ -13,9 +13,9 @@ import {
 } from "../cli/lib/runs-command.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { request as spawnRequest, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
-const BASE_RECEIPT = succeededNativeReceipt(spawnRequest({ agentName: "lead-agents", providerId: "claude" }));
+const BASE_RECEIPT = succeededNativeReceipt();
 const BASE_SESSION = BASE_RECEIPT.completed.find((s) => s.stage === "runtime_launch").evidence.session;
 const LEAD_ID = BASE_RECEIPT.plan.agentId;
 const PEER_ID = "agent-peer-22222222222222222222222222222222";
@@ -25,7 +25,7 @@ function runEntry(overrides = {}) {
   return {
     agentId: LEAD_ID,
     operationId: OP_ID,
-    name: BASE_RECEIPT.plan.request.agentName,
+    name: "lead-agents",
     providerId: BASE_RECEIPT.plan.request.providerId,
     workspaceId: BASE_RECEIPT.plan.workspaceId,
     projectId: BASE_RECEIPT.plan.authority.projectId,
@@ -66,7 +66,16 @@ function makeFixture({
     "agent_manager.v1",
   ],
   transport = { kind: "local" },
-  registry = { agents: [{ id: LEAD_ID, name: "lead-agents", provider: "claude", sessionId: "session-lead" }] },
+  registry = {
+    agents: [
+      {
+        id: LEAD_ID,
+        name: "lead-agents",
+        provider: BASE_RECEIPT.plan.request.providerId,
+        sessionId: BASE_SESSION.sessionId,
+      },
+    ],
+  },
   environment = {},
   onRequest,
 } = {}) {
@@ -251,12 +260,38 @@ describe("dure runs scope", () => {
       scope: { subaction: "history", selector: "lead-agents" },
     });
     try {
-      parseRunsOptions(["scope", "set", "lead-agents", "--objective", "x", "--idempotency-key", ""]);
+      parseRunsOptions([
+        "scope",
+        "set",
+        "lead-agents",
+        "--objective",
+        "x",
+        "--expected-revision",
+        "0",
+        "--idempotency-key",
+        "",
+      ]);
       expect.unreachable("expected empty --idempotency-key to throw");
     } catch (error) {
       expect(error.code).toBe("runs_request_invalid");
       expect(error.message).toMatch(/--idempotency-key needs a nonempty key/u);
     }
+    expect(() =>
+      parseRunsOptions(["scope", "set", "lead-agents", "--objective", "x", "--idempotency-key", "k1"]),
+    ).toThrow(/--idempotency-key requires --expected-revision/u);
+    expect(() =>
+      parseRunsOptions([
+        "scope",
+        "set",
+        "lead-agents",
+        "--add-may-decide",
+        "Split",
+        "--expected-revision",
+        "1",
+        "--idempotency-key",
+        "k1",
+      ]),
+    ).toThrow(/--idempotency-key cannot be combined with --add-may-decide/u);
   });
 
   it("lets an agent read its own scope card without naming itself, and peers read by name", async () => {
@@ -427,10 +462,13 @@ describe("dure runs scope", () => {
 
       const badPath = join(dir, "bad.json");
       writeFileSync(badPath, JSON.stringify({ objective: "ok", extraField: true }));
+      const callsBefore = f.sent.filter((req) => req.operation === "agent_scope.get").length;
       const bad = await f.run(["scope", "set", "lead-agents", "--file", badPath]);
       expect(bad.report.ok).toBe(false);
       expect(bad.report.error.code).toBe("runs_request_invalid");
       expect(bad.text).toContain("Unknown field");
+      // Local file validation runs before any agent_scope.get RPC.
+      expect(f.sent.filter((req) => req.operation === "agent_scope.get").length).toBe(callsBefore);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -535,11 +573,25 @@ describe("dure runs scope", () => {
 
   it("preserves set flags in ambiguous selector retry commands and maps conflict codes", async () => {
     const f = makeFixture({
-      registry: {
-        agents: [
-          { id: LEAD_ID, name: "lead-agents", provider: "claude", projectId: "project-a" },
-          { id: PEER_ID, name: "lead-agents", provider: "claude", projectId: "project-b" },
-        ],
+      onRequest: (request) => {
+        if (request.operation === "agent_spawn.list") {
+          return {
+            backend: "local",
+            result: {
+              schemaVersion: 1,
+              runs: [
+                runEntry({ agentId: LEAD_ID, operationId: OP_ID, projectId: "project-a" }),
+                runEntry({
+                  agentId: PEER_ID,
+                  operationId: "spawn-peer-22222222222222222222222222222222",
+                  projectId: "project-b",
+                }),
+              ],
+              nextCursor: null,
+            },
+          };
+        }
+        return undefined;
       },
     });
     const ambiguous = await f.run([
@@ -587,6 +639,44 @@ describe("dure runs scope", () => {
     expect(conflicted.report.ok).toBe(false);
     expect(conflicted.report.error.code).toBe("request_conflict");
     expect(conflicted.text).toContain("Read the latest revision");
+  });
+
+  it("fails closed on partial agent environment variables and degrades cleanly on older backends", async () => {
+    let sawByAgent = false;
+    const partialEnvFixture = makeFixture({
+      environment: { HMUX_SESSION_ID: "session-only-no-workspace" },
+      onRequest: (request) => {
+        if (request.operation === "agent_scope.get") {
+          return { result: { schemaVersion: 1, agentId: LEAD_ID, scope: null } };
+        }
+        if (request.operation === "agent_scope.put") {
+          sawByAgent = request.body.by === "agent";
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code: "agent_scope_owner_only", disposition: "terminal" },
+          });
+        }
+        return undefined;
+      },
+    });
+    const partialRes = await partialEnvFixture.run(["scope", "set", "lead-agents", "--objective", "Blocked"]);
+    expect(sawByAgent).toBe(true);
+    expect(partialRes.report.ok).toBe(false);
+    expect(partialRes.report.error.code).toBe("agent_scope_owner_only");
+
+    // Older backend without agent_scope.v1: `show` succeeds without scope; `scope` reports unsupported.
+    const oldFixture = makeFixture({
+      capabilities: ["agent_spawn.list", "agent_runtime.projection.inspect", "agent_manager.v1"],
+    });
+    const showOld = await oldFixture.run(["show", "lead-agents"]);
+    expect(showOld.report.ok).toBe(true);
+    expect(showOld.report.scope).toBeUndefined();
+    expect(oldFixture.sent.some((req) => req.operation === "agent_scope.get")).toBe(false);
+
+    const scopeOld = await oldFixture.run(["scope", "lead-agents"]);
+    expect(scopeOld.report.ok).toBe(false);
+    expect(scopeOld.report.error.code).toBe("backend_capability_unsupported");
+    expect(scopeOld.report.error.details.capability).toBe(AGENT_SCOPE_CAPABILITY);
+    expect(scopeOld.text).toContain("can't read or edit a Run's scope card");
   });
 
   it("exposes read-only agent_scope_get and agent_scope_history over MCP with automatic self-caller", async () => {

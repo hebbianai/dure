@@ -85,6 +85,15 @@ const FIELD_SET_OPTIONS = new Set([
   "quote-context",
 ]);
 
+const INCREMENTAL_SET_OPTIONS = new Set([
+  "add-may-decide",
+  "remove-may-decide",
+  "add-must-not-do",
+  "remove-must-not-do",
+  "add-quote",
+  "remove-quote",
+]);
+
 function scopeUsageError(problem) {
   const forms = formatCommandRows(rowsNamed(RUNS_COMMANDS, "scope"));
   return Object.assign(
@@ -111,15 +120,36 @@ function parseNonNegativeInt(raw, flag) {
   return value;
 }
 
-/** If `args` addresses `dure runs scope` (possibly preceded by shared
- * `--json` or `--backend`), returns the args to pass to `parseRunScopeOptions`.
- * Returns `null` for any other action or when another option precedes `scope`. */
-export function extractScopeArgs(args) {
+function matchRunsOption(arg, runsOptions) {
+  if (arg.startsWith("--")) {
+    const eq = arg.indexOf("=");
+    const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+    if (!Object.hasOwn(runsOptions, name)) return null;
+    return { name, takesValue: runsOptions[name].type === "string" && eq === -1 };
+  }
+  if (arg.length === 2 && arg.startsWith("-")) {
+    const short = arg[1];
+    const entry = Object.entries(runsOptions).find(([, spec]) => spec.short === short);
+    if (!entry) return null;
+    return { name: entry[0], takesValue: entry[1].type === "string" };
+  }
+  return null;
+}
+
+/** If `args` addresses `dure runs scope`, returns `{ scopeArgs }` when only
+ * shared `--json`/`--backend` flags precede `scope`, or `{ stray }` when
+ * another `RUNS_OPTIONS` flag precedes `scope` so usage errors name that flag
+ * even when scope-specific options follow. Returns `null` for other actions. */
+export function extractScopeArgs(args, runsOptions = {}) {
   const leading = [];
+  let stray;
   let i = 0;
   while (i < args.length) {
     const arg = args[i];
-    if (arg === "scope") return [...leading, ...args.slice(i + 1)];
+    if (arg === "--") return null;
+    if (arg === "scope") {
+      return stray ? { stray } : { scopeArgs: [...leading, ...args.slice(i + 1)] };
+    }
     if (arg === "--json" || arg.startsWith("--backend=")) {
       leading.push(arg);
       i += 1;
@@ -127,6 +157,16 @@ export function extractScopeArgs(args) {
       if (i + 1 >= args.length) return null;
       leading.push(arg, args[i + 1]);
       i += 2;
+    } else if (arg.startsWith("-")) {
+      const matched = matchRunsOption(arg, runsOptions);
+      if (!matched) return null;
+      stray ??= matched.name;
+      if (matched.takesValue) {
+        if (i + 1 >= args.length) return null;
+        i += 2;
+      } else {
+        i += 1;
+      }
     } else {
       return null;
     }
@@ -204,6 +244,17 @@ export function parseRunScopeOptions(args) {
     idempotencyKey = checkedIdempotencyKey(values["idempotency-key"], (message) => {
       throw scopeUsageError(message);
     });
+    if (idempotencyKey !== undefined) {
+      if (expectedRevision === undefined) {
+        throw scopeUsageError("--idempotency-key requires --expected-revision so retries send the same request.");
+      }
+      const incremental = givenAny(INCREMENTAL_SET_OPTIONS);
+      if (incremental) {
+        throw scopeUsageError(
+          `--idempotency-key cannot be combined with --${incremental}; pass --file PATH or full replacement flags with --expected-revision.`,
+        );
+      }
+    }
     if (given("file")) {
       if (!values.file) throw scopeUsageError("--file takes a path or - for stdin.");
       const conflict = givenAny(FIELD_SET_OPTIONS);
@@ -598,13 +649,6 @@ export async function collectRunScopeCommand({
     // subaction === "set"
     let payload;
     let currentScope;
-    const needsRead = !scopeOpts.file || scopeOpts.expectedRevision === undefined;
-    if (needsRead) {
-      const read = await requestAgentScope({ backend, requestBackend, agentId, environment });
-      if (read.error) return failure(read.error, { ...sub, ...owner });
-      currentScope = read.scope;
-    }
-
     if (scopeOpts.file) {
       const loaded = loadScopeFile(scopeOpts.file, readFile);
       if (loaded.error) return failure(loaded.error, { ...sub, ...owner });
@@ -612,7 +656,16 @@ export async function collectRunScopeCommand({
         ...loaded.card,
         ...(scopeOpts.note !== undefined ? { changeNote: scopeOpts.note } : {}),
       };
-    } else {
+    }
+
+    const needsRead = !scopeOpts.file || scopeOpts.expectedRevision === undefined;
+    if (needsRead) {
+      const read = await requestAgentScope({ backend, requestBackend, agentId, environment });
+      if (read.error) return failure(read.error, { ...sub, ...owner });
+      currentScope = read.scope;
+    }
+
+    if (!scopeOpts.file) {
       const objective = scopeOpts.objective ?? currentScope?.objective;
       if (!objective || !objective.trim()) {
         return failure(

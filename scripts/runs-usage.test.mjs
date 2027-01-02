@@ -97,7 +97,11 @@ describe("a dure runs command that can't be read", () => {
       "dure runs queue takes no --space: only --first (with up), --backend and --json."],
     [["show", "worker", "--first"], "--first goes with dure runs queue up."],
     [["--space", "desk", "scope", "worker"], "dure runs scope takes no --space."],
+    [["--space", "desk", "scope", "worker", "--revision", "1"], "dure runs scope takes no --space."],
     [["--expected-revision", "1", "scope", "set", "worker"], "Put --expected-revision after dure runs scope set."],
+    [["--expected-revision", "1", "scope", "set", "worker", "--objective", "Own area"],
+      "Put --expected-revision after dure runs scope set."],
+    [["-p", "api", "scope", "set", "worker", "--objective", "Own area"], "dure runs scope takes no --project."],
   ])("names what is wrong with dure runs %j", async (args, problem) => {
     expect((await said(args)).split("\n")[0]).toBe(problem);
   });

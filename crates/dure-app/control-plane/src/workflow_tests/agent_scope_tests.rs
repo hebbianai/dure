@@ -440,6 +440,271 @@ async fn real_unix_socket_passes_peer_and_refuses_persistent_bypass_on_scope_put
     );
 }
 
+#[cfg(unix)]
+fn publish_catalog_session(
+    discovery_root: &std::path::Path,
+    workspace_id: &str,
+    session_id: &str,
+    provider_id: &str,
+    session_class: hmux_host::local_discovery::SessionClass,
+    process: &ProcessDescriptor,
+) -> (
+    hmux_host::local_discovery::DiscoveryRoot,
+    hmux_host::local_discovery::LifetimeLock,
+) {
+    use hmux_host::local_discovery::{
+        ClaimLinkage, DiscoveryKey, DiscoveryRoot, HostLifetimeIdentity, LocalEndpoint,
+        LocalEndpointKind, ManifestCommon, ReadyManifest, StartingManifest,
+    };
+    use hmux_host::local_protocol::{ProcessProof, ProtocolVersion, RuntimeContext, VersionRange};
+
+    let root = DiscoveryRoot::create(discovery_root).unwrap();
+    let session = root
+        .session(DiscoveryKey::new(workspace_id, session_id, "test-runner", 1).unwrap())
+        .unwrap();
+    let common = ManifestCommon {
+        schema_version: 1,
+        host_build_version: "test-build".into(),
+        supported_protocol: VersionRange {
+            minimum: ProtocolVersion { major: 1, minor: 0 },
+            maximum: ProtocolVersion { major: 1, minor: 1 },
+        },
+        capabilities: Vec::new().into(),
+        lifetime: HostLifetimeIdentity {
+            workspace_id: workspace_id.into(),
+            session_id: session_id.into(),
+            runner_principal: "test-runner".into(),
+            runner_instance: "test-runner".into(),
+            channel_epoch: 1,
+        },
+        host_instance_id: format!("host-{session_id}"),
+        provider_id: provider_id.into(),
+        runtime_context: RuntimeContext::default(),
+        claim_linkage: ClaimLinkage {
+            claim_id: None,
+            kickoff_action_id: None,
+        },
+        host_process: ProcessProof {
+            process_id: process.process_id,
+            start_marker: process.start_marker.clone(),
+        },
+        created_unix_ms: 1,
+        session_class,
+        session_name: session_class.is_standalone().then(|| session_id.to_owned()),
+        retirement_policy: None,
+        launch_program: None,
+    };
+    let lock = session.acquire_lifetime_lock().unwrap();
+    session
+        .publish_starting(
+            &lock,
+            StartingManifest {
+                common: common.clone(),
+                starting_unix_ms: 2,
+            },
+        )
+        .unwrap();
+    session
+        .publish_ready(
+            &lock,
+            ReadyManifest {
+                common,
+                provider_process: ProcessProof {
+                    process_id: process.process_id,
+                    start_marker: process.start_marker.clone(),
+                },
+                terminal_epoch: "epoch-1".into(),
+                ready_output_seq: 1,
+                endpoint: LocalEndpoint {
+                    kind: LocalEndpointKind::UnixSocket,
+                    address: discovery_root
+                        .join(format!("{session_id}.sock"))
+                        .to_string_lossy()
+                        .into_owned(),
+                },
+                capability_token: "token".into(),
+                ready_unix_ms: 3,
+            },
+        )
+        .unwrap();
+    (root, lock)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_hmux_catalog_distinguishes_unbound_shells_from_agent_sessions() {
+    use hmux_host::local_discovery::SessionClass;
+
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let lead = "agent-catalog-scope";
+    let self_process = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
+
+    // 1. Dure Desktop's built-in user terminal pane is Managed + local-shell (unbound):
+    //    the owner must be allowed to edit scope cards from inside it.
+    let (_root1, _lock1) = publish_catalog_session(
+        &state.hmux_identity.discovery_root,
+        "ws-shell",
+        "sess-managed-shell",
+        "local-shell",
+        SessionClass::Managed,
+        &self_process,
+    );
+    let rev1 = request_over_test_connection(
+        Arc::clone(&state),
+        agent_scope::PUT_OPERATION,
+        AGENT_SCOPE_CAPABILITY_V1,
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "expectedRevision": 0,
+            "idempotencyKey": "catalog-managed-shell",
+            "objective": "Edited from Dure managed shell pane",
+        }),
+    )
+    .await;
+    assert_eq!(rev1["result"]["scope"]["revision"], 1, "{rev1}");
+
+    // 2. Unbound Standalone local-shell pane is also allowed for the owner.
+    let (_root2, _lock2) = publish_catalog_session(
+        &state.hmux_identity.discovery_root,
+        "ws-shell",
+        "sess-standalone-shell",
+        "local-shell",
+        SessionClass::Standalone,
+        &self_process,
+    );
+    let rev2 = request_over_test_connection(
+        Arc::clone(&state),
+        agent_scope::PUT_OPERATION,
+        AGENT_SCOPE_CAPABILITY_V1,
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "expectedRevision": 1,
+            "idempotencyKey": "catalog-standalone-shell",
+            "objective": "Edited from standalone shell pane",
+        }),
+    )
+    .await;
+    assert_eq!(rev2["result"]["scope"]["revision"], 2, "{rev2}");
+
+    // 3. Once an agent is bound to that standalone local-shell session, an
+    //    env-stripped caller inside it is refused with agent_scope_owner_only.
+    let bound_agent = AgentIdV1::new("agent-bound-shell").unwrap();
+    let ws_id = WorkspaceIdV1::new("ws-shell").unwrap();
+    let proj_id = ProjectIdV1::new("proj-shell").unwrap();
+    let provider_id = ProviderIdV1::new("claude").unwrap();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: proj_id.clone(),
+            root_path: "/tmp/proj-shell".into(),
+            display_name: "Shell".into(),
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: ws_id.clone(),
+            project_id: proj_id,
+            root_path: "/tmp/proj-shell".into(),
+            base_commit_sha: None,
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: bound_agent.clone(),
+            workspace_id: ws_id,
+            provider_id,
+            display_name: "Bound Shell Agent".into(),
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+            schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+            binding: SessionBindingRecordV1 {
+                agent_id: bound_agent,
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                session_id: "sess-standalone-shell".into(),
+                provider_conversation_id: None,
+                credential_reference_id: None,
+                binding_generation: 1,
+                bound_at_ms: 10,
+            },
+            runtime_workspace_id: "ws-shell".into(),
+            runner_principal: "test-runner".into(),
+            runner_instance: "test-runner".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "host-sess-standalone-shell".into(),
+            terminal_epoch: "epoch-1".into(),
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+
+    let blocked_bound = request_over_test_connection(
+        Arc::clone(&state),
+        agent_scope::PUT_OPERATION,
+        AGENT_SCOPE_CAPABILITY_V1,
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "expectedRevision": 2,
+            "idempotencyKey": "catalog-bound-shell",
+            "objective": "Bypass from bound standalone shell",
+        }),
+    )
+    .await;
+    assert_eq!(
+        blocked_bound["error"]["code"], "agent_scope_owner_only",
+        "{blocked_bound}"
+    );
+
+    // 4. An unbound Standalone agent-provider session (e.g. claude) is also refused.
+    let (_root3, mut state3, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state3);
+    let state3 = Arc::new(state3);
+    let (_disc3, _lock3) = publish_catalog_session(
+        &state3.hmux_identity.discovery_root,
+        "ws-agent",
+        "sess-claude",
+        "claude",
+        SessionClass::Standalone,
+        &self_process,
+    );
+
+    let blocked_agent = request_over_test_connection(
+        Arc::clone(&state3),
+        agent_scope::PUT_OPERATION,
+        AGENT_SCOPE_CAPABILITY_V1,
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "expectedRevision": 0,
+            "idempotencyKey": "catalog-claude",
+            "objective": "Bypass from standalone claude session",
+        }),
+    )
+    .await;
+    assert_eq!(
+        blocked_agent["error"]["code"], "agent_scope_owner_only",
+        "{blocked_agent}"
+    );
+}
+
 #[tokio::test]
 async fn omitted_agent_id_without_agent_caller_is_refused_with_invalid_request() {
     let (_root, state, _, _) = fixture(Vec::new()).await;

@@ -13,7 +13,6 @@ use dure_app::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agent_runtime_session_lookup::session_owners;
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::{BackendDispatchError, ServiceState, agent_process, now_ms};
 
@@ -120,21 +119,10 @@ async fn caller_is_agent(
         if claim.agent_id.is_some() {
             return true;
         }
-        if let Some(session) = &claim.session {
-            // Fail closed if the session has any current or historical agent
-            // binding or if the store cannot confirm it is a plain shell.
-            match session_owners(state, &session.session_id, Some(&session.workspace_id), 1).await {
-                Some(owners) if owners.is_empty() => {}
-                _ => return true,
-            }
-            match state
-                .store
-                .recorded_session_agents(std::slice::from_ref(session))
-                .await
-            {
-                Ok(recorded) if recorded.is_empty() => {}
-                _ => return true,
-            }
+        if let Some(session) = &claim.session
+            && !agent_process::is_confirmed_unbound_session(state, session).await
+        {
+            return true;
         }
     }
     match peer {

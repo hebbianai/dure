@@ -6,7 +6,7 @@ import { FOLLOW_PR_HELP } from "./run-pull-requests.mjs";
 const follow = ["follow-pr", "follow-checks"];
 const form = (name, args, ...more) => ({ name, usage: [`dure runs ${name} ${args}`, ...more] });
 
-const byAgent = ["show", "open", "resume", "move", "switch-account", "rename", "recovery",
+const byAgent = ["show", "scope", "open", "resume", "move", "switch-account", "rename", "recovery",
   ...follow, "keep-awake", "lifecycle", "response", "compact", "handover", "review"];
 
 export const RUNS_COMMANDS = Object.freeze({
@@ -118,7 +118,8 @@ Chat tool shell or MCP are refused with agent_scope_owner_only. Pass --file PATH
 --quote / --add-quote / --remove-quote / --clear-quotes (with optional
 --quote-context TEXT for one quote), and --note TEXT for the revision history.
 Unmentioned fields carry forward from the current revision; --expected-revision
-guards against concurrent edits.` },
+guards against concurrent edits, and --idempotency-key requires
+--expected-revision (without --add-* or --remove-* flags).` },
     { about: ["rename"], text: `Rename gives the Agent a name in plain words, such as "Phone messages": any
 language, one line cut at ${MAX_AGENT_NAME_CHARS} characters. The backend keeps
 it (givenName in --json). Its worktree, branch, ID and the handle its Run

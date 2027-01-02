@@ -31,6 +31,9 @@ pub const AGENT_SCOPE_MAX_CHANGE_NOTE_BYTES: usize = 2 * 1024;
 pub const AGENT_SCOPE_MAX_IDEMPOTENCY_KEY_BYTES: usize = 160;
 pub const AGENT_SCOPE_DEFAULT_HISTORY_LIMIT: u32 = 50;
 pub const AGENT_SCOPE_MAX_HISTORY_LIMIT: u32 = 100;
+/// Maximum JavaScript safe integer (`2^53 - 1`), ensuring stored timestamps
+/// round-trip cleanly through JS/JSON clients.
+pub const AGENT_SCOPE_MAX_TIMESTAMP_MS_V1: i64 = (1_i64 << 53) - 1;
 
 /// Who a scope card request comes from when reported across a boundary such as
 /// SSH. Only a person (owner) may edit a scope card.
@@ -217,10 +220,13 @@ impl AgentScopePutRequestV1 {
                 }
                 quotes_bytes = quotes_bytes.saturating_add(context.len());
             }
-            if quote.recorded_at_ms.is_some_and(|ts| ts < 0) {
+            if quote
+                .recorded_at_ms
+                .is_some_and(|ts| !(0..=AGENT_SCOPE_MAX_TIMESTAMP_MS_V1).contains(&ts))
+            {
                 return Err(invalid(
                     "ownerQuotes",
-                    "quote recordedAtMs must be nonnegative",
+                    "quote recordedAtMs must be between 0 and 9007199254740991",
                 ));
             }
         }
@@ -339,6 +345,16 @@ mod tests {
         bad_quote_ts.owner_quotes[0].recorded_at_ms = Some(-1);
         assert!(matches!(
             bad_quote_ts.validate(),
+            Err(DomainStoreErrorV1::InvalidRecord {
+                field: "ownerQuotes",
+                ..
+            })
+        ));
+
+        let mut huge_quote_ts = valid_put();
+        huge_quote_ts.owner_quotes[0].recorded_at_ms = Some(AGENT_SCOPE_MAX_TIMESTAMP_MS_V1 + 1);
+        assert!(matches!(
+            huge_quote_ts.validate(),
             Err(DomainStoreErrorV1::InvalidRecord {
                 field: "ownerQuotes",
                 ..

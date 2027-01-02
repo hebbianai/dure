@@ -10,9 +10,9 @@ import { localBackend } from "./run-parent.mjs";
 
 export const AGENT_SCOPE_CAPABILITY = "agent_scope.v1";
 
-export const SCOPE_GET_OPERATION = "agent_scope.get";
-export const SCOPE_HISTORY_OPERATION = "agent_scope.history";
-export const SCOPE_PUT_OPERATION = "agent_scope.put";
+const SCOPE_GET_OPERATION = "agent_scope.get";
+const SCOPE_HISTORY_OPERATION = "agent_scope.history";
+const SCOPE_PUT_OPERATION = "agent_scope.put";
 
 const SCOPE_REFUSALS = Object.freeze({
   agent_scope_owner_only:
@@ -25,10 +25,10 @@ const SCOPE_REFUSALS = Object.freeze({
     "The scope card request is invalid. Check the objective, lists, quotes and revision numbers.",
 });
 
-export const supportsAgentScope = (backend) =>
+const supportsAgentScope = (backend) =>
   backend?.profile?.expected?.capabilities?.includes(AGENT_SCOPE_CAPABILITY) === true;
 
-export const agentScopeUnsupported = (backend) =>
+const agentScopeUnsupported = (backend) =>
   backendCapabilityUnsupported(backend, AGENT_SCOPE_CAPABILITY, "read or edit a Run's scope card");
 
 function validQuote(quote) {
@@ -44,7 +44,7 @@ function validQuote(quote) {
   );
 }
 
-export function validScopeCard(card, agentId) {
+function validScopeCard(card, agentId) {
   return (
     card !== null &&
     typeof card === "object" &&
@@ -70,7 +70,7 @@ export function validScopeCard(card, agentId) {
   );
 }
 
-export function validScopeHistory(page, agentId) {
+function validScopeHistory(page, agentId) {
   return (
     page !== null &&
     typeof page === "object" &&
@@ -216,9 +216,12 @@ export async function requestAgentScopePut({
   if (unsupported) return { error: unsupported };
   const local = localBackend(backend);
   const claim = callerClaim(environment);
+  const partialAgentEnv = Boolean(
+    environment?.HMUX_SESSION_ID || environment?.HMUX_WORKSPACE_ID || environment?.DURE_AGENT_ID,
+  ) && !claim;
   const caller = local ? claim : undefined;
-  const byAgent = !local && (claim?.agentId !== undefined ||
-    await isCallerAgent({ environment, loadRegistry, callerBackend, requestBackend }));
+  const byAgent = partialAgentEnv || (!local && (claim?.agentId !== undefined ||
+    await isCallerAgent({ environment, loadRegistry, callerBackend, requestBackend })));
   let response;
   try {
     response = await requestBackend(backend.profile, {
@@ -257,7 +260,7 @@ export async function requestAgentScopePut({
   return { scope: result.scope };
 }
 
-export function scopeCommandLine({ selector, backendId }, subaction, ...options) {
+function scopeCommandLine({ selector, backendId }, subaction, ...options) {
   return dureCommandLine([
     "runs",
     "scope",

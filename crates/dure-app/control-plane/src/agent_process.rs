@@ -1,7 +1,8 @@
 //! Prove that a local socket's process belongs to a particular live agent session.
 use crate::ServiceState;
+use crate::agent_runtime_session_lookup::session_owners;
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
-use dure_app::{AgentIdV1, AgentTimelineStore as _, DomainStore as _};
+use dure_app::{AgentIdV1, AgentSpawnParentV1, AgentTimelineStore as _, DomainStore as _};
 use dure_backend_client::{local_stream::LocalStream, peer::Program};
 use dure_session_runtime::workflow_launch::started_hosts::Generation;
 use hmux_client::ProcessDescriptor;
@@ -152,10 +153,30 @@ pub(crate) async fn is_any_live_agent_descendant(
     descends_from_live_sessions(state, peer, false).await
 }
 
+/// Returns `true` only when the store confirms `(session_id, workspace_id)` has
+/// neither a current agent owner nor any historical recorded agent binding.
+/// Fails closed (`false`) if the store cannot confirm emptiness.
+pub(crate) async fn is_confirmed_unbound_session(
+    state: &ServiceState,
+    session: &AgentSpawnParentV1,
+) -> bool {
+    match session_owners(state, &session.session_id, Some(&session.workspace_id), 1).await {
+        Some(owners) if owners.is_empty() => {}
+        _ => return false,
+    }
+    matches!(
+        state
+            .store
+            .recorded_session_agents(std::slice::from_ref(session))
+            .await,
+        Ok(recorded) if recorded.is_empty()
+    )
+}
+
 /// Returns `Ok(true)` if `peer` is or descends from a started agent host or a
-/// live agent Hmux session (every `Managed` session and any `Standalone`
-/// session that runs an agent provider rather than a plain shell pane),
-/// failing closed on unreadable catalogs or uncertain process walks.
+/// live agent Hmux session (any non-shell provider session, or any `local-shell`
+/// / `shell` session — Managed or Standalone — that is not confirmed unbound in
+/// the store), failing closed on unreadable catalogs or uncertain process walks.
 pub(crate) async fn is_live_agent_session_descendant(
     state: &ServiceState,
     peer: &ProcessDescriptor,
@@ -163,9 +184,18 @@ pub(crate) async fn is_live_agent_session_descendant(
     descends_from_live_sessions(state, peer, true).await
 }
 
-fn is_plain_shell_session(descriptor: &hmux_client::SessionDescriptor) -> bool {
-    descriptor.session_class == hmux_client::SessionClass::Standalone
-        && matches!(descriptor.provider_id.as_str(), "local-shell" | "shell")
+async fn is_unbound_plain_shell_session(
+    state: &ServiceState,
+    descriptor: &hmux_client::SessionDescriptor,
+) -> bool {
+    if !matches!(descriptor.provider_id.as_str(), "local-shell" | "shell") {
+        return false;
+    }
+    let session = AgentSpawnParentV1 {
+        session_id: descriptor.session_id.clone(),
+        workspace_id: descriptor.workspace_id.clone(),
+    };
+    is_confirmed_unbound_session(state, &session).await
 }
 
 async fn descends_from_live_sessions(
@@ -190,26 +220,28 @@ async fn descends_from_live_sessions(
         }
     }
     let discovery_root = state.hmux_identity.discovery_root.clone();
-    let peer = peer.clone();
-    tokio::task::spawn_blocking(move || {
-        let descriptors = hmux_client::LocalSessionCatalog::new(&discovery_root)
+    let descriptors = tokio::task::spawn_blocking(move || {
+        hmux_client::LocalSessionCatalog::new(&discovery_root)
             .list()
-            .map_err(|_| "hmux_unreadable")?;
-        for descriptor in descriptors {
-            if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
-                && (!agent_sessions_only || !is_plain_shell_session(&descriptor))
-            {
-                roots.push(descriptor.host_process);
-                roots.push(descriptor.provider_process);
-            }
-        }
-        if roots.is_empty() {
-            return Ok(false);
-        }
-        walk_parents_to_roots(&peer, &roots, true)
+            .map_err(|_| "hmux_unreadable")
     })
     .await
-    .map_err(|_| "processes_unreadable")?
+    .map_err(|_| "processes_unreadable")??;
+    for descriptor in descriptors {
+        if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
+            && (!agent_sessions_only || !is_unbound_plain_shell_session(state, &descriptor).await)
+        {
+            roots.push(descriptor.host_process);
+            roots.push(descriptor.provider_process);
+        }
+    }
+    if roots.is_empty() {
+        return Ok(false);
+    }
+    let peer = peer.clone();
+    tokio::task::spawn_blocking(move || walk_parents_to_roots(&peer, &roots, true))
+        .await
+        .map_err(|_| "processes_unreadable")?
 }
 
 enum AncestorWalk<T> {
