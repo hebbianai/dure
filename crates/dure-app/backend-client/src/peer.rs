@@ -843,6 +843,7 @@ async fn a_connections_program_stays_equal_only_for_the_same_process_and_file() 
     assert!(is_control_plane_binary_name("dure-control-plane"));
     assert!(is_control_plane_binary_name("dure-control-plane-v139"));
     assert!(!is_control_plane_binary_name("node"));
+    assert!(!is_control_plane_binary_name("dure-control-planex"));
     assert!(!is_control_plane_binary_name("Dure"));
     if let Some(process) = exact_peer(&backend) {
         assert!(opened.runs_as(&process));
