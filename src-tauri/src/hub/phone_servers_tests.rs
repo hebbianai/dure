@@ -61,6 +61,10 @@ struct State {
     asks: Vec<bool>,
     changed: bool,
     incomplete: bool,
+    /// Every pending row gets its receipt right after the next read.
+    receipt: bool,
+    /// The app starts to recover the phone's invitation once the list was read.
+    recovering_after_look: bool,
     unread: bool,
     fail_at: Option<&'static str>,
     no_answer: bool,
@@ -211,11 +215,33 @@ impl Hmux for Fake {
         if s.incomplete || (s.fail_at == Some("list") && s.reads == 2) {
             Err(())
         } else {
-            Ok(s.rows.clone())
+            let rows = s.rows.clone();
+            if s.recovering_after_look {
+                s.invitations.push(PHONE.into());
+            }
+            if s.receipt {
+                s.rows
+                    .iter_mut()
+                    .flat_map(|r| &mut r.hosts)
+                    .for_each(|row| {
+                        row.host = server(&row.host.id, true);
+                        (row.pending, row.failed) = (false, false);
+                    });
+            }
+            Ok(rows)
         }
     }
     fn inviting(&self, id: &str) -> bool {
         self.state().invitations.iter().any(|i| i == id)
+    }
+    fn server(&self, host: &str) -> Option<Route> {
+        let host = server(host, true);
+        Some(Route {
+            host: host.host,
+            port: host.port,
+            user: host.user,
+            ssh_config_alias: None,
+        })
     }
     fn end(&self, id: &str) {
         let mut s = self.state();
@@ -579,8 +605,11 @@ fn an_incomplete_invitation_bad_row_or_failed_read_never_replaces_a_list() {
     // A recovery read can see the write-ahead row before installation ends.
     f.state().rows[0].hosts[0].host = server("build", false);
     f.state().rows[0].hosts[0].pending = true;
+    f.state().recovering_after_look = true;
     f.turn(&work);
     assert!(f.state().published.is_empty());
+    f.state().recovering_after_look = false;
+    f.state().invitations.clear();
     f.state().rows[0].hosts[0].host = server("build", true);
     f.state().rows[0].hosts[0].pending = false;
     f.turn(&work);
@@ -598,6 +627,79 @@ fn an_incomplete_invitation_bad_row_or_failed_read_never_replaces_a_list() {
         .collect();
     f.turn(&work);
     assert_eq!(f.state().published.len(), 1);
+}
+
+/// Two pairings of one phone. The older one has a server whose installation was
+/// never confirmed.
+fn with_an_unfinished_older_pairing() -> Fake {
+    let f = Fake::new();
+    let mut older = pairing("older", "phone-key", &["build", "waiting"]);
+    older.hosts[1].host = server("waiting", false);
+    older.hosts[1].failed = true;
+    older.hosts[1].pending = true;
+    f.state().rows = vec![older, pairing(PHONE, "phone-key", &["down"])];
+    f.state().phones[0].server_key = None;
+    f
+}
+
+#[test]
+fn an_unfinished_row_of_an_older_pairing_does_not_hold_back_the_list() {
+    let f = with_an_unfinished_older_pairing();
+    f.turn(&Work::default());
+    assert_eq!(f.state().published.len(), 1);
+    let sent = [server("build", true), server("down", true)];
+    assert_eq!(f.state().published[0].1, sent);
+}
+
+#[test]
+fn an_unfinished_row_holds_back_the_list_while_its_own_invitation_may_answer() {
+    // `inviting` is one answer for an invitation that runs and one that is being
+    // recovered.
+    let f = with_an_unfinished_older_pairing();
+    let work = Work::default();
+    f.state().invitations.push("older".into());
+    f.turn(&work);
+    assert!(f.state().published.is_empty());
+    f.state().invitations.clear();
+    f.turn(&work);
+    assert_eq!(f.state().published.len(), 1);
+}
+
+#[test]
+fn an_invitation_that_ends_after_the_look_is_read_again() {
+    let f = with_an_unfinished_older_pairing();
+    let work = Work::default();
+    f.state().receipt = true;
+    f.turn(&work);
+    assert!(f.state().published.is_empty());
+    f.turn(&work);
+    let sent = ["build", "down", "waiting"].map(|id| server(id, true));
+    assert_eq!(f.state().published[0].1, sent);
+}
+
+/// A grant from a code runs in this turn, and not through the switch in
+/// Settings. A removal that is under way has to know of it as well.
+#[test]
+fn a_server_granted_with_a_code_is_noted_for_a_removal_before_it_is_sent() {
+    for (host, noted) in [("build", json!(true)), ("down", json!(null))] {
+        let f = Fake::new();
+        let work = Work::default();
+        f.removed().begin(RemovedPhone::code("gone"));
+        assert!(work.reserve(
+            &f,
+            PHONE,
+            &[host.into()],
+            Instant::now() + Duration::from_secs(300)
+        ));
+        f.turn(&work);
+        assert_eq!(f.state().grants, [host]);
+        let phone = serde_json::to_value(f.removed().get("gone")).unwrap();
+        // Nothing was sent to `down`.
+        assert_eq!(phone["later"][0]["certain"], noted);
+        if host == "build" {
+            assert_eq!(phone["later"][0]["deviceId"], PHONE);
+        }
+    }
 }
 
 #[test]
@@ -712,6 +814,7 @@ fn one_incomplete_invitation_does_not_consume_another_phones_code() {
     pending.hosts[0].host = server("down", false);
     pending.hosts[0].pending = true;
     f.state().rows.push(pending);
+    f.state().invitations.push("other".into());
     f.code(&work);
     f.turn(&work);
     let s = f.state();

@@ -85,7 +85,7 @@ impl Presses {
     }
 }
 
-fn clean(text: &str, facts: &Facts, known: &HashSet<&str>) -> (String, i64) {
+fn clean(text: &str, facts: &Facts, known: &HashSet<Search<'_>>) -> (String, i64) {
     let mut spans = Vec::new();
     let mut add = |value: &str, len: usize, label: &'static str| {
         let start = value.as_ptr() as usize - text.as_ptr() as usize;
@@ -95,7 +95,7 @@ fn clean(text: &str, facts: &Facts, known: &HashSet<&str>) -> (String, i64) {
         add(value, value.len(), "[key]");
     }
     for (finding, value) in candidates(text, facts) {
-        let Some(value) = value.filter(|v| !known.contains(v)) else {
+        let Some(value) = value.filter(|v| !is_known(text, finding.kind, v, known)) else {
             continue;
         };
         let label = match finding.kind {
@@ -237,18 +237,23 @@ async fn repository(
     Some(project.root().to_owned())
 }
 
+fn all_searches<'a>(text: &'a str, facts: &Facts) -> HashSet<Search<'a>> {
+    candidates(text, facts)
+        .into_iter()
+        .filter_map(|(finding, value)| Some(searches(text, finding.kind, value?)))
+        .flatten()
+        .collect()
+}
+
 async fn known_by<'a>(
     store: &SqliteDomainStore,
     state: Option<&ServiceState>,
     binding: &Binding,
     text: &'a str,
     facts: &Facts,
-) -> HashSet<&'a str> {
+) -> HashSet<Search<'a>> {
     let mut known = HashSet::new();
-    let values: HashSet<_> = candidates(text, facts)
-        .into_iter()
-        .filter_map(|(_, v)| v)
-        .collect();
+    let values = all_searches(text, facts);
     if values.is_empty() {
         return known;
     }
@@ -264,18 +269,22 @@ async fn known_by<'a>(
     };
     let _ = tokio::time::timeout(LIMIT, async {
         let repo = repo.await;
-        for value in values {
-            if store
-                .cloud_already_saw(binding, value)
-                .await
-                .unwrap_or(false)
+        for search in values {
+            let seen = match search {
+                Search::Contents(value) => store
+                    .cloud_already_saw(binding, value)
+                    .await
+                    .unwrap_or(false),
+                Search::Path(_) => false,
+            };
+            if seen
                 || if let Some((root, sha)) = &repo {
-                    contains(root, sha, value).await
+                    contains(root, sha, search).await
                 } else {
                     false
                 }
             {
-                known.insert(value);
+                known.insert(search);
             }
         }
     })
@@ -283,7 +292,12 @@ async fn known_by<'a>(
     known
 }
 impl Guard {
-    async fn known<'a>(&self, binding: &Binding, text: &'a str, facts: &Facts) -> HashSet<&'a str> {
+    async fn known<'a>(
+        &self,
+        binding: &Binding,
+        text: &'a str,
+        facts: &Facts,
+    ) -> HashSet<Search<'a>> {
         known_by(
             &self.store,
             self.state.upgrade().as_deref(),
@@ -503,10 +517,7 @@ pub(crate) async fn post(
     person: bool,
 ) -> Result<(), BackendDispatchError> {
     let facts = Facts::read(&state.store, &state.agent_providers).await;
-    let mut known: HashSet<_> = candidates(text, &facts)
-        .into_iter()
-        .filter_map(|(_, v)| v)
-        .collect();
+    let mut known = all_searches(text, &facts);
     let mut provider = String::new();
     for agent in agents {
         let Ok(Some(binding)) = state.store.agent_interaction_for_agent(agent).await else {
@@ -602,7 +613,7 @@ mod tests {
     #[test]
     fn known_details_exclude_neither_keys_nor_new_paths() {
         let text = "Use /home/madeupmarker/file /home/madeupmarker/other\n-----BEGIN PRIVATE KEY-----\nmarker\n-----END PRIVATE KEY-----";
-        let known = HashSet::from(["/home/madeupmarker/file", text]);
+        let known = HashSet::from(["/home/madeupmarker/file", text].map(Search::Contents));
         let (output, count) = clean(text, &Facts::default(), &known);
         assert_eq!(
             output,

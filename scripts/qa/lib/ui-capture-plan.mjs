@@ -27,7 +27,7 @@ const customApps = {
 
 const serverApps = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["server-grant", "server-used", "write-server", "write-server-list", "write-server-list-open", "write-server-disconnected", "write-server-uncertain"]
+  scenes: ["server-grant", "server-used", "server-key-changed", "write-server", "write-server-list", "write-server-list-open", "write-server-disconnected", "write-server-uncertain"]
     .flatMap((scene) => [scene, scene + "-ko"]),
   about: "Apps access for one project on a server, its last use and a one-time decision in Work",
 };
@@ -151,7 +151,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "git-push": {
     page: "scripts/qa/git-push.fixture.html",
     viewport: { width: 760, height: 520 },
-    scenes: ["public", "unknown", "internal", "force", "force-checking"].flatMap((state) => [state + "-en", state + "-ko"]),
+    scenes: ["public", "unknown", "unchecked", "unchecked-many", "internal", "force", "force-checking"].flatMap((state) => [state + "-en", state + "-ko"]),
     about: "Email address review before push and force push, and the notice after an internal push",
   },
   "phone-access": {

@@ -213,6 +213,16 @@ describe("a request git never answered", () => {
 		expect(ipc.local).not.toHaveBeenCalled();
 	});
 
+	it("asks again if the same commits now have a confirmed new address", async () => {
+		const warning = { visibility: "public", commits: ["a".repeat(40)], count: 1 };
+		ipc.warning.mockResolvedValueOnce({ ...warning, historyUnchecked: true }).mockResolvedValueOnce(warning);
+		ipc.ssh.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+		const review = { ask: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false), published: vi.fn() };
+		expect(await runGitVerb(remote, "push", review)).toBeNull();
+		expect(review.ask).toHaveBeenLastCalledWith(warning, false, true);
+		expect(ipc.ssh).not.toHaveBeenCalled();
+	});
+
 	it("names the Host it couldn't reach and gives the backend's reason", async () => {
 		ipc.ssh.mockRejectedValue(reason);
 

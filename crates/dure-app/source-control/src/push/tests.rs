@@ -188,6 +188,44 @@ fn disk_and_no_reply_need_no_visibility_read() {
 }
 
 #[test]
+fn the_desktop_distinguishes_a_timed_out_history_from_a_new_address() {
+    let dir = checkout();
+    let root = dir.path();
+    let known = commit(root, KNOWN);
+    let new = commit(root, NEW);
+    for timeout in ["none", "ls-remote", "log"] {
+        let result = inspect(
+            Push::Push,
+            |args, input, budget| {
+                if args.contains(&timeout) && !args.contains(&"--stdin") {
+                    return local_git(
+                        root,
+                        args,
+                        input,
+                        crate::Budget::until(std::time::Instant::now(), budget.output_limit()),
+                    );
+                }
+                local_git(root, args, input, budget)
+            },
+            |_, _| Some("public".into()),
+        )
+        .unwrap();
+        let wire = serde_json::to_value(&result).unwrap();
+        assert!(!wire.to_string().contains('@'));
+        if timeout == "log" {
+            assert_eq!(result.commits, [new.clone(), known.clone()]);
+        } else {
+            assert_eq!(result.commits, std::slice::from_ref(&new));
+        }
+        if timeout == "none" {
+            assert!(wire.get("historyUnchecked").is_none());
+        } else {
+            assert_eq!(wire["historyUnchecked"], true);
+        }
+    }
+}
+
+#[test]
 fn missing_history_cannot_clear_a_warning_but_missing_new_commits_do_not_block() {
     let dir = checkout();
     let root = dir.path();

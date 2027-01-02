@@ -624,6 +624,11 @@ fn custom_connections_start_private_and_replace_the_id_on_reconnect() {
     assert!(book.store.tokens.borrow().is_empty());
 }
 
+#[cfg(unix)]
+pub(in crate::mail) fn reopen(book: Accounts<Fixture>) -> Accounts<Fixture> {
+    Accounts::open(book.store).unwrap()
+}
+
 pub(in crate::mail) fn custom_book(
     address: &str,
     granted: Project,

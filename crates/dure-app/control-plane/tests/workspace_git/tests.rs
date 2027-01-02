@@ -8,6 +8,21 @@ use dure_app::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[tokio::test]
+async fn release_reads_disable_lazy_fetch_without_changing_workspace_commands() {
+    let repo = repository().await;
+    let args = [
+        "-c",
+        r#"alias.probe=!printf '%s' "$GIT_NO_LAZY_FETCH""#,
+        "probe",
+    ];
+    let local = git_output_local(repo.path(), args).await.unwrap();
+    let normal = git_output(repo.path(), args, None).await.unwrap();
+    assert!(local.status.success() && normal.status.success());
+    assert_eq!(local.stdout, b"1");
+    assert!(normal.stdout.is_empty());
+}
+
 #[test]
 fn checkout_failure_detail_remains_bounded_single_line_evidence() {
     let failure = WorkspaceFailure::with_detail(

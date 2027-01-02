@@ -2,7 +2,7 @@
 import { privateFindings } from "../../cli/lib/contracts/start-place.mjs";
 import { asRecord } from "@/lib/payloadGuards";
 import { givingMessage } from "@/lib/work/startOutcome";
-import { FOLDER_WAITING, providerRefusal, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
+import { FOLDER_WAITING, startRefusal, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { element, glyph } from "./dom";
 import { currentLanguage, t } from "./i18n";
@@ -61,7 +61,7 @@ export function newAgentRefusal(
 			: limit };
 	}
 	if (error.code === UNPROVEN) return { next: t("new.cloud.sentAgain") };
-	const step = providerRefusal(error);
+	const step = startRefusal(error);
 	// An older computer may have sent an explanation with no details at all.
 	// The sentences name the computer, so they need one.
 	if (!step || !computer || (error.details === undefined && error.message !== error.code)) return { next: error.message };

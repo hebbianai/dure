@@ -1029,6 +1029,8 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.worktree": "워크트리를 만들지 못했습니다.",
 	"agents.startFailure.branchOpen": "워크트리를 만들지 못했습니다. {branch} 브랜치가 이미 다른 워크트리에 열려 있습니다.",
 	"agents.startFailure.gitTimeout": "워크트리를 만들지 못했습니다. Git이 제때 응답하지 않았습니다.",
+	"agents.startFailure.gitUnavailableHere": "Git을 실행하지 못했습니다. Git이 설치되어 있는지, 차단되어 있지 않은지 확인하세요.",
+	"agents.startFailure.gitUnavailableThere": "{host}에서 Git을 실행하지 못했습니다. {host}에 Git이 설치되어 있는지, 차단되어 있지 않은지 확인하세요.",
 	"agents.startFailure.notRepository": "워크트리를 만들지 못했습니다. 프로젝트 폴더를 Git 저장소로 읽을 수 없습니다.",
 	"agents.startFailure.signIn": "그 계정의 로그인을 사용할 수 없습니다. 다시 로그인하거나 다른 계정을 선택하세요.",
 	"agents.startFailure.signInSameAccount": "로그인 문제로 이 에이전트를 시작하지 못했습니다.",

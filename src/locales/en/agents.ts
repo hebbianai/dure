@@ -1030,6 +1030,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.startFailure.worktree": "The worktree couldn't be created.",
 	"agents.startFailure.branchOpen": "The worktree couldn't be created: the branch {branch} is already open in another worktree.",
 	"agents.startFailure.gitTimeout": "The worktree couldn't be created: Git took too long to answer.",
+	"agents.startFailure.gitUnavailableHere": "Git couldn't be run. Check that it is installed and that nothing blocks it.",
+	"agents.startFailure.gitUnavailableThere": "Git couldn't be run on {host}. Check that it is installed there and that nothing blocks it.",
 	"agents.startFailure.notRepository": "The worktree couldn't be created: the project's folder can't be read as a Git repository.",
 	"agents.startFailure.signIn": "That account's sign-in can't be used. Sign in again or choose another account.",
 	"agents.startFailure.signInSameAccount": "This agent couldn’t start with that sign-in.",
