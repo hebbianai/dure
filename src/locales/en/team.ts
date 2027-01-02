@@ -327,7 +327,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.flows.inviteAgent.name": "Agent name your teammate sees",
 	"team.flows.inviteAgent.workspace": "Ask {agent} through {owner}",
 	"team.flows.inviteAgent.mac": "Joining requires Dure on a Mac.",
-	"team.flows.inviteAgent.member": "Your teammate can ask questions in the private channel “{agent}” and create channels in this workspace. They can’t see your agent’s other conversations.",
+	"team.flows.inviteAgent.member": "Your teammate can ask questions in the private channel “{agent}”. They can’t see your other conversations with the agent.",
 	"team.flows.inviteAgent.checking": "Checking the private channel…",
 	"team.flows.inviteAgent.active": "{name} can ask {agent} questions",
 	"team.flows.inviteAgent.stop": "End access for {name}",

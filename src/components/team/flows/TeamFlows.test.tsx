@@ -81,7 +81,7 @@ function channels(withWorkspace = true, elsewhere = false): TeamChannelsSnapshot
 						id: "o",
 						name: "Studio",
 						personal: false,
-						granted: ["organization.read", "member.invite"],
+						granted: ["organization.read", "member.invite", "conversation.create"],
 					},
 					...(elsewhere ? [{ id: "p", name: "Cove", personal: false, granted: ["organization.read"] }] : []),
 				]
@@ -473,7 +473,7 @@ describe("inviting someone to ask a local agent", () => {
 	const listed = { ...channel("c-new", "Nova", ["conversation.member.add"]), key };
 	const place = { ...listed, conversation: { ...listed.conversation, visibility: "private" as const } };
 	const workspace = flows({
-		hosted: [{ id: "o-new", name: "Ask Nova through Mina", state: "active", created: true }],
+		hosted: [{ id: "o-new", name: "Ask Nova through Mina", state: "active", created: true, agentQuestions: true }],
 		workspaces: [{
 			id: "o-new", name: "Ask Nova through Mina", manages: true, role: "owner",
 			members: [{ you: true, role: "owner", displayName: "Mina", handle: "mina", principal: "p" }],
@@ -488,7 +488,10 @@ describe("inviting someone to ask a local agent", () => {
 		const seen = (entries: TeamListedConversation[], held = workspace) => (
 			<TeamChannelsProvider source={{ actions: team, snapshot: {
 				...channels(),
-				organizations: [{ id: "o-new", owner: true, granted: ["conversation.create", "member.invite"] }],
+				organizations: [{
+					id: "o-new", owner: true,
+					granted: entries.length ? ["member.invite"] : ["conversation.create", "member.invite"],
+				}],
 				conversations: new Map([["o-new", entries]]),
 			} }}>
 				<TeamFlowsProvider source={{ actions, snapshot: held }}>
@@ -502,14 +505,26 @@ describe("inviting someone to ask a local agent", () => {
 		fireEvent.change(agent, { target: { value: "Nova" } });
 		fireEvent.change(owner, { target: { value: "Mina" } });
 		await act(async () => fireEvent.click(confirm("team.flows.invite.make")));
-		return { actions, team, list: (entries: TeamListedConversation[]) => view.rerender(seen(entries)) };
+		return { actions, team, list: (entries: TeamListedConversation[], held = workspace) => view.rerender(seen(entries, held)) };
 	}
+
+	it("does not turn a pre-upgrade workspace into a new question link", async () => {
+		const { actions, team, list } = await start();
+		const ordinary = { ...workspace, hosted: [{ ...workspace.hosted[0], agentQuestions: undefined }] };
+		await act(async () => list([], ordinary));
+		expect(team.createChannel).not.toHaveBeenCalled();
+		expect(actions.invite).not.toHaveBeenCalled();
+		await act(async () => list([]));
+		expect(team.createChannel).toHaveBeenCalledTimes(1);
+		await act(async () => list([place], ordinary));
+		expect(actions.invite).not.toHaveBeenCalled();
+	});
 
 	it("creates the link in one press only after verifying the new private channel", async () => {
 		const { actions, team, list } = await start();
 		expect(actions.create).toHaveBeenCalledWith({
 			name: t("team.flows.inviteAgent.workspace", { agent: "Nova", owner: "Mina" }),
-			displayName: "Mina", clientId: expect.any(String),
+			displayName: "Mina", clientId: expect.any(String), agentQuestions: true,
 		});
 		expect(team.createChannel).not.toHaveBeenCalled();
 		expect(agentChannels.agentChannel("o-new")).toBeUndefined();
@@ -706,6 +721,19 @@ describe("inviting", () => {
 				name: t("team.flows.menu.invite", { name: "Studio" }),
 			}),
 		).toBeNull();
+	});
+
+	it("keeps invitations for a Work question workspace out of the general role picker", () => {
+		show({ initial: flows({
+			hosted: [{ id: "o", name: "Studio", state: "active", created: true, agentQuestions: true }],
+			workspaces: [{ id: "o", name: "Studio", role: "owner", manages: true, members: [] }],
+		}) });
+		expect(screen.queryByRole("button", { name: t("team.sidebar.createChannel") })).toBeNull();
+		fireEvent.pointerDown(screen.getByRole("button", { name: /Studio/ }), { button: 0, ctrlKey: false });
+		expect(screen.getByRole("menuitem", { name: t("team.flows.menu.create") })).toBeTruthy();
+		expect(screen.queryByRole("menuitem", {
+			name: t("team.flows.menu.invite", { name: "Studio" }),
+		})).toBeNull();
 	});
 
 	it("brings someone only into channels the inviter can add them to, and shows the link once", async () => {

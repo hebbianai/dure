@@ -334,7 +334,7 @@ export const team: Record<string, string> = {
 	"team.flows.inviteAgent.name": "Nombre del agente que verá tu compañero",
 	"team.flows.inviteAgent.workspace": "Preguntar a {agent} a través de {owner}",
 	"team.flows.inviteAgent.mac": "Para unirse se necesita Dure en un Mac.",
-	"team.flows.inviteAgent.member": "Tu compañero puede hacer preguntas en el canal privado «{agent}» y crear canales en este espacio de trabajo. No puede ver las demás conversaciones del agente.",
+	"team.flows.inviteAgent.member": "Tu compañero puede hacer preguntas en el canal privado «{agent}». No puede ver tus demás conversaciones con el agente.",
 	"team.flows.inviteAgent.checking": "Comprobando el canal privado…",
 	"team.flows.inviteAgent.active": "{name} puede hacerle preguntas a {agent}",
 	"team.flows.inviteAgent.stop": "Retirar el acceso a {name}",

@@ -2,12 +2,12 @@
 
 use super::decide::Draft;
 use super::feature::FILES;
-use super::{Change, Refusal, Reply};
+use super::{Change, Host, Refusal, Reply};
 use crate::admission::MEMBER_CHANNELS;
 use crate::conversation::{Conversation, ConversationKind, Visibility, check_name, dm_parties};
 use crate::id::{ClientId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
-use crate::policy::{Actor, MAX_LIST_PASSED, SetRef, Subject, set_roles};
+use crate::policy::{Actor, DenyReason, MAX_LIST_PASSED, SetRef, Subject, set_roles};
 use crate::resource::ResourceRef;
 
 /// The role of someone in a conversation, by whether they take part in the
@@ -17,6 +17,16 @@ fn place(takes_part: bool) -> &'static str {
         role::CONVERSATION_MEMBER
     } else {
         role::CONVERSATION_VIEWER
+    }
+}
+
+impl Host<'_> {
+    pub(super) fn channel_available(&self, actor: &Actor, visibility: Visibility) -> bool {
+        self.questions_owner().is_none_or(|owner| {
+            actor.principal == owner
+                && visibility == Visibility::Private
+                && self.facts.channels_made(&owner, 1) == 0
+        })
     }
 }
 
@@ -106,6 +116,9 @@ impl Draft<'_> {
             } else {
                 Err(Refusal::ClientIdReused)
             };
+        }
+        if !self.host.channel_available(actor, visibility) {
+            return Err(DenyReason::NoGrant.into());
         }
         check_name(name).map_err(|why| Refusal::InvalidName(why.into()))?;
         if self.sees_like(actor, name) {

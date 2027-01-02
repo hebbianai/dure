@@ -334,7 +334,7 @@ export const team: Record<string, string> = {
 	"team.flows.inviteAgent.name": "队友看到的代理名称",
 	"team.flows.inviteAgent.workspace": "通过 {owner} 向 {agent} 提问",
 	"team.flows.inviteAgent.mac": "加入需要使用 Mac 版 Dure。",
-	"team.flows.inviteAgent.member": "队友可以在私密频道“{agent}”中提问，也可以在此工作区创建频道。队友看不到代理的其他对话。",
+	"team.flows.inviteAgent.member": "队友可以在私密频道“{agent}”中提问。队友看不到你与代理的其他对话。",
 	"team.flows.inviteAgent.checking": "正在检查私密频道…",
 	"team.flows.inviteAgent.active": "{name} 可以向 {agent} 提问",
 	"team.flows.inviteAgent.stop": "终止 {name} 的访问权限",

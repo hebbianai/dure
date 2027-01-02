@@ -86,7 +86,7 @@ function Joined({ fixture, children }: {
 				stage: "ready" as const, expiresAtMs, looksLike: [] }]]]),
 		}),
 		workspaces: flowsWorkspaces(state.workspaces),
-		hosted: [{ id: organization, name: "Questions", created: true, state: "active" as const }],
+		hosted: [{ id: organization, name: "Questions", created: true, state: "active" as const, agentQuestions: true as const }],
 	};
 	return (
 		<TeamChannelsProvider source={source}>
