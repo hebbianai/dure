@@ -201,7 +201,9 @@ pub(super) fn answer_lost(error: &BackendHubError) -> bool {
         | BackendHubError::NotHosted
         | BackendHubError::CannotHost(_) => true,
         BackendHubError::Failed { code, .. } => {
-            code == super::backend_hub::ANSWER_INVALID || !code.starts_with("phone_hub_")
+            // The hub's team switch also answers with its own refusals.
+            code == super::backend_hub::ANSWER_INVALID
+                || !(code.starts_with("phone_hub_") || code.starts_with("team_"))
         }
     }
 }
@@ -539,7 +541,12 @@ mod tests {
     /// them. Anything else is tried again by itself.
     #[test]
     fn only_the_hubs_own_refusal_waits_for_the_person() {
-        for refused in ["phone_hub_storage_failed", "phone_hub_identity_broken"] {
+        for refused in [
+            "phone_hub_storage_failed",
+            "phone_hub_identity_broken",
+            "team_switch_not_kept",
+            "team_link_not_offered",
+        ] {
             assert!(!answer_lost(&failed(refused)), "{refused}");
         }
         for lost in [

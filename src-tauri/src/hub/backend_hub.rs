@@ -995,6 +995,8 @@ mod tests {
     async fn a_team_storage_failure_does_not_hide_a_healthy_phone_hub() {
         let mut choice = status(json!({ "running": false, "registered": false }));
         choice["features"] = json!(["host.v1", "team_link_choice.v1", "team_protect.v1"]);
+        let mut active = choice.clone();
+        active["features"] = json!(["host.v1", "team_link.v1", "team_protect.v1"]);
         let replies = ScriptedBackend::default()
             .then("phone_hub.status", Ok(choice.clone()))
             .then("phone_hub.status", Ok(choice))
@@ -1004,8 +1006,13 @@ mod tests {
                     "phone_hub_storage_failed",
                     "closed",
                 )),
+            )
+            .then("phone_hub.status", Ok(active))
+            .then(
+                "phone_hub.team_protect",
+                Err(BackendHubError::failed("team_switch_not_kept", "full")),
             );
-        for choice in [None, Some(true)] {
+        for choice in [None, Some(true), Some(true)] {
             let current = hub(&replies).team_status(choice).await.unwrap();
             assert_eq!(current.hub.features, ["host.v1"]);
         }
