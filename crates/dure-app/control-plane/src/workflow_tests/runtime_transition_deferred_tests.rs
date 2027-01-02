@@ -1306,3 +1306,115 @@ async fn shutdown_allows_native_hibernation_but_refuses_wake() {
     assert_eq!(close.state, dure_app::AgentRuntimeCloseStateV1::Stopped);
     assert!(launcher.requests().is_empty());
 }
+
+/// Resume after a plain stop: of a running Chat (the control), of a resting
+/// one, and of one whose start gave up.
+#[tokio::test]
+async fn probe_resume_after_a_plain_stop() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
+    let mut results = Vec::new();
+    for case in ["running", "resting", "gave_up"] {
+        let (_root, mut state, _, _) = fixture(Vec::new()).await;
+        let agent_id = AgentIdV1::new("probe-structured-agent").unwrap();
+        let provider_id = ProviderIdV1::new("codex").unwrap();
+        state
+            .store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                provider_id: provider_id.clone(),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                display_name: "Probe".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        let (source, _) =
+            initialize_structured_source_for_provider(&state, agent_id.clone(), provider_id).await;
+        state.agent_providers =
+            Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+        make_fixture_mutation_authority(&mut state);
+        let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+        runtimes
+            .register(
+                source.provider_id.clone(),
+                Arc::new(RepairableReplacementRuntime {
+                    store: Arc::clone(&state.store),
+                    stop_count: Arc::default(),
+                    open_count: Arc::new(AtomicUsize::new(usize::from(case != "gave_up"))),
+                    first_failure_kind: structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+                    second_failure_kind: None,
+                    succeed_on_retry: true,
+                }),
+            )
+            .unwrap();
+        state.structured_runtimes = Arc::new(runtimes);
+        let active = async |at: &str| {
+            let step = state
+                .store
+                .active_agent_runtime_transition(&agent_id)
+                .await
+                .unwrap();
+            eprintln!(
+                "PROBE {case} {at} active={:?} dormant={:?}",
+                step.as_ref().map(|step| step.state),
+                step.as_ref().map(|step| step.is_dormant())
+            );
+        };
+        if case != "running" {
+            let asleep = hibernate(
+                &state,
+                "probe-rest",
+                HibernateBodyV1 {
+                    schema_version: 1,
+                    agent_id: agent_id.clone(),
+                    expected_source_revision: 1,
+                    expected_idle: None,
+                    wake_after_stop: case == "gave_up",
+                    scheduled_work_holds: false,
+                    stop_background_work: false,
+                    stop_processes: Vec::new(),
+                    ended_conversation: None,
+                },
+            )
+            .await;
+            eprintln!("PROBE {case} rest ok={} code={:?}", asleep.is_ok(), asleep.err().map(|e| e.code));
+        }
+        active("before_stop").await;
+        let stopped = agent_runtime_close_apply::apply(
+            &state,
+            "probe-stop",
+            agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: dure_app::AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+                agent_id: agent_id.clone(),
+            },
+        )
+        .await;
+        eprintln!("PROBE {case} stop ok={} err={:?}", stopped.is_ok(), stopped.err());
+        active("after_stop").await;
+        let selection = state.store.agent_runtime_selection(&agent_id).await.unwrap().unwrap();
+        let resumed = agent_runtime_transition_apply::apply(
+            &state,
+            "probe-resume",
+            agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+                schema_version: dure_app::AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+                agent_id: agent_id.clone(),
+                expected_source_revision: Some(selection.revision),
+                expected_operation_id: None,
+                expected_journal_revision: None,
+                source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+                only_if_ended: false,
+                share_conversations: false,
+                target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                target_execution_profile: Some(selection.execution_profile),
+                target_launch_selection: None,
+                target_provider_id: None,
+            },
+        )
+        .await;
+        active("after_resume").await;
+        eprintln!("PROBE {case} resume ok={} err={:?}", resumed.is_ok(), resumed.as_ref().err());
+        results.push((case, resumed.is_ok()));
+    }
+    assert_eq!(results, [("running", true), ("resting", true), ("gave_up", true)]);
+}
