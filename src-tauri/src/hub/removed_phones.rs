@@ -18,8 +18,11 @@
 //! # A late try
 //!
 //! Nobody presses anything for it, and by then the person may have paired the
-//! same phone again. So everything of a try names what was removed: the device
-//! ids of the pairings there were then, which no later pairing has.
+//! same phone again, or turned a server on for a pairing that is still in use. So
+//! everything of a try names what was removed: the device ids of the pairings
+//! there were then. A pairing may be recorded again under the ID it had, and its
+//! record may name a server from before next to one turned on since, so
+//! [`super::removed_keys`] says which keys are still the removal's (#5697).
 //!
 //! # Once more after the code
 //!
@@ -32,6 +35,7 @@
 use super::kept::Kept;
 use super::open_codes::INVITED_FOR;
 use super::phones::{leave_servers, AskedServer, Cut, Hubs, SshInvites, SERVERS_LEFT_WITHIN};
+use super::removed_keys::{Taken, TurnedOn};
 use crate::mobile_pairing::PairingRevokeFailure;
 use dure_phone_hub::pairing_codes::Withdrawal;
 use serde::{Deserialize, Serialize};
@@ -48,7 +52,7 @@ const LONGEST_REASON: usize = 300;
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct RemovedPhone {
-    device_id: String,
+    pub(super) device_id: String,
     /// Until record answers for this phone the ID could still receive a key.
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_for_record: Option<String>,
@@ -57,12 +61,12 @@ pub(super) struct RemovedPhone {
     label: Option<String>,
     /// When the person removed it, in Unix milliseconds. A pairing from after
     /// that stays.
-    removed_at_ms: u64,
+    pub(super) removed_at_ms: u64,
     /// A hub said that it gets in here no more. None before that.
     #[serde(skip_serializing_if = "Option::is_none")]
     cut: Option<Cut>,
     /// Its servers were asked once.
-    asked: bool,
+    pub(super) asked: bool,
     /// The servers still to ask whose own hub may hold it.
     servers: Vec<AskedServer>,
     /// This computer, by the certificate those servers know it by. None until
@@ -72,14 +76,21 @@ pub(super) struct RemovedPhone {
     /// The other pairings the same phone had when it was removed, whose server
     /// keys go too. None until Hmux named them.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pairings: Option<Vec<String>>,
+    pub(super) pairings: Option<Vec<String>>,
     /// The servers that may still let it in, as of the last try.
     left: Vec<LeftServer>,
     /// The key is gone. Only the server administrator can check these now.
     connections: Vec<String>,
     /// Why the last try can't say which servers hold its keys.
     #[serde(skip_serializing_if = "Option::is_none")]
-    unsure: Option<String>,
+    pub(super) unsure: Option<String>,
+    /// The servers turned on for the phone since, by this app.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) later: Vec<TurnedOn>,
+    /// The servers whose key was taken although the person may have turned them
+    /// on since. Kept until the person has read it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) taken: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -141,6 +152,10 @@ pub struct Removal {
     /// Empty until the servers were first asked.
     left: Vec<LeftOn>,
     connections: Vec<String>,
+    /// The servers whose key was taken although they may have been turned on
+    /// after the removal.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    taken: Vec<String>,
     unsure: Option<String>,
     /// False while this or the cut could not be written down.
     saved: bool,
@@ -204,6 +219,18 @@ impl RemovedPhone {
                 }),
             }
         }
+    }
+
+    /// Whether the last try left a key at the server `name`.
+    pub(super) fn keeps_key(&self, name: &str) -> bool {
+        self.left
+            .iter()
+            .any(|one| one.holds_key && one.name == name)
+    }
+
+    /// Something the person has not read yet, though nothing is left to do.
+    fn has_news(&self) -> bool {
+        !self.connections.is_empty() || !self.taken.is_empty()
     }
 
     fn is_done(&self) -> bool {
@@ -314,7 +341,7 @@ impl<'a> RemovedPhones<'a> {
                 let shown = phone.cut.is_none()
                     || first
                     || !phone.left.is_empty()
-                    || !phone.connections.is_empty()
+                    || phone.has_news()
                     || phone.unsure.is_some()
                     || !saved;
                 let gone = |server: &LeftServer| {
@@ -333,6 +360,7 @@ impl<'a> RemovedPhones<'a> {
                         .collect(),
                     saved,
                     connections: phone.connections,
+                    taken: phone.taken,
                     device_id: phone.device_id,
                     label: phone.label,
                     cut: phone.cut.is_some(),
@@ -391,13 +419,30 @@ impl<'a> RemovedPhones<'a> {
 
     /// Changes it while it is still being removed: the person may have stopped
     /// that meanwhile.
-    fn update(&self, device_id: &str, change: impl FnOnce(&mut RemovedPhone)) {
+    pub(super) fn update(&self, device_id: &str, change: impl FnOnce(&mut RemovedPhone)) {
         let mut unwritten = self.lock();
         let phones = self.all(&unwritten);
         let mut phones = phones.into_iter();
         if let Some(mut phone) = phones.find(|phone| phone.device_id == device_id) {
             change(&mut phone);
             self.write(&mut unwritten, phone);
+        }
+    }
+
+    /// Whether anything is being removed, also what still waits for its record.
+    pub(super) fn any(&self) -> bool {
+        !self.all(&self.lock()).is_empty()
+    }
+
+    /// As [`Self::update`], for each of them.
+    pub(super) fn update_all(&self, mut change: impl FnMut(&mut RemovedPhone)) {
+        let mut unwritten = self.lock();
+        for before in self.all(&unwritten) {
+            let mut phone = before.clone();
+            change(&mut phone);
+            if phone != before {
+                self.write(&mut unwritten, phone);
+            }
         }
     }
 
@@ -561,11 +606,17 @@ pub(super) async fn attempt(
         return Tried::Done;
     };
     ask_servers(hubs, &mut phone, computer).await;
-    take_keys(&hubs.invites(), removed, &mut phone).await;
+    let again = take_keys(&hubs.invites(), removed, &mut phone).await;
     phone.asked = true;
-    let done = phone.is_done();
-    let needs_acknowledgement = !phone.connections.is_empty();
-    removed.update(device_id, |before| *before = phone);
+    let done = phone.is_done() && !again;
+    let mut needs_acknowledgement = false;
+    removed.update(device_id, |before| {
+        // A server may have been turned on during this try.
+        phone.later = std::mem::take(&mut before.later);
+        phone.taken = std::mem::take(&mut before.taken);
+        needs_acknowledgement = phone.has_news();
+        *before = phone;
+    });
     match (done, is_saved()) {
         (_, false) => Tried::Soon,
         (false, true) => Tried::Later,
@@ -625,16 +676,17 @@ async fn ask_servers(
     }
 }
 
-/// Take back the keys `phone` has on servers.
+/// Take back the keys `phone` has on servers. Returns whether its own record has
+/// to go later, though no server is left that it names.
 async fn take_keys(
     invites: &impl SshInvites,
     removed: &RemovedPhones<'_>,
     phone: &mut RemovedPhone,
-) {
+) -> bool {
     phone.unsure = None;
     if !invites.takes_keys() {
         phone.pairings = Some(Vec::new());
-        return;
+        return false;
     }
     let device_id = phone.device_id.clone();
     if phone.pairings.is_none() {
@@ -659,20 +711,25 @@ async fn take_keys(
             Err(error) => phone.unsure = Some(shortened(&error)),
         }
     }
-    let Some(others) = phone.pairings.clone() else {
-        return;
-    };
+    if phone.pairings.is_none() {
+        return false;
+    }
     // Its own with the invite, which may still wait.
     let answers = [
         invites.take_back(&device_id, false).await,
-        invites.revoke(&others, false).await,
+        invites.revoke(phone, false).await,
     ];
+    let mut later = false;
     for answer in answers {
         match answer {
-            Ok(failures) => phone.leaves_keys(failures),
+            Ok(Taken { left, again }) => {
+                phone.leaves_keys(left);
+                later |= again;
+            }
             Err(error) => phone.unsure = Some(shortened(&error)),
         }
     }
+    later
 }
 
 fn shortened(reason: &str) -> String {
@@ -697,27 +754,38 @@ pub(super) async fn stop(
         return Err("The phone connection has not saved the removal yet".into());
     }
     // Acknowledging a warning only clears it. The next try ends the removal.
-    if !phone.connections.is_empty() && phone.left.is_empty() && phone.unsure.is_none() {
-        removed.update(device_id, |phone| phone.connections.clear());
+    if phone.has_news() && phone.left.is_empty() && phone.unsure.is_none() {
+        removed.update(device_id, |phone| {
+            phone.connections.clear();
+            phone.taken.clear();
+        });
         return Ok(());
     }
-    removed.drop(device_id)?;
-    if phone.asked && phone.is_done() {
-        return Ok(());
-    }
-    if !invites.takes_keys() {
-        return Ok(());
-    }
-    let others = phone.pairings.unwrap_or_default();
-    for answer in [
-        invites.take_back(device_id, true).await,
-        invites.revoke(&others, true).await,
-    ] {
-        if let Err(error) = answer {
-            eprintln!("[hub] Could not forget a removed phone's keys: {error}");
+    if invites.takes_keys() && !(phone.asked && phone.is_done()) {
+        // While it is on record, which says what was turned on since.
+        for answer in [
+            invites.take_back(device_id, true).await,
+            invites.revoke(&phone, true).await,
+        ] {
+            if let Err(error) = answer {
+                eprintln!("[hub] Could not forget a removed phone's keys: {error}");
+            }
+        }
+        let now = removed.get(device_id).unwrap_or_default();
+        if now.taken != phone.taken {
+            // The person has not read this yet, and it is all that is left.
+            removed.update(device_id, |phone| {
+                phone.asked = true;
+                phone.pairings = Some(Vec::new());
+                phone.servers.clear();
+                phone.left.clear();
+                phone.connections.clear();
+                phone.unsure = None;
+            });
+            return Ok(());
         }
     }
-    Ok(())
+    removed.drop(device_id)
 }
 
 /// How long [`Tried::Soon`] waits for the next try, first and at most.
@@ -756,4 +824,4 @@ pub(super) async fn until_done<A, P>(
 
 #[cfg(test)]
 #[path = "removed_phones_tests.rs"]
-mod tests;
+pub(super) mod tests;

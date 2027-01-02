@@ -1,6 +1,8 @@
 //! Reconcile the local phone registry with Hmux. The only durable work is
-//! in OpenCodes and RemovedPhones. Choices never survive this process.
+//! in OpenCodes and RemovedPhones, which also notes the servers turned on
+//! while a phone is being removed. Choices never survive this process.
 use super::open_codes::OpenCodes;
+use super::removed_keys::{self, Route};
 use super::removed_phones::{RemovedPhone, RemovedPhones};
 use crate::mobile_pairing::AccessOutcome;
 use dure_hub_protocol::catalog::DirectHost;
@@ -32,6 +34,25 @@ trait Hmux: Sync {
     fn end(&self, id: &str);
     fn record(&self, phone: &PairedDevice, aside: Option<&str>) -> Result<Recorded, ()>;
     fn grant(&self, id: &str, host: &str, digest: &str) -> Result<AccessOutcome, ()>;
+    /// Where the app's list has the server `host` now.
+    fn server(&self, host: &str) -> Option<Route>;
+}
+
+/// Whether Hmux has the server on record for the phone of the pairing `id`. Yes
+/// where nothing says so.
+pub(super) fn is_recorded(list: &Result<Vec<Pairing>, ()>, id: &str, server: &Route) -> bool {
+    let Ok(list) = list else {
+        return true;
+    };
+    let Some(own) = list.iter().find(|p| p.device_id == id) else {
+        return true;
+    };
+    list.iter()
+        .filter(|p| p.fingerprint == own.fingerprint)
+        .flat_map(|p| &p.hosts)
+        .any(|Row { host, .. }| {
+            (&host.host, host.port, &host.user) == (&server.host, server.port, &server.user)
+        })
 }
 
 #[derive(Deserialize)]
@@ -74,7 +95,7 @@ impl InventoryReport {
 }
 
 #[derive(Clone, Deserialize)]
-struct Pairing {
+pub(super) struct Pairing {
     device_id: String,
     fingerprint: String,
     paired_at_unix_ms: u64,
@@ -624,7 +645,13 @@ impl<H: Hub, M: Hmux> Turn<'_, H, M> {
                     if !self.live(phone) {
                         break;
                     }
-                    let result = self.hmux.grant(id, &host, &digest);
+                    let result = removed_keys::turn_on(
+                        self.removed,
+                        id,
+                        || self.hmux.server(&host),
+                        |server| is_recorded(&self.hmux.list(), id, server),
+                        || self.hmux.grant(id, &host, &digest),
+                    );
                     let _ = tx.send((host, digest, result));
                 });
             }
@@ -690,6 +717,20 @@ impl<H: Hub, M: Hmux> Turn<'_, H, M> {
         outcome
     }
 
+    /// Whether the unfinished row `host` of the pairing `id` may still get its
+    /// receipt, or has got it since the list was read.
+    fn may_finish(&self, id: &str, host: &str) -> Result<bool, ()> {
+        if self.hmux.inviting(id) {
+            return Ok(true);
+        }
+        let now = self.hmux.list()?;
+        let pairing = now.iter().find(|pairing| pairing.device_id == id);
+        Ok(!pairing.is_some_and(|pairing| {
+            let mut rows = pairing.hosts.iter();
+            rows.any(|row| row.host.id == host && row.pending)
+        }))
+    }
+
     fn publish(
         &self,
         phone: &PairedDevice,
@@ -730,8 +771,12 @@ impl<H: Hub, M: Hmux> Turn<'_, H, M> {
             let rows = device.hosts.iter().filter(|r| !r.this_laptop);
             for row in rows {
                 // A first replacement can withdraw the invitation's answer.
-                // With no final receipt it is safer to keep that answer.
-                if row.pending && phone.direct_hosts.is_none() {
+                // Keep that while it may still come. A row whose invitation is
+                // over never gets a receipt, and is only left out below.
+                if row.pending
+                    && phone.direct_hosts.is_none()
+                    && self.may_finish(&device.device_id, &row.host.id)?
+                {
                     return Err(());
                 }
                 let mut host = row.host.clone();
@@ -926,6 +971,9 @@ impl Hmux for Cli<'_> {
             .arg(format!("--destination-sha256={digest}"));
         mobile_pairing::set_access(command, id, host, true).map_err(|_| ())
     }
+    fn server(&self, host: &str) -> Option<Route> {
+        mobile_pairing::server_route(&self.inventory, host)
+    }
 }
 
 pub(super) async fn reserve(
@@ -1001,16 +1049,29 @@ impl Work {
 pub(crate) fn switch(
     app: &tauri::AppHandle,
     id: &str,
+    host: &str,
     on: bool,
-    apply: impl FnMut(bool) -> Result<AccessOutcome, String>,
+    mut apply: impl FnMut(bool) -> Result<AccessOutcome, String>,
 ) -> Result<AccessOutcome, String> {
     let state = app.state::<HubState>();
+    let removed = commands::removed_phones(app, &state);
+    let list = || Cli::new(app)?.ok_or(())?.list();
+    let server = || {
+        let inventory = mobile_pairing::channel_inventory().ok()?;
+        mobile_pairing::server_route(&inventory, host)
+    };
     state.servers.switch(
         id,
         on,
-        &commands::removed_phones(app, &state),
+        &removed,
         || registry()?.list(None).map_err(|_| ()),
-        apply,
+        |on| {
+            if !on {
+                return apply(false);
+            }
+            let recorded = |server: &Route| is_recorded(&list(), id, server);
+            removed_keys::turn_on(&removed, id, server, recorded, || apply(true))
+        },
     )
 }
 
