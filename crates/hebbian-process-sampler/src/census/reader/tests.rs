@@ -31,7 +31,7 @@ fn reader_bound_by(
         Arc::new(move |pid, _: &Unread| {
             reads.fetch_add(1, Ordering::SeqCst);
             thread::sleep(delay(pid));
-            Some(format!("/usr/bin/tool-{pid}"))
+            Some((format!("/usr/bin/tool-{pid}"), None))
         }),
         stuck_after,
     )
@@ -233,7 +233,7 @@ fn a_read_past_the_requests_deadline_is_left_for_later() {
             if pid == 2 {
                 let _ = gate.lock().unwrap().recv();
             }
-            Some(format!("/usr/bin/tool-{pid}"))
+            Some((format!("/usr/bin/tool-{pid}"), None))
         }),
         STUCK,
     );

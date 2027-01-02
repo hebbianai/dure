@@ -598,7 +598,7 @@ async fn terminal_answer_alerts_carry_their_own_turn_count() {
     assert_eq!(first[0].text, "First answer.");
     assert_eq!(
         first[0].turn,
-        Some(AnswerTurn {
+        Some(NoticeTurn {
             terminal_epoch: "a-terminal".into(),
             turns: 1,
         })
@@ -617,7 +617,7 @@ async fn terminal_answer_alerts_carry_their_own_turn_count() {
     assert_eq!(second[0].text, "Second answer.");
     assert_eq!(
         second[0].turn,
-        Some(AnswerTurn {
+        Some(NoticeTurn {
             terminal_epoch: "a-terminal".into(),
             turns: 2,
         })

@@ -37,23 +37,22 @@ pub(crate) async fn admit(
                 "the admitted source is not the active selection",
             ));
         }
-        require_current_runtime_authority_on(
-            &mut connection,
-            &intent.source.agent_id,
-            &intent.source_authority,
-        )
-        .await?;
-        if let Some(active) = active_transition_on(&mut connection, &intent.source.agent_id).await?
+        let agent = &intent.source.agent_id;
+        let close = effective_close_for_agent_on(&mut connection, agent).await?;
+        let active = active_transition_on(&mut connection, agent).await?;
+        if let Some(step) = &active
+            && !(step.is_stopped_chat_wake()
+                && close.as_ref().is_some_and(|close| {
+                    close.intent.stopped_transition == step.stopped_transition_for_close()
+                }))
         {
             return Err(identity_conflict(
                 "agent runtime transition",
-                intent.source.agent_id.as_str(),
-                format!("operation {} is already active", active.intent.operation_id),
+                agent.as_str(),
+                format!("operation {} is already active", step.intent.operation_id),
             ));
         }
-        let admitted = match effective_close_for_agent_on(&mut connection, &intent.source.agent_id)
-            .await?
-        {
+        let mut admitted = match close {
             Some(close) => {
                 if deferred.is_some() {
                     return Err(identity_conflict(
@@ -85,6 +84,24 @@ pub(crate) async fn admit(
                     .resting_after(rests_after_failure)
             }
         };
+        // The stopped wake may have published a new binding before Hmux
+        // refused it. Only an explicit successor of its exact close can take
+        // over that binding. Retire the parked step in this same transaction.
+        if let Some(wake) = active {
+            if let Some(chat) = binding_for_agent_on(&mut connection, agent).await? {
+                admitted = admitted.replacing_current_chat(&chat);
+            }
+            continuation::retire_wake(&mut connection, &wake, &intent.operation_id).await?;
+        }
+        require_current_runtime_authority_on(
+            &mut connection,
+            agent,
+            admitted
+                .replacement_authority
+                .as_ref()
+                .map_or(&intent.source_authority, |held| &held.0),
+        )
+        .await?;
         workspace_move::prepare(&mut connection, intent).await?;
         insert_transition(&mut connection, &admitted, start_folder).await?;
         Ok(admitted)

@@ -113,6 +113,7 @@ mod tests {
             Claude::CredentialUnavailable,
             Claude::CredentialStale,
             Claude::HostAttachUncertain,
+            Claude::ConversationHeld,
             Claude::StartsFailed,
         ] {
             assert!(!is_failed_start(error, true), "{error:?}");

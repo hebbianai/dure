@@ -948,14 +948,51 @@ pub async fn hub_agent_chat_action(
     id: String,
     input: AgentChatActionInput,
 ) -> Result<HubAgentChatActionResult, CommandError> {
+    let settled = match &input {
+        AgentChatActionInput::Answer {
+            target,
+            expected_interaction_session_id,
+            request_id,
+            answer,
+            ..
+        } => {
+            let answered = crate::alert_withdrawal::LocalChatAnswer {
+                agent_id: target.agent_id.clone(),
+                interaction_session_id: expected_interaction_session_id.clone(),
+                request_id: request_id.clone(),
+            };
+            match answer {
+                AgentChatAnswer::Permission { .. } => {
+                    Some(crate::alert_withdrawal::LocalSettlement {
+                        chat_approval: Some(answered),
+                        ..crate::alert_withdrawal::LocalSettlement::default()
+                    })
+                }
+                AgentChatAnswer::Question { .. } => {
+                    Some(crate::alert_withdrawal::LocalSettlement {
+                        chat_question: Some(answered),
+                        ..crate::alert_withdrawal::LocalSettlement::default()
+                    })
+                }
+                AgentChatAnswer::Reconnect { .. } => None,
+            }
+        }
+        AgentChatActionInput::Send { .. } | AgentChatActionInput::Interrupt { .. } => None,
+    };
     let request = match agent_chat_action_request(input) {
         Ok(request) => request,
         Err(refused) => return Ok(refused),
     };
-    exchange(&app, &id, move |stream, token| {
+    let result = exchange(&app, &id, move |stream, token| {
         agent_chat_action_on_stream(stream, token, request)
     })
-    .await
+    .await;
+    if let (Ok(ref outcome), Some(local)) = (&result, settled) {
+        if outcome.state == agent_chat::AgentChatActionState::Done {
+            crate::alert_withdrawal::withdraw_local(id, local);
+        }
+    }
+    result
 }
 
 /// One answer to the agent's pending approval, as its chat card shows it.
@@ -994,7 +1031,24 @@ pub async fn hub_agent_approval_answer(
     id: String,
     input: ApprovalAnswerInput,
 ) -> Result<HubAgentPromptResult, CommandError> {
-    answer_approval(&app, &id, input).await
+    let settled = crate::alert_withdrawal::LocalTerminalRequest {
+        session_id: input.session_id.clone(),
+        terminal_epoch: input.expected_terminal_epoch.clone(),
+        attention_id: input.attention_id.clone(),
+    };
+    let result = answer_approval(&app, &id, input).await;
+    if let Ok(ref outcome) = result {
+        if outcome.state == conversation::AgentPromptState::WrittenToPty {
+            crate::alert_withdrawal::withdraw_local(
+                id,
+                crate::alert_withdrawal::LocalSettlement {
+                    terminal_approval: Some(settled),
+                    ..crate::alert_withdrawal::LocalSettlement::default()
+                },
+            );
+        }
+    }
+    result
 }
 
 /// The one way this phone answers an approval on a paired computer: the
@@ -1045,11 +1099,28 @@ pub async fn hub_agent_question_answer(
     id: String,
     input: QuestionAnswerInput,
 ) -> Result<HubAgentPromptResult, CommandError> {
+    let settled = crate::alert_withdrawal::LocalTerminalRequest {
+        session_id: input.session_id.clone(),
+        terminal_epoch: input.expected_terminal_epoch.clone(),
+        attention_id: input.attention_id.clone(),
+    };
     let request = question_answer_request(input);
-    exchange(&app, &id, move |stream, token| {
+    let result = exchange(&app, &id, move |stream, token| {
         prompt_on_stream(stream, token, request)
     })
-    .await
+    .await;
+    if let Ok(ref outcome) = result {
+        if outcome.state == conversation::AgentPromptState::WrittenToPty {
+            crate::alert_withdrawal::withdraw_local(
+                id,
+                crate::alert_withdrawal::LocalSettlement {
+                    terminal_question: Some(settled),
+                    ..crate::alert_withdrawal::LocalSettlement::default()
+                },
+            );
+        }
+    }
+    result
 }
 
 #[cfg(test)]

@@ -31,9 +31,11 @@ const COMPUTER_OPTIONS = [
 
 const counted = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
+const unseen = ({ files, commits }) =>
+  [files > 0 && counted(files, "changed file", "changed files"), commits > 0 && counted(commits, "commit", "commits")].filter(Boolean);
+
 function unpublished({ files, commits }) {
-  const parts = [files > 0 && counted(files, "changed file", "changed files"), commits > 0 && counted(commits, "commit", "commits")]
-    .filter(Boolean);
+  const parts = unseen({ files, commits });
   const several = parts.length > 1 || files + commits > 1;
   return `${parts.join(" and ")} ${several ? "aren't" : "isn't"} pushed, so the cloud wouldn't see ${several ? "them" : "it"}.`;
 }
@@ -102,12 +104,30 @@ function resetsIn(resetsAtMs, nowMs) {
 export const placeSaysAccount = ({ destination }, notice) =>
   notice.reason === "first" || (notice.reason === "planned" && destination.kind === "cloud");
 
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** The commit Dure's own worktree for a start here begins at, where that isn't
+ * the project folder's: what keeps the task here is in the folder it was asked from. */
+export function worktreeBase(choice) {
+  const base = choice?.destination.why?.baseCommitSha;
+  return COMMIT.test(base) ? base : undefined;
+}
+
 export function worktreeLine(receipt, why) {
   const { worktree } = receipt.plan.request;
   if (worktree?.kind !== "dedicated") return "";
-  const changed = why?.reason === "unpublished" && why.files > 0;
-  return ` It works in its own worktree, branch ${worktree.branch}.` +
-    (changed ? " It doesn't have your changed files. To work with them, use --here." : "");
+  const files = why?.reason === "unpublished" ? why.files : 0;
+  const beside = why?.baseCommitSha !== undefined;
+  const from = beside && why.reason === "unpublished" && why.baseCommitSha === worktree.base_commit_sha ? " from your folder's commit" : "";
+  return ` It works in its own worktree${from}, branch ${worktree.branch}.` +
+    (files > 0 ? " It doesn't have your changed files." : "") +
+    // --here is the project folder, which doesn't have another folder's files.
+    (files > 0 && !beside ? " To work with them, use --here." : "");
+}
+
+function unsentLine(unsent) {
+  const parts = unseen(unsent ?? {});
+  return parts.length > 0 ? ` It doesn't get ${parts.join(" and ")} from your folder.` : "";
 }
 
 /** The one line about everything Dure chose for this start. `notice` is the
@@ -127,7 +147,7 @@ export function placeLine(choice, { receipt, accountNotice: notice }, nowMs = Da
   const used = receipt.plan.request.executionProfile;
   const usage = notice?.reason === "first" ? notice
     : used.reference_id === choice.executionProfile.reference_id ? destination : {};
-  return `Dure chose ${[CLOUDS[context.providerId], accountWords(receipt, usage, nowMs)].filter(Boolean).join(", ")}.${destination.setFor ? ` Set for ${destination.setFor}.` : ""}`;
+  return `Dure chose ${[CLOUDS[context.providerId], accountWords(receipt, usage, nowMs)].filter(Boolean).join(", ")}.${destination.setFor ? ` Set for ${destination.setFor}.` : ""}${unsentLine(destination.unsent)}`;
 }
 
 function accountWords(receipt, { leftPercent, resetsAtMs }, nowMs) {

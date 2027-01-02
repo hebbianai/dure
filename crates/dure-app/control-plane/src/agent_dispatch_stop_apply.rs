@@ -349,7 +349,7 @@ impl DispatchStopRuntimeObservation {
             }),
             Self::Transitioning(transition) => {
                 let (selection, authority) = transition
-                    .runtime_for_removal(planned_at_ms)
+                    .runtime_for_close(planned_at_ms)
                     .map_err(store_error)?;
                 Ok(DispatchStopRuntimePlan {
                     selection,

@@ -66,6 +66,7 @@ impl ProcessLoadMeter {
                 process_count: usage.process_count,
                 window_ms: u32::try_from(window.as_millis()).unwrap_or(u32::MAX).max(1),
             },
+            quiet_key: usage.quiet_key,
             current_until: now + reading_lifetime(interval),
         })
     }
@@ -97,6 +98,7 @@ mod tests {
         ProcessTreeUsage {
             process_count,
             cpu_time: Duration::from_millis(cpu_millis),
+            quiet_key: std::num::NonZeroU64::new(1),
         }
     }
 

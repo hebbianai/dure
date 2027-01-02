@@ -478,6 +478,10 @@ async fn answer_reply_names_the_observed_terminal_only_in_the_notice() {
     let wire = serde_json::to_value(answer).unwrap();
     assert_eq!(wire["text"], "Done");
     assert_eq!(wire["reply"], json!({"terminalEpoch":"a-terminal"}));
+    assert_eq!(
+        wire["turn"],
+        json!({"terminalEpoch":"a-terminal","turns":1})
+    );
 }
 
 /// This computer's Hmux sessions, as its census lists them.

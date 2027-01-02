@@ -167,11 +167,21 @@ pub struct AgentDispatchStopPlanV1 {
 }
 
 impl AgentRuntimeTransitionRecordV1 {
-    pub const REMOVED_TARGET: &str = "agent_dispatch_stop_target_superseded";
+    pub const SUPERSEDED_TARGET: &str = "agent_dispatch_stop_target_superseded";
 
-    /// Removal stops an already launched target. Until then it closes the
+    #[must_use]
+    pub fn is_stopped_chat_wake(&self) -> bool {
+        self.state == AgentRuntimeTransitionStateV1::RepairRequired
+            && self.is_requested_chat_wake()
+            && self
+                .target_failure
+                .as_ref()
+                .is_some_and(|failure| failure.provider_code == Self::SUPERSEDED_TARGET)
+    }
+
+    /// A close stops an already launched target. Until then it closes the
     /// stopped source without attempting to launch the target.
-    pub fn runtime_for_removal(
+    pub fn runtime_for_close(
         &self,
         at: i64,
     ) -> Result<(AgentRuntimeSelectionV1, AgentRuntimeBindingAuthorityV1), DomainStoreErrorV1> {
@@ -189,7 +199,7 @@ impl AgentRuntimeTransitionRecordV1 {
         ))
     }
 
-    /// The close names the journal revision after removal has parked any
+    /// The close names the journal revision after parking any
     /// uncommitted target. A started target instead becomes the selected runtime.
     #[must_use]
     pub fn stopped_transition_for_close(&self) -> Option<AgentRuntimeCloseStoppedTransitionV1> {
@@ -204,8 +214,8 @@ impl AgentRuntimeTransitionRecordV1 {
         })
     }
 
-    /// The journal step committed in the same transaction as the removal.
-    pub fn advance_for_removal(
+    /// The journal step committed in the same transaction as the close.
+    pub fn advance_for_close(
         &self,
         advanced_at_ms: i64,
     ) -> Result<Option<AgentRuntimeTransitionAdvanceRequestV1>, DomainStoreErrorV1> {
@@ -221,7 +231,7 @@ impl AgentRuntimeTransitionRecordV1 {
                     replacement_workspace: None,
                     failure: AgentRuntimeTargetFailureV1::new(
                         AgentRuntimeTargetFailureKindV1::TargetInvalid,
-                        Self::REMOVED_TARGET,
+                        Self::SUPERSEDED_TARGET,
                     )?,
                     replacement_authority:
                         AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
@@ -300,7 +310,7 @@ impl AgentDispatchStopPlanV1 {
         else {
             return Ok(None);
         };
-        record.advance_for_removal(self.planned_at_ms)
+        record.advance_for_close(self.planned_at_ms)
     }
 
     pub fn workspace_plan(&self) -> &AgentDispatchStopWorkspacePlanV1 {

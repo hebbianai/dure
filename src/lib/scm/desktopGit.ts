@@ -80,6 +80,7 @@ async function push(
 		const current = await inspect();
 		warning = current;
 		if (shown && current && shown.visibility === current.visibility &&
+			shown.historyUnchecked === current.historyUnchecked &&
 			shown.commits.length === current.commits.length &&
 			shown.commits.every((id, index) => id === current.commits[index])) break;
 		changed = true;

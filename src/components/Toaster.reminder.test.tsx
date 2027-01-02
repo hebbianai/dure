@@ -74,7 +74,8 @@ it("records the running version before any release is offered, only in main", ()
 	expect(prefs()).toBeUndefined();
 	main.mockReturnValue(true);
 	view.rerender(<Toaster />);
-	expect(prefs()).toEqual({ version, firstSeenAt: now });
+	// The guide was closed earlier, so this person updated to it (#5714).
+	expect(prefs()).toEqual({ version, firstSeenAt: now, unsaid: true });
 	act(offer);
 	expect(line()).toBeNull();
 });

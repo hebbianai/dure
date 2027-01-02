@@ -60,6 +60,8 @@ import {
   runReceiptSummary,
 } from "../cli/lib/run-presentation.mjs";
 
+// What the backend really answers: kept_place_tests.rs holds it to this file.
+const KEPT_PLACES = JSON.parse(readFileSync(new URL("../crates/dure-app/control-plane/src/workflow_tests/kept_places.json", import.meta.url), "utf8"));
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const temporaryRoots = [];
 const prompt = "never serialize this prompt";
@@ -2912,13 +2914,18 @@ describe("dure run and spawn CLI", () => {
     const backend = localBackendServer(profile, ({ operation, body }) => {
       if (operation === "agent_spawn.choose_place") {
         if (!destination) throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_spawn_request_invalid", disposition: "terminal" } });
-        if (worktrees.has(body.idempotencyKey)) return { schemaVersion: 1, destination: { kind: "here", why: { reason: "planned" } } };
+        const planned = worktrees.get(body.idempotencyKey);
+        if (planned) return body.onlyIfChosen && planned.kind === "project_root" ? KEPT_PLACES.ordinary : KEPT_PLACES.repeated;
         return { schemaVersion: 1, destination };
       }
-      const { note, place, name = "worker", prepareOnly, ...settings } = body;
+      const { note, place, name = "worker", prepareOnly, baseCommitSha, ...settings } = body;
+      const planned = worktrees.get(body.idempotencyKey);
+      if (planned && body.worktree && planned.kind !== body.worktree.kind) {
+        throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_spawn_idempotency_conflict", disposition: "terminal" } });
+      }
       if (!worktrees.has(body.idempotencyKey)) {
         const branch = worktrees.size === 0 ? "agent/first-1a2b3c4d" : "agent/second-11223344";
-        const selected = body.worktree ?? (git ? { kind: "dedicated", branch } : { kind: "project_root" });
+        const selected = body.worktree ?? (git ? { kind: "dedicated", branch, ...(baseCommitSha && { base_commit_sha: baseCommitSha }) } : { kind: "project_root" });
         worktrees.set(body.idempotencyKey, selected.kind === "dedicated" ? { ...worktree(), ...selected } : selected);
       }
       settings.worktree = worktrees.get(body.idempotencyKey);
@@ -2982,6 +2989,41 @@ describe("dure run and spawn CLI", () => {
           expect(body).not.toHaveProperty("name");
         }
         expect(lines).toEqual([expect.stringContaining(`It works in its own worktree, branch ${request.worktree.branch}.`)]);
+      }
+    });
+  });
+
+  it("finds the first start again when no place was named, whether Dure kept it here or not", async () => {
+    await withPlaceBackend(KEPT_PLACES.kept.destination, async (run) => {
+      const kept = await run("--idempotency-key", "kept");
+      const again = await run("--idempotency-key", "kept");
+      expect(again.asked[0].body.onlyIfChosen).toBe(true);
+      expect(again.request).toEqual(kept.request);
+      expect(again.lines).toEqual(["Dure chose this computer, as when this Run was first sent. It works in its own worktree, branch agent/first-1a2b3c4d."]);
+    });
+    await withPlaceBackend(KEPT_PLACES.ordinary.destination, async (run) => {
+      const first = await run("--idempotency-key", "ordinary");
+      const again = await run("--idempotency-key", "ordinary");
+      for (const { starts, lines } of [first, again]) {
+        for (const { body } of starts) expect(body.worktree).toEqual({ kind: "project_root" });
+        expect(lines).toEqual([]);
+      }
+      expect(again.request).toEqual(first.request);
+    });
+  });
+
+  it("starts from the commit of the folder that keeps the task here", async () => {
+    await withPlaceBackend(KEPT_PLACES.folderChanges.destination, async (run) => {
+      const { starts, lines, request } = await run();
+      for (const { body } of starts) {
+        expect(body.baseCommitSha).toBe(KEPT_PLACES.folderCommit);
+        expect(body).not.toHaveProperty("worktree");
+      }
+      expect(request.worktree.base_commit_sha).toBe(KEPT_PLACES.folderCommit);
+      expect(lines).toEqual(["Dure chose this computer: 1 changed file and 1 commit aren't pushed, so the cloud wouldn't see them. " +
+        "It works in its own worktree from your folder's commit, branch agent/first-1a2b3c4d. It doesn't have your changed files."]);
+      for (const flags of [["--here"], ["--worktree", "fix"]]) {
+        for (const { body } of (await run(...flags)).starts) expect(body).not.toHaveProperty("baseCommitSha");
       }
     });
   });
