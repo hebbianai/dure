@@ -4,6 +4,15 @@
 // pins keeps a key it doesn't know. The pin stays with the agent: Work shows
 // it on the agent's row, and a pane that shows the agent reads and writes it
 // in place of a pin of its own.
+//
+// Pinned-agent order (#5685) is kept in `pinnedPanes`'s own key insertion
+// order rather than a second field: one owner holds both membership and order.
+// Older apps already read `pinnedPanes` entries in order, so they read every
+// pin and even show the reordered list, and keep that order on uncontended
+// saves, pins, and unpins. Only when an older app itself resolves a concurrent
+// three-way write conflict on `agent-ide` does its unordered record merge fall
+// back to the base key order (keeping all pins intact). Current apps converge
+// agent-pin key order separately from pane pins in `persistedAppStateConvergence`.
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
@@ -13,6 +22,8 @@ import type { Agent } from "@/types";
 // A pane's key starts with its Space's id (`desk-…`), or with `detached`
 // outside one, so none starts with this.
 const AGENT_PIN = "@agent:";
+
+export type AgentPinPosition = "before" | "after";
 
 /** An agent among all backends', as the Work list names its row: the backend
  * that runs it and its id there. */
@@ -37,11 +48,22 @@ function pinnedAgentOf(key: string): PinnedAgent | undefined {
 	return profile && agentId && more.length === 0 ? { profile, agentId } : undefined;
 }
 
+export function isAgentPinKey(key: string): boolean {
+	return pinnedAgentOf(key) !== undefined;
+}
+
 export function isAgentPinned(pinned: PinnedPanes, profile: string, agentId: string): boolean {
 	return pinned[agentPinKey(profile, agentId)] === true;
 }
 
-/** The pinned agents, in the order they were pinned. */
+/** The pinned agents' keys, in their stored order. */
+export function pinnedAgentKeys(pinned: PinnedPanes): string[] {
+	return Object.entries(pinned).flatMap(([key, on]) =>
+		on === true && isAgentPinKey(key) ? [key] : [],
+	);
+}
+
+/** The pinned agents, in their stored order. */
 export function pinnedAgents(pinned: PinnedPanes): PinnedAgent[] {
 	return Object.entries(pinned).flatMap(([key, on]) => (on === true ? (pinnedAgentOf(key) ?? []) : []));
 }
@@ -63,6 +85,86 @@ export function withAgentPinned(
 	const key = agentPinKey(profile, agentId);
 	const { [key]: _was, ...rest } = pinned;
 	return on ? { ...rest, [key]: true } : rest;
+}
+
+/** `pinned` with the agent placed immediately before or after `target`,
+ * pinning it at that spot if it was not pinned yet. Any pinned agent not
+ * involved in the move (including offline, filtered, or truncated ones) and
+ * every pane pin stays in its relative place. */
+export function withAgentPinPlaced(
+	pinned: PinnedPanes,
+	profile: string,
+	agentId: string,
+	target: {
+		readonly profile: string;
+		readonly agentId: string;
+		readonly position: AgentPinPosition;
+	},
+): Record<string, boolean> {
+	const sourceKey = agentPinKey(profile, agentId);
+	const targetKey = agentPinKey(target.profile, target.agentId);
+	if (sourceKey === targetKey) return pinned as Record<string, boolean>;
+	if (pinned[targetKey] !== true) {
+		return pinned[sourceKey] === true
+			? (pinned as Record<string, boolean>)
+			: withAgentPinned(pinned, profile, agentId, true);
+	}
+	const entries = Object.entries(pinned).filter(
+		([key, on]) => on === true && key !== sourceKey,
+	);
+	const targetIndex = entries.findIndex(([key]) => key === targetKey);
+	entries.splice(targetIndex + (target.position === "after" ? 1 : 0), 0, [
+		sourceKey,
+		true,
+	]);
+	const next = Object.fromEntries(entries);
+	if (pinned[sourceKey] === true) {
+		const previousOrder = pinnedAgentKeys(pinned);
+		const nextOrder = pinnedAgentKeys(next);
+		if (
+			previousOrder.length === nextOrder.length &&
+			previousOrder.every((key, index) => key === nextOrder[index])
+		) {
+			return pinned as Record<string, boolean>;
+		}
+	}
+	return next;
+}
+
+/** Reorders `pinned`'s agent-pin entries in place to follow `orderedAgentKeys`,
+ * keeping non-agent pane pins in their original slots and never adding or
+ * resurrecting removed keys. Returns `pinned` unchanged when order already matches. */
+export function withAgentPinsOrdered(
+	pinned: PinnedPanes,
+	orderedAgentKeys: readonly string[],
+): Record<string, boolean> {
+	const currentAgents = pinnedAgentKeys(pinned);
+	if (currentAgents.length === 0) return pinned as Record<string, boolean>;
+	const agentSet = new Set(currentAgents);
+	const placed = new Set<string>();
+	const nextAgents: string[] = [];
+	for (const key of orderedAgentKeys) {
+		if (!agentSet.has(key) || placed.has(key)) continue;
+		placed.add(key);
+		nextAgents.push(key);
+	}
+	for (const key of currentAgents) {
+		if (!placed.has(key)) nextAgents.push(key);
+	}
+	if (nextAgents.every((key, index) => key === currentAgents[index])) {
+		return pinned as Record<string, boolean>;
+	}
+	let agentIndex = 0;
+	const entries: [string, boolean][] = [];
+	for (const [key, on] of Object.entries(pinned)) {
+		if (on !== true) continue;
+		if (isAgentPinKey(key)) {
+			entries.push([nextAgents[agentIndex++], true]);
+		} else {
+			entries.push([key, true]);
+		}
+	}
+	return Object.fromEntries(entries);
 }
 
 /** `pinned` after an agent's record changed: when another backend runs the

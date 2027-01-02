@@ -38,6 +38,9 @@ pub(super) async fn resume(
         let Ok(Some(inbox)) = AgentInbox::waking(state, &recipient).await else {
             continue;
         };
+        if part.marker.starts_with(QUIET) && !durable_inbox(&inbox) {
+            continue;
+        }
         let _delivery = state.agent_manager_lock.read().await;
         let current = crate::run_links::NoticeParents::read(&state.store).await?;
         if current.current(&link.agent_id, &link.parent) != LinkedParent::Here(parent) {
@@ -59,7 +62,7 @@ pub(super) async fn resume(
             .map_err(crate::orchestration_store_error)?;
         if let Some(child) = deliveries.children.get_mut(&part.run) {
             if part.outcome.is_none() {
-                child.unfinished_delivered = Some(part.marker);
+                child.episode_handled = Some(part.marker);
                 continue;
             }
             if let Some(notice) = state
@@ -113,16 +116,13 @@ async fn deliver(
     } else {
         let input_id = match part.outcome {
             Some(_) => input_id,
-            None => format!(
-                "{}{}",
-                unfinished_run_prefix(&part.run),
-                outcome_digest(
-                    &part.run,
-                    original,
-                    crate::agent_unfinished::notice_episode_key(&part.marker)
-                )
-            ),
+            None => episode_ids(&part.run, original, &part.marker).input_id,
         };
+        // A crash can leave the transfer pending after Chat took it.
+        // The next attempt might already name a different parent.
+        if part.marker.starts_with(QUIET) && chat_received_quiet_notice(state, &input_id).await? {
+            return Ok(());
+        }
         let message = InboxMessage {
             ids: InboxMessageIds {
                 interaction_id: format!("{}.{generation}", part.outcome_id),

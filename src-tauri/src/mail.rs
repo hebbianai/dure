@@ -66,8 +66,8 @@ pub(crate) struct Mail {
 
 pub(crate) fn start(app: &AppHandle) {
     if relay::supported() {
-        relay::start(app.clone());
         server::start(app.clone());
+        relay::start(app.clone());
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             loop {
@@ -152,13 +152,18 @@ fn access<T>(
             .open(root.join("mail.lock"))
             .map_err(|_| STORAGE)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| STORAGE)?;
+        let accounts = Accounts::open(SystemSignIns::open())?;
+        app.state::<crate::dure_backend_transport::DureBackendTransportState>()
+            .prefer_keys(server::preferred_keys(&accounts));
         *guard = Some(Owner {
-            accounts: Accounts::open(SystemSignIns::open())?,
+            accounts,
             _lock: lock,
         });
     }
     let accounts = &mut guard.as_mut().ok_or(STORAGE)?.accounts;
     state.track_restrictions(accounts, f, |accounts, saved| {
+        app.state::<crate::dure_backend_transport::DureBackendTransportState>()
+            .prefer_keys(server::preferred_keys(accounts));
         writes::revalidate(app, accounts);
         server::changed();
         if saved {
@@ -475,6 +480,7 @@ async fn settings(
             SettingsOutcome::UnconfirmedRevocation => (false, true, None),
             SettingsOutcome::ConfirmSignInHost(host) => (false, false, Some(host)),
         };
+        let proved = server::proved_servers(&app);
         let read = |book: &mut Accounts<SystemSignIns>| {
             let connections: Vec<_> = book
                 .rows()
@@ -484,7 +490,7 @@ async fn settings(
                         "service":row.service, "renewalPending": row.renewal_pending(),
                         "id": row.id, "name": row.name, "address": row.address,
                         "projects": row.projects, "temporary": row.temporary,
-                        "serverProjects": row.servers.iter().map(server::Grant::view).collect::<Vec<_>>(),
+                        "serverProjects": row.servers.iter().map(|g| g.view(&proved)).collect::<Vec<_>>(),
                         "rules": row.rules.iter().map(|r| json!({
                             "id":r.id, "project":r.project, "tool":r.tool
                         })).collect::<Vec<_>>(),
@@ -569,7 +575,11 @@ pub(crate) async fn mail_agent_connections(
         // answers this read can prove which one's grants to show.
         let proof = server::proof_for(&app, &profile).ok_or("unavailable")?;
         let machine = transport
-            .one_machine(&profile)
+            .one_machine_in(
+                app_root().map_err(|_| "unavailable")?,
+                &profile,
+                Some(&proof),
+            )
             .await
             .map_err(|_| "unavailable")?;
         if !machine.matches_server(&proof) {
@@ -781,7 +791,7 @@ pub(crate) async fn mail_projects(
         server::choices(&app)
             .await
             .into_iter()
-            .map(|g| json!({"project":g.view(),"name":g.name}))
+            .map(|g| json!({"project":g.view(&BTreeMap::new()),"name":g.name}))
             .collect()
     } else {
         relay::projects()
@@ -819,12 +829,12 @@ pub(crate) async fn mail_project(
             None
         };
         return settings(app, webview, move |app| {
-            if let Some(g) = selected.as_ref() {
-                if !g.proved(app) {
-                    return Err("unavailable");
-                }
-            }
-            with_accounts(app, |book| server::edit(book, &id, &key, selected))?;
+            let proved = if allow {
+                server::proved_servers(app)
+            } else {
+                BTreeMap::new()
+            };
+            with_accounts(app, |book| server::edit(book, &id, &key, selected, &proved))?;
             Ok(SettingsOutcome::Ok)
         })
         .await;

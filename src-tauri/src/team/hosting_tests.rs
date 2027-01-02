@@ -124,7 +124,7 @@ impl HostingHub for Scripted {
 
 fn founding() -> Founding {
     Founding {
-        name: "Harbor".into(),
+        name: FoundingName::Team("Harbor".into()),
         display_name: "Ada".into(),
         device_kind: DeviceKind::new(DeviceKind::DESKTOP).unwrap(),
         client_id: ClientId::new("found-1").unwrap(),
@@ -168,6 +168,22 @@ fn nothing_left(client: &DeviceClient, hub: &Scripted) {
 }
 
 #[test]
+fn work_uses_a_required_name_that_an_older_hub_cannot_read_as_text() {
+    let (_home, client) = device();
+    let hub = Scripted::sealing(done());
+    let mut work = founding();
+    work.name = FoundingName::Questions {
+        name: "Harbor".into(),
+    };
+    let kept = found(&client, &hub, &work, seal_window()).unwrap();
+    assert_eq!(kept.joined().name, "Harbor");
+    let asked = hub.asked.borrow();
+    let name = &asked[0].1["name"];
+    assert_eq!(name, &json!({ "agentQuestions": "Harbor" }));
+    assert!(serde_json::from_value::<String>(name.clone()).is_err());
+}
+
+#[test]
 fn an_owner_founds_an_organization_and_seals_it_with_the_keys_it_made() {
     let (_home, client) = device();
     let hub = Scripted::sealing(done());
@@ -177,6 +193,7 @@ fn an_owner_founds_an_organization_and_seals_it_with_the_keys_it_made() {
     // The founding names the keys this app made, which the record keeps.
     let joined = kept.joined();
     assert_eq!(joined.name, "Harbor");
+    assert_eq!(asked[0].1["name"], "Harbor");
     assert_eq!(
         asked[0].1["personKey"],
         json!(joined.person_key.to_string())

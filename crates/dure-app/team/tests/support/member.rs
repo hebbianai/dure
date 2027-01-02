@@ -9,8 +9,9 @@ use dure_team::admission::{Limit, LimitPlace};
 use dure_team::conversation::Visibility;
 use dure_team::frame::Cursor;
 use dure_team::host::{
-    Answer, Caller, Challenge, Command, Founded, Founding, Hello, HostFrame, JoinerFrame,
-    MAX_PAGE_ITEMS, Newcomer, Outcome, PendingJoin, Query, Refusal, Reply, RequestFrame, Watched,
+    Answer, Caller, Challenge, Command, Founded, Founding, FoundingName, Hello, HostFrame,
+    JoinerFrame, MAX_PAGE_ITEMS, Newcomer, Outcome, PendingJoin, Query, Refusal, Reply,
+    RequestFrame, Watched,
 };
 use dure_team::id::{
     ClientId, DeviceId, DeviceKind, InviteId, KeystoreClass, LimitKind, PrincipalId, ResourceId,
@@ -60,7 +61,7 @@ pub fn newcomer(name: &str, display_name: &str) -> Newcomer {
 
 pub fn founding(name: &str, root: Newcomer) -> Founding {
     Founding {
-        name: name.to_string(),
+        name: FoundingName::Team(name.to_string()),
         root,
     }
 }
@@ -209,11 +210,22 @@ pub struct Team {
 
 impl Team {
     pub fn founded(root: &str) -> Self {
+        Self::named(root, FoundingName::Team("Harbor".into()))
+    }
+
+    pub fn named(root: &str, name: FoundingName) -> Self {
         let policy = Policy::v1();
         let mut host = MemoryHost::empty(org(HARBOR)).with_keys(Arc::new(TestKeys::default()));
         let newcomer = newcomer(root, root);
         let founded = host
-            .found(&policy, NOW, &founding("Harbor", newcomer.clone()))
+            .found(
+                &policy,
+                NOW,
+                &Founding {
+                    name,
+                    root: newcomer.clone(),
+                },
+            )
             .expect("the organization is founded");
         let key = format!("{root} person");
         let seal = Command::Seal {

@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
 	agentPinKey,
 	agentPinKeyOf,
+	isAgentPinKey,
 	isAgentPinned,
 	pinKeyOfPane,
+	pinnedAgentKeys,
 	pinnedAgents,
 	withAgentPinCarried,
 	withAgentPanePinsMoved,
+	withAgentPinPlaced,
 	withAgentPinned,
+	withAgentPinsOrdered,
 	withAgentPinsOnPanes,
 	withoutPinsOfAgents,
 } from "@/lib/agents/agentPin";
@@ -219,5 +223,145 @@ describe("removing agents", () => {
 			[panePinKey("one", "term:1")]: true,
 		});
 		expect(withoutPinsOfAgents(pinned, new Set(["z"]))).toBe(pinned);
+	});
+});
+
+describe("reordering and placing agent pins (#5685)", () => {
+	it("moves a pinned agent before or after another while keeping pane pins and hidden/offline pins in place", () => {
+		const initial = {
+			[panePinKey("desk-1", "term:1")]: true,
+			[agentPinKey("local", "w")]: true, // offline before A
+			[agentPinKey("local", "a")]: true,
+			[agentPinKey("offline", "x")]: true, // offline between A and B
+			[agentPinKey("local", "b")]: true,
+			[agentPinKey("local", "y")]: true, // filtered between B and C
+			[agentPinKey("local", "c")]: true,
+			[agentPinKey("local", "z")]: true, // truncated after C
+		};
+
+		// Move C before A: W stays before C, X stays between A and B, Y after B, Z last.
+		const cBeforeA = withAgentPinPlaced(initial, "local", "c", {
+			profile: "local",
+			agentId: "a",
+			position: "before",
+		});
+		expect(pinnedAgents(cBeforeA).map(({ agentId }) => agentId)).toEqual([
+			"w",
+			"c",
+			"a",
+			"x",
+			"b",
+			"y",
+			"z",
+		]);
+		expect(cBeforeA[panePinKey("desk-1", "term:1")]).toBe(true);
+
+		// Move A after B: W stays first, X stays before B, Y stays before C, Z last.
+		const aAfterB = withAgentPinPlaced(initial, "local", "a", {
+			profile: "local",
+			agentId: "b",
+			position: "after",
+		});
+		expect(pinnedAgents(aAfterB).map(({ agentId }) => agentId)).toEqual([
+			"w",
+			"x",
+			"b",
+			"a",
+			"y",
+			"c",
+			"z",
+		]);
+	});
+
+	it("pins an unpinned agent directly at the chosen position", () => {
+		const initial = {
+			[agentPinKey("local", "a")]: true,
+			[agentPinKey("local", "b")]: true,
+		};
+		const atTop = withAgentPinPlaced(initial, "local", "u", {
+			profile: "local",
+			agentId: "a",
+			position: "before",
+		});
+		expect(pinnedAgents(atTop).map(({ agentId }) => agentId)).toEqual(["u", "a", "b"]);
+
+		const inMiddle = withAgentPinPlaced(initial, "local", "u", {
+			profile: "local",
+			agentId: "b",
+			position: "before",
+		});
+		expect(pinnedAgents(inMiddle).map(({ agentId }) => agentId)).toEqual(["a", "u", "b"]);
+
+		const atEnd = withAgentPinPlaced(initial, "local", "u", {
+			profile: "local",
+			agentId: "b",
+			position: "after",
+		});
+		expect(pinnedAgents(atEnd).map(({ agentId }) => agentId)).toEqual(["a", "b", "u"]);
+	});
+
+	it("returns the same reference for no-op placements and appends unpinned agents if the target vanished", () => {
+		const initial = {
+			[agentPinKey("local", "a")]: true,
+			[agentPinKey("local", "b")]: true,
+		};
+		expect(
+			withAgentPinPlaced(initial, "local", "a", {
+				profile: "local",
+				agentId: "a",
+				position: "before",
+			}),
+		).toBe(initial);
+		expect(
+			withAgentPinPlaced(initial, "local", "a", {
+				profile: "local",
+				agentId: "b",
+				position: "before",
+			}),
+		).toBe(initial);
+		expect(
+			withAgentPinPlaced(initial, "local", "a", {
+				profile: "local",
+				agentId: "missing",
+				position: "before",
+			}),
+		).toBe(initial);
+		const appended = withAgentPinPlaced(initial, "local", "u", {
+			profile: "local",
+			agentId: "missing",
+			position: "before",
+		});
+		expect(pinnedAgents(appended).map(({ agentId }) => agentId)).toEqual(["a", "b", "u"]);
+	});
+
+	it("orders only surviving agent pins in place while keeping pane pins in their slots", () => {
+		const pane = panePinKey("desk-1", "term:1");
+		const pane2 = panePinKey("desk-1", "term:2");
+		const a = agentPinKey("local", "a");
+		const b = agentPinKey("local", "b");
+		const c = agentPinKey("local", "c");
+		const gone = agentPinKey("local", "gone");
+
+		expect(isAgentPinKey(a)).toBe(true);
+		expect(isAgentPinKey(pane)).toBe(false);
+		const pins = { [a]: true, [pane]: true, [b]: true, [pane2]: true, [c]: true };
+		expect(pinnedAgentKeys(pins)).toEqual([a, b, c]);
+
+		// Already matching order returns the exact same reference (no churn).
+		expect(withAgentPinsOrdered(pins, [a, b, c])).toBe(pins);
+
+		// Pane pins stay in their slots while agent-pin slots take the new order.
+		const ordered = withAgentPinsOrdered(pins, [c, gone, a]);
+		expect(Object.keys(ordered)).toEqual([c, pane, a, pane2, b]);
+		expect(ordered[gone]).toBeUndefined();
+
+		// Placing A before B when only a pane pin sits between them is a no-op.
+		expect(
+			withAgentPinPlaced(pins, "local", "a", {
+				profile: "local",
+				agentId: "b",
+				position: "before",
+			}),
+		).toBe(pins);
 	});
 });

@@ -441,7 +441,7 @@ fn identical_agents_in_other_logins_never_inherit_a_local_rule_denial_or_ticket(
             .lock()
             .unwrap()
             .insert(grant.server.clone(), Default::default());
-        server::edit(&mut book, &p.connection, &grant.key(), Some(grant)).unwrap();
+        server::test_allow(&mut book, &p.connection, &grant).unwrap();
     }
     p.revision = book.find(&p.connection).unwrap().revision;
     assert!(p.save_after(&mut book, &success(), true));

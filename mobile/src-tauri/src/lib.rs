@@ -167,6 +167,15 @@ impl From<hmux_ssh_transport::CatalogError> for CommandError {
     }
 }
 
+impl From<dure_hub_protocol::OfferError> for CommandError {
+    fn from(error: dure_hub_protocol::OfferError) -> Self {
+        Self {
+            code: error.code().to_string(),
+            message: error.to_string(),
+        }
+    }
+}
+
 impl From<PairingError> for CommandError {
     fn from(error: PairingError) -> Self {
         Self {
@@ -634,6 +643,13 @@ fn server_public_key(app: AppHandle, id: String) -> Result<String, CommandError>
     Ok(device_key::imported(&pem)?.public_openssh)
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn reset_device() -> Result<(), CommandError> {
+    Ok(device_reset::android::erase()?)
+}
+
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn reset_device(app: AppHandle) -> Result<(), CommandError> {
     let config = config_root(&app)?;
@@ -1177,10 +1193,7 @@ pub struct HubOfferPreview {
 
 #[tauri::command]
 fn hub_preview(scanned: String) -> Result<HubOfferPreview, CommandError> {
-    let offer = dure_hub_protocol::offer::decode(&scanned).map_err(|error| CommandError {
-        code: "hub_offer".to_string(),
-        message: error.to_string(),
-    })?;
+    let offer = dure_hub_protocol::offer::decode(&scanned)?;
     Ok(HubOfferPreview {
         box_label: offer.box_label,
         endpoint: offer.endpoint,
@@ -1202,10 +1215,7 @@ async fn hub_probe(
 ) -> Result<HubProbe, CommandError> {
     let asked = std::time::Instant::now();
     let generation = device_reset::current_generation();
-    let offer = dure_hub_protocol::offer::decode(&scanned).map_err(|error| CommandError {
-        code: "hub_offer".to_string(),
-        message: error.to_string(),
-    })?;
+    let offer = dure_hub_protocol::offer::decode(&scanned)?;
     // 붙는 것은 블로킹이다. 여기서 그대로 돌면 webview 가 그동안 멈춘다.
     let path = hub_store_path(&app)?;
     let label = device_label.clone();
@@ -3696,6 +3706,34 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_and_probe_report_the_same_offer_errors() {
+        use dure_hub_protocol::offer;
+
+        #[derive(serde::Deserialize)]
+        struct Case {
+            case: String,
+            pasted: String,
+            code: String,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../testdata/offer-errors-v1.json")).unwrap();
+        for entry in cases {
+            let preview = hub_preview(entry.pasted.clone()).unwrap_err();
+            let probe = CommandError::from(offer::decode(&entry.pasted).unwrap_err());
+            for error in [preview, probe] {
+                assert_eq!(error.code, entry.code, "{}", entry.case);
+                assert!(!error.message.is_empty());
+                assert!(
+                    !error
+                        .message
+                        .contains(|c| matches!(c, '\u{AC00}'..='\u{D7A3}')),
+                    "{error:?}"
+                );
+            }
+        }
+    }
 
     /// The screen's three questions about another provider reach the computer
     /// as its own requests, a default login as an absent one (#2857).

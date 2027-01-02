@@ -105,7 +105,7 @@ function main(args) {
 				profilePath,
 				entitlementsPath,
 				reportItem({ passed, lines }) {
-					const title = `Temporary keychain item: ${passed ? "passed" : "failed"} (report only)`;
+					const title = `Temporary keychain item: ${passed ? "passed" : "failed"}`;
 					console.log([title, ...lines].join("\n"));
 					append("GITHUB_STEP_SUMMARY", [title, ...lines.map((line) => "- " + line)].join("\n"));
 				},
