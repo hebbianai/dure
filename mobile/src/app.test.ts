@@ -6357,7 +6357,7 @@ describe("페어링한 컴퓨터", () => {
 
   it("starts in the background with an unread agent last open without marking it read, seen, or looked at (#5689)", async () => {
     hubRows = [hubRow()];
-    const unreadChat = {
+    const unreadChat: HubProbeSession = {
       ...remoteSession(),
       session_id: "agent-chat-unread",
       session_name: "Unread chat",
@@ -6436,7 +6436,7 @@ describe("페어링한 컴퓨터", () => {
 
   it("keeps an unread terminal agent unread across a background start and delivers a buffered alert tap once visible (#5689)", async () => {
     hubRows = [hubRow()];
-    const unreadTerminal = {
+    const unreadTerminal: HubProbeSession = {
       ...remoteSession(),
       session_id: "hub-live",
       session_name: "Unread terminal",

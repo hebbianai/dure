@@ -2361,7 +2361,14 @@ mod tests {
             token: "tok".into(),
             relay_endpoint: None,
             server_id: None,
+            push_registration: None,
             account: None,
+            device_id: None,
+            boxes: Vec::new(),
+            held_hosts: false,
+            told_hosts: Vec::new(),
+            direct_hosts: None,
+            offline_since_unix_ms: None,
         };
         let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
 
