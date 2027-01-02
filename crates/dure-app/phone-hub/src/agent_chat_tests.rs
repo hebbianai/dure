@@ -2762,6 +2762,7 @@ fn a_cloud_agents_changes_cross_as_their_row() {
         place,
         branch: "codex/dure-1".into(),
         seen_by,
+        address_warning: None,
     };
     assert_eq!(
         timeline.items[3..],
@@ -2795,6 +2796,47 @@ fn a_cloud_agents_changes_cross_as_their_row() {
     .unwrap();
     let older = shown(read_timeline(&mut sent.as_slice()).unwrap());
     assert_eq!(older.items, timeline.items[..3]);
+}
+
+#[test]
+fn cloud_address_warnings_cross_from_the_result_with_only_three_full_ids() {
+    let commits = [
+        "a".repeat(40),
+        "b".repeat(64),
+        "c".repeat(40),
+        "d".repeat(40),
+    ];
+    let read = |warning| {
+        let mut value = json!({"branch":"codex/test","commit":"f".repeat(40),"state":"here"});
+        value["addressWarning"] = warning;
+        let body = AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace: "dure".into(),
+            kind: "cloud_result".into(),
+            value,
+        };
+        serde_json::to_value(cloud_changes(8, &body).unwrap()).unwrap()
+    };
+    let plain = json!({"kind":"cloud_changes","sequence":8,"place":"here","branch":"codex/test"});
+    for repository in ["public", "internal", "unknown", "partners"] {
+        let mut expected = plain.clone();
+        expected["address_warning"] = json!({
+            "repository": if repository == "partners" { "unknown" } else { repository },
+            "count":5, "commits":commits[..3]
+        });
+        assert_eq!(
+            read(json!({"repository":repository,"count":5,"commits":commits})),
+            expected
+        );
+    }
+    for warning in [
+        Value::Null,
+        json!({"repository":"private","count":5,"commits":commits}),
+        json!({"repository":"public","count":-1,"commits":commits}),
+        json!({"repository":"public","count":3,"commits":commits}),
+        json!({"repository":"public","count":5,"commits":[commits[0],commits[1],commits[2],"bad"]}),
+    ] {
+        assert_eq!(read(warning), plain);
+    }
 }
 
 /// A message its sender deleted (#5097) crosses to every phone as the

@@ -34,7 +34,8 @@
  *   the question whether to bring them here (#4429). `&seen=public|internal|
  *   unknown`: who would see the branch. `&not-now`: it was put off.
  *   `&place=here|not_fetched|different|checked_out|own_commits`: what became
- *   of its branch. `&long`: a long branch name.
+ *   of its branch. `&long`: a long branch name. With `&place=here`, add
+ *   `&address=public|unknown` for one commit or five, and `&light` for light colours.
  * - `files`: a request to change files outside the working folder, with one
  *   behind a link and one that moves (#2569). `&list=inside`: only files in
  *   it. `&list=long`: more files than a card lists, so only Deny.
@@ -309,7 +310,7 @@ const RECONNECT: AgentChatPending = {
 const shown = query.has("diff") ? "diff" : query.get("case") ?? "overloaded";
 const now = Date.now();
 const quiet = shown === "no-output" ? { turnClock: turnClock(now), quietSinceMs: now - 83 * 60_000 } : undefined;
-if (query.has("light") && (shown === "notices" || quiet)) document.documentElement.classList.add("qa-light");
+if (query.has("light") && (shown === "notices" || shown === "cloud-changes" || quiet)) document.documentElement.classList.add("qa-light");
 if (shown === "unfinished") document.documentElement.setAttribute("data-screen", "session");
 const cloud = cloudTurnFailures.find(({ code }) => code === shown);
 const replyKey = shown === "reply-changed" || shown === "reply-not-sent" ? { hubId: "laptop", agentId: "qa" } : undefined;
@@ -457,12 +458,17 @@ if (shown === "hooks") {
 if (shown === "cloud-changes") {
   items.length = 0;
   items.push(...turn("prompt-1", "Fix the login test that fails now and then.", undefined, `The test waited for a fixed time. It now waits for the page.${query.has("place") ? "" : "\n\nChanges not pushed."}`));
+  const repository = query.get("address");
+  const commits = ["a1b2c3d4", "b2c3d4e5", "c3d4e5f6"].map((id) => id.repeat(5));
+  const warning = repository === "public"
+    ? { repository, count: 1, commits: commits.slice(0, 1) } as const
+    : repository === "unknown" ? { repository, count: 5, commits } as const : undefined;
   items.push({
     kind: "cloud_changes",
     sequence: ++sequence,
     place: (query.get("place") ?? "waiting") as "waiting",
     branch: query.has("long") ? "codex/fix-login-session-renewal-integration-tests-on-slow-machines" : "codex/fix-login-test-4k2",
-    seen_by: (query.get("seen") ?? "private") as "private",
+    ...(query.has("place") ? { address_warning: warning } : { seen_by: (query.get("seen") ?? "private") as "private" }),
   });
 }
 const wentOn = shown === "cut-off" && query.get("state") === "went";
