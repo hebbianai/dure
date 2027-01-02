@@ -46,6 +46,13 @@ describe("the exact text an owner can relay", () => {
 		expect(answerWarning("See https://example.org/path/to/docs and src/lib/work/main.ts")).toBeUndefined();
 	});
 
+	it("still points out a password after a path without a backend check", () => {
+		expect(answerWarning("See ~/.env\npassword is example")).toBe(sentences([
+			t("work.teammate.path", { line: 1 }),
+			t("work.teammate.credential", { line: 2 }),
+		]));
+	});
+
 	it("uses only known findings inside this draft and shows each kind once per line", () => {
 		const findings = [
 			{ kind: "login", line: 1, raw: "must not be displayed" },
@@ -63,7 +70,7 @@ describe("the exact text an owner can relay", () => {
 			t("work.place.why.login", { line: 1 }),
 			t("work.place.why.private_host", { line: 2 }),
 			t("work.teammate.path", { line: 3 }),
-			t("work.place.why.key", { line: 4 }),
+			t("work.teammate.credential", { line: 4 }),
 		]));
 	});
 });

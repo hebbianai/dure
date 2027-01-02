@@ -84,6 +84,45 @@ it("checks only the current draft and never replays a press made during a check"
 	}
 });
 
+it("waits for a fresh check after undoing an edit to an answer that timed out", async () => {
+	vi.useFakeTimers();
+	const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+	const props = question();
+	const answer = "Try sky+test@bird.dev";
+	let refuse!: (error: unknown) => void;
+	const pending = new Promise(() => {});
+	const request = vi.fn()
+		.mockReturnValueOnce(pending)
+		.mockReturnValueOnce(pending)
+		.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+	const create = vi.spyOn(backend, "createDureBackendRequester").mockReturnValue(request);
+	try {
+		render(<WorkTeammateQuestion {...props} asked answer={answer} />);
+		await pass(2_100);
+		expect(send()).toHaveProperty("disabled", false);
+		const field = screen.getByRole("textbox");
+		fireEvent.change(field, { target: { value: "Changed" } });
+		await pass(200);
+		fireEvent.change(field, { target: { value: answer } });
+		await pass(550);
+		expect(request).toHaveBeenCalledTimes(3);
+		expect(send()).toHaveProperty("disabled", true);
+		fireEvent.click(send());
+		await act(async () => refuse(new backend.DureBackendRequestError(
+			"cloud_task_private", "Not for display", { kind: "operation", disposition: "terminal" },
+			{ findings: [{ kind: "email", line: 1 }] },
+		)));
+		expect(screen.getByRole("status").textContent).toBe(t("work.place.why.email", { line: 1 }));
+		await pass(550);
+		expect(props.onSend).not.toHaveBeenCalled();
+		await act(async () => fireEvent.click(send()));
+		expect(props.onSend).toHaveBeenCalledExactlyOnceWith(`${t("work.teammate.source", { agent: "Pine" })}\n${answer}`);
+	} finally {
+		create.mockRestore();
+		vi.useRealTimers();
+	}
+});
+
 it("relays only the full plain preview, once the owner has seen and pressed Ask", async () => {
 	const props = question();
 	const { container } = render(<WorkTeammateQuestion {...props} />);
