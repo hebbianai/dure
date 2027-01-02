@@ -2419,8 +2419,7 @@ mod tests {
                     "hub": HUB_A, "session": "chat-1", "kind": "approval",
                     "chatApproval": {
                         "interactionSessionId": "is-1",
-                        "requestId": "req-1",
-                        "providerId": "claude"
+                        "requestId": "req-1"
                     }
                 }
             }),

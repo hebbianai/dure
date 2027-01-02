@@ -738,7 +738,11 @@ describe("the Work list over the last conversation", () => {
 			await vi.waitFor(() => expect(kept.read).toBe(1));
 			const scroll = root.querySelector<HTMLElement>(".talk .chat__scroll");
 			expect(scroll).not.toBeNull();
-			if (scroll) scroll.scrollTop = 215;
+			if (scroll) {
+				Object.defineProperty(scroll, "scrollHeight", { value: 900 });
+				scroll.scrollTop = 215;
+				scroll.dispatchEvent(new Event("scroll"));
+			}
 
 			// Return to Work so the conversation stands behind Home.
 			root.querySelector<HTMLButtonElement>(".list-back")?.click();
