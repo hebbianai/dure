@@ -42,6 +42,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.sourcePolicyUnavailable": "A política de origem do plugin não está disponível.",
 	"sidebar.plugins.unavailable": "Este plugin não está disponível.",
 	"sidebar.rail.settings": "Configurações",
+	"sidebar.rail.restart": "Reiniciar",
 	"sidebar.rail.updatesNeedAction": "{count} atualizações exigem ação",
 	"sidebar.rail.updatesNeedAction.one": "1 atualização exige ação",
 	"sidebar.rail.hideSidebar": "Ocultar barra lateral",

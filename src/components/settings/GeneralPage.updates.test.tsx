@@ -108,7 +108,7 @@ describe("General app updates", () => {
 	it("shows under the version what changed since the one before", async () => {
 		const entry = (version: string, pr: number): WhatsNewEntry => ({ version, pr, area: "work", text: `Change ${pr}` });
 		built.whatsNewEntries = [entry("91.2.3", 3), entry("91.2.2", 2), entry("91.2.1", 1)];
-		useStore.getState().setUiPrefs({ appUpdateReminder: { version: "91.2.3", firstSeenAt: 1, since: "91.2.1" } });
+		useStore.getState().setUiPrefs({ appUpdateReminder: { version: "91.2.3", since: "91.2.1" } });
 		render(<AppUpdatesSection />);
 		await act(() => vi.dynamicImportSettled());
 		expect(screen.getByText("Since 91.2.1")).toBeTruthy();
