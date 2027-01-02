@@ -800,7 +800,7 @@ fn deliver_v2(
 ///
 /// Separate from [`Delivery`]: a wake is not an alert, stays out of `told`, is
 /// never reported as an unsent alert, and carries no retry loop of its own.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WakeOutcome {
     /// The push service accepted (or deduplicated) the wake.
     Sent,

@@ -1154,7 +1154,7 @@ mod tests {
         }
     }
 
-    fn obs<'a>(key: &'a str) -> AgentObservation<'a> {
+    fn obs(key: &str) -> AgentObservation<'_> {
         AgentObservation {
             key,
             is_chat: false,
@@ -1438,7 +1438,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn sign_in_input_background_work_and_missing_attention_id_match_phone_rules() {
-        let sender = ScriptedSender::new([WakeOutcome::Sent; 4]);
+        let sender = ScriptedSender::new([WakeOutcome::Sent; 6]);
         let wakes = test_wakes(Arc::clone(&sender));
 
         // 1. TerminalApproval stays open when observation omits attention_id while still blocked.
@@ -1496,7 +1496,32 @@ mod tests {
         step(Duration::from_secs(30)).await;
         assert!(sender.take().is_empty());
 
+        // Clearing signed_out while still InputRequired settles SignIn but keeps InputOrSignIn.
+        wakes.observe_agent(&AgentObservation {
+            attention: AgentRuntimeAttention::InputRequired,
+            signed_out: false,
+            attention_id: Some("login-1"),
+            ..obs("sess-s")
+        });
+        step(Duration::from_secs(20)).await;
+        assert_eq!(sender.take().len(), 1);
+
+        // InputOrSignIn stays open until InputRequired clears.
+        step(MIN_SPACING).await;
+        wakes.observe_agent(&AgentObservation {
+            attention: AgentRuntimeAttention::InputRequired,
+            signed_out: false,
+            attention_id: Some("login-1"),
+            ..obs("sess-s")
+        });
+        step(Duration::from_secs(30)).await;
+        assert!(sender.take().is_empty());
+        wakes.observe_agent(&obs("sess-s"));
+        step(Duration::from_secs(20)).await;
+        assert_eq!(sender.take().len(), 1);
+
         // Watch-raised Input settles if agent is now signed_out (matching phone rules).
+        step(MIN_SPACING).await;
         wakes.record_delivered(
             OpenAlert::Wait {
                 key: "sess-q".into(),
