@@ -134,7 +134,7 @@ export function DeviceRow({
 	);
 }
 
-type Listing = { devices: PhoneAccess[]; serverKeys?: boolean } | "update" | "failed";
+type Listing = { devices: PhoneAccess[]; serverKeys?: boolean | null } | "update" | "failed";
 
 /** Read all phone records together. A late read cannot undo a newer one. */
 function useAccess(
@@ -355,7 +355,7 @@ export function DeviceList({
 				{devices.map((device) => {
 					const report = typeof listing === "object" ? listing : undefined;
 					const records = report?.devices.find((phone) => phone.deviceId === device.device_id)?.hosts;
-					const line = deviceAccessLine(device, !!records, report?.serverKeys === true);
+					const line = deviceAccessLine(device, !!records, report?.serverKeys ?? undefined);
 					return (
 						<li key={device.device_id} className="border-b border-border px-4 py-3.5 last:border-b-0">
 							<div className="flex items-center gap-3">

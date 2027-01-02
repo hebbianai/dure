@@ -282,7 +282,7 @@ struct AccessReport {
 #[serde(rename_all = "camelCase")]
 pub struct AccessList {
     devices: Vec<PhoneAccess>,
-    server_keys: bool,
+    server_keys: Option<bool>,
 }
 
 /// Reads the projection only. No SSH probes or public keys go to the WebView.
@@ -294,7 +294,11 @@ pub async fn mobile_pairing_access(app: tauri::AppHandle) -> Result<AccessList, 
             mut devices,
             inventory,
         } = access_report(&mut command)?;
-        let server_keys = record && inventory.for_settings(&app, &mut devices);
+        let server_keys = if record {
+            inventory.for_settings(&app, &mut devices)
+        } else {
+            Some(false)
+        };
         Ok(AccessList {
             devices,
             server_keys,
@@ -1075,7 +1079,7 @@ mod tests {
         })).unwrap();
         let list = AccessList {
             devices: report.devices,
-            server_keys: true,
+            server_keys: Some(true),
         };
         assert_eq!(
             serde_json::to_value(list).unwrap(),

@@ -61,6 +61,7 @@ struct State {
     asks: Vec<bool>,
     changed: bool,
     incomplete: bool,
+    unread: bool,
     fail_at: Option<&'static str>,
     no_answer: bool,
     remove_at: Option<&'static str>,
@@ -145,7 +146,11 @@ impl Fake {
 
 impl Hub for Fake {
     fn phones(&self) -> Result<Vec<PairedDevice>, ()> {
-        Ok(self.state().phones.clone())
+        let s = self.state();
+        if s.unread {
+            return Err(());
+        }
+        Ok(s.phones.clone())
     }
     fn ask(&self, id: &str, ask: bool) -> Result<(), ()> {
         let mut s = self.state();
@@ -1097,6 +1102,28 @@ fn twenty_grants_share_eight_slots_without_waiting_for_the_slowest() {
     assert_eq!(s.grants.iter().collect::<HashSet<_>>().len(), 20);
     assert_eq!(s.peak, 8);
     assert_eq!(s.workers.len(), 8);
+}
+
+#[test]
+fn an_unreadable_phone_list_leaves_no_switch_busy() {
+    let f = Fake::new();
+    let work = Work::default();
+    f.turn(&work);
+    let phone = f.phones().unwrap().remove(0);
+    let digest = "a".repeat(64);
+    f.state().unread = true;
+    let turn = Turn {
+        hub: &f,
+        hmux: &f,
+        work: &work,
+        codes: &f.codes(),
+        removed: &f.removed(),
+    };
+    let servers = BTreeMap::from([("build".into(), digest.clone())]);
+    assert!(turn.grant(&phone, servers, &[]).is_err());
+    assert!(f.state().grants.is_empty());
+    let status = serde_json::to_value(work.grant_status(PHONE, "build", &digest)).unwrap();
+    assert_eq!(status, "notSent");
 }
 
 #[test]

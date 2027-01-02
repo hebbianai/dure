@@ -639,6 +639,18 @@ impl<H: Hub, M: Hmux> Turn<'_, H, M> {
                         .and_then(|rows| self.publish(phone, &rows, &pending)),
                 );
             }
+            // A worker that couldn't confirm the phone took no further server.
+            // Nothing was sent there, and its switch must not stay busy.
+            for host in pending {
+                let key = (id.clone(), host.clone());
+                let digest = self.work.results().grants.remove(&key).map(|g| g.digest);
+                if let Some(digest) = digest {
+                    let result = Ok(AccessOutcome::NotSent);
+                    self.work.finish_grant(id, &host, digest, result, inventory);
+                    self.hmux.changed(false);
+                    outcome = Err(());
+                }
+            }
             outcome
         })
     }
@@ -1019,18 +1031,20 @@ fn backend_supports_keys(app: &tauri::AppHandle) -> Result<bool, ()> {
 
 impl InventoryReport {
     // Use the same access read and capability checks as a reservation. Never
-    // send the inventory or the destination digest to the WebView.
+    // send the inventory or the destination digest to the WebView. None means
+    // that the backend didn't answer, which doesn't say what it can do.
     pub(crate) fn for_settings(
         self,
         app: &tauri::AppHandle,
         devices: &mut [mobile_pairing::PhoneAccess],
-    ) -> bool {
+    ) -> Option<bool> {
         let state = app.state::<HubState>();
         let Ok(Some(hosts)) = self.supported() else {
-            return false;
+            return Some(false);
         };
-        if !backend_supports_keys(app).unwrap_or(false) {
-            return false;
+        let supported = backend_supports_keys(app).ok();
+        if supported == Some(false) {
+            return supported;
         }
         let digests: BTreeMap<_, _> = hosts
             .into_iter()
@@ -1045,7 +1059,7 @@ impl InventoryReport {
                 }
             }
         }
-        true
+        supported
     }
 }
 

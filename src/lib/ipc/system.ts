@@ -408,7 +408,7 @@ export type AccessOutcome =
 	| "removing" | "keyPending" | "keyConflict";
 
 export const mobilePairingAccess = () =>
-	invoke<PhoneAccess[] | { devices: PhoneAccess[]; serverKeys?: boolean }>("mobile_pairing_access");
+	invoke<PhoneAccess[] | { devices: PhoneAccess[]; serverKeys?: boolean | null }>("mobile_pairing_access");
 export const mobilePairingSetAccess = (deviceId: string, hostId: string, enabled: boolean) =>
 	invoke<AccessOutcome>("mobile_pairing_set_access", { deviceId, hostId, enabled });
 export const onMobilePairingAccess = (callback: (phonesChanged: boolean) => void) =>
