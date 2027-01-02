@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use dure_app::{
-    AgentIdV1, AgentTurnIdV1, COMMITMENT_SCHEMA_VERSION_V1, CommitmentListFilterV1,
-    CommitmentPartyKindV1, CommitmentRecordV1, CommitmentStatusV1, CommitmentWakeOutcomeV1,
-    DomainStore, DomainStoreErrorV1, MAX_COMMITMENT_TEXT_BYTES_V1, NewCommitmentV1,
-    normalize_commitment_line_endings, validate_commitment_id, validate_due_at_ms,
+    AgentIdV1, AgentRuntimeTransitionStore, AgentTurnIdV1, COMMITMENT_SCHEMA_VERSION_V1,
+    CommitmentListFilterV1, CommitmentPartyKindV1, CommitmentRecordV1, CommitmentStatusV1,
+    CommitmentWakeOutcomeV1, DomainStore, DomainStoreErrorV1, MAX_COMMITMENT_TEXT_BYTES_V1,
+    NewCommitmentV1, normalize_commitment_line_endings, validate_commitment_id, validate_due_at_ms,
     validate_idempotency_key, validate_optional_note, validate_party, validate_text,
 };
 use serde::Deserialize;

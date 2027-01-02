@@ -715,10 +715,6 @@ async fn mutations_refuse_missing_peer_and_project_slash_name_disambiguates_agen
 
     // Every mutating commitment operation fails closed with not_the_agent when peer is None
     // (e.g. persistent connection or exited local client).
-    let authority = BackendRequestAuthority {
-        backend_id: state.descriptor.backend_id.clone(),
-        generation: state.descriptor.generation.clone(),
-    };
     for (op, body) in [
         (
             "commitment.add",
@@ -756,7 +752,11 @@ async fn mutations_refuse_missing_peer_and_project_slash_name_disambiguates_agen
         wire.operation = op.into();
         wire.expected.required_capabilities = vec![COMMITMENT_CAPABILITY_V1.into()];
         wire.body = body;
-        let err = dispatch_authorized(&state, authority.clone(), &wire, None)
+        let authority = BackendRequestAuthority {
+            backend_id: state.descriptor.backend_id.clone(),
+            generation: state.descriptor.generation.clone(),
+        };
+        let err = dispatch_authorized(&state, authority, &wire, None)
             .await
             .expect_err(&format!("{op} must fail without peer"));
         assert_eq!(err.code, "not_the_agent", "{op}");
