@@ -1,4 +1,4 @@
-import { Download } from "lucide-react";
+import { Download, RotateCw } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
@@ -46,6 +46,8 @@ export function RailUpdateButton() {
 		: count === 1
 			? t("sidebar.rail.updatesNeedAction.one")
 			: t("sidebar.rail.updatesNeedAction", { count });
+	// Alone, without its word, the button tells the two apart by its icon.
+	const Icon = release?.restarts ? RotateCw : Download;
 	const word = release && t(release.restarts ? "sidebar.rail.restart" : "common.update");
 	return (
 		<Titled title={label} side="right">
@@ -63,7 +65,7 @@ export function RailUpdateButton() {
 				// Closing the card leaves the button in place.
 				onClick={open ? closeUpdateCard : openUpdateCard}
 			>
-				<Download className={RAIL_ICON_SIZE} />
+				<Icon className={RAIL_ICON_SIZE} />
 				{word ? (
 					<WholeWord word={word} />
 				) : (

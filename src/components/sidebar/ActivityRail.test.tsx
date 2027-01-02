@@ -426,9 +426,11 @@ describe("ActivityRail", () => {
 	it("says Restart once the newer Dure only waits for one", () => {
 		dure();
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
-		expect(screen.getByRole("button", { name: "업데이트 · Dure 0.3.78 준비됨" })).toBeTruthy();
+		const icon = (name: string) => screen.getByRole("button", { name }).querySelector("svg")?.classList;
+		expect(icon("업데이트 · Dure 0.3.78 준비됨")?.contains("lucide-download")).toBe(true);
 		act(() => dure({ restarts: true }));
-		expect(screen.getByRole("button", { name: "다시 시작 · Dure 0.3.78 준비됨" })).toBeTruthy();
+		// The icon carries the state where the word doesn't fit.
+		expect(icon("다시 시작 · Dure 0.3.78 준비됨")?.contains("lucide-rotate-cw")).toBe(true);
 		act(() => dure({ installed: true, restarts: true }));
 		expect(screen.getByRole("button", { name: "다시 시작 · Dure 0.3.78 설치됨" }).textContent).toBe("다시 시작");
 	});
