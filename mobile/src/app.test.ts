@@ -71,8 +71,12 @@ const pendingTerminalReads = new Map<string, {
 let rejectNextTerminalSend = false;
 /** Records the pump hands out after the first viewport frame, in order — the relay's control records. */
 const queuedRecords: Uint8Array[] = [];
+let holdHubList = false;
+let releaseHubList: (() => void) | undefined;
+let failHubList = false;
 let holdServerList = false;
 let releaseServerList: (() => void) | undefined;
+let failServerList = false;
 let holdServerMutation: "save" | "delete" | undefined;
 let releaseServerMutation: (() => void) | undefined;
 let failServerMutation = false;
@@ -217,6 +221,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         if (launchTap) pushActivationChannel?.onmessage?.(launchTap);
         return Promise.resolve();
       case "list_servers":
+        if (failServerList) return Promise.reject(new Error("store locked"));
         if (holdServerList) {
           holdServerList = false;
           return new Promise((resolve) => {
@@ -358,6 +363,13 @@ vi.mock("@tauri-apps/api/core", () => ({
         return Promise.resolve(scanned.startsWith("hmux-pair:2") ? "offline" : "online");
       }
       case "hub_list":
+        if (failHubList) return Promise.reject(new Error("store locked"));
+        if (holdHubList) {
+          holdHubList = false;
+          return new Promise((resolve) => {
+            releaseHubList = () => resolve(hubRows);
+          });
+        }
         return Promise.resolve(hubRows);
       case "hub_layouts":
         return Promise.resolve(hubLayouts);
@@ -1147,8 +1159,12 @@ beforeEach(() => {
   terminalReads.clear();
   pendingTerminalReads.clear();
   rejectNextTerminalSend = false;
+  holdHubList = false;
+  releaseHubList = undefined;
+  failHubList = false;
   holdServerList = false;
   releaseServerList = undefined;
+  failServerList = false;
   holdServerMutation = undefined;
   releaseServerMutation = undefined;
   failServerMutation = false;
@@ -4446,6 +4462,100 @@ describe("연결의 실제 권한", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("startup store reads", () => {
+  beforeEach(() => {
+    serverRows = [];
+    censusReports = [];
+  });
+
+  function expectNoFirstRun(root: HTMLElement): void {
+    expect(root.querySelector(".first-run")).toBeNull();
+    expect(root.textContent).not.toContain("Connect your desktop");
+  }
+
+  function expectPlainBackground(root: HTMLElement): void {
+    expectNoFirstRun(root);
+    expect(root.textContent).toBe("");
+    expect(root.querySelector(":scope > .view:only-child:empty")).not.toBeNull();
+  }
+
+  it("shows only the background until a paired computer opens Home ahead of the server list", async () => {
+    hubRows = [hubRow()];
+    holdHubList = true;
+    holdServerList = true;
+    const root = await launch();
+    expectPlainBackground(root);
+
+    releaseHubList?.();
+    await settle();
+    expect(releaseServerList).toBeDefined();
+    expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+    expectNoFirstRun(root);
+
+    releaseServerList?.();
+    await settle();
+    expectNoFirstRun(root);
+  });
+
+  it("goes straight from the background to Home when only SSH servers are saved", async () => {
+    serverRows = [serverRow()];
+    holdServerList = true;
+    const root = await launch();
+    expect(releaseServerList).toBeDefined();
+    expectPlainBackground(root);
+
+    releaseServerList?.();
+    await settle();
+    expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+    expectNoFirstRun(root);
+  });
+
+  it("shows first run as soon as both stores answer empty without a network census", async () => {
+    holdServerList = true;
+    const root = await launch();
+    expectPlainBackground(root);
+
+    releaseServerList?.();
+    await settle();
+    expect(root.querySelector(".first-run")?.textContent).toContain("Connect your desktop");
+    const commands = invocations.map(({ command }) => command);
+    expect(commands).not.toContain("take_session_census");
+    expect(commands).not.toContain("hub_open");
+  });
+
+  describe.each([
+    { store: "hub_list", message: "Could not read the saved computers: Error: store locked" },
+    { store: "list_servers", message: "Could not read the server list: Error: store locked" },
+  ])("when $store fails", ({ store, message }) => {
+    beforeEach(() => {
+      failHubList = store === "hub_list";
+      failServerList = store === "list_servers";
+    });
+
+    it("shows the error and leaves only the background after dismissal", async () => {
+      const root = await launch();
+      expect(pick(root, ".toast--destructive").textContent).toBe(message);
+      expectNoFirstRun(root);
+
+      pick(root, ".toast__close").click();
+      expectPlainBackground(root);
+    });
+
+    it("keeps the error on Home through startup until a manual refresh", async () => {
+      if (failHubList) serverRows = [serverRow()];
+      else hubRows = [hubRow()];
+      const root = await launch();
+      expect(invocations.map(({ command }) => command)).toContain("take_session_census");
+      expect(pick(root, ".toast--destructive").textContent).toBe(message);
+      expectNoFirstRun(root);
+
+      pick(root, ".home__refresh").click();
+      await settle();
+      expect(root.querySelector(".toast--destructive")).toBeNull();
+    });
   });
 });
 

@@ -785,6 +785,8 @@ export function startApp(root: HTMLElement): () => void {
 
   let hostRetryTimer: number | undefined;
   let connectionEpoch = 0;
+  // Empty lists mean first run only once both local stores have been read.
+  let hubsRead = false, serversRead = false;
 
   const view = element("div", "view");
   /** Which conversation home was last drawn over (`behindKey`). */
@@ -950,7 +952,8 @@ export function startApp(root: HTMLElement): () => void {
     try {
       const listing = await ipc.listServers();
       if (epoch !== connectionEpoch) return;
-      publish({ servers: sortServers(listing.servers), banner: undefined });
+      serversRead = true;
+      publish({ servers: sortServers(listing.servers) });
     } catch (error) {
       if (epoch !== connectionEpoch) return;
       publish({
@@ -961,22 +964,16 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  /**
-   * 저장된 컴퓨터 목록을 읽어 온다.
-   *
-   * 실패해도 배너로 끝낸다. 저장소를 읽지 못한 것과 컴퓨터가 없는 것은 다른
-   * 사실이고, 후자로 그리면 사용자는 페어링이 풀렸다고 읽고 책상으로 돌아간다.
-   */
   async function refreshHubs(publish = setState): Promise<void> {
     const epoch = connectionEpoch;
     try {
-      // 기억해 둔 묶음도 같이 읽는다. 실패하면 묶음 없이 간다 — 목록을 못 그리는
-      // 것보다 다른 축으로라도 그리는 편이 낫고, 화면이 그 사실을 위에 적는다.
+      // A missing layout must not hide a saved computer.
       const [hubs, hubLayouts] = await Promise.all([
         ipc.hubList(),
         ipc.hubLayouts().catch(() => state.hubLayouts),
       ]);
       if (epoch !== connectionEpoch) return;
+      hubsRead = true;
       publish({ hubs, hubLayouts });
       syncPush();
       if (hubs.length > 0) void alerts.askOnce();
@@ -1215,7 +1212,7 @@ export function startApp(root: HTMLElement): () => void {
     switch (state.screen.kind) {
       case "home":
       case "sessions": {
-        if (!hasWorkspace) view.append(renderCensus());
+        if (!hasWorkspace && hubsRead && serversRead) view.append(renderCensus());
         break;
       }
       case "source-control": {
@@ -3071,6 +3068,7 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     forgetEverything();
+    hubsRead = serversRead = true;
     setState({
       screen: { kind: "home" },
       hubs: [],
@@ -3443,6 +3441,7 @@ export function startApp(root: HTMLElement): () => void {
     try {
       const listing = await ipc.deleteServer(draft.id);
       if (epoch !== connectionEpoch) return;
+      serversRead = true;
       setState({
         screen: here() ? { kind: "servers" } : state.screen,
         servers: sortServers(listing.servers),
@@ -4160,16 +4159,14 @@ export function startApp(root: HTMLElement): () => void {
 
   render();
   void (async () => {
-    // 컴퓨터 목록이 먼저다. 로컬 파일 하나를 읽는 일이라 즉시 끝나고, 이게
-    // 없으면 앱을 켤 때마다 첫 화면이 "컴퓨터를 연결하세요"로 떠서 이미
-    // 페어링한 사람이 다시 스캔하러 간다.
+    // Paired computers can open Home before the server list answers.
     await refreshHubs();
     if (disposed) return;
     await refresh();
     if (disposed) return;
-    if (state.servers.length > 0 || state.hubs.length > 0) void census();
+    if (state.servers.length > 0 || state.hubs.length > 0) void census({ keepBanner: true });
     // Alerts come from the Hubs: wait for their read only, which joins census's.
-    await readHubs();
+    await readHubs({ keepBanner: true });
     if (disposed) return;
     void syncAlertActions(state.settings, ipc.pushAlertActions);
     try {
