@@ -24,7 +24,10 @@ use std::time::{Duration, Instant};
 /// separately. A client then meets a daemon that answers the connect, cannot
 /// decode the frame, and closes — a version mismatch wearing the costume of a
 /// transport hiccup.
-pub(crate) const PROTOCOL_VERSION: u32 = 10;
+///
+/// V11 keeps Hosts that compare program changes off a v10 peer, which
+/// returns the same size quiet key but only compares pids and start times.
+pub(crate) const PROTOCOL_VERSION: u32 = 11;
 const REQUEST_MAGIC: &[u8; 4] = b"HPSQ";
 const RESPONSE_MAGIC: &[u8; 4] = b"HPSP";
 /// Sent by the server the moment it accepts, before it reads anything.
