@@ -195,7 +195,7 @@ fn heard(status: Result<BackendHubStatus, BackendHubError>) -> app_host::Backend
 /// Whether the hub's own answer is missing. A move is then tried again; one the
 /// hub refused waits for the person. Its status says who has the identity, after
 /// either.
-fn answer_lost(error: &BackendHubError) -> bool {
+pub(super) fn answer_lost(error: &BackendHubError) -> bool {
     match error {
         BackendHubError::Unsupported
         | BackendHubError::NotHosted

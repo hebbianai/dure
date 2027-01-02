@@ -1954,7 +1954,10 @@ async fn team_protection_keeps_the_choice_only_for_the_protected_host() {
         }
         // An older backend accepts only version 1. The trial offer stays.
         assert_eq!(version(CHOICE), (json!(2), json!(true)));
-        assert_eq!(version("phone-hub-team-trial.json"), (json!(1), json!(true)));
+        assert_eq!(
+            version("phone-hub-team-trial.json"),
+            (json!(1), json!(true))
+        );
         let next = hosting_offering(home, TRIAL_ONLY).await;
         assert!(team_link_runs(&next).await);
         let listed = operation(&next, team_ops::LIST, schema).await;

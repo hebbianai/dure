@@ -467,16 +467,22 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         if protected == Some(false) || !(switch.offered || switch.on) {
             return Ok(status);
         }
+        // A lost reply leaves the choice unknown and the caller keeps
+        // asking. A refusal hides only teams, leaving the phones usable.
         if status.hub.features.iter().any(|s| s == TEAM_PROTECT) {
-            // The backend closes the trial link under its lock. A lost
-            // reply must not overwrite the person's saved choice.
-            if protected == Some(true) && self.protect(false).await.is_ok() {
-                return Ok(status);
+            if protected == Some(true) {
+                match self.protect(false).await {
+                    Ok(_) => return Ok(status),
+                    Err(error) if super::host::answer_lost(&error) => return Err(error),
+                    Err(_) => {}
+                }
             }
         } else if switch.on {
             // Older backends can only stop the old link.
-            if let Ok(off) = self.team_link(false).await {
-                status = off;
+            match self.team_link(false).await {
+                Ok(off) => status = off,
+                Err(error) if super::host::answer_lost(&error) => return Err(error),
+                Err(_) => {}
             }
         }
         status.hub.features.retain(|s| {
@@ -1009,20 +1015,14 @@ mod tests {
     async fn losing_the_protection_reply_preserves_the_choice_for_the_next_status() {
         let mut active = status(json!({ "running": true, "registered": true }));
         active["features"] = json!(["host.v1", "team_protect.v1", "team_link.v1"]);
+        let lost = BackendHubError::failed("backend_transport_unavailable", "lost");
         let replies = ScriptedBackend::default()
             .then("phone_hub.status", Ok(active.clone()))
-            .then(
-                "phone_hub.team_protect",
-                Err(BackendHubError::failed(
-                    "backend_transport_unavailable",
-                    "lost",
-                )),
-            )
+            .then("phone_hub.team_protect", Err(lost.clone()))
             .then("phone_hub.status", Ok(active))
             .then("phone_hub.team_protect", Ok(json!({ "organizations": [] })));
         let hub = hub(&replies);
-        let first = hub.team_status(Some(true)).await.unwrap();
-        assert_eq!(first.hub.features, ["host.v1"]);
+        assert_eq!(hub.team_status(Some(true)).await, Err(lost));
         let next = hub.team_status(Some(true)).await.unwrap();
         assert!(next.hub.features.iter().any(|s| s == "team_link.v1"));
     }
@@ -1033,9 +1033,13 @@ mod tests {
         active["features"] = json!(["host.v1", "team_link_choice.v1", "team_link.v1"]);
         let mut off = active.clone();
         off["features"] = json!(["host.v1", "team_link_choice.v1"]);
+        let lost = BackendHubError::failed(ANSWER_INVALID, "lost");
         let replies = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(active.clone()))
+            .then("phone_hub.team_link", Err(lost.clone()))
             .then("phone_hub.status", Ok(active))
             .then("phone_hub.team_link", Ok(off));
+        assert_eq!(hub(&replies).team_status(Some(true)).await, Err(lost));
         let current = hub(&replies).team_status(Some(true)).await.unwrap();
         assert_eq!(current.hub.features, ["host.v1"]);
         assert_eq!(
