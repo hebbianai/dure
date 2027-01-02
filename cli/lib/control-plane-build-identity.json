@@ -279,6 +279,7 @@
         "apps.relay.v1",
         "apps.server.v1",
         "backend.app_answers.v1",
+        "commitments.v1",
         "macos_local_network.v1",
         "resource_reservation.v1"
       ],
@@ -290,6 +291,7 @@
         "agent_scope.v1",
         "apps.server.v1",
         "backend.app_answers.v1",
+        "commitments.v1",
         "resource_reservation.v1"
       ]
     }

@@ -117,6 +117,8 @@ mod client_link_delivery_tests;
 #[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod client_link_tests;
 mod client_outbox_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
+mod commitment_tests;
 mod convergence;
 #[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod conversation_lookup_tests;

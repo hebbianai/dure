@@ -179,6 +179,7 @@ mod caller_agent_claim;
 mod capability_wire;
 mod client_link;
 mod client_outbox;
+mod commitments;
 mod conversation_storage;
 mod macos_local_network;
 mod project_accounts;
@@ -907,6 +908,8 @@ struct ServiceState {
     rehost_watches: managed_rehost_recovery::RehostWatches,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,
+    commitments_wakeup: Notify,
+    commitments_compaction_backoff: commitments::CompactionReminderBackoff,
     runtime_idle: agent_runtime_transition_apply::deferred::idle::IdleRuntime,
     project_catalog_lock: Mutex<()>,
     workflow_lock: Mutex<()>,
@@ -4498,7 +4501,10 @@ pub(crate) async fn dispatch_authorized(
     request: &BackendRequest,
     peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
-    if request.operation == inbox_wake_policy::PUT && peer.is_none() {
+    if (request.operation == inbox_wake_policy::PUT
+        || commitments::MUTATION_OPERATIONS.contains(&request.operation.as_str()))
+        && peer.is_none()
+    {
         return Err(BackendDispatchError::terminal("not_the_agent"));
     }
     if matches!(
@@ -4614,6 +4620,17 @@ pub(crate) async fn dispatch_authorized(
         | client_outbox::SETTLE => {
             boxed_operation(|| client_outbox::invoke(state, &request.operation, &request.body))
                 .await
+        }
+        commitments::ADD
+        | commitments::LIST
+        | commitments::SHOW
+        | commitments::DONE
+        | commitments::MOVE
+        | commitments::CANCEL => {
+            boxed_operation(|| {
+                commitments::invoke(state, &request.operation, &request.body, peer, false)
+            })
+            .await
         }
         work_claim::PUT | "work_claim.list" | "work_claim.progress" | "work_claim.release" => {
             if request.operation == "work_claim.progress"
@@ -5680,6 +5697,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
                         let started = std::time::Instant::now();
+                        let commitment_mutation =
+                            commitments::MUTATION_OPERATIONS.contains(&request.operation.as_str());
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
                         let reservation_peer_op =
@@ -5689,7 +5708,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
-                                        || (reservation_peer_op
+                                        || request.operation == commitments::LIST
+                                        || ((commitment_mutation || reservation_peer_op)
                                             && agent_process::is_still(
                                                 opened.as_ref(),
                                                 reader.get_ref(),
@@ -5706,19 +5726,18 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        let via_gateway_peer = opened
+                            .as_ref()
+                            .is_some_and(|program| program.is_gateway_peer());
+                        let commitment_via_gateway = commitment_mutation && via_gateway_peer;
                         let scope_via_gateway = request.operation == agent_scope::PUT_OPERATION
-                            && (opened
-                                .as_ref()
-                                .is_some_and(|program| program.is_gateway_peer())
+                            && (via_gateway_peer
                                 || request
                                     .expected
                                     .required_capabilities
                                     .iter()
                                     .any(|cap| cap == "backend.transport.ssh_gateway"));
-                        let reservation_via_gateway = reservation_peer_op
-                            && opened
-                                .as_ref()
-                                .is_some_and(|program| program.is_gateway_peer());
+                        let reservation_via_gateway = reservation_peer_op && via_gateway_peer;
                         let app_writer = opened
                             .as_ref()
                             .filter(|program| {
@@ -5774,6 +5793,18 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         &request.request_id,
                                         &request.expected.required_capabilities,
                                     )
+                                    .await;
+                                }
+                                if commitment_mutation {
+                                    return boxed_operation(|| {
+                                        commitments::invoke(
+                                            &dispatch_state,
+                                            &request.operation,
+                                            &request.body,
+                                            peer.as_ref(),
+                                            commitment_via_gateway,
+                                        )
+                                    })
                                     .await;
                                 }
                                 if request.operation == agent_scope::PUT_OPERATION {

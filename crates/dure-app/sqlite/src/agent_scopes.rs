@@ -409,7 +409,7 @@ impl AgentScopeStore for SqliteDomainStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dure_app::DomainStore;
+    use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStore};
     use tempfile::TempDir;
 
     fn request(
@@ -455,7 +455,10 @@ mod tests {
         drop(store);
 
         let migrated = SqliteDomainStore::open(&db).await.unwrap();
-        assert_eq!(migrated.schema_info().schema_version, 135);
+        assert_eq!(
+            migrated.schema_info().schema_version,
+            CURRENT_STORE_SCHEMA_VERSION
+        );
         let agent_id = AgentIdV1::new("agent-scope-migrated").unwrap();
         assert_eq!(migrated.agent_scope(&agent_id, None).await.unwrap(), None);
         let saved = migrated
