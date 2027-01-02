@@ -85,6 +85,7 @@ node "$session_check" --phase prepare --root "$work/update/roots"
 curl -fsSL --retry 3 -o "$work/update/previous.tar.gz" "$previous"
 tar -xzf "$work/update/previous.tar.gz" -C "$work/update/installed"
 PATH="$work/update/roots/fakebin:$PATH" DURE_MACOS_SMOKE_ROOT="$work/update/roots" \
+  DURE_MACOS_SMOKE_LAUNCH_SERVICES=1 \
   DURE_MACOS_SMOKE_EVIDENCE=$(scenario_evidence update-before) \
   sh "$smoke" "$work/update/installed/Dure.app"
 run_session_check before "$work/update/installed/Dure.app" update-before
@@ -94,6 +95,7 @@ mv "$work/update/staged/Dure.app" "$work/update/installed/Dure.app"
 updated=$(plutil -extract CFBundleShortVersionString raw -o - "$work/update/installed/Dure.app/Contents/Info.plist")
 [ "$updated" = "$expected" ] || { echo "the update installed $updated, not $expected" >&2; exit 1; }
 PATH="$work/update/roots/fakebin:$PATH" DURE_MACOS_SMOKE_ROOT="$work/update/roots" \
+  DURE_MACOS_SMOKE_LAUNCH_SERVICES=1 \
   DURE_MACOS_SMOKE_EVIDENCE=$(scenario_evidence update-after) \
   sh "$smoke" "$work/update/installed/Dure.app"
 run_session_check after "$work/update/installed/Dure.app" update-after
