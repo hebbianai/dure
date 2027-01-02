@@ -72,6 +72,7 @@ fn error_code(result: Result<Value, BackendDispatchError>) -> String {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "scope cards aren't offered yet (#1954)")]
 async fn owner_creates_updates_and_agents_read_current_and_historical_scope_cards() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     configure_test_peers(&state, &[], &[(30, 1)]);
@@ -286,6 +287,7 @@ async fn owner_creates_updates_and_agents_read_current_and_historical_scope_card
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "scope cards aren't offered yet (#1954)")]
 async fn agents_cannot_edit_scope_cards_across_mcp_claims_remote_markers_or_process_ancestry() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let lead = "agent-lead-guard";
@@ -803,6 +805,7 @@ async fn live_hmux_catalog_distinguishes_unbound_shells_from_agent_sessions() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "scope cards aren't offered yet (#1954)")]
 async fn omitted_agent_id_without_agent_caller_is_refused_with_invalid_request() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let res = scope_request(
