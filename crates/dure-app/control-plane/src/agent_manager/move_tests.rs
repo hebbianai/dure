@@ -317,6 +317,73 @@ async fn child_move_serializes_with_delivery_and_removal_restores_the_starting_p
 }
 
 #[tokio::test]
+async fn quiet_child_waits_for_a_durable_inbox_during_a_transfer() {
+    let (_root, state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    prepare_exact_session_run(&state).await;
+    let terminal = manage_coordinator(&state).await;
+    let busy = BusyLead::start(&state, &["worker", "plain"]).await;
+    let worker = &busy.runs[0].plan.agent_id;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    busy.report(&state, 1, "working", ("none", None), "0");
+    report_quiet_child(&state, &busy.children[0], now_ms().unwrap() - 4_000_000);
+    change(&state, worker, json!({"agentId":terminal}), Value::Null)
+        .await
+        .unwrap();
+    quiet_pass(&state, &mut deliveries).await;
+    assert_eq!(wakes.requests().len(), 1);
+    change(
+        &state,
+        worker,
+        json!({"agentId":busy.runs[1].plan.agent_id}),
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    quiet_pass(&state, &mut deliveries).await;
+    assert_eq!(wakes.requests().len(), 1);
+    assert_eq!(state.store.waiting_child_results().await.unwrap().len(), 1);
+    change(&state, worker, json!({"runParent":true}), Value::Null)
+        .await
+        .unwrap();
+    quiet_pass(&state, &mut deliveries).await;
+    assert_eq!(busy.provider.steered().len(), 1);
+    assert!(
+        state
+            .store
+            .waiting_child_results()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn quiet_child_recovers_a_refused_steer_missing_its_queued_copy() {
+    let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let busy = BusyLead::start(&state, &["worker"]).await;
+    busy.provider.refuse_steers("turn_not_running");
+    report_quiet_child(&state, &busy.children[0], now_ms().unwrap() - 4_000_000);
+    quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    let queued = busy.queue(&state).await;
+    assert_eq!(queued.len(), 1);
+    // Only the refusal committed before the backend stopped.
+    let deleted = sqlx::query("DELETE FROM agent_queued_turns WHERE client_message_id=?1")
+        .bind(&queued[0].0)
+        .execute(&sql(&state).await)
+        .await
+        .unwrap();
+    assert_eq!(deleted.rows_affected(), 1);
+    for _ in 0..2 {
+        quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+        assert_eq!(busy.queue(&state).await, queued);
+    }
+}
+
+#[tokio::test]
 async fn quiet_child_already_reported_to_chat_is_not_repeated_after_a_move() {
     let (_root, state, _, wakes) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed; 2],
@@ -1258,9 +1325,7 @@ async fn quiet_child_keeps_one_unread_notice_after_a_move_and_restart() {
     .await;
     let (_repo, context) = back_to_terminal(&state, Report::Quiet).await;
     for _ in 0..2 {
-        tick(&state, &mut ChildResultDeliveries::new(&state))
-            .await
-            .unwrap();
+        quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
     }
     let notices = messages(&state, &context, "quiet-after-move").await;
     assert_eq!(notices.len(), 1);

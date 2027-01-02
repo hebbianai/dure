@@ -38,6 +38,9 @@ pub(super) async fn resume(
         let Ok(Some(inbox)) = AgentInbox::waking(state, &recipient).await else {
             continue;
         };
+        if part.marker.starts_with(QUIET) && !durable_inbox(&inbox) {
+            continue;
+        }
         let _delivery = state.agent_manager_lock.read().await;
         let current = crate::run_links::NoticeParents::read(&state.store).await?;
         if current.current(&link.agent_id, &link.parent) != LinkedParent::Here(parent) {
@@ -84,9 +87,6 @@ async fn deliver(
     original: &ChildParent,
     inbox: AgentInbox,
 ) -> Result<(), BackendDispatchError> {
-    if part.marker.starts_with(QUIET) && !durable_inbox(&inbox) {
-        return Ok(());
-    }
     let input_id = input_id(&part.run, original, &part.marker);
     if let Some(outcome) = part.outcome
         && let AgentInbox::Conversation(binding) = inbox

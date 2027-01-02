@@ -918,10 +918,15 @@ fn tree_wait(
     argv: impl Fn(u32) -> Option<Vec<String>>,
 ) -> Option<bool> {
     let below = descendants(table, provider);
-    if below.is_empty() {
-        return None;
-    }
     for one in &below {
+        // An unrelated tool can run as another user. Its arguments need
+        // not be readable to rule out a CLI wait.
+        if !matches!(
+            program_of(&one.command).as_str(),
+            "node" | "node.exe" | "dure" | "dure.exe" | "dure.mjs"
+        ) {
+            continue;
+        }
         let args = argv(one.pid)?;
         if is_dure_wait(&args, || below.iter().any(|p| p.parent_pid == one.pid)) {
             return Some(true);
@@ -1086,7 +1091,10 @@ mod tests {
         table.push(row(12, 11, 1, "build"));
         assert_eq!(tree_wait(&table, PROVIDER, args), Some(false));
         assert_eq!(tree_wait(&table, PROVIDER, |_| None), None);
-        assert_eq!(tree_wait(&[], PROVIDER, args), None);
+        let mut provider = vec![row(PROVIDER, 1, 1, "provider")];
+        assert_eq!(tree_wait(&provider, PROVIDER, args), Some(false));
+        provider.push(row(13, PROVIDER, 1, "sudo"));
+        assert_eq!(tree_wait(&provider, PROVIDER, |_| None), Some(false));
     }
 
     fn row(pid: u32, parent_pid: u32, session_id: u32, command: &str) -> ProcessRecord {

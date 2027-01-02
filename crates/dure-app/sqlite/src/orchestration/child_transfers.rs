@@ -100,25 +100,30 @@ const SUPERSEDE_STEER: &str =
      WHERE operation_id=?1 AND json_extract(record_json,'$.heardPart.marker')<>?2";
 
 impl crate::SqliteDomainStore {
-    /// A quiet interval is reported once, even if a different parent is
-    /// responsible when delivery restarts. A Chat may have taken the input
-    /// directly into its running turn or kept it in its queue. Probe each
-    /// session's input key instead of scanning the history of all turns.
-    pub async fn chat_received_child_notice(
+    /// Find the Chat that took a notice even after the parent changed. Probe
+    /// each session's input key instead of scanning the history of all turns.
+    /// The conversation decides if an attempt was accepted or refused.
+    pub async fn child_notice_sessions(
         &self,
-        input: &str,
-    ) -> Result<bool, DomainStoreErrorV1> {
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent_queued_turns WHERE client_message_id=?1)
-             OR EXISTS(SELECT 1 FROM agent_interaction_sessions s WHERE EXISTS(
+        input: &dure_app::AgentClientMessageIdV1,
+    ) -> Result<Vec<dure_app::AgentInteractionSessionIdV1>, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT interaction_session_id FROM agent_queued_turns WHERE client_message_id=?1
+             UNION SELECT s.interaction_session_id FROM agent_interaction_sessions s WHERE EXISTS(
                  SELECT 1 FROM agent_turn_effects t
                  WHERE t.interaction_session_id=s.interaction_session_id AND t.client_message_id=?1
-             ))",
+             )",
         )
-        .bind(input)
-        .fetch_one(&self.pool)
+        .bind(input.as_str())
+        .fetch_all(&self.pool)
         .await
-        .map_err(failed)
+        .map_err(failed)?
+        .into_iter()
+        .map(|session| {
+            dure_app::AgentInteractionSessionIdV1::new(session)
+                .map_err(|e| crate::error::corrupt_identifier("child_notice_session", e))
+        })
+        .collect()
     }
 
     /// A terminal request has its own live Message, without a transfer row.

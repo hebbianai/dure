@@ -1696,6 +1696,43 @@ fn episode_ids(run: &OperationIdV1, original: &ChildParent, episode: &str) -> In
     }
 }
 
+/// A Chat can keep an attempted steer even when it refused the message.
+/// After a crash between refusal and queueing, retry the missing copy.
+async fn chat_received_quiet_notice(
+    state: &ServiceState,
+    input: &str,
+) -> Result<bool, BackendDispatchError> {
+    use crate::agent_conversation_api::{InputState, refused_steer_requeue_id};
+    let id = dure_app::AgentClientMessageIdV1::new(input)
+        .map_err(|_| BackendDispatchError::from("agent_inbox_input_invalid"))?;
+    for session in state
+        .store
+        .child_notice_sessions(&id)
+        .await
+        .map_err(crate::orchestration_store_error)?
+    {
+        let conversations = &state.agent_conversations;
+        let mut status = conversations
+            .input_state(&session, &id)
+            .await
+            .map_err(|error| BackendDispatchError::from(error.code()))?;
+        if status == InputState::SteerRefused {
+            let queued = refused_steer_requeue_id(&id)
+                .map_err(|error| BackendDispatchError::from(error.code()))?;
+            status = conversations
+                .input_state(&session, &queued)
+                .await
+                .map_err(|error| BackendDispatchError::from(error.code()))?;
+        }
+        match status {
+            InputState::Undelivered | InputState::SteerRefused => {}
+            InputState::Awaiting => return Err("agent_inbox_silent".into()),
+            InputState::Queued | InputState::Taken | InputState::Canceled => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
 /// The original parent fixes the IDs, the current one receives the notice.
 /// An episode never settles a turn or displaces a pending result.
 async fn send_episode(
@@ -1718,25 +1755,21 @@ async fn send_episode(
         &episode,
     );
     let quiet = episode.starts_with(QUIET);
-    if transfers::waiting(state, &ids.interaction_id).await?
-        || if quiet {
-            state
-                .store
-                .terminal_child_outcome_delivered(&ids.interaction_id)
-                .await
-        } else {
-            state
-                .store
-                .terminal_child_outcome_read(&ids.interaction_id)
-                .await
-        }
-        .map_err(crate::orchestration_store_error)?
-        || (quiet
-            && state
-                .store
-                .chat_received_child_notice(&ids.input_id)
-                .await
-                .map_err(crate::orchestration_store_error)?)
+    let terminal = if quiet {
+        state
+            .store
+            .terminal_child_outcome_delivered(&ids.interaction_id)
+            .await
+    } else {
+        state
+            .store
+            .terminal_child_outcome_read(&ids.interaction_id)
+            .await
+    }
+    .map_err(crate::orchestration_store_error)?;
+    if terminal
+        || transfers::waiting(state, &ids.interaction_id).await?
+        || (quiet && chat_received_quiet_notice(state, &ids.input_id).await?)
     {
         child.episode_handled = Some(episode);
         return Ok(());
