@@ -21,6 +21,7 @@ import {
 	TeamWorkspaceMain,
 } from "@/components/team/flows/TeamFlowsEntry";
 import { t } from "@/lib/i18n";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import * as agentChannels from "@/lib/team/agentChannels";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
@@ -532,6 +533,35 @@ describe("inviting someone to ask a local agent", () => {
 		expect(within(dialog()).getByRole("textbox")).toHaveProperty("value", "dure-team:1?i=abc");
 		fireEvent.click(confirm("common.done"));
 		expect(useTeamFlowsView.getState().dialog).toEqual({ kind: "waiting", organization: "o-new" });
+	});
+
+	it("keeps the new workspace in Work after a failed first save and Cancel", async () => {
+		const { result } = renderHook(() => agentChannels.useAgentChannelSetup("o-new"));
+		const write = clientStorage.setItem.bind(clientStorage);
+		vi.spyOn(clientStorage, "setItem").mockImplementation((name, value) => {
+			if (name.endsWith(":o-new")) throw new Error("storage unavailable");
+			write(name, value);
+		});
+		const { actions, team, list } = await start();
+		await act(async () => list([]));
+		expect(dialog().textContent).toContain(t("team.notice.hostingStorage"));
+		fireEvent.click(confirm("common.cancel"));
+		const setup = result.current;
+		expect(setup).toMatchObject({
+			agentId: "only-here", agentName: "Nova", organization: "o-new", clientId: expect.any(String),
+		});
+		expect(team.createChannel).not.toHaveBeenCalled();
+		expect(actions.invite).not.toHaveBeenCalled();
+		vi.mocked(clientStorage.setItem).mockRestore();
+		if (!setup || !("clientId" in setup)) throw new Error("Expected the unsaved request");
+		await act(async () => useTeamFlowsView.getState().open({ kind: "resumeAgent", setup }));
+		expect(team.createChannel).toHaveBeenCalledExactlyOnceWith("o-new", {
+			name: "Nova", visibility: "private", clientId: setup.clientId,
+		});
+		await act(async () => list([place]));
+		expect(actions.create).toHaveBeenCalledTimes(1);
+		expect(actions.invite).toHaveBeenCalledTimes(1);
+		expect(result.current).toEqual(agentChannels.agentChannel("o-new"));
 	});
 
 	it("retries a refused local save without duplicating a workspace or channel", async () => {
