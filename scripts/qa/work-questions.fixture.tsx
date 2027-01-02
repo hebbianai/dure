@@ -163,11 +163,11 @@ const question = lang === "ko" ? "검색 색인을 어디에 저장할까요?" :
 const body = [question, ...choices.map((choice, i) => (i + 1) + ". " + choice)].join("\n");
 const sent = scene === "choices-sent";
 const guestQuestion = "Can I search my notes while I’m offline?";
-const draft = "Yes. The app keeps the search index on this device and updates it as you edit.";
+const draft = scene === "teammate-warning" ? "Yes. The index is in ~/notes/search." : "Yes. The app keeps the search index on this device and updates it as you edit.";
 const shared = teammate && scene !== "teammate-off" && scene !== "teammate-invite";
 const guest = shared || scene === "teammate-invite"
-	? await teammateFixture(shared ? agent.id : "other", agent.name, guestQuestion) : undefined;
-const answering = scene === "teammate-answer";
+	? await teammateFixture(shared ? agent.id : "other", agent.name, guestQuestion, scene, draft) : undefined;
+const answering = scene === "teammate-answer" || scene === "teammate-warning";
 const lastSeq = answering ? 4 : sent ? 3 : 2;
 const host = createFakeTeamHost([
 	{
@@ -224,6 +224,7 @@ const ROW: WorkRow = {
 	},
 };
 
+if (scene === "teammate-link" && guest) useTeamFlowsView.getState().open({ kind: "resumeAgent", setup: guest.channel });
 if (scene === "teammate-invite") useTeamFlowsView.getState().open({
 	kind: "inviteAgent", agentId: agent.id, agentName: agent.name,
 });

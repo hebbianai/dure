@@ -53,7 +53,7 @@ export function WorkTeammateAccess({ channel, guest, children }: {
 	else if (invite) end = () => actions.cancelInvite(organization, invite.key);
 	else return null;
 	return (
-		<div className="grid max-h-[45%] min-w-0 shrink-0 gap-2 overflow-y-auto border-b px-4 py-2 text-xs leading-[18px] wrap-anywhere">
+		<div className="grid min-w-0 gap-2 border-b px-4 py-2 text-xs leading-[18px] wrap-anywhere">
 			<div className="flex min-w-0 items-center gap-2 text-muted-foreground">
 				{!waiting && <span className="min-w-0 flex-1">
 					{guest && name ? t("team.flows.inviteAgent.active", { name, agent }) : workspace?.name}

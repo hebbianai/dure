@@ -33,10 +33,14 @@ export function WorkTeammateQuestions({ agentId, conversation, asking }: Destina
 	const partner = direct && dmPartner(snapshot, direct.conversation);
 	if (partner?.kind !== "agent" || partner.owner !== snapshot.viewer || partner.agentId !== agentId ||
 		!direct?.granted.includes("message.post") || direct.placeNotice) return null;
-	return flows.snapshot.hosted.map(({ id, created, state }) => created && state === "active" && (
-		<HostedQuestions key={id} organization={id} agentId={agentId} conversation={conversation}
-			agent={partner.id} team={team} asking={asking} />
-	));
+	return (
+		<div className="max-h-[56%] min-w-0 shrink-0 overflow-y-auto empty:hidden">
+			{flows.snapshot.hosted.map(({ id, created, state }) => created && state === "active" && (
+				<HostedQuestions key={id} organization={id} agentId={agentId} conversation={conversation}
+					agent={partner.id} team={team} asking={asking} />
+			))}
+		</div>
+	);
 }
 
 function HostedQuestions({ organization, agentId, ...props }: Destination & {

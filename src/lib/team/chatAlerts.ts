@@ -10,6 +10,7 @@ import { agentChannel } from "@/lib/team/agentChannels";
 import { t } from "@/lib/i18n";
 import { messagePreview } from "@/lib/team/messageContent";
 import type {
+	ChatMessagePlace,
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
@@ -20,13 +21,7 @@ import type {
 /** Why a message alerts: the core's `AlertReason`, strongest first. */
 export type ChatAlertReason = "mention" | "direct";
 
-/** Where a message is: what a window that shows it shows. */
-export interface ChatMessagePlace {
-	organization: OrganizationId;
-	conversation: ConversationId;
-	/** The root of the thread it is a reply in. */
-	thread?: number;
-}
+export type { ChatMessagePlace } from "@/lib/team/teamModel";
 
 /** A message that alerts this person once its author is named. */
 export interface ChatAlertCandidate extends ChatMessagePlace {

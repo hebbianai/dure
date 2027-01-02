@@ -44,6 +44,14 @@ export function conversationOf(key: ConversationKey): {
 	return { organization, conversation };
 }
 
+/** Where a message is: what a window that shows it shows. */
+export interface ChatMessagePlace {
+	organization: OrganizationId;
+	conversation: ConversationId;
+	/** The root of the thread it is a reply in. */
+	thread?: number;
+}
+
 interface TeamOrganization {
 	id: OrganizationId;
 	/** Its name and whether it is the person's own come from the host's

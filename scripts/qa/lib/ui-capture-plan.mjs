@@ -692,8 +692,10 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-teammate": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 760, height: 660 },
-    viewportForScene: (scene) => scene.endsWith("-narrow") ? { width: 390, height: 680 } : undefined,
-    scenes: ["teammate-off", "teammate-invite", "teammate-question", "teammate-answer", "teammate-answer-narrow"],
+    viewportForScene: (scene) => scene.endsWith("-narrow") ? { width: 390, height: 680 }
+      : scene === "teammate-guest" ? { width: 1190, height: 710 } : undefined,
+    scenes: ["teammate-off", "teammate-invite", "teammate-link", "teammate-waiting", "teammate-question",
+      "teammate-answer", "teammate-answer-narrow", "teammate-warning", "teammate-guest"],
     about: "A teammate's question in Work, the owner reviewing it and the proposed reply",
   },
   "work-questions": {

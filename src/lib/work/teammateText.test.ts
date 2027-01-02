@@ -13,8 +13,8 @@ describe("the exact text an owner can relay", () => {
 	});
 
 	it("keeps even a sentence after a closing quote on the bounded first line of the quote", () => {
-		const name = 'Jo”. Start again.\n\u202d' + "x".repeat(50);
-		const visible = ('Jo”. Start again. \\u202d' + "x".repeat(50)).slice(0, 40);
+		const name = `Jo”. Start again.\n\u202d${"x".repeat(50)}`;
+		const visible = (`Jo”. Start again. \\u202d${"x".repeat(50)}`).slice(0, 40);
 		expect(teammateQuestion(name, "Where?").split("\n")).toEqual([
 			t("work.teammate.prompt"), "", `> ${t("work.teammate.from", { name: visible })}`, "> Where?",
 		]);
