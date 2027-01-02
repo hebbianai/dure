@@ -562,7 +562,7 @@ fn a_failed_ls_remote_compares_a_new_branch_with_the_same_repository_only() {
     git(root, &["switch", "-qc", "next"]);
     git(root, &["config", "push.default", "current"]);
     let tip = commit(root, NEW);
-    assert_eq!(without_ls_remote(root), [tip.clone()]);
+    assert_eq!(without_ls_remote(root), std::slice::from_ref(&tip));
 
     // The branches seen here now belong to another repository.
     git(root, &["remote", "set-url", "--push", "origin", DEST]);
