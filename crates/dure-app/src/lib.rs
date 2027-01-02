@@ -40,6 +40,7 @@ mod client_outbox;
 mod client_view_state;
 mod codegen;
 mod codex_notify;
+mod commitment;
 mod compatibility;
 mod contract;
 mod domain_store;
@@ -185,6 +186,7 @@ pub use codegen::typescript_contracts;
 pub use codex_notify::{
     CodexNotifyConfigErrorV1, codex_notify_chain_v1, effective_codex_config_root_v1,
 };
+pub use commitment::*;
 pub use compatibility::{
     CompatibilityOutcomeV1, ExtensionAvailabilityV1, HostCompatibilityV1,
     MissingRequiredCapabilitiesV1, UnavailableReasonV1, evaluate_compatibility,

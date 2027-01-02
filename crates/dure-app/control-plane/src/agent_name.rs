@@ -191,3 +191,41 @@ pub(crate) async fn attach_to_runs(store: &SqliteDomainStore, runs: &mut [Value]
         }
     }
 }
+
+/// Splits a `project/name` reference into `(normalized_project_key, local_name)`.
+pub(crate) fn split_project_agent_name(reference: &str) -> Option<(String, &str)> {
+    reference.rsplit_once('/').and_then(|(project, local)| {
+        let (project_key, local_key) = (
+            dure_app::agent_name_key(project),
+            dure_app::agent_name_key(local),
+        );
+        (!project_key.is_empty() && !local_key.is_empty()).then_some((project_key, local))
+    })
+}
+
+/// Filters candidate `agent_ids` to those whose recorded project display name
+/// matches `project_key`, stopping early once `limit` matches are collected.
+pub(crate) async fn agents_in_project(
+    store: &SqliteDomainStore,
+    agent_ids: &[AgentIdV1],
+    project_key: &str,
+    limit: Option<usize>,
+) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+    let mut matched = Vec::new();
+    for chunk in agent_ids.chunks(500) {
+        let origins = store.agent_origins(chunk).await?;
+        for origin in origins {
+            if origin
+                .project_name
+                .as_deref()
+                .is_some_and(|display| dure_app::agent_name_key(display) == project_key)
+            {
+                matched.push(origin.agent_id);
+                if limit.is_some_and(|cap| matched.len() >= cap) {
+                    return Ok(matched);
+                }
+            }
+        }
+    }
+    Ok(matched)
+}

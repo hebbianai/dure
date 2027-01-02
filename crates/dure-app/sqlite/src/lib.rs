@@ -86,6 +86,7 @@ mod client_link_consents;
 mod client_link_delivery;
 mod client_outbox;
 mod client_views;
+mod commitments;
 mod conversation_account;
 pub use conversation_account::UsageBinding;
 mod conversation_storage;

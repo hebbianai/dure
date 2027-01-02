@@ -58,6 +58,7 @@
   "work.backendLoop.loop.chatContinuation",
   "work.backendLoop.loop.childResultDelivery",
   "work.backendLoop.loop.clientLinks",
+  "work.backendLoop.loop.commitments",
   "work.backendLoop.loop.dispatchDeadlines",
   "work.backendLoop.loop.firstPrompt",
   "work.backendLoop.loop.idle",

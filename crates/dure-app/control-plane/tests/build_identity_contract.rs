@@ -120,6 +120,22 @@ fn the_apps_answer_is_asked_for_on_macos_and_linux() {
     }
 }
 
+/// Commitments require OS peer verification for writes, available on macOS and Linux.
+#[test]
+fn commitments_are_advertised_on_macos_and_linux_only() {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../cli/lib/control-plane-build-identity.json"
+    ))
+    .unwrap();
+    let identity = &manifest["identity"];
+    let cap = json!(dure_app::COMMITMENT_CAPABILITY_V1);
+    assert!(!identity["capabilities"].as_array().unwrap().contains(&cap));
+    for (os, offered) in [("linux", true), ("macos", true), ("windows", false)] {
+        let own = identity["platformCapabilities"][os].as_array();
+        assert_eq!(own.is_some_and(|names| names.contains(&cap)), offered);
+    }
+}
+
 /// Resource reservations require OS peer verification, available on macOS and Linux.
 #[test]
 fn resource_reservations_are_advertised_on_macos_and_linux_only() {
