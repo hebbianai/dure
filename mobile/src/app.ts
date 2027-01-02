@@ -1593,12 +1593,10 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     try {
-      // 짝지은 컴퓨터가 먼저다. 이미 켜져 있고, SSH 왕복 하나를 아낀다. 이
-      // 화면이 묻는 것은 변경 목록 하나뿐이다 — 커밋 탭과 브랜치 시트가 같이
-      // 사라졌다(2026-09-04).
+      // Asking the paired computer first saves a round trip over SSH.
       let outcome =
         hubId === undefined
-          ? await ipc.sshGitStatus(ask!.serverId, sessionId, ask!.workspaceId, "changes")
+          ? await ipc.sshGitStatus(ask!.serverId, sessionId, ask!.workspaceId)
           : await ipc.hubGitStatus(hubId, sessionId, "changes");
       // 노트북이 "그 세션은 다른 컴퓨터에서 돈다" 고 답하면 그건 막다른 길이
       // 아니다 — 폰은 그 컴퓨터에도 닿는다. 어느 쪽이 읽을 수 있는지는 미리
@@ -1616,7 +1614,7 @@ export function startApp(root: HTMLElement): () => void {
           return;
         }
         // 같은 것을 그 상자에 다시 묻는다.
-        outcome = await ipc.sshGitStatus(ask.serverId, sessionId, ask.workspaceId, "changes");
+        outcome = await ipc.sshGitStatus(ask.serverId, sessionId, ask.workspaceId);
       }
       settle(changesFromOutcome(outcome));
     } catch (error) {
@@ -1780,8 +1778,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function renderFileDiffScreen(screenState: Extract<Screen, { kind: "file-diff" }>): HTMLElement {
-    // 돌아갈 곳이 목록 화면일 때만 선택과 확인 시트를 건드릴 수 있다. 다른
-    // 곳에서 열린 파일 화면(커밋 상세 등)은 그 화면의 선택을 바꿀 수 없다.
+    // Only the change list owns the selection and discard confirmation.
     const back = screenState.returnTo.kind === "source-control" ? screenState.returnTo : undefined;
     return renderFileDiff(
       {
