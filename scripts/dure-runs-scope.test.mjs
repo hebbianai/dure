@@ -13,22 +13,25 @@ import {
 } from "../cli/lib/runs-command.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { request as spawnRequest, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
-const LEAD_ID = "agent-lead-11111111111111111111111111111111";
+const BASE_RECEIPT = succeededNativeReceipt(spawnRequest({ agentName: "lead-agents", providerId: "claude" }));
+const BASE_SESSION = BASE_RECEIPT.completed.find((s) => s.stage === "runtime_launch").evidence.session;
+const LEAD_ID = BASE_RECEIPT.plan.agentId;
 const PEER_ID = "agent-peer-22222222222222222222222222222222";
-const OP_ID = "spawn-lead-11111111111111111111111111111111";
+const OP_ID = BASE_RECEIPT.operationId;
 
 function runEntry(overrides = {}) {
   return {
     agentId: LEAD_ID,
     operationId: OP_ID,
-    name: "lead-agents",
-    providerId: "claude",
-    workspaceId: "workspace-1",
-    projectId: "project-1",
-    launchState: "succeeded",
-    createdAtMs: 1_000,
-    updatedAtMs: 1_000,
+    name: BASE_RECEIPT.plan.request.agentName,
+    providerId: BASE_RECEIPT.plan.request.providerId,
+    workspaceId: BASE_RECEIPT.plan.workspaceId,
+    projectId: BASE_RECEIPT.plan.authority.projectId,
+    launchState: BASE_RECEIPT.state,
+    createdAtMs: BASE_RECEIPT.createdAtMs,
+    updatedAtMs: BASE_RECEIPT.updatedAtMs,
     ...overrides,
   };
 }
@@ -86,20 +89,50 @@ function makeFixture({
         result: { schemaVersion: 1, runs: [runEntry()], nextCursor: null },
       };
     }
+    if (request.operation === "agent_spawn.status") {
+      return { result: { schemaVersion: 1, receipt: BASE_RECEIPT } };
+    }
     if (request.operation === "agent_runtime.projection.inspect") {
       return {
         result: {
           schemaVersion: 1,
           state: "stable",
           receipt: {
-            providerId: "claude",
-            interactionProfile: "native_cli",
+            schemaVersion: 1,
+            agentId: LEAD_ID,
+            selectionRevision: 1,
+            providerId: BASE_RECEIPT.plan.request.providerId,
+            executionProfile: BASE_RECEIPT.plan.request.executionProfile,
+            permissionMode: BASE_RECEIPT.plan.request.permissionMode,
             authority: {
               interactionProfile: "native_cli",
               authority: {
-                binding: { sessionId: "session-lead", providerConversationId: "conv-1" },
-                runtimeWorkspaceId: "ws-1",
+                ...BASE_SESSION,
+                runtimeWorkspaceId: BASE_RECEIPT.plan.workspaceId,
+                binding: {
+                  agentId: LEAD_ID,
+                  sessionId: BASE_SESSION.sessionId,
+                  runtimeKindId: "runtime.hmux",
+                },
               },
+            },
+          },
+          projectionContext: {
+            schemaVersion: 1,
+            identity: { kind: "registered" },
+            agent: {
+              agentId: LEAD_ID,
+              providerId: BASE_RECEIPT.plan.request.providerId,
+              workspaceId: BASE_RECEIPT.plan.workspaceId,
+            },
+            workspace: {
+              workspaceId: BASE_RECEIPT.plan.workspaceId,
+              projectId: BASE_RECEIPT.plan.authority.projectId,
+              rootPath: "/repo",
+            },
+            project: {
+              projectId: BASE_RECEIPT.plan.authority.projectId,
+              rootPath: "/repo",
             },
           },
         },
@@ -195,6 +228,35 @@ describe("dure runs scope", () => {
     expect(() => parseRunsOptions(["scope", "history", "lead-agents", "--limit", "101"])).toThrow(
       /1 to 100/u,
     );
+
+    // Leading shared flags before `scope` parse cleanly, and empty idempotency-key throws typed usage error.
+    expect(parseRunsOptions(["--json", "scope", "lead-agents"])).toMatchObject({
+      action: "scope",
+      json: true,
+      scope: { subaction: "show", selector: "lead-agents" },
+    });
+    expect(
+      parseRunsOptions(["--backend", "team", "--json", "scope", "set", "lead-agents", "--objective", "Own area"]),
+    ).toMatchObject({
+      action: "scope",
+      backend: "team",
+      backendSpecified: true,
+      json: true,
+      scope: { subaction: "set", selector: "lead-agents", objective: "Own area" },
+    });
+    expect(parseRunsOptions(["--backend=team", "scope", "history", "lead-agents"])).toMatchObject({
+      action: "scope",
+      backend: "team",
+      backendSpecified: true,
+      scope: { subaction: "history", selector: "lead-agents" },
+    });
+    try {
+      parseRunsOptions(["scope", "set", "lead-agents", "--objective", "x", "--idempotency-key", ""]);
+      expect.unreachable("expected empty --idempotency-key to throw");
+    } catch (error) {
+      expect(error.code).toBe("runs_request_invalid");
+      expect(error.message).toMatch(/--idempotency-key needs a nonempty key/u);
+    }
   });
 
   it("lets an agent read its own scope card without naming itself, and peers read by name", async () => {
@@ -457,6 +519,74 @@ describe("dure runs scope", () => {
         { name: "lead-agents", selector: "lead-agents" },
       ).join("\n"),
     ).toContain("no scope card revisions recorded");
+
+    // Out-of-Date-range timestamps format as numeric strings instead of throwing RangeError.
+    const hugeTs = 8_640_000_000_000_001;
+    expect(
+      formatScopeCard(
+        card(1, {
+          updatedAtMs: hugeTs,
+          ownerQuotes: [{ text: "Far future quote", recordedAtMs: hugeTs }],
+        }),
+        { name: "lead-agents", selector: "lead-agents" },
+      ).join("\n"),
+    ).toContain(String(hugeTs));
+  });
+
+  it("preserves set flags in ambiguous selector retry commands and maps conflict codes", async () => {
+    const f = makeFixture({
+      registry: {
+        agents: [
+          { id: LEAD_ID, name: "lead-agents", provider: "claude", projectId: "project-a" },
+          { id: PEER_ID, name: "lead-agents", provider: "claude", projectId: "project-b" },
+        ],
+      },
+    });
+    const ambiguous = await f.run([
+      "scope",
+      "set",
+      "lead-agents",
+      "--objective",
+      "Own area",
+      "--add-may-decide",
+      "Split issues",
+      "--note",
+      "Init",
+      "--expected-revision",
+      "1",
+    ]);
+    expect(ambiguous.report.ok).toBe(false);
+    const retries = ambiguous.report.error.candidates.map((c) => c.retry);
+    expect(retries).toHaveLength(2);
+    for (const argv of retries) {
+      expect(argv).toContain("--objective");
+      expect(argv).toContain("Own area");
+      expect(argv).toContain("--add-may-decide");
+      expect(argv).toContain("Split issues");
+      expect(argv).toContain("--note");
+      expect(argv).toContain("Init");
+      expect(argv).toContain("--expected-revision");
+      expect(argv).toContain("1");
+    }
+    expect(ambiguous.text).toContain("--expected-revision 1");
+
+    const conflictFixture = makeFixture({
+      onRequest: (request) => {
+        if (request.operation === "agent_scope.get") {
+          return { result: { schemaVersion: 1, agentId: LEAD_ID, scope: card(1) } };
+        }
+        if (request.operation === "agent_scope.put") {
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code: "request_conflict", disposition: "terminal" },
+          });
+        }
+        return undefined;
+      },
+    });
+    const conflicted = await conflictFixture.run(["scope", "set", "lead-agents", "--objective", "Updated"]);
+    expect(conflicted.report.ok).toBe(false);
+    expect(conflicted.report.error.code).toBe("request_conflict");
+    expect(conflicted.text).toContain("Read the latest revision");
   });
 
   it("exposes read-only agent_scope_get and agent_scope_history over MCP with automatic self-caller", async () => {

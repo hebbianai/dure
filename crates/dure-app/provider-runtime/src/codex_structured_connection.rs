@@ -33,8 +33,13 @@ const MAX_ATTACH_INCOMING_BYTES: usize = 4 * MAX_MESSAGE_BYTES;
 /// Per-thread configuration overrides. Codex passes its own process
 /// environment to MCP servers and tool shells only through configuration, so
 /// the Agent identity reaches tool shells through the shell environment
-/// policy, and the orchestration home reaches the installed Dure MCP server.
-fn thread_config(agent_id: &AgentIdV1, orchestration_home: Option<&Path>) -> serde_json::Value {
+/// policy, and both the Agent identity and orchestration home reach the
+/// installed Dure MCP server when configured.
+fn thread_config(
+    agent_id: &AgentIdV1,
+    has_dure_mcp: bool,
+    orchestration_home: Option<&Path>,
+) -> serde_json::Value {
     let mut config = serde_json::Map::new();
     config.insert(
         format!(
@@ -43,11 +48,20 @@ fn thread_config(agent_id: &AgentIdV1, orchestration_home: Option<&Path>) -> ser
         ),
         serde_json::Value::String(agent_id.to_string()),
     );
-    if let Some(home) = orchestration_home {
+    if has_dure_mcp {
         config.insert(
-            "mcp_servers.dure-orchestration.env.DURE_ORCHESTRATION_HOME".into(),
-            serde_json::json!(home),
+            format!(
+                "mcp_servers.dure-orchestration.env.{}",
+                crate::structured_provider_runtime::AGENT_ID_ENVIRONMENT_KEY
+            ),
+            serde_json::Value::String(agent_id.to_string()),
         );
+        if let Some(home) = orchestration_home {
+            config.insert(
+                "mcp_servers.dure-orchestration.env.DURE_ORCHESTRATION_HOME".into(),
+                serde_json::json!(home),
+            );
+        }
     }
     serde_json::Value::Object(config)
 }
@@ -107,13 +121,15 @@ pub async fn attach<S: AgentTimelineStore + 'static>(
             None => ("thread/start", settings.thread_start_params(cwd)),
         };
         thread_params["developerInstructions"] = serde_json::Value::String(instructions);
-        let orchestration_home = conversation_service.backend_home().filter(|_| {
-            configuration
-                .pointer("/config/mcp_servers/dure-orchestration/command")
-                .and_then(serde_json::Value::as_str)
-                .is_some()
-        });
-        thread_params["config"] = thread_config(&binding.agent_id, orchestration_home);
+        let has_dure_mcp = configuration
+            .pointer("/config/mcp_servers/dure-orchestration/command")
+            .and_then(serde_json::Value::as_str)
+            .is_some();
+        thread_params["config"] = thread_config(
+            &binding.agent_id,
+            has_dure_mcp,
+            conversation_service.backend_home(),
+        );
         attach_progress::reached(AttachStep::Thread);
         let reply = if thread_method == "thread/resume" {
             resume_thread(&client, driver_thread_attach, thread_params).await
@@ -1312,15 +1328,23 @@ mod tests {
     fn thread_config_gives_tool_shells_the_agent_id_and_the_mcp_server_its_home() {
         let agent_id = AgentIdV1::new("agent-coordinator").unwrap();
         assert_eq!(
-            thread_config(&agent_id, None),
+            thread_config(&agent_id, false, Some(Path::new("/home/dure"))),
             serde_json::json!({
                 "shell_environment_policy.set.DURE_AGENT_ID": "agent-coordinator",
             })
         );
         assert_eq!(
-            thread_config(&agent_id, Some(Path::new("/home/dure"))),
+            thread_config(&agent_id, true, None),
             serde_json::json!({
                 "shell_environment_policy.set.DURE_AGENT_ID": "agent-coordinator",
+                "mcp_servers.dure-orchestration.env.DURE_AGENT_ID": "agent-coordinator",
+            })
+        );
+        assert_eq!(
+            thread_config(&agent_id, true, Some(Path::new("/home/dure"))),
+            serde_json::json!({
+                "shell_environment_policy.set.DURE_AGENT_ID": "agent-coordinator",
+                "mcp_servers.dure-orchestration.env.DURE_AGENT_ID": "agent-coordinator",
                 "mcp_servers.dure-orchestration.env.DURE_ORCHESTRATION_HOME": "/home/dure",
             })
         );

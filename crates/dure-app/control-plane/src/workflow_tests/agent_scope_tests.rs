@@ -1,29 +1,53 @@
 use super::*;
 use crate::agent_scope;
 use dure_app::{
-    AGENT_SCOPE_CAPABILITY_V1, AgentGoalRecordV1, AgentGoalStatusV1, AgentScopePutRequestV1,
-    AgentScopeQuoteInputV1, AgentScopeStore, AgentTimelineCursorV1, AgentTimelineEpochV1,
+    AGENT_SCOPE_CAPABILITY_V1, AgentClientMessageIdV1, AgentGoalPutRequestV1, AgentGoalRecordV1,
+    AgentGoalStatusV1, AgentGoalStore, AgentGoalTurnRequestV1, AgentGoalWriter,
+    AgentProviderRuntimeFenceV1, AgentScopePutRequestV1, AgentScopeQuoteInputV1, AgentScopeStore,
+    AgentStartTurnIntentV1, AgentTimelineCursorV1, AgentTimelineEpochV1, AgentTurnIdV1,
 };
+
+fn configure_test_peers(state: &ServiceState, agent_roots: &[(&str, u32)], parents: &[(u32, u32)]) {
+    let mut computer = state.phone_hub.secrets.test();
+    computer.roots.clear();
+    for (agent, pid) in agent_roots {
+        computer.roots.insert(
+            (*agent).into(),
+            ProcessDescriptor {
+                process_id: *pid,
+                start_marker: format!("start-{pid}"),
+            },
+        );
+    }
+    computer.parents = Some(parents.iter().copied().collect());
+}
+
+fn peer(pid: u32) -> agent_process::Peer {
+    agent_process::Peer(ProcessDescriptor {
+        process_id: pid,
+        start_marker: format!("start-{pid}"),
+    })
+}
 
 async fn scope_request(
     state: &ServiceState,
     operation: &str,
     body: Value,
-    peer: Option<&agent_process::Peer>,
+    caller_peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, operation, "", Value::Null);
     wire.operation = operation.into();
     wire.expected.required_capabilities = vec![AGENT_SCOPE_CAPABILITY_V1.into()];
     wire.body = body;
     let authority = validate_request(&wire, state).map_err(BackendDispatchError::from)?;
-    dispatch_authorized(state, authority, &wire, peer).await
+    dispatch_authorized(state, authority, &wire, caller_peer).await
 }
 
 async fn scope_via_orchestration(
     state: &ServiceState,
     method: &str,
     body: Value,
-    peer: Option<&agent_process::Peer>,
+    caller_peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, "orchestration.invoke", "", Value::Null);
     wire.operation = "orchestration.invoke".into();
@@ -37,7 +61,7 @@ async fn scope_via_orchestration(
         "body": body,
     });
     let authority = validate_request(&wire, state).map_err(BackendDispatchError::from)?;
-    dispatch_authorized(state, authority, &wire, peer).await
+    dispatch_authorized(state, authority, &wire, caller_peer).await
 }
 
 fn error_code(result: Result<Value, BackendDispatchError>) -> String {
@@ -50,15 +74,17 @@ fn error_code(result: Result<Value, BackendDispatchError>) -> String {
 #[tokio::test]
 async fn owner_creates_updates_and_agents_read_current_and_historical_scope_cards() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
+    configure_test_peers(&state, &[], &[(30, 1)]);
+    let owner = peer(30);
     let lead = "agent-lead-scope";
-    let peer = "agent-peer-scope";
+    let peer_agent = "agent-peer-scope";
 
     // No scope card initially.
     let initial = scope_request(
         &state,
         agent_scope::GET_OPERATION,
         json!({ "schemaVersion": 1, "agentId": lead }),
-        None,
+        Some(&owner),
     )
     .await
     .unwrap();
@@ -82,7 +108,7 @@ async fn owner_creates_updates_and_agents_read_current_and_historical_scope_card
             "ownerQuotes": [{ "text": "Start with area triage only", "context": "kickoff" }],
             "changeNote": "Initial charter",
         }),
-        None,
+        Some(&owner),
     )
     .await
     .unwrap();
@@ -103,10 +129,49 @@ async fn owner_creates_updates_and_agents_read_current_and_historical_scope_card
             "idempotencyKey": "scope-stale",
             "objective": "Stale",
         }),
-        None,
+        Some(&owner),
     )
     .await;
-    assert_eq!(error_code(stale), "agent_scope_conflict");
+    assert_eq!(error_code(stale), "request_conflict");
+
+    // Reusing an idempotency key with a different payload conflicts.
+    let reused_key = scope_request(
+        &state,
+        agent_scope::PUT_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "expectedRevision": 0,
+            "idempotencyKey": "scope-1",
+            "objective": "Different payload",
+        }),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(error_code(reused_key), "idempotency_conflict");
+
+    // Validation error names the offending field.
+    let blank = scope_request(
+        &state,
+        agent_scope::PUT_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "expectedRevision": 1,
+            "idempotencyKey": "scope-blank",
+            "objective": "   ",
+        }),
+        Some(&owner),
+    )
+    .await;
+    let blank_body = backend_error_body(blank.unwrap_err());
+    assert_eq!(blank_body["code"], "backend_request_invalid");
+    assert!(
+        blank_body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("objective:")
+    );
 
     // Owner updates scope to revision 2 (reassigned feedback triage).
     let rev2 = scope_request(
@@ -126,7 +191,7 @@ async fn owner_creates_updates_and_agents_read_current_and_historical_scope_card
             ],
             "changeNote": "Moved feedback triage here",
         }),
-        None,
+        Some(&owner),
     )
     .await
     .unwrap();
@@ -156,7 +221,7 @@ async fn owner_creates_updates_and_agents_read_current_and_historical_scope_card
     let peer_latest = scope_via_orchestration(
         &state,
         agent_scope::GET_OPERATION,
-        json!({ "schemaVersion": 1, "agentId": lead, "caller": { "agentId": peer } }),
+        json!({ "schemaVersion": 1, "agentId": lead, "caller": { "agentId": peer_agent } }),
         None,
     )
     .await
@@ -166,7 +231,12 @@ async fn owner_creates_updates_and_agents_read_current_and_historical_scope_card
     let peer_rev1 = scope_via_orchestration(
         &state,
         agent_scope::GET_OPERATION,
-        json!({ "schemaVersion": 1, "agentId": lead, "revision": 1, "caller": { "agentId": peer } }),
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "revision": 1,
+            "caller": { "agentId": peer_agent },
+        }),
         None,
     )
     .await
@@ -180,7 +250,7 @@ async fn owner_creates_updates_and_agents_read_current_and_historical_scope_card
     let peer_history = scope_via_orchestration(
         &state,
         agent_scope::HISTORY_OPERATION,
-        json!({ "schemaVersion": 1, "agentId": lead, "caller": { "agentId": peer }, "limit": 1 }),
+        json!({ "schemaVersion": 1, "agentId": lead, "caller": { "agentId": peer_agent }, "limit": 1 }),
         None,
     )
     .await
@@ -219,6 +289,9 @@ async fn owner_creates_updates_and_agents_read_current_and_historical_scope_card
 async fn agents_cannot_edit_scope_cards_across_mcp_claims_remote_markers_or_process_ancestry() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let lead = "agent-lead-guard";
+    configure_test_peers(&state, &[(lead, 20)], &[(21, 20), (30, 1)]);
+    let agent_peer = peer(21);
+    let person_peer = peer(30);
 
     let put_body = |key: &str| {
         json!({
@@ -233,8 +306,13 @@ async fn agents_cannot_edit_scope_cards_across_mcp_claims_remote_markers_or_proc
     // 1. MCP / orchestration.invoke route is always refused.
     assert_eq!(
         error_code(
-            scope_via_orchestration(&state, agent_scope::PUT_OPERATION, put_body("mcp"), None)
-                .await
+            scope_via_orchestration(
+                &state,
+                agent_scope::PUT_OPERATION,
+                put_body("mcp"),
+                Some(&person_peer),
+            )
+            .await
         ),
         "agent_scope_owner_only"
     );
@@ -243,7 +321,15 @@ async fn agents_cannot_edit_scope_cards_across_mcp_claims_remote_markers_or_proc
     let mut remote_body = put_body("remote");
     remote_body["by"] = json!("agent");
     assert_eq!(
-        error_code(scope_request(&state, agent_scope::PUT_OPERATION, remote_body, None).await),
+        error_code(
+            scope_request(
+                &state,
+                agent_scope::PUT_OPERATION,
+                remote_body,
+                Some(&person_peer)
+            )
+            .await
+        ),
         "agent_scope_owner_only"
     );
 
@@ -251,26 +337,19 @@ async fn agents_cannot_edit_scope_cards_across_mcp_claims_remote_markers_or_proc
     let mut claim_body = put_body("claim");
     claim_body["caller"] = json!({ "agentId": lead });
     assert_eq!(
-        error_code(scope_request(&state, agent_scope::PUT_OPERATION, claim_body, None).await),
+        error_code(
+            scope_request(
+                &state,
+                agent_scope::PUT_OPERATION,
+                claim_body,
+                Some(&person_peer)
+            )
+            .await
+        ),
         "agent_scope_owner_only"
     );
 
     // 4. Local OS process ancestry under a live managed agent session is refused even without caller/by.
-    {
-        let mut computer = state.phone_hub.secrets.test();
-        computer.roots.insert(
-            lead.into(),
-            ProcessDescriptor {
-                process_id: 20,
-                start_marker: "start-20".into(),
-            },
-        );
-        computer.parents = Some([(21, 20), (30, 1)].into());
-    }
-    let agent_peer = agent_process::Peer(ProcessDescriptor {
-        process_id: 21,
-        start_marker: "start-21".into(),
-    });
     assert_eq!(
         error_code(
             scope_request(
@@ -284,11 +363,22 @@ async fn agents_cannot_edit_scope_cards_across_mcp_claims_remote_markers_or_proc
         "agent_scope_owner_only"
     );
 
-    // 5. Person outside any managed agent session (pid 30 -> init 1) succeeds.
-    let person_peer = agent_process::Peer(ProcessDescriptor {
-        process_id: 30,
-        start_marker: "start-30".into(),
-    });
+    // 5. Missing peer on Unix fails closed so persistent connections cannot bypass OS checks.
+    #[cfg(unix)]
+    assert_eq!(
+        error_code(
+            scope_request(
+                &state,
+                agent_scope::PUT_OPERATION,
+                put_body("no-peer"),
+                None
+            )
+            .await
+        ),
+        "agent_scope_owner_only"
+    );
+
+    // 6. Person outside any managed agent session (pid 30 -> init 1) succeeds.
     let saved = scope_request(
         &state,
         agent_scope::PUT_OPERATION,
@@ -298,6 +388,56 @@ async fn agents_cannot_edit_scope_cards_across_mcp_claims_remote_markers_or_proc
     .await
     .unwrap();
     assert_eq!(saved["scope"]["revision"], 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn real_unix_socket_passes_peer_and_refuses_persistent_bypass_on_scope_put() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let lead = "agent-socket-scope";
+
+    // Single-request real socket connection from this test process (not inside
+    // any live Hmux agent session) succeeds because handle_connection forwards peer.
+    let ok = request_over_test_connection(
+        Arc::clone(&state),
+        agent_scope::PUT_OPERATION,
+        AGENT_SCOPE_CAPABILITY_V1,
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "expectedRevision": 0,
+            "idempotencyKey": "socket-1",
+            "objective": "Socket verified scope",
+        }),
+    )
+    .await;
+    assert_eq!(ok["result"]["scope"]["revision"], 1, "{ok}");
+
+    // A persistent connection drops `peer` (`alone == false`), so agent_scope.put
+    // must fail closed with agent_scope_owner_only instead of bypassing OS checks.
+    let mut persistent = test_request(
+        &state,
+        agent_scope::PUT_OPERATION,
+        &[AGENT_SCOPE_CAPABILITY_V1, PERSISTENT_CONNECTION_CAPABILITY],
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "expectedRevision": 1,
+            "idempotencyKey": "socket-persistent",
+            "objective": "Bypass attempt",
+        }),
+    );
+    persistent["connection"] = json!({ "mode": PERSISTENT_CONNECTION_MODE });
+    let refused: Value = serde_json::from_slice(
+        &exchange_over_test_connection(Arc::clone(&state), &persistent).await,
+    )
+    .unwrap();
+    assert_eq!(
+        refused["error"]["code"], "agent_scope_owner_only",
+        "{refused}"
+    );
 }
 
 #[tokio::test]
@@ -310,34 +450,101 @@ async fn omitted_agent_id_without_agent_caller_is_refused_with_invalid_request()
         None,
     )
     .await;
-    assert_eq!(error_code(res), "agent_scope_request_invalid");
+    assert_eq!(error_code(res), "backend_request_invalid");
 }
 
 #[tokio::test]
-async fn chat_goal_continuation_includes_authoritative_scope_card_when_present() {
+async fn chat_goal_continuation_includes_scope_card_and_handles_scope_edit() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let agent_id = AgentIdV1::new("agent-chat-scope").unwrap();
-    let goal = AgentGoalRecordV1 {
-        schema_version: 1,
-        agent_id: agent_id.clone(),
-        revision: 2,
-        objective: "Old objective sentence".into(),
-        status: AgentGoalStatusV1::Active,
-        detail: None,
-        activation_cursor: AgentTimelineCursorV1 {
-            epoch: AgentTimelineEpochV1::new("epoch-1").unwrap(),
-            sequence: 1,
-        },
-        created_at_ms: 100,
-        updated_at_ms: 100,
+    let workspace_id = WorkspaceIdV1::new("ws-chat-scope").unwrap();
+    let project_id = ProjectIdV1::new("proj-chat-scope").unwrap();
+    let provider_id = ProviderIdV1::new("claude").unwrap();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: project_id.clone(),
+            root_path: "/tmp/proj-chat-scope".into(),
+            display_name: "Chat Scope".into(),
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: workspace_id.clone(),
+            project_id,
+            root_path: "/tmp/proj-chat-scope".into(),
+            base_commit_sha: None,
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            workspace_id,
+            provider_id: provider_id.clone(),
+            display_name: "Chat Scope Agent".into(),
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    let session_id = AgentInteractionSessionIdV1::new("chat-scope-session").unwrap();
+    let runtime = AgentProviderRuntimeFenceV1 {
+        runtime_generation: "rt-1".into(),
+        provider_epoch: "ep-1".into(),
     };
+    let epoch = AgentTimelineEpochV1::new("epoch-1").unwrap();
+    let binding = AgentInteractionBindingV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: session_id.clone(),
+        agent_id: agent_id.clone(),
+        provider_id,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        provider_conversation_ref: None,
+        runtime: runtime.clone(),
+        timeline_epoch: epoch.clone(),
+        binding_revision: 1,
+        history_complete: true,
+        created_at_ms: 10,
+        updated_at_ms: 10,
+    };
+    state
+        .store
+        .create_agent_interaction(&binding)
+        .await
+        .unwrap();
+
+    let goal = state
+        .store
+        .put_agent_goal(
+            &AgentGoalPutRequestV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                expected_revision: 0,
+                idempotency_key: "goal-1".into(),
+                objective: "Old objective sentence".into(),
+                status: AgentGoalStatusV1::Active,
+                detail: None,
+            },
+            AgentGoalWriter::Person,
+            100,
+        )
+        .await
+        .unwrap();
 
     // Without a scope card, continuation prompt omits the scope block.
     let plain = crate::structured_provider_runtime::goal::continuation_input(&goal, None);
     assert!(!plain.contains("Authoritative scope card"));
 
-    // With a scope card saved, continuation prompt carries its latest revision and rules.
-    let scope = state
+    // With scope card rev 1 saved, continuation prompt carries its rules.
+    let scope1 = state
         .store
         .put_agent_scope(
             &AgentScopePutRequestV1 {
@@ -360,11 +567,80 @@ async fn chat_goal_continuation_includes_authoritative_scope_card_when_present()
         .await
         .unwrap();
 
-    let with_scope =
-        crate::structured_provider_runtime::goal::continuation_input(&goal, Some(&scope));
-    assert!(with_scope.contains("Authoritative scope card (revision 1):"));
-    assert!(with_scope.contains("Updated objective including reassigned triage"));
-    assert!(with_scope.contains("Approve agent UI fixtures"));
-    assert!(with_scope.contains("Edit mobile code"));
-    assert!(with_scope.contains("\"You now own feedback triage too\" (owner chat)"));
+    let with_scope1 =
+        crate::structured_provider_runtime::goal::continuation_input(&goal, Some(&scope1));
+    assert!(with_scope1.contains("Authoritative scope card (revision 1):"));
+    assert!(with_scope1.contains("Updated objective including reassigned triage"));
+    assert!(with_scope1.contains("Approve agent UI fixtures"));
+    assert!(with_scope1.contains("Edit mobile code"));
+    assert!(with_scope1.contains("\"You now own feedback triage too\" (owner chat)"));
+
+    // Prepare a goal continuation turn at cursor (epoch-1, 0) with scope rev 1.
+    let cursor = AgentTimelineCursorV1 { epoch, sequence: 0 };
+    let first = state
+        .store
+        .prepare_agent_goal_turn(&AgentGoalTurnRequestV1 {
+            agent_id: agent_id.clone(),
+            goal_revision: goal.revision,
+            expected_cursor: cursor.clone(),
+            intent: AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: session_id.clone(),
+                runtime: runtime.clone(),
+                turn_id: AgentTurnIdV1::new("goal-turn-1").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("goal-turn-1").unwrap(),
+                input: with_scope1,
+                requested_at_ms: 600,
+            },
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(first.newly_prepared);
+
+    // Owner updates scope card to rev 2 before a retry at the same cursor.
+    let scope2 = state
+        .store
+        .put_agent_scope(
+            &AgentScopePutRequestV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                expected_revision: 1,
+                idempotency_key: "chat-scope-2".into(),
+                objective: "Further refined objective".into(),
+                may_decide: vec![],
+                must_not_do: vec![],
+                owner_quotes: vec![],
+                change_note: Some("Refined".into()),
+            },
+            700,
+        )
+        .await
+        .unwrap();
+    let with_scope2 =
+        crate::structured_provider_runtime::goal::continuation_input(&goal, Some(&scope2));
+
+    // A stale/racing prepare_agent_goal_turn at the same cursor after a scope
+    // edit returns Ok(None) (no IdempotencyConflict) and leaves the goal Active.
+    let replay = state
+        .store
+        .prepare_agent_goal_turn(&AgentGoalTurnRequestV1 {
+            agent_id: agent_id.clone(),
+            goal_revision: goal.revision,
+            expected_cursor: cursor,
+            intent: AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: session_id,
+                runtime,
+                turn_id: AgentTurnIdV1::new("goal-turn-1").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("goal-turn-1").unwrap(),
+                input: with_scope2,
+                requested_at_ms: 800,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(replay.is_none());
+    let kept_goal: AgentGoalRecordV1 = state.store.agent_goal(&agent_id).await.unwrap().unwrap();
+    assert_eq!(kept_goal.status, AgentGoalStatusV1::Active);
 }

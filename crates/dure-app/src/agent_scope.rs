@@ -8,8 +8,6 @@
 //! Agents, and are editable only by the owner while readable by the Agent
 //! itself and by any peer Agent working with it.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{AgentIdV1, DomainStoreErrorV1, DomainStoreFuture};
@@ -126,6 +124,10 @@ fn invalid(field: &'static str, reason: impl Into<String>) -> DomainStoreErrorV1
     }
 }
 
+fn contains_nul(text: &str) -> bool {
+    text.as_bytes().contains(&0)
+}
+
 fn validate_string_list(field: &'static str, items: &[String]) -> Result<(), DomainStoreErrorV1> {
     if items.len() > AGENT_SCOPE_MAX_ITEMS {
         return Err(invalid(
@@ -135,10 +137,12 @@ fn validate_string_list(field: &'static str, items: &[String]) -> Result<(), Dom
     }
     let mut total_bytes = 0usize;
     for item in items {
-        if item.trim().is_empty() || item.len() > AGENT_SCOPE_MAX_ITEM_BYTES {
+        if item.trim().is_empty() || item.len() > AGENT_SCOPE_MAX_ITEM_BYTES || contains_nul(item) {
             return Err(invalid(
                 field,
-                format!("each item must contain 1 to {AGENT_SCOPE_MAX_ITEM_BYTES} bytes of text"),
+                format!(
+                    "each item must contain 1 to {AGENT_SCOPE_MAX_ITEM_BYTES} bytes of non-NUL text"
+                ),
             ));
         }
         total_bytes = total_bytes.saturating_add(item.len());
@@ -159,6 +163,7 @@ impl AgentScopePutRequestV1 {
         }
         if self.idempotency_key.is_empty()
             || self.idempotency_key.len() > AGENT_SCOPE_MAX_IDEMPOTENCY_KEY_BYTES
+            || contains_nul(&self.idempotency_key)
         {
             return Err(invalid(
                 "idempotencyKey",
@@ -167,10 +172,13 @@ impl AgentScopePutRequestV1 {
         }
         if self.objective.trim().is_empty()
             || self.objective.len() > AGENT_SCOPE_MAX_OBJECTIVE_BYTES
+            || contains_nul(&self.objective)
         {
             return Err(invalid(
                 "objective",
-                format!("must contain 1 to {AGENT_SCOPE_MAX_OBJECTIVE_BYTES} bytes of text"),
+                format!(
+                    "must contain 1 to {AGENT_SCOPE_MAX_OBJECTIVE_BYTES} bytes of non-NUL text"
+                ),
             ));
         }
         validate_string_list("mayDecide", &self.may_decide)?;
@@ -183,22 +191,27 @@ impl AgentScopePutRequestV1 {
         }
         let mut quotes_bytes = 0usize;
         for quote in &self.owner_quotes {
-            if quote.text.trim().is_empty() || quote.text.len() > AGENT_SCOPE_MAX_QUOTE_TEXT_BYTES {
+            if quote.text.trim().is_empty()
+                || quote.text.len() > AGENT_SCOPE_MAX_QUOTE_TEXT_BYTES
+                || contains_nul(&quote.text)
+            {
                 return Err(invalid(
                     "ownerQuotes",
                     format!(
-                        "each quote must contain 1 to {AGENT_SCOPE_MAX_QUOTE_TEXT_BYTES} bytes of text"
+                        "each quote must contain 1 to {AGENT_SCOPE_MAX_QUOTE_TEXT_BYTES} bytes of non-NUL text"
                     ),
                 ));
             }
             quotes_bytes = quotes_bytes.saturating_add(quote.text.len());
             if let Some(context) = &quote.context {
-                if context.trim().is_empty() || context.len() > AGENT_SCOPE_MAX_QUOTE_CONTEXT_BYTES
+                if context.trim().is_empty()
+                    || context.len() > AGENT_SCOPE_MAX_QUOTE_CONTEXT_BYTES
+                    || contains_nul(context)
                 {
                     return Err(invalid(
                         "ownerQuotes",
                         format!(
-                            "quote context must contain 1 to {AGENT_SCOPE_MAX_QUOTE_CONTEXT_BYTES} bytes of text"
+                            "quote context must contain 1 to {AGENT_SCOPE_MAX_QUOTE_CONTEXT_BYTES} bytes of non-NUL text"
                         ),
                     ));
                 }
@@ -220,11 +233,15 @@ impl AgentScopePutRequestV1 {
             ));
         }
         if let Some(note) = &self.change_note
-            && (note.trim().is_empty() || note.len() > AGENT_SCOPE_MAX_CHANGE_NOTE_BYTES)
+            && (note.trim().is_empty()
+                || note.len() > AGENT_SCOPE_MAX_CHANGE_NOTE_BYTES
+                || contains_nul(note))
         {
             return Err(invalid(
                 "changeNote",
-                format!("must contain 1 to {AGENT_SCOPE_MAX_CHANGE_NOTE_BYTES} bytes of text"),
+                format!(
+                    "must contain 1 to {AGENT_SCOPE_MAX_CHANGE_NOTE_BYTES} bytes of non-NUL text"
+                ),
             ));
         }
         Ok(())
@@ -257,12 +274,6 @@ pub trait AgentScopeStore: Send + Sync {
         request: &'a AgentScopePutRequestV1,
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, AgentScopeCardV1>;
-
-    /// Reads the latest scope card for each Agent in `agent_ids` that has one.
-    fn latest_agent_scopes<'a>(
-        &'a self,
-        agent_ids: &'a [AgentIdV1],
-    ) -> DomainStoreFuture<'a, BTreeMap<AgentIdV1, AgentScopeCardV1>>;
 }
 
 #[cfg(test)]
@@ -350,6 +361,16 @@ mod tests {
             blank_note.validate(),
             Err(DomainStoreErrorV1::InvalidRecord {
                 field: "changeNote",
+                ..
+            })
+        ));
+
+        let mut nul_objective = valid_put();
+        nul_objective.objective = "Own\0area".into();
+        assert!(matches!(
+            nul_objective.validate(),
+            Err(DomainStoreErrorV1::InvalidRecord {
+                field: "objective",
                 ..
             })
         ));

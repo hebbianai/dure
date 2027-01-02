@@ -49,7 +49,7 @@ import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./contracts/permission-resolution.mjs";
 import { approvalRefusal, permissionNotice, permissionRefusal } from "./permission-override.mjs";
 import { formatRunScopeSummary, readRunScope } from "./agent-scope.mjs";
-import { collectRunScopeCommand, formatRunScopeCommand, parseRunScopeOptions } from "./run-scope-command.mjs";
+import { collectRunScopeCommand, extractScopeArgs, formatRunScopeCommand, parseRunScopeOptions } from "./run-scope-command.mjs";
 import { collectRunsQueueCommand, formatRunsQueueCommand } from "./run-queue.mjs";
 import { PARENT_OPTIONS, QUEUE_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
@@ -72,9 +72,11 @@ export const RUNS_OPTIONS = Object.freeze({
 });
 
 export function parseRunsOptions(args) {
-  if (args[0] === "scope") return parseRunScopeOptions(args.slice(1));
+  const scopeArgs = extractScopeArgs(args);
+  if (scopeArgs !== null) return parseRunScopeOptions(scopeArgs);
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: RUNS_OPTIONS });
   const unreadable = () => Object.assign(new Error(runsUsage(values, positionals, SWITCH_VALUES)), { code: "runs_request_invalid" });
+  if (positionals[0] === "scope") throw unreadable();
   if (invalidReviewOptions(positionals[0], values) || values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) throw unreadable();
   if (values.batch !== undefined) {
     if (positionals[0] !== "notify" || positionals.length !== 2) throw unreadable();

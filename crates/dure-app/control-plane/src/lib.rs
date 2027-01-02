@@ -5652,6 +5652,10 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     && (mail
                                         || request.operation == work_claim::PUT
                                         || request.operation == inbox_wake_policy::PUT
+                                        || request.operation == agent_scope::PUT_OPERATION
+                                        || request.operation == agent_scope::GET_OPERATION
+                                        || request.operation == agent_scope::HISTORY_OPERATION
+                                        || request.operation == "orchestration.invoke"
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });

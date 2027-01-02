@@ -111,6 +111,29 @@ function parseNonNegativeInt(raw, flag) {
   return value;
 }
 
+/** If `args` addresses `dure runs scope` (possibly preceded by shared
+ * `--json` or `--backend`), returns the args to pass to `parseRunScopeOptions`.
+ * Returns `null` for any other action or when another option precedes `scope`. */
+export function extractScopeArgs(args) {
+  const leading = [];
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === "scope") return [...leading, ...args.slice(i + 1)];
+    if (arg === "--json" || arg.startsWith("--backend=")) {
+      leading.push(arg);
+      i += 1;
+    } else if (arg === "--backend") {
+      if (i + 1 >= args.length) return null;
+      leading.push(arg, args[i + 1]);
+      i += 2;
+    } else {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function parseRunScopeOptions(args) {
   let values;
   let positionals;
@@ -178,7 +201,9 @@ export function parseRunScopeOptions(args) {
     if (given("expected-revision")) {
       expectedRevision = parseNonNegativeInt(values["expected-revision"], "--expected-revision");
     }
-    idempotencyKey = checkedIdempotencyKey(values["idempotency-key"]);
+    idempotencyKey = checkedIdempotencyKey(values["idempotency-key"], (message) => {
+      throw scopeUsageError(message);
+    });
     if (given("file")) {
       if (!values.file) throw scopeUsageError("--file takes a path or - for stdin.");
       const conflict = givenAny(FIELD_SET_OPTIONS);
@@ -430,18 +455,36 @@ function applyQuoteEdits(current, { replace, add, remove, clear, context }) {
   return next;
 }
 
+function pushRepeated(args, flag, values) {
+  if (!values) return;
+  for (const value of values) args.push(flag, value);
+}
+
 function exactScopeRetry({ scope, agentId, backendId }) {
-  return [
-    "runs",
-    "scope",
-    scope.subaction,
-    agentId,
-    ...(scope.revision !== undefined ? ["--revision", String(scope.revision)] : []),
-    ...(scope.beforeRevision !== undefined ? ["--before-revision", String(scope.beforeRevision)] : []),
-    ...(scope.limit !== undefined ? ["--limit", String(scope.limit)] : []),
-    "--backend",
-    backendId,
-  ];
+  const args = ["runs", "scope", scope.subaction, agentId];
+  if (scope.revision !== undefined) args.push("--revision", String(scope.revision));
+  if (scope.beforeRevision !== undefined) args.push("--before-revision", String(scope.beforeRevision));
+  if (scope.limit !== undefined) args.push("--limit", String(scope.limit));
+  if (scope.file !== undefined) args.push("--file", scope.file);
+  if (scope.objective !== undefined) args.push("--objective", scope.objective);
+  pushRepeated(args, "--may-decide", scope.mayDecide);
+  pushRepeated(args, "--add-may-decide", scope.addMayDecide);
+  pushRepeated(args, "--remove-may-decide", scope.removeMayDecide);
+  if (scope.clearMayDecide) args.push("--clear-may-decide");
+  pushRepeated(args, "--must-not-do", scope.mustNotDo);
+  pushRepeated(args, "--add-must-not-do", scope.addMustNotDo);
+  pushRepeated(args, "--remove-must-not-do", scope.removeMustNotDo);
+  if (scope.clearMustNotDo) args.push("--clear-must-not-do");
+  pushRepeated(args, "--quote", scope.quote);
+  pushRepeated(args, "--add-quote", scope.addQuote);
+  pushRepeated(args, "--remove-quote", scope.removeQuote);
+  if (scope.clearQuotes) args.push("--clear-quotes");
+  if (scope.quoteContext !== undefined) args.push("--quote-context", scope.quoteContext);
+  if (scope.note !== undefined) args.push("--note", scope.note);
+  if (scope.expectedRevision !== undefined) args.push("--expected-revision", String(scope.expectedRevision));
+  if (scope.idempotencyKey !== undefined) args.push("--idempotency-key", scope.idempotencyKey);
+  args.push("--backend", backendId);
+  return args;
 }
 
 export async function collectRunScopeCommand({

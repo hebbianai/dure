@@ -17,9 +17,11 @@ export const SCOPE_PUT_OPERATION = "agent_scope.put";
 const SCOPE_REFUSALS = Object.freeze({
   agent_scope_owner_only:
     "Only the owner can edit a Run's scope card. Agents may read their own and peer scope cards, but cannot modify them.",
-  agent_scope_conflict:
-    "The scope card changed before this edit was saved, or that idempotency key was used with different input. Read the latest revision and try again.",
-  agent_scope_request_invalid:
+  request_conflict:
+    "The scope card changed before this edit was saved. Read the latest revision and try again.",
+  idempotency_conflict:
+    "That idempotency key was already used with a different scope card.",
+  backend_request_invalid:
     "The scope card request is invalid. Check the objective, lists, quotes and revision numbers.",
 });
 
@@ -267,6 +269,7 @@ export function scopeCommandLine({ selector, backendId }, subaction, ...options)
 }
 
 function formatIsoTime(ms) {
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8_640_000_000_000_000) return String(ms);
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/u, "Z");
 }
 

@@ -5,8 +5,6 @@
 //! history. Keyed by `agent_id` without a foreign key to `agents` so scope
 //! cards work across terminal Runs, Chat Agents, planned Runs, and restarts.
 
-use std::collections::BTreeMap;
-
 use dure_app::{
     AGENT_SCOPE_MAX_HISTORY_LIMIT, AGENT_SCOPE_SCHEMA_VERSION_V1, AgentIdV1, AgentScopeCardV1,
     AgentScopeHistoryPageV1, AgentScopePutRequestV1, AgentScopeQuoteInputV1, AgentScopeQuoteV1,
@@ -15,7 +13,7 @@ use dure_app::{
 use sqlx::{Row, SqliteConnection};
 
 use crate::SqliteDomainStore;
-use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization};
+use crate::error::{corrupt_row, map_sqlx, serialization};
 use crate::schema::{begin_immediate, finish_transaction};
 
 pub(crate) const CREATE_AGENT_SCOPE_REVISIONS: &str = r#"
@@ -116,6 +114,24 @@ fn resolve_quotes(
 ) -> Vec<AgentScopeQuoteV1> {
     let previous_quotes = previous.map_or(&[][..], |card| card.owner_quotes.as_slice());
     let mut matched = vec![false; previous_quotes.len()];
+    // Reserve exact matches for inputs that already carry an explicit timestamp
+    // so a duplicate quote without one does not borrow their earlier timestamp.
+    for input in inputs {
+        if let Some(ts) = input.recorded_at_ms
+            && let Some(index) = previous_quotes
+                .iter()
+                .enumerate()
+                .find_map(|(i, existing)| {
+                    (!matched[i]
+                        && existing.text == input.text
+                        && existing.context == input.context
+                        && existing.recorded_at_ms == ts)
+                        .then_some(i)
+                })
+        {
+            matched[index] = true;
+        }
+    }
     inputs
         .iter()
         .map(|input| {
@@ -258,11 +274,10 @@ async fn history_on(
         _ => 0,
     };
 
-    let mut rows = if let Some(before) = before_revision {
-        if before <= 1 {
-            Vec::new()
-        } else {
-            let bound = i64::try_from(before).unwrap_or(i64::MAX);
+    let mut rows = match before_revision {
+        Some(before) if before <= 1 => Vec::new(),
+        Some(before) if i64::try_from(before).is_ok() => {
+            let bound = i64::try_from(before).unwrap();
             sqlx::query_scalar::<_, String>(
                 "SELECT record_json FROM agent_scope_revisions \
                  WHERE agent_id = ?1 AND revision < ?2 \
@@ -275,8 +290,9 @@ async fn history_on(
             .await
             .map_err(|error| map_sqlx("read_agent_scope_history", error))?
         }
-    } else {
-        sqlx::query_scalar::<_, String>(
+        // Values above i64::MAX exceed every stored SQLite revision, so treat
+        // them as unbounded rather than clamping to i64::MAX.
+        _ => sqlx::query_scalar::<_, String>(
             "SELECT record_json FROM agent_scope_revisions \
              WHERE agent_id = ?1 ORDER BY revision DESC LIMIT ?2",
         )
@@ -284,7 +300,7 @@ async fn history_on(
         .bind(i64::from(limit) + 1)
         .fetch_all(&mut *connection)
         .await
-        .map_err(|error| map_sqlx("read_agent_scope_history", error))?
+        .map_err(|error| map_sqlx("read_agent_scope_history", error))?,
     };
 
     let has_more = rows.len() > limit as usize;
@@ -307,48 +323,6 @@ async fn history_on(
         has_more,
         next_before_revision,
     })
-}
-
-async fn latest_for_agents_on(
-    connection: &mut SqliteConnection,
-    agent_ids: &[AgentIdV1],
-) -> Result<BTreeMap<AgentIdV1, AgentScopeCardV1>, DomainStoreErrorV1> {
-    if agent_ids.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let ids_json =
-        serde_json::to_string(&agent_ids.iter().map(AgentIdV1::as_str).collect::<Vec<_>>())
-            .map_err(|error| serialization("agent_scope_ids", error))?;
-    let rows = sqlx::query(
-        "SELECT r.agent_id, r.record_json \
-         FROM agent_scope_revisions AS r \
-         JOIN ( \
-             SELECT agent_id, MAX(revision) AS max_revision \
-             FROM agent_scope_revisions \
-             WHERE agent_id IN (SELECT value FROM json_each(?1)) \
-             GROUP BY agent_id \
-         ) AS latest \
-           ON latest.agent_id = r.agent_id AND latest.max_revision = r.revision \
-         ORDER BY r.agent_id",
-    )
-    .bind(ids_json)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_latest_agent_scopes", error))?;
-    let mut map = BTreeMap::new();
-    for row in rows {
-        let raw_id: String = row
-            .try_get("agent_id")
-            .map_err(|error| corrupt_row("agent_scope_revisions", error))?;
-        let agent_id =
-            AgentIdV1::new(raw_id).map_err(|error| corrupt_identifier("agent_id", error))?;
-        let raw_record: String = row
-            .try_get("record_json")
-            .map_err(|error| corrupt_row("agent_scope_revisions", error))?;
-        let card = decode(&raw_record)?;
-        map.insert(agent_id, card);
-    }
-    Ok(map)
 }
 
 impl AgentScopeStore for SqliteDomainStore {
@@ -377,12 +351,17 @@ impl AgentScopeStore for SqliteDomainStore {
         limit: u32,
     ) -> DomainStoreFuture<'a, AgentScopeHistoryPageV1> {
         Box::pin(async move {
-            let mut connection = self
+            let mut transaction = self
                 .pool
-                .acquire()
+                .begin()
                 .await
                 .map_err(|error| map_sqlx("read_agent_scope_history", error))?;
-            history_on(&mut connection, agent_id, before_revision, limit).await
+            let page = history_on(&mut transaction, agent_id, before_revision, limit).await?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("read_agent_scope_history", error))?;
+            Ok(page)
         })
     }
 
@@ -407,20 +386,6 @@ impl AgentScopeStore for SqliteDomainStore {
             begin_immediate(&mut connection, "put_agent_scope").await?;
             let result = put_on(&mut connection, request, observed_at_ms).await;
             finish_transaction(&mut connection, "put_agent_scope", result).await
-        })
-    }
-
-    fn latest_agent_scopes<'a>(
-        &'a self,
-        agent_ids: &'a [AgentIdV1],
-    ) -> DomainStoreFuture<'a, BTreeMap<AgentIdV1, AgentScopeCardV1>> {
-        Box::pin(async move {
-            let mut connection = self
-                .pool
-                .acquire()
-                .await
-                .map_err(|error| map_sqlx("read_latest_agent_scopes", error))?;
-            latest_for_agents_on(&mut connection, agent_ids).await
         })
     }
 }
@@ -491,7 +456,6 @@ mod tests {
             .await
             .unwrap();
         let alpha = AgentIdV1::new("agent-alpha").unwrap();
-        let beta = AgentIdV1::new("agent-beta").unwrap();
 
         assert_eq!(store.agent_scope(&alpha, None).await.unwrap(), None);
         let empty_history = store.agent_scope_history(&alpha, None, 10).await.unwrap();
@@ -581,12 +545,33 @@ mod tests {
         assert!(!page2.has_more);
         assert_eq!(page2.next_before_revision, None);
 
-        // Batch latest lookup skips agents without a scope card.
-        let batch = store
-            .latest_agent_scopes(&[alpha.clone(), beta.clone()])
+        // Unbounded before_revision above i64::MAX returns all revisions.
+        let unbounded = store
+            .agent_scope_history(&alpha, Some(u64::MAX), 10)
             .await
             .unwrap();
-        assert_eq!(batch.len(), 1);
-        assert_eq!(batch.get(&alpha), Some(&rev3));
+        assert_eq!(
+            unbounded.revisions,
+            vec![rev3.clone(), rev2.clone(), rev1.clone()]
+        );
+
+        // Duplicate quote with explicit timestamp reserves its match so a newly
+        // added duplicate without timestamp receives the new revision timestamp.
+        let mut req4 = request(&alpha, 3, "req-4", "Own area A");
+        req4.owner_quotes = vec![
+            AgentScopeQuoteInputV1 {
+                text: "Own triage for this area".into(),
+                context: Some("owner chat".into()),
+                recorded_at_ms: Some(1_000),
+            },
+            AgentScopeQuoteInputV1 {
+                text: "Own triage for this area".into(),
+                context: Some("owner chat".into()),
+                recorded_at_ms: None,
+            },
+        ];
+        let rev4 = store.put_agent_scope(&req4, 12_000).await.unwrap();
+        assert_eq!(rev4.owner_quotes[0].recorded_at_ms, 1_000);
+        assert_eq!(rev4.owner_quotes[1].recorded_at_ms, 12_000);
     }
 }

@@ -42,8 +42,6 @@ const TERMINAL_REFUSALS = Object.freeze({
     "The backend has no conversation for this agentId, so it cannot store a goal for it. Use the agent ID from the Dure conversation context or run receipt; retrying the same request cannot succeed.",
   agent_scope_owner_only:
     "Only the owner can edit a Run's scope card. Agents may read their own and peer scope cards with agent_scope_get / agent_scope_history (or dure runs scope), but cannot modify them; retrying cannot succeed.",
-  agent_scope_conflict:
-    "The scope card changed before this edit was saved, or that idempotencyKey was already used with different input. Read the latest revision before retrying.",
   orchestration_interaction_profile_unsupported:
     "This agent runs on its Chat runtime (a structured conversation such as the app's chat), and the Dure orchestration inbox and completion reports reach only an agent that runs a native CLI (a provider terminal). Orchestration is unavailable for this agent: report your result in this conversation, and do not resend the lookup, restart the agent, or create another Run; retrying cannot succeed.",
   orchestration_request_invalid:

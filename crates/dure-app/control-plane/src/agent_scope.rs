@@ -13,6 +13,7 @@ use dure_app::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent_runtime_session_lookup::session_owners;
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::{BackendDispatchError, ServiceState, agent_process, now_ms};
 
@@ -20,6 +21,7 @@ pub(crate) const GET_OPERATION: &str = "agent_scope.get";
 pub(crate) const HISTORY_OPERATION: &str = "agent_scope.history";
 pub(crate) const PUT_OPERATION: &str = "agent_scope.put";
 
+// Refusal harm (access): letting an agent rewrite its own or a peer's scope card would grant itself authority or remove owner limits.
 const OWNER_ONLY_CODE: &str = "agent_scope_owner_only";
 const OWNER_ONLY_MESSAGE: &str = "Only the owner can edit a Run's scope card. Agents may read their own and peer scope cards, but cannot modify them.";
 
@@ -72,7 +74,7 @@ struct PutBodyV1 {
 }
 
 fn invalid_request() -> BackendDispatchError {
-    BackendDispatchError::terminal("agent_scope_request_invalid")
+    BackendDispatchError::terminal("backend_request_invalid")
 }
 
 fn owner_only() -> BackendDispatchError {
@@ -114,20 +116,38 @@ async fn caller_is_agent(
     if writer == AgentScopeWriterV1::Agent || by == Some(AgentScopeWriterV1::Agent) {
         return true;
     }
-    if let Some(claim) = caller
-        && (claim.agent_id.is_some() || claim.agent(state).await.is_some())
-    {
-        return true;
-    }
-    if let Some(peer) = peer {
-        match agent_process::is_live_managed_agent_descendant(state, &peer.0).await {
-            Ok(false) => {}
-            // True or unreadable/uncertain fails closed so an agent cannot
-            // bypass the owner-only guard by clearing its environment.
-            Ok(true) | Err(_) => return true,
+    if let Some(claim) = caller {
+        if claim.agent_id.is_some() {
+            return true;
+        }
+        if let Some(session) = &claim.session {
+            // Fail closed if the session has any current or historical agent
+            // binding or if the store cannot confirm it is a plain shell.
+            match session_owners(state, &session.session_id, Some(&session.workspace_id), 1).await {
+                Some(owners) if owners.is_empty() => {}
+                _ => return true,
+            }
+            match state
+                .store
+                .recorded_session_agents(std::slice::from_ref(session))
+                .await
+            {
+                Ok(recorded) if recorded.is_empty() => {}
+                _ => return true,
+            }
         }
     }
-    false
+    match peer {
+        Some(peer) => !matches!(
+            agent_process::is_live_agent_session_descendant(state, &peer.0).await,
+            Ok(false)
+        ),
+        // On Unix, single-request local socket connections supply a verified
+        // peer process; refuse persistent/unverified connections so an agent
+        // cannot bypass the OS ancestry check. Windows named pipes do not yet
+        // report peer identity and rely on the route/claim checks above.
+        None => cfg!(unix),
+    }
 }
 
 pub(crate) async fn invoke(
@@ -180,7 +200,9 @@ pub(crate) async fn invoke(
                 .agent_scope_history(&agent_id, request.before_revision, limit)
                 .await
                 .map_err(|error| match error {
-                    DomainStoreErrorV1::InvalidRecord { .. } => invalid_request(),
+                    DomainStoreErrorV1::InvalidRecord { field, reason } => {
+                        invalid_request().with_message(&format!("{field}: {reason}"))
+                    }
                     _ => BackendDispatchError::from("agent_scope_store_failed"),
                 })?;
             serde_json::to_value(page)
@@ -213,25 +235,25 @@ pub(crate) async fn invoke(
                 owner_quotes: request.owner_quotes,
                 change_note: request.change_note,
             };
-            let observed_at_ms = now_ms()
-                .map_err(|_| BackendDispatchError::from("agent_scope_clock_unavailable"))?;
+            let observed_at_ms =
+                now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
             let scope = state
                 .store
                 .put_agent_scope(&put, observed_at_ms)
                 .await
                 .map_err(|error| match error {
                     DomainStoreErrorV1::IdentityConflict { .. } => {
-                        BackendDispatchError::terminal("agent_scope_conflict").with_message(
+                        BackendDispatchError::terminal("request_conflict").with_message(
                             "The scope card changed before this edit was saved. Read the latest revision and try again.",
                         )
                     }
                     DomainStoreErrorV1::IdempotencyConflict { .. } => {
-                        BackendDispatchError::terminal("agent_scope_conflict").with_message(
+                        BackendDispatchError::terminal("idempotency_conflict").with_message(
                             "That idempotency key was already used with a different scope card.",
                         )
                     }
-                    DomainStoreErrorV1::InvalidRecord { reason, .. } => {
-                        invalid_request().with_message(&reason)
+                    DomainStoreErrorV1::InvalidRecord { field, reason } => {
+                        invalid_request().with_message(&format!("{field}: {reason}"))
                     }
                     _ => BackendDispatchError::from("agent_scope_store_failed"),
                 })?;
