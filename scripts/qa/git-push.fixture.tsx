@@ -10,7 +10,7 @@ const state = scene.slice(0, -3);
 await ensureLangLoaded(lang);
 setLang(lang);
 document.documentElement.lang = lang;
-const many = state === "unknown";
+const many = state === "unknown" || state === "unchecked-many";
 const commits = (many ? ["2814baca", "762ca871", "c1a125be", "e35ae474", "5192aee0"] : ["2814baca"])
   .map((id) => id.repeat(5));
 
@@ -23,6 +23,7 @@ function PushFixture() {
       visibility: many ? "unknown" : "public",
       count: commits.length,
       commits,
+      ...(state.startsWith("unchecked") ? { historyUnchecked: true } : {}),
     }, state === "force", false);
   }, [review]);
   return <div className="max-w-sm">{feedback}</div>;
