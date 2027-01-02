@@ -387,7 +387,7 @@ async fn check(
     let starts_from_default = provider.as_str() == "codex";
     let asked_from = request.place.path().map(PathBuf::from);
     let seen = tokio::task::spawn_blocking({
-        let root = root.clone();
+        let (root, asked_from) = (root.clone(), asked_from.clone());
         move || seen(&root, asked_from.as_deref(), starts_from_default, unasked)
     })
     .await
@@ -417,6 +417,16 @@ async fn check(
     .await?;
     let codex = provider.as_str() == "codex";
     if !codex && let Err(error) = claude::checkout(&root).await {
+        if !unasked
+            && error.code == "cloud_claude_checkout"
+            && let Some(folder) = asked_from
+        {
+            let root = root.clone();
+            let held = tokio::task::spawn_blocking(move || held_by(&root, &folder)).await;
+            if let Ok(Some(why)) = held {
+                return Ok(Err(why));
+            }
+        }
         return setup(error.code);
     }
     let now = crate::now_ms().map_err(|_| invalid())?;
@@ -721,7 +731,8 @@ fn seen(
         }
         Err(why) => return Err(why),
     }
-    Ok(None)
+    // All of it is pushed, but maybe to a branch the cloud doesn't start from.
+    Ok(unsent(root, folder, starts_from_default))
 }
 
 /// What `name` prints for this checkout when it is a folder.
@@ -766,14 +777,48 @@ fn published_beside(root: &Path, folder: &Path) -> Result<(), Why> {
     })
 }
 
+/// Claude's check refuses a project with commits on any local branch that
+/// aren't on GitHub. Where that folder's branch has some, this says so and
+/// where the task starts from, as for a start that nobody sent to the cloud.
+fn held_by(root: &Path, folder: &Path) -> Option<Why> {
+    let git = beside(root, folder).ok()??;
+    git.read(&["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    let commits = count(
+        &git,
+        &[
+            "rev-list",
+            "--count",
+            "HEAD",
+            "--not",
+            "--remotes=origin",
+            "--glob=refs/dure/cloud/*",
+        ],
+    )
+    .ok()?;
+    if commits == 0 {
+        return None;
+    }
+    published_beside(root, folder).err().filter(|why| {
+        matches!(
+            why,
+            Why::Unpublished {
+                base_commit_sha: Some(_),
+                ..
+            }
+        )
+    })
+}
+
 /// What the cloud wouldn't get of that folder. It is no reason to stay, so
 /// one that Git can't read is left out.
 fn unsent(root: &Path, folder: &Path, starts_from_default: bool) -> Option<Unsent> {
     let git = beside(root, folder).ok()??;
     let files = changed_files(&git).ok()?;
+    // A branch that is only pushed isn't there. Claude's cloud takes a project
+    // on `main` alone.
     let sent = match starts_from_default {
         true => "refs/remotes/origin/HEAD",
-        false => "--remotes=origin",
+        false => "refs/remotes/origin/main",
     };
     let commits = count(&git, &["rev-list", "--count", "HEAD", "--not", sent]).ok()?;
     (files > 0 || commits > 0).then_some(Unsent { files, commits })
@@ -941,6 +986,51 @@ mod tests {
         assert_eq!(published(root, true), Ok(()));
         git(root, &["checkout", "-q", "--detach", "HEAD~1"]);
         assert_eq!(published(root, true), branch("feature", 0, 1));
+    }
+
+    #[test]
+    fn claudes_cloud_gets_only_what_is_on_main() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        commit(root, "one");
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(root, &["worktree", "add", "-q", "-b", "own", ".own"]);
+        let own = root.join(".own");
+        assert_eq!(unsent(root, &own, false), None);
+        assert_eq!(held_by(root, &own), None);
+        commit(&own, "two");
+        let missing = || {
+            Some(Unsent {
+                files: 0,
+                commits: 1,
+            })
+        };
+        assert_eq!(unsent(root, &own, false), missing());
+        let base = reader(&own).read(&["rev-parse", "HEAD"]).unwrap();
+        let held = Some(Why::Unpublished {
+            files: 0,
+            commits: 1,
+            base_commit_sha: Some(base.trim().to_owned()),
+        });
+        assert_eq!(held_by(root, &own), held);
+        // Without a branch it doesn't stop Claude.
+        git(&own, &["checkout", "-q", "--detach"]);
+        assert_eq!(held_by(root, &own), None);
+        git(&own, &["checkout", "-q", "own"]);
+        // Pushed to a branch of its own, it stops nothing and isn't there.
+        git(root, &["update-ref", "refs/remotes/origin/own", "own"]);
+        assert_eq!(held_by(root, &own), None);
+        assert_eq!(unsent(root, &own, false), missing());
+        let origin = "https://github.com/owner/name";
+        git(root, &["remote", "add", "origin", origin]);
+        std::fs::write(root.join(".git/info/exclude"), ".own\n").unwrap();
+        for unasked in [true, false] {
+            let seen = seen(root, Some(&own), false, unasked);
+            assert_eq!(seen, Ok(missing()), "unasked: {unasked}");
+        }
+        git(root, &["update-ref", "refs/remotes/origin/main", "own"]);
+        assert_eq!(unsent(root, &own, false), None);
     }
 
     #[test]

@@ -377,6 +377,33 @@ async fn a_cloud_start_says_what_the_cloud_lacks_of_its_folder() {
     assert_eq!(asked(&folder).await.get("unsent"), None);
 }
 
+/// Claude's cloud takes no project while a branch here has unpublished commits.
+#[tokio::test]
+async fn a_task_that_claudes_cloud_cannot_take_starts_from_its_folders_commit() {
+    let (_root, mut state, _, _) = backend().await;
+    let (_repository, folder) = project(&state).await;
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    let claude = ProviderIdV1::new("claude").unwrap();
+    runtimes
+        .register(
+            claude,
+            Arc::new(crate::workflow_tests::project_accounts_tests::CloudPreflightRuntime),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let login = json!({ "kind": "provider_default" });
+    let asked = async |folder: &Path| {
+        let more = json!({ "place": from(folder) });
+        ask_place(&state, KEY, "claude", &login, more).await
+    };
+    let own = another_checkout(&folder);
+    commit(&own, "mine");
+    assert_eq!(asked(&own).await, answer("folderCommits", &head(&own)));
+    // From the project's folder, somebody else's branch is the reason.
+    let why = json!({ "reason": "setup", "code": "cloud_claude_checkout" });
+    assert_eq!(asked(&folder).await["why"], why);
+}
+
 #[tokio::test]
 async fn a_repository_without_a_commit_runs_in_its_folder() {
     let (_root, state, launcher, _) = backend().await;
