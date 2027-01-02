@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/ipc", () => ({
   gitStatus: vi.fn(),
 }));
-const chat = vi.hoisted(() => ({ inspect: vi.fn(), readQueue: vi.fn() }));
+const chat = vi.hoisted(() => ({ inspect: vi.fn(), readQueue: vi.fn(), open: vi.fn() }));
+vi.mock("@/lib/work/openWorkConversation", () => ({ openAgentInWork: chat.open }));
 vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
 	createDureAgentRuntimeClient: () => chat,
 }));
@@ -142,7 +143,7 @@ describe("KillAgentDialog", () => {
 			useStore.setState({ chatDrafts: {} });
 		});
 
-		it("counts every queued page and the draft, and leaves them alone on Cancel", async () => {
+		it("counts every queue page and the draft, then returns to the selected Chat on Cancel", async () => {
 			useStore.getState().updateChatDraft({ ...profile, agentId: target.id }, () => ({ text: "Private", attachments: [] }));
 			chat.readQueue.mockResolvedValueOnce({
 				...emptyPage, inputs: Array.from({ length: 64 }, (_, i) => ({ sequence: i + 8 })), nextAfter: 71,
@@ -156,8 +157,29 @@ describe("KillAgentDialog", () => {
 			}, routeAuthority);
 			fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 			expect(close).toHaveBeenCalledOnce();
+			expect(chat.open).toHaveBeenCalledExactlyOnceWith(target);
 			expect(prepareAgentRemoval).not.toHaveBeenCalled();
 			expect(Object.values(useStore.getState().chatDrafts[target.id])[0].text).toBe("Private");
+		});
+
+		it("does not open a replacement Chat on Cancel", async () => {
+			chat.readQueue.mockResolvedValue({ ...emptyPage, inputs: [{ sequence: 1 }] });
+			render(<KillAgentDialog agent={target} onClose={vi.fn()} />);
+			await screen.findByText(/1 unsent message/);
+			useStore.setState({ agents: [{ ...target, sessionId: "replacement" }] });
+			fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+			expect(chat.open).not.toHaveBeenCalled();
+		});
+
+		it("asks again when a message arrived while the confirmation was open", async () => {
+			render(<KillAgentDialog agent={target} onClose={vi.fn()} />);
+			await screen.findByRole("switch");
+			chat.readQueue.mockResolvedValue({ ...emptyPage, inputs: [{ sequence: 1 }] });
+			fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+			await screen.findByText(/1 unsent message/);
+			expect(executeAgentRemoval).not.toHaveBeenCalled();
+			fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+			await waitFor(() => expect(executeAgentRemoval).toHaveBeenCalledOnce());
 		});
 
 		it("offers to remove just the waiting Chat when its holder works in the same folder", async () => {

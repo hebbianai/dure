@@ -44,6 +44,7 @@ import {
 import { t } from "@/lib/i18n";
 import { gitStatus } from "@/lib/ipc";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
+import { openAgentInWork } from "@/lib/work/openWorkConversation";
 import { useStore } from "@/store";
 import { type Agent, PROVIDERS } from "@/types";
 
@@ -117,9 +118,10 @@ function useRemovalChats(agents: readonly Agent[]) {
 		return () => { cancelled = true; };
 	}, [agents, hasChats]);
 	const chats = read?.agents === agents ? read.chats : undefined;
-	const held = useStore((state) => agents.some(({ id }) => {
+	const held = useStore((state) => agents.some(({ id, interactionProfile }) => {
 		const notice = state.agentRuntimeRepair[id];
-		return notice && "conversationHolderSessionId" in notice;
+		return notice && "conversationHolderSessionId" in notice &&
+			notice.routeAuthority.profileId === interactionProfile?.backendProfileId;
 	}));
 	return {
 		reading: hasChats && !chats,
@@ -128,6 +130,16 @@ function useRemovalChats(agents: readonly Agent[]) {
 			const text = chat && agentRemovalChatWarning(chat);
 			return text ? [{ agent: agents[index], text }] : [];
 		}),
+		async stillCurrent(deletingWorktree: boolean) {
+			if (!chats) return !hasChats;
+			const current = await Promise.all(agents.map(readAgentRemovalChat));
+			if (current.every((chat, index) =>
+				chat?.queued === chats[index]?.queued && chat?.draft === chats[index]?.draft &&
+				!(deletingWorktree && chat?.keepWorktree),
+			)) return true;
+			setRead({ agents, chats: current });
+			return false;
+		},
 	};
 }
 
@@ -147,7 +159,7 @@ export function KillAgentDialog({
 		useState<AgentRemovalPreview | null>(null);
 	const [confirmedAgent] = confirmation.agents;
 	const affected = confirmationPreview?.agents ?? confirmation.agents;
-	const { reading, keepWorktree, warnings } = useRemovalChats(affected);
+	const { reading, keepWorktree, warnings, stillCurrent } = useRemovalChats(affected);
 	const worktree = reading || keepWorktree ? null : confirmation.worktree;
   const expectedIdentity = agentRemovalRegistrationIdentity(confirmedAgent);
   const keptFolder = retainedNewAgentFolder(confirmedAgent.worktreePath, Boolean(worktree));
@@ -189,6 +201,17 @@ export function KillAgentDialog({
     };
   }, [worktreePath, worktreeKind]);
 
+	// A row's context menu can ask about a Chat that wasn't open.
+	const cancel = () => {
+		onClose();
+		if (steps.length || !warnings?.length) return;
+		const { agent: source } = warnings.find(({ agent }) => agent.id === confirmedAgent.id) ?? warnings[0];
+		const current = useStore.getState().agents.find(({ id }) => id === source.id);
+		if (current && sameAgentRemovalTarget(current, agentRemovalRegistrationIdentity(source))) {
+			void openAgentInWork(current);
+		}
+	};
+
   const confirm = async () => {
     setBusy(true);
     setCompleted(false);
@@ -204,17 +227,24 @@ export function KillAgentDialog({
         operationRef.current = operation;
 				if (worktree && deleteWorktree) {
 					const confirmedScope = displayedRemovalPreview;
-					setConfirmationPreview(operation.preview);
 					if (
 						confirmedScope &&
 						!sameAgentRemovalPreview(confirmedScope, operation.preview)
 					) {
+						setConfirmationPreview(operation.preview);
 						setError(t("agents.remove.confirmationUpdated"));
 						return;
 					}
 				}
 			}
-			if (steps.length === 0) setSteps(removalSteps(operation.preview));
+			if (steps.length === 0) {
+				if (!(await stillCurrent(Boolean(operation.preview.worktree)))) {
+					setError(t("agents.remove.confirmationUpdated"));
+					return;
+				}
+				if (operation.preview.worktreeAlreadyAbsent) setConfirmationPreview(operation.preview);
+				setSteps(removalSteps(operation.preview));
+			}
       await executeAgentRemoval(operation, {
         onProgress: (progress) => {
           const key = progressKey(progress);
@@ -448,11 +478,12 @@ export function KillAgentDialog({
         ) : (
           <DialogActionFooter
             cancelLabel={t("common.cancel")}
-            onCancel={onClose}
+            onCancel={cancel}
             confirmLabel={t("common.remove")}
             busyLabel={t("common.removing")}
             busy={busy}
-						disabled={reading}
+            disabled={reading}
+            icon={reading && <DureLoader decorative />}
             variant="destructive"
             onConfirm={confirm}
           />

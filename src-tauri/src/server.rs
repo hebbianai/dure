@@ -197,7 +197,7 @@ fn claimed_request_timeout(action: &str) -> Duration {
         "hmux.upgrade" => HMUX_UPGRADE_CLAIMED_REQUEST_TIMEOUT,
         "hmux.rehost" | "agent.reuse" => HMUX_REHOST_CLAIMED_REQUEST_TIMEOUT,
         "hmux.convert" => HMUX_CONVERSION_CLAIMED_REQUEST_TIMEOUT,
-        "hmux.stop" => HMUX_STOP_CLAIMED_REQUEST_TIMEOUT,
+        "hmux.stop" | "hmux.stop.preview" => HMUX_STOP_CLAIMED_REQUEST_TIMEOUT,
         "hmux.cleanup-exited" => HMUX_CLEANUP_EXITED_CLAIMED_REQUEST_TIMEOUT,
         "agent.input" | "hmux.input" => HMUX_INPUT_CLAIMED_REQUEST_TIMEOUT,
         "hmux.remote-shell" => HMUX_REMOTE_SHELL_CLAIMED_REQUEST_TIMEOUT,
@@ -2276,6 +2276,10 @@ mod tests {
     fn agent_removal_preview_is_authenticated_and_never_confirms_a_stop() {
         let route = frontend_route(&Method::Post, "/hmux/stop/preview").unwrap();
         assert_eq!(route.action, "hmux.stop.preview");
+        assert_eq!(
+            claimed_request_timeout(route.action),
+            HMUX_STOP_CLAIMED_REQUEST_TIMEOUT
+        );
         assert!(route.waits_for_receipt);
         assert_eq!(route.scope, RouteScope::Control);
         assert!(!route.destructive);

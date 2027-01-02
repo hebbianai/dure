@@ -1079,7 +1079,7 @@ export const agents: Record<string, string> = {
 	"agents.remove.alsoDeleteWorktree": "同时从磁盘中删除专属 Worktree",
 	"agents.remove.cleanupUnsafe": "无法安全清理会话。请刷新状态后重新移除。",
 	"agents.remove.confirmDescription": "将移除代理“{name}”并终止其正在运行的会话，此操作无法撤销。",
-	"agents.remove.unsent": "你将失去{items}。请先复制需要保留的内容。",
+	"agents.remove.unsent": "将删除{items}。请先复制需要保留的内容。",
 	"agents.remove.unsentOne": "1 条未发送的消息",
 	"agents.remove.unsentMany": "{n} 条未发送的消息",
 	"agents.remove.unsentUnknown": "所有未发送的消息",
