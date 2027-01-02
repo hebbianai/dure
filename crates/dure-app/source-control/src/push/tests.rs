@@ -525,3 +525,68 @@ fn the_first_log_has_its_own_budget_after_the_tip_probe() {
     assert_eq!(deadlines.len(), 4);
     assert!(deadlines.windows(2).all(|pair| pair[1] > pair[0]));
 }
+
+fn without_ls_remote(root: &Path) -> Vec<String> {
+    let result = inspect(
+        Push::Push,
+        |args, input, budget| {
+            if args.contains(&"ls-remote") {
+                return None;
+            }
+            local_git(root, args, input, budget)
+        },
+        |_, _| None,
+    );
+    result.map(|w| w.commits).unwrap_or_default()
+}
+
+#[test]
+fn a_failed_ls_remote_leaves_out_what_the_receiving_branch_already_has() {
+    let dir = checkout();
+    let root = dir.path();
+    commit(root, "old@example.org");
+    git(root, &["push", "-q"]);
+    // Only the dry run's old..new can tell now.
+    git(root, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    commit(root, "old@example.org");
+    let tip = commit(root, NEW);
+    assert_eq!(without_ls_remote(root), [tip]);
+}
+
+#[test]
+fn a_failed_ls_remote_compares_a_new_branch_with_the_same_repository_only() {
+    let dir = checkout();
+    let root = dir.path();
+    let published = commit(root, "old@example.org");
+    git(root, &["push", "-q"]);
+    git(root, &["switch", "-qc", "next"]);
+    git(root, &["config", "push.default", "current"]);
+    let tip = commit(root, NEW);
+    assert_eq!(without_ls_remote(root), [tip.clone()]);
+
+    // The branches seen here now belong to another repository.
+    git(root, &["remote", "set-url", "--push", "origin", DEST]);
+    git(root, &["remote", "set-url", "origin", "team/private.git"]);
+    let named = without_ls_remote(root);
+    assert!(named.contains(&tip) && named.contains(&published));
+}
+
+#[test]
+fn a_login_in_a_url_does_not_hide_the_remote() {
+    use crate::push::same_remotes;
+    let remotes = "one\thttps://name:word@example.com/team/dest.git (fetch)\n\
+                   one\thttps://name:word@example.com/team/dest.git (push)\n\
+                   two\thttps://example.com/team/private.git (fetch)\n\
+                   two\thttps://example.com/team/dest.git (push)\n\
+                   three\tgit@example.com:team/dest.git (fetch)\n\
+                   three\tgit@example.com:team/dest.git (push)\n";
+    assert_eq!(
+        same_remotes("https://example.com/team/dest.git", remotes),
+        ["one"]
+    );
+    assert_eq!(
+        same_remotes("example.com:team/dest.git", remotes),
+        ["three"]
+    );
+    assert!(same_remotes("https://example.com/team/private.git", remotes).is_empty());
+}

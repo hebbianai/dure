@@ -66,7 +66,15 @@ pub fn inspect(
         }
         git(args, input, budget)
     };
-    let mut args = vec!["push", "--dry-run", "--porcelain", "--no-verify"];
+    // Full IDs, because a failed ls-remote leaves only the plan's old..new.
+    let mut args = vec![
+        "-c",
+        "core.abbrev=40",
+        "push",
+        "--dry-run",
+        "--porcelain",
+        "--no-verify",
+    ];
     if matches!(mode, Push::ForcePush) {
         args.push("--force-with-lease");
     }
@@ -76,8 +84,8 @@ pub fn inspect(
     let mut remotes = None;
     for destination in plan.strip_prefix("To ")?.split("\nTo ") {
         let mut lines = destination.lines();
-        let url = lines.next()?;
-        if !network(url) {
+        let shown = lines.next()?;
+        if !network(shown) {
             continue;
         }
         let updates: Vec<_> = lines
@@ -86,9 +94,11 @@ pub fn inspect(
                 match fields.next()? {
                     " " | "+" | "*" => {
                         let (source, target) = fields.next()?.split_once(':')?;
+                        let old = fields.next().and_then(|s| s.split("..").next());
                         Some(Update {
                             source,
                             target,
+                            old: old.filter(|id| oid(id)),
                             commits: Vec::new(),
                         })
                     }
@@ -100,8 +110,8 @@ pub fn inspect(
             continue;
         }
         let urls = remotes.get_or_insert_with(|| run(&["remote", "-v"], None).unwrap_or_default());
-        let url = ssh_url(url, urls);
-        let found = review(url, updates, &mut run);
+        let url = ssh_url(shown, urls);
+        let found = review(url, &same_remotes(shown, urls), updates, &mut run);
         if found.is_empty() {
             continue;
         }
@@ -158,6 +168,35 @@ fn ssh_url<'a>(shown: &'a str, remotes: &'a str) -> &'a str {
     }
 }
 
+/// Remotes that fetch from the very repository this push goes to. One with
+/// another push URL is left out: its branches are another repository's.
+fn same_remotes<'a>(shown: &str, remotes: &'a str) -> Vec<&'a str> {
+    let named = |kind: &str| -> Vec<&'a str> {
+        remotes
+            .lines()
+            .filter_map(|line| line.strip_suffix(kind)?.split_once('\t'))
+            .filter(|(_, url)| without_login(url) == shown)
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let pushed = named(" (push)");
+    let mut names = named(" (fetch)");
+    names.retain(|name| pushed.contains(name));
+    names
+}
+
+/// A URL as Git's porcelain shows it.
+fn without_login(url: &str) -> String {
+    let (scheme, rest) = match url.find("://") {
+        Some(at) => url.split_at(at + 3),
+        None => ("", url),
+    };
+    match rest.split_once('@') {
+        Some((login, host)) if !login.contains('/') => format!("{scheme}{host}"),
+        _ => url.to_owned(),
+    }
+}
+
 // Git treats a colon before the first slash as scp syntax, except for
 // Windows drive letters. file:// and ordinary paths never publish.
 fn network(url: &str) -> bool {
@@ -177,7 +216,12 @@ struct Tips {
 }
 
 impl Tips {
-    fn read(git: &mut impl FnMut(&[&str], Option<&str>) -> Option<String>, url: &str) -> Self {
+    fn read(
+        git: &mut impl FnMut(&[&str], Option<&str>) -> Option<String>,
+        url: &str,
+        remotes: &[&str],
+        updates: &[Update<'_>],
+    ) -> Self {
         let advertised = git(
             &[
                 "ls-remote",
@@ -188,15 +232,17 @@ impl Tips {
                 "refs/tags/*",
             ],
             None,
-        )
-        .unwrap_or_default();
-        let refs: HashMap<_, _> = advertised
-            .lines()
-            .filter_map(|line| {
-                let (id, name) = line.split_once('\t')?;
-                oid(id).then(|| (name.to_owned(), id.to_owned()))
-            })
-            .collect();
+        );
+        let refs = match advertised {
+            Some(advertised) => advertised
+                .lines()
+                .filter_map(|line| {
+                    let (id, name) = line.split_once('\t')?;
+                    oid(id).then(|| (name.to_owned(), id.to_owned()))
+                })
+                .collect(),
+            None => Self::last_known(git, remotes, updates),
+        };
         let mut missing: HashSet<_> = refs.values().cloned().collect();
         if !missing.is_empty() {
             let mut tips = String::new();
@@ -213,6 +259,48 @@ impl Tips {
         Self { refs, missing }
     }
 
+    /// A failure is not an empty repository. What this clone last saw there,
+    /// and the tips the dry run named, were published there.
+    fn last_known(
+        git: &mut impl FnMut(&[&str], Option<&str>) -> Option<String>,
+        remotes: &[&str],
+        updates: &[Update<'_>],
+    ) -> HashMap<String, String> {
+        let mut refs = HashMap::new();
+        for remote in remotes {
+            let prefix = format!("refs/remotes/{remote}/");
+            let seen = git(
+                &[
+                    "for-each-ref",
+                    "--format=%(objectname)%09%(refname)",
+                    &prefix,
+                ],
+                None,
+            )
+            .unwrap_or_default();
+            for line in seen.lines() {
+                let Some((id, name)) = line.split_once('\t') else {
+                    continue;
+                };
+                let Some(name) = name.strip_prefix(&prefix).filter(|_| oid(id)) else {
+                    continue;
+                };
+                let name = if name == "HEAD" {
+                    name.to_owned()
+                } else {
+                    format!("refs/heads/{name}")
+                };
+                refs.insert(name, id.to_owned());
+            }
+        }
+        for update in updates {
+            if let Some(old) = update.old {
+                refs.insert(update.target.to_owned(), old.to_owned());
+            }
+        }
+        refs
+    }
+
     fn here(&self, name: &str) -> Option<&str> {
         self.refs
             .get(name)
@@ -224,6 +312,8 @@ impl Tips {
 struct Update<'a> {
     source: &'a str,
     target: &'a str,
+    /// The receiving branch's tip before this push.
+    old: Option<&'a str>,
     commits: Vec<String>,
 }
 
@@ -231,10 +321,11 @@ struct Update<'a> {
 /// evidence, so one slow ref cannot hide an earlier finding on another.
 fn review(
     url: &str,
+    remotes: &[&str],
     mut updates: Vec<Update<'_>>,
     git: &mut impl FnMut(&[&str], Option<&str>) -> Option<String>,
 ) -> Vec<String> {
-    let mut tips = Tips::read(git, url);
+    let mut tips = Tips::read(git, url, remotes, &updates);
     loop {
         let mut exclusions = String::new();
         for id in tips.refs.values().filter(|id| !tips.missing.contains(*id)) {
