@@ -20,11 +20,16 @@ use dure_backend_client::{pinned_keys_of, SelectedProfile};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::timeout;
 
 /// How often a key is tried before the next one is: the way to the server can
 /// fail for a moment, and then says nothing of the key.
 const TRIES_OF_A_KEY: usize = 2;
+
+// A slow keychain must not block the first connection.
+const PREFERENCE_WAIT: Duration = Duration::from_secs(2);
 
 /// A server and the host key it proved that it holds.
 #[derive(Clone, Debug)]
@@ -77,18 +82,21 @@ impl super::DureBackendTransportState {
         self.proven.preferred.send_replace(Some(keys));
     }
 
-    // The first SSH request waits for the initial read, even if it fails.
+    // Give the initial read a head start on the first SSH request.
     pub(crate) fn loading_key_preferences(&self) -> impl FnOnce() + 'static {
         let preferred = self.proven.preferred.clone();
         preferred.send_replace(None);
-        move || {
-            preferred.send_if_modified(|keys| {
-                let pending = keys.is_none();
-                keys.get_or_insert_default();
-                pending
-            });
-        }
+        move || finish_loading(&preferred)
     }
+}
+
+// Release all waiters without overwriting preferences that arrived meanwhile.
+fn finish_loading(preferred: &watch::Sender<Option<PreferredKeys>>) {
+    preferred.send_if_modified(|keys| {
+        let pending = keys.is_none();
+        keys.get_or_insert_default();
+        pending
+    });
 }
 
 impl ProvenServers {
@@ -122,7 +130,13 @@ impl ProvenServers {
     pub(super) async fn key_to_try(&self, selected: &SelectedProfile) -> Option<Arc<PinnedKey>> {
         selected.ssh_references.as_ref()?;
         let mut preferences = self.preferred.subscribe();
-        let keys = preferences.wait_for(Option::is_some).await.ok()?;
+        if timeout(PREFERENCE_WAIT, preferences.wait_for(Option::is_some))
+            .await
+            .is_err()
+        {
+            finish_loading(&self.preferred);
+        }
+        let keys = preferences.borrow();
         let id = &selected.profile.id;
         let preferred = keys.as_ref()?.get(id);
         let pins = pinned_keys_of(selected).ok()?;
@@ -201,14 +215,19 @@ impl ProvenServers {
         {
             return;
         }
-        *tried.missed.entry(key_digest(&attempt)).or_default() += 1;
-        self.proven.send_if_modified(|proven| {
+        let digest = key_digest(&attempt);
+        *tried.missed.entry(digest).or_default() += 1;
+        let ended = self.proven.send_if_modified(|proven| {
             if proven.get(id).is_some_and(|server| server.key == *attempt) {
                 proven.remove(id);
                 return true;
             }
             false
         });
+        // Other pins can identify the server again once this proof ends.
+        if ended && !goes_over_a_route(selected) {
+            tried.missed.retain(|key, _| *key == digest);
+        }
     }
 
     fn tries(&self) -> MutexGuard<'_, BTreeMap<String, Tries>> {
@@ -323,6 +342,26 @@ pub(crate) mod tests {
         state.close().await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_read_cannot_hold_up_the_first_connection() {
+        let (_home, state, selected) = two_key_server(true);
+        let loaded = state.loading_key_preferences();
+        let start = tokio::time::Instant::now();
+        let first = timeout(Duration::from_secs(3), state.proven.key_to_try(&selected))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(start.elapsed(), PREFERENCE_WAIT);
+        assert_eq!(first.blob, FIRST);
+
+        prefer(&state, &pinned_keys_of(&selected).unwrap()[1..]);
+        loaded();
+        assert_eq!(
+            state.proven.key_to_try(&selected).await.unwrap().blob,
+            SECOND
+        );
+    }
+
     #[tokio::test]
     async fn a_late_miss_cannot_undo_a_new_try_or_a_proof() {
         let (_home, state, selected) = two_key_server(true);
@@ -429,6 +468,45 @@ pub(crate) mod tests {
             assert_eq!(tried(home.path()), [SECOND]);
             state.close().await;
         }
+    }
+
+    #[tokio::test]
+    async fn losing_a_proof_gives_the_other_pins_fresh_tries() {
+        let home = home();
+        let root = home.path();
+        let state = server(root, SECOND, &both());
+        let selected =
+            dure_backend_client::selected_profile(root, &state.config, Some("remote")).unwrap();
+        let keys = pinned_keys_of(&selected).unwrap();
+        for _ in 0..TRIES_OF_A_KEY {
+            ask(&state, root).await.unwrap();
+            assert_eq!(tried(root), [FIRST, FIRST, SECOND]);
+            state.close().await;
+        }
+        ask(&state, root).await.unwrap();
+        assert_eq!(tried(root), [SECOND]);
+        assert_eq!(proven(&state).as_deref(), Some(SECOND));
+        state.close().await;
+
+        prefer(&state, &keys[..1]);
+        assert_eq!(
+            state.proven.key_to_try(&selected).await.unwrap().blob,
+            SECOND
+        );
+        prefer(&state, &keys[1..]);
+        let ssh = root.join("ssh-fixture");
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        crate::fixture_executable::write_fixture_executable(&ssh, script.replace(SECOND, FIRST));
+        for _ in 0..TRIES_OF_A_KEY {
+            ask(&state, root).await.unwrap();
+            assert_eq!(tried(root), [SECOND, FIRST, SECOND]);
+            assert_eq!(proven(&state), None);
+            state.close().await;
+        }
+        ask(&state, root).await.unwrap();
+        assert_eq!(tried(root), [FIRST]);
+        assert_eq!(proven(&state).as_deref(), Some(FIRST));
+        state.close().await;
     }
 
     /// With no key left to try it is reached as it always was.

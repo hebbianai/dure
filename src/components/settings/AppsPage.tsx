@@ -217,6 +217,8 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 	}, [connections]);
 	const [local, setProjects] = useState<Projects>();
 	const [servers, setServers] = useState<Projects>([]);
+	const [serverRevision, setServerRevision] = useState(0);
+	const quietRead = useRef(0);
 	const projects = local || servers.length ? [...(local ?? []), ...servers] : undefined;
 	const [projectError, setProjectError] = useState(false);
 	const [attempt, setAttempt] = useState(0);
@@ -251,8 +253,21 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 	}, [targetRule, targetConnection, connections]);
 	useEffect(() => {
 		let current = true;
-		function refresh() {
+		// Neither last use nor a new proof invalidates an open question.
+		function readQuietly() {
+			const seen = latest.current;
+			const read = ++quietRead.current;
+			void mailConnections({ command: "mail_connections" }).then(list => {
+				if (current && read === quietRead.current && list && seen === latest.current) setApps(list);
+			}, () => {});
+		}
+		function refresh(reason?: "server") {
 			if (!current) return;
+			if (reason === "server") {
+				readQuietly();
+				setServerRevision(n => n + 1);
+				return;
+			}
 			ask(undefined);
 			setError(undefined);
 			setCustomError(undefined);
@@ -263,15 +278,7 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 			setServers([]);
 			setRevision(++latest.current);
 		}
-		// Last use changes no grants. Keep the confirmation in place.
-		let usage = 0;
-		const stop = watchMailConnections(refresh, { remote: true, used: () => {
-			const seen = latest.current;
-			const read = ++usage;
-			void mailConnections({ command: "mail_connections" }).then(list => {
-				if (current && read === usage && list && seen === latest.current) setApps(list);
-			}, () => {});
-		} });
+		const stop = watchMailConnections(refresh, { remote: true, used: readQuietly });
 		return () => {
 			current = false;
 			stop();
@@ -308,12 +315,18 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 			list => { if (current && revision === latest.current) setProjects(list); },
 			() => { if (current && revision === latest.current) setProjectError(true); },
 		);
-		// Local projects remain available while a server is slow or away.
+		return () => { current = false; };
+	}, [showProjects, attempt, revision]);
+
+	// New proofs change only the choices on servers. Keep local projects in place.
+	useEffect(() => {
+		if (!showProjects) return;
+		let current = true;
 		void localMailProjects(true).then(list => {
 			if (current && revision === latest.current) setServers(list);
 		}, () => {});
 		return () => { current = false; };
-	}, [showProjects, attempt, revision]);
+	}, [showProjects, attempt, revision, serverRevision]);
 
 	async function change(action: AppAction) {
 		if (revision !== latest.current) return;
@@ -327,6 +340,7 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 		try {
 			const list = await (action.command === "custom_connect" ? customConnect(action.address, action.signInHost) : mailConnections(action));
 			if (!list) return;
+			quietRead.current++;
 			if (list.confirmSignInHost) {
 				if (action.command === "custom_connect") {
 					setConnectSignInHost({

@@ -829,12 +829,12 @@ pub(crate) async fn mail_project(
             None
         };
         return settings(app, webview, move |app| {
-            if let Some(g) = selected.as_ref() {
-                if !g.proved(app) {
-                    return Err("unavailable");
-                }
-            }
-            with_accounts(app, |book| server::edit(book, &id, &key, selected))?;
+            let proved = if allow {
+                server::proved_servers(app)
+            } else {
+                BTreeMap::new()
+            };
+            with_accounts(app, |book| server::edit(book, &id, &key, selected, &proved))?;
             Ok(SettingsOutcome::Ok)
         })
         .await;
