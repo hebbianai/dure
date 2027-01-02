@@ -7,6 +7,8 @@
 //! remains private to each profile. See the credential-only switching design.
 
 #[cfg(all(test, windows))]
+mod moved_file_tests;
+#[cfg(all(test, windows))]
 mod windows_tests;
 #[cfg(all(test, unix))]
 use tempfile::TempDir as TrustRoot;
@@ -1779,6 +1781,7 @@ fn atomic_sync_regular_file(
     })?;
     atomic_replace_keeping(
         destination,
+        Old::IsDropped,
         transaction,
         fault,
         |destination_file| {
@@ -1860,8 +1863,34 @@ fn unchanged_spawn_file(
     }))
 }
 
+/// What a new file has of the one it replaces.
+#[derive(Clone, Copy)]
+enum Old {
+    /// Something of it, or what was decided by reading it.
+    GoesOn,
+    /// Nothing, so it doesn't matter who wrote it.
+    IsDropped,
+}
+
+impl Old {
+    /// The new file is private on Windows: what others wrote in the old one
+    /// would pass for the person's own in it.
+    fn may_be_replaced(self, path: &Path) -> Result<(), String> {
+        match (self, Entry::at(path)) {
+            (Self::GoesOn, Ok(entry)) if FileGeneration::of(&entry).others_may_change() => {
+                Err(changeable_by_others(&name_in_folder(path)))
+            }
+            (Self::GoesOn, Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(typed_error("credential_overlay_io", error.to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 fn atomic_replace_regular_file(
     destination: &Path,
+    old: Old,
     transaction: &mut OverlayTransaction,
     fault: &mut FaultInjection,
     write_staged: impl FnOnce(&mut File) -> Result<(), String>,
@@ -1869,6 +1898,7 @@ fn atomic_replace_regular_file(
 ) -> Result<bool, String> {
     atomic_replace_keeping(
         destination,
+        old,
         transaction,
         fault,
         |file| Ok(write_staged(file)?),
@@ -1880,9 +1910,11 @@ fn atomic_replace_regular_file(
 
 /// [`atomic_replace_regular_file`], which shows `keep` the file it is about to
 /// replace and the one that takes its place, each under a name of its own.
-/// Nothing is replaced when `keep` fails.
+/// Nothing is replaced when `keep` fails, or when `old` may not be.
+/// `scripts/account-file-writers.test.mjs` lists what writes without this.
 fn atomic_replace_keeping(
     destination: &Path,
+    old: Old,
     transaction: &mut OverlayTransaction,
     fault: &mut FaultInjection,
     write_staged: impl FnOnce(&mut File) -> Result<(), WriteFailure>,
@@ -1939,7 +1971,7 @@ fn atomic_replace_keeping(
             .into());
         }
     };
-    if let Err(error) = pre_publish() {
+    if let Err(error) = pre_publish().and_then(|()| old.may_be_replaced(destination)) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error.into());
     }
@@ -2323,6 +2355,7 @@ fn merge_settings(
     }
     atomic_replace_keeping(
         path,
+        Old::GoesOn,
         transaction,
         fault,
         |file| {
