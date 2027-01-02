@@ -341,6 +341,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.place.why.login": "line {line} has a Dure login.",
 	"work.place.why.private_host": "line {line} has a private host.",
 	"work.place.why.key": "line {line} has a key or token.",
+	"work.place.why.project_rule": "line {line} matches this project's redaction profile.",
 	"work.place.why.room": "no account that can run this project in {cloud} has room.",
 	"work.place.why.unmeasured": "Dure can't tell how much of its plan the account has left, and a task you don't send to the cloud yourself never uses paid usage.",
 	"work.place.why.unused": "{cloud} isn't set up for this project and account yet, as far as Dure knows. Once a task that you send there works, later ones can go by themselves.",

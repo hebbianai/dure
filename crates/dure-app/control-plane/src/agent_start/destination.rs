@@ -178,9 +178,18 @@ async fn private_reason(
     };
     let project = place::lookup(state, &request.place).await?;
     let provider = request.provider_id.as_str();
-    let findings =
-        crate::cloud_task::first_check(state, project.as_ref().map(|p| &p.project), provider, note)
-            .await;
+    let findings = match crate::cloud_task::first_check(
+        state,
+        project.as_ref().map(|p| &p.project),
+        provider,
+        note,
+    )
+    .await
+    {
+        Ok(findings) => findings,
+        Err(_) if request.only_if_chosen => return Ok(Some(Why::Unreadable)),
+        Err(error) => return Err(error),
+    };
     let Some(&finding) = findings.first() else {
         return Ok(None);
     };

@@ -55,6 +55,8 @@ describe("a dure runs command that can't be read", () => {
       "--cwd doesn't go with dure runs resume --conversation."],
     [["resume", "--conversation", "conversation-1", "--provider", "claude", "--anyway"],
       "--anyway doesn't go with dure runs resume --conversation."],
+    [["resume", "--conversation", "conversation-1", "--provider", "claude", "--redact"],
+      "--redact doesn't go with dure runs resume --conversation."],
     [["resume", "--conversation", "conversation-1", "--provider", "claude", "--new-agent", "--worktree", ""],
       "--path and --worktree take a folder, not an empty word."],
     [["resume", "worker", "--confirm-restart", "--share-conversations"],
@@ -96,6 +98,8 @@ describe("a dure runs command that can't be read", () => {
     [["queue", "list", "--space", "desk"],
       "dure runs queue takes no --space: only --first (with up), --backend and --json."],
     [["show", "worker", "--first"], "--first goes with dure runs queue up."],
+    [["list", "--redact"], "--redact goes with dure runs show."],
+    [["show", "worker", "--redact", "--json"], "--redact produces redacted text and cannot be combined with --json."],
   ])("names what is wrong with dure runs %j", async (args, problem) => {
     expect((await said(args)).split("\n")[0]).toBe(problem);
   });
@@ -132,7 +136,7 @@ describe("a dure runs command that can't be read", () => {
   });
 
   it.each([
-    [["list"]], [["show", "worker"]], [["open", "worker", "--space", "desk"]], [["resume", "worker", "--confirm-restart"]],
+    [["list"]], [["show", "worker"]], [["show", "worker", "--redact"]], [["open", "worker", "--space", "desk"]], [["resume", "worker", "--confirm-restart"]],
     [["move", "worker", "--project", "api"]], [["switch-account", "worker", "--account", "work"]],
     [["notify", "worker", "attention"]], [["rename", "worker", "Phone messages"]], [["parent", "worker", "--no-parent"]],
     [["queue", "list"]], [["resume", "--conversation", "conversation-1", "--provider", "claude"]],
@@ -143,7 +147,7 @@ describe("a dure runs command that can't be read", () => {
 
 describe("the help of one runs action", () => {
   const options = {
-    list: ["cursor"], notify: ["batch"], open: ["space"], review: ["reader"], parent: ["parent", "no-parent", "run-parent"], queue: ["first"],
+    list: ["cursor"], show: ["redact"], notify: ["batch"], open: ["space"], review: ["reader"], parent: ["parent", "no-parent", "run-parent"], queue: ["first"],
     resume: ["permission-override", "confirm-restart", "conversation", "provider", "agent", "account", "share-conversations",
       "new-agent", "project", "path", "worktree", "name", "idempotency-key"],
     move: ["project", "move-plan", "confirm-restart"],

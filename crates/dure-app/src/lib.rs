@@ -72,6 +72,7 @@ mod plugin_views;
 mod plugin_workflows;
 mod primary_checkout_guidance;
 mod project_accounts;
+mod project_redaction;
 mod provider_account_invocation;
 mod provider_account_name;
 mod provider_credential_profile;
@@ -373,6 +374,7 @@ pub use primary_checkout_guidance::{
     primary_checkout_session_context_v1, session_start_additional_context_output_v1,
 };
 pub use project_accounts::*;
+pub use project_redaction::*;
 pub use provider_account_invocation::{
     ANTIGRAVITY_ACCOUNT_INVOCATION_V1, ProviderAccountInvocationV1, ProviderAccountLoginRefusalV1,
     provider_account_invocation_v1, quota_group_providers_v1,

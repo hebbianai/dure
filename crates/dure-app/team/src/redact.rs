@@ -195,6 +195,50 @@ pub fn holds_known_key(text: &str) -> bool {
         })
 }
 
+/// Returns non-overlapping `(from, to)` byte spans of every secret recognized
+/// by [`PATTERNS`] in `text`, skipping only existing `[redacted]` markers.
+///
+/// Unlike [`redact`], this does not split on `[redacted:<label>]` markers so
+/// callers that merge built-in secret spans with custom redaction rules scan
+/// the complete unmodified text and cannot be bypassed by embedded markers.
+pub fn find_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    for part in text.split(REDACTED) {
+        collect_spans(part, offset, &mut spans);
+        offset += part.len() + REDACTED.len();
+    }
+    spans
+}
+
+fn collect_spans(part: &str, base: usize, spans: &mut Vec<(usize, usize)>) {
+    let bytes = part.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let hit = may_begin(bytes, at)
+            .then(|| {
+                PATTERNS
+                    .iter()
+                    .find_map(|pattern| pattern.find.at(part, at))
+            })
+            .flatten();
+        match hit {
+            Some((from, to)) => {
+                collect_spans(&part[at..from], base + at, spans);
+                spans.push((base + from, base + to));
+                at = to;
+            }
+            None => {
+                let next = part[at..]
+                    .chars()
+                    .next()
+                    .map_or(1, |character| character.len_utf8());
+                at += next;
+            }
+        }
+    }
+}
+
 /// Writes `text` redacted, for a serialized field whose words can quote a
 /// secret the code did not write, such as a command's own error output:
 /// `#[serde(serialize_with = "dure_team::redact::serialize_redacted")]`.
@@ -735,6 +779,20 @@ mod tests {
         assert!(!json.contains("hunter2"), "{json}");
         assert!(json.contains(REDACTED), "{json}");
         assert!(json.contains("qwen --version exited"), "{json}");
+    }
+
+    #[test]
+    fn find_spans_covers_complete_secrets_without_splitting_on_named_markers() {
+        let text = "postgres://admin:mySecretPass[redacted:host]@db.example.com and password=\"[redacted:email]RealPass1234\"";
+        let spans = find_spans(text);
+        let values: Vec<&str> = spans.iter().map(|&(s, e)| &text[s..e]).collect();
+        assert_eq!(
+            values,
+            vec![
+                "mySecretPass[redacted:host]",
+                "[redacted:email]RealPass1234"
+            ]
+        );
     }
 
     /// A command a card shows is refused only for a key of a known form:

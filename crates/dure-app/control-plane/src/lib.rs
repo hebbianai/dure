@@ -179,7 +179,9 @@ mod client_link;
 mod client_outbox;
 mod conversation_storage;
 mod macos_local_network;
+mod private_details;
 mod project_accounts;
+mod project_redaction;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -858,6 +860,7 @@ struct ServiceState {
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
     cloud_tasks: cloud_task::Clean,
+    project_redaction_lock: tokio::sync::Mutex<()>,
     provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
@@ -4916,6 +4919,15 @@ pub(crate) async fn dispatch_authorized(
         project_accounts::CLEAR => {
             boxed_operation(|| project_accounts::clear(state, &request.body)).await
         }
+        project_redaction::GET => {
+            boxed_operation(|| project_redaction::get(state, &request.body)).await
+        }
+        project_redaction::UPDATE => {
+            boxed_operation(|| project_redaction::update(state, &request.body, peer)).await
+        }
+        project_redaction::APPLY => {
+            boxed_operation(|| project_redaction::apply(state, &request.body)).await
+        }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
         }
@@ -5522,11 +5534,17 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
         let mail = apps::operation(&request.operation);
-        if persistent && !secret && !mail {
+        let redaction_sensitive = matches!(
+            request.operation.as_str(),
+            project_redaction::UPDATE | project_redaction::APPLY
+        );
+        if persistent && !secret && !mail && !redaction_sensitive {
             received.0.clear();
         }
         drop(received);
         let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
+        let redaction_body =
+            redaction_sensitive.then(|| Wiped::new(std::mem::take(&mut request.body)));
         let alone = !persistent && !requests_persistent_connection(&request);
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
         if request.operation == dure_app::app_sign_in::server::OPERATION {
@@ -5637,6 +5655,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     && (mail
                                         || request.operation == work_claim::PUT
                                         || request.operation == inbox_wake_policy::PUT
+                                        || request.operation == project_redaction::UPDATE
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
@@ -5696,6 +5715,23 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         &request.expected.required_capabilities,
                                     )
                                     .await;
+                                }
+                                if let Some(body) = redaction_body {
+                                    return if request.operation == project_redaction::UPDATE {
+                                        boxed_operation(|| {
+                                            project_redaction::update(
+                                                &dispatch_state,
+                                                &body.0,
+                                                peer.as_ref(),
+                                            )
+                                        })
+                                        .await
+                                    } else {
+                                        boxed_operation(|| {
+                                            project_redaction::apply(&dispatch_state, &body.0)
+                                        })
+                                        .await
+                                    };
                                 }
                                 dispatch_authorized(
                                     &dispatch_state,

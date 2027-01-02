@@ -54,6 +54,7 @@ pub mod left_undone;
 pub mod login_evidence;
 pub mod login_usage;
 pub mod project_accounts;
+pub mod project_redaction;
 pub mod regenerated_copy;
 mod repository_grants;
 pub mod resume_settings;
@@ -82,6 +83,10 @@ pub use project_accounts::{
     has_any_project_accounts, list_project_accounts, project_accounts_dir, project_accounts_path,
     read_project_accounts, verify_manual_move_permit, write_manual_move_permit,
     write_project_accounts,
+};
+pub use project_redaction::{
+    ProjectRedactionStorageErrorV1, clear_project_redaction, project_redaction_dir,
+    project_redaction_path, read_project_redaction, write_project_redaction,
 };
 pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, ProjectTrust, TrustAnsweredOn, folder_trust_grants,

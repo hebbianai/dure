@@ -1,17 +1,25 @@
 //! Private details in a first cloud prompt. Only Finding crosses the check:
 //! never a substring, a byte position, or even the size of a match.
+//!
+//! Built-in detail scanning is shared with `private_details` so cloud task
+//! checks and redaction share one owner, and per-project redaction profiles
+//! are enforced alongside built-in rules.
+
 use std::collections::{HashSet, VecDeque};
-use std::net::IpAddr;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use dure_app::ProviderCredentialProfileStore as _;
+use dure_app::{
+    ProjectIdV1, ProjectRedactionProfileV1, find_all_pattern_spans, find_secret_spans,
+    unmasked_segments,
+};
 use serde::Serialize;
 use serde_json::json;
 use tokio::io::AsyncWriteExt as _;
 
+use crate::private_details::{Facts, email_spans, home_spans, host_spans, named_spans};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const CAPABILITY: &str = "agent_spawn.cloud_task_private.v1";
@@ -29,6 +37,7 @@ enum Kind {
     Login,
     PrivateHost,
     Key,
+    ProjectRule,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -37,293 +46,21 @@ pub(crate) struct Finding {
     line: usize,
 }
 
-#[derive(Default)]
-struct Facts {
-    home: Option<String>,
-    host: Option<String>,
-    logins: HashSet<String>,
-}
-
-impl Facts {
-    fn add_login(&mut self, provider: &str, id: &str, name: &str) {
-        if !id.is_empty() {
-            self.logins.insert(id.to_owned());
-        }
-        if name.chars().count() >= 6
-            && !name.eq_ignore_ascii_case(provider)
-            && !name.eq_ignore_ascii_case(dure_app::provider_display_name(provider))
-        {
-            self.logins.insert(name.to_owned());
-        }
-    }
-
-    async fn read(state: &ServiceState) -> Self {
-        let mut facts = Self {
-            home: std::env::home_dir().and_then(|p| p.into_os_string().into_string().ok()),
-            host: computer_name(),
-            ..Self::default()
-        };
-        for provider in state.agent_providers.provider_ids() {
-            let Ok(profiles) = state.store.provider_credential_profiles(provider).await else {
-                continue;
-            };
-            if profiles.is_empty() {
-                continue;
-            }
-            let names = state
-                .store
-                .provider_account_names(provider)
-                .await
-                .unwrap_or_default();
-            for profile in profiles {
-                let name = dure_app::provider_account_label(
-                    &names,
-                    &profile.reference_id,
-                    Some(&profile.credential_generation),
-                );
-                facts.add_login(provider.as_str(), &profile.reference_id, name);
-            }
-        }
-        facts
-    }
-}
-
-#[cfg(unix)]
-fn computer_name() -> Option<String> {
-    let mut bytes = [0u8; 256];
-    // SAFETY: gethostname receives a writable buffer of the specified size.
-    if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
-        return None;
-    }
-    let end = bytes.iter().position(|&b| b == 0)?;
-    std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
-}
-
-#[cfg(windows)]
-fn computer_name() -> Option<String> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetComputerNameW(buffer: *mut u16, size: *mut u32) -> i32;
-    }
-    let mut name = [0u16; 256];
-    let mut size = name.len() as u32;
-    // SAFETY: size is the writable capacity in UTF-16 units, then the length.
-    if unsafe { GetComputerNameW(name.as_mut_ptr(), &mut size) } == 0 {
-        return None;
-    }
-    String::from_utf16(&name[..size as usize]).ok()
-}
-
-fn hangul(c: char) -> bool {
-    matches!(c,'가'..='힣'|'ㄱ'..='ㅣ')
-}
-
-// An attached Korean particle is outside a Latin name or a path.
-fn word(c: char) -> bool {
-    c == '_' || (c.is_alphanumeric() && !hangul(c))
-}
-
-fn named<'a>(line: &'a str, name: &str, mut found: impl FnMut(&'a str)) {
-    if name.is_empty() {
-        return;
-    }
-    for (at, _) in line.char_indices() {
-        if line[..at].ends_with(word) {
-            continue;
-        }
-        if let Some(value) = line[at..].get(..name.len())
-            && value.eq_ignore_ascii_case(name)
-            && !line[at + name.len()..].starts_with(word)
-        {
-            found(value);
-        }
-    }
-}
-
-fn path_end(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '"' | '\''
-                | '\x60'
-                | '<'
-                | '>'
-                | '('
-                | ')'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | ','
-                | ';'
-                | ':'
-                | '?'
-                | '!'
-                | '。'
-                | '，'
-        )
-}
-
-fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) {
-    for (at, c) in line.char_indices() {
-        let rest = &line[at..];
-        let drive = c.is_ascii_alphabetic() && rest.as_bytes().get(1) == Some(&b':');
-        if !drive && c != '/' && !home.is_some_and(|h| h.starts_with(c)) {
-            continue;
-        }
-        let own = home.filter(|h| {
-            h.len() > 1
-                && rest.strip_prefix(*h).is_some_and(|tail| {
-                    tail.is_empty()
-                        || tail.starts_with(['/', '\\', '.'])
-                        || tail.starts_with(path_end)
-                        || tail.starts_with(hangul)
-                })
-        });
-        let prefix = if drive
-            && rest.get(2..9).is_some_and(|s| {
-                s.eq_ignore_ascii_case("\\Users\\") || s.eq_ignore_ascii_case("/Users/")
-            }) {
-            9
-        } else if rest.starts_with("/Users/") && !line[..at].ends_with(':') {
-            7
-        } else if rest.starts_with("/home/") {
-            6
-        } else if let Some(h) = own {
-            h.len()
-        } else {
-            continue;
-        };
-        let tail = &rest[prefix..];
-        // A known home can contain spaces. So can an account folder on Windows.
-        let from = if let Some(h) = own {
-            h.len()
-        } else if drive
-            && let Some(slash) = tail.find(['\\', '/'])
-            && tail[..slash].chars().all(|c| c == ' ' || !path_end(c))
-        {
-            prefix + slash
-        } else {
-            prefix
-        };
-        let raw = rest[..from + rest[from..].find(path_end).unwrap_or(rest.len() - from)]
-            .trim_end_matches('.');
-        let latin = raw.trim_end_matches(hangul);
-        let value = if latin.len() >= from && !latin.ends_with(['/', '\\']) {
-            latin
-        } else {
-            raw
-        };
-        let user = value
-            .get(prefix..)
-            .unwrap_or_default()
-            .split(['/', '\\'])
-            .next()
-            .unwrap_or_default();
-        if own.is_none_or(|h| h.len() != prefix)
-            // "/Users/…", "/home/*" and "/Users/$USER" name nobody.
-            && (!user.contains(char::is_alphanumeric)
-                || user.starts_with(['$', '%'])
-                || matches!(
-                    user.to_ascii_lowercase().as_str(),
-                    "you" | "user" | "username" | "name" | "me" | "runner" | "shared" | "public"
-                ))
-        {
-            continue;
-        }
-        found(value);
-    }
-}
-
-fn emails<'a>(line: &'a str, mut found: impl FnMut(&'a str)) {
-    for (at, _) in line.match_indices('@') {
-        let (before, after) = (&line[..at], &line[at + 1..]);
-        let local = before
-            .rsplit(|c: char| !c.is_ascii_alphanumeric() && !".!#$%&'*+/=?^_{}|~-".contains(c))
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches(['\'', '.']);
-        let domain = after
-            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-'))
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches('.');
-        if local.is_empty()
-            || !domain.contains('.')
-            || domain.split('.').any(str::is_empty)
-            || (local == "git" && after[domain.len()..].starts_with(':'))
-        {
-            continue;
-        }
-        let lower = domain.to_ascii_lowercase();
-        if [
-            "example.com",
-            "example.net",
-            "example.org",
-            "example",
-            "invalid",
-            "localhost",
-            "test",
-        ]
+fn line_number_at(text: &str, byte_offset: usize) -> usize {
+    1 + text.as_bytes()[..byte_offset.min(text.len())]
         .iter()
-        .any(|d| lower == *d || lower.strip_suffix(d).is_some_and(|s| s.ends_with('.')))
-        {
-            continue;
-        }
-        let value = &line[at - local.len()..at + 1 + domain.len()];
-        if dure_source_control::addresses::is_personal(value) {
-            found(value);
-        }
-    }
+        .filter(|&&b| b == b'\n')
+        .count()
 }
 
-fn private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            ip.is_private() || ip.is_link_local() || matches!(ip.octets(), [100, 64..=127, _, _])
-        }
-        IpAddr::V6(ip) => {
-            ip.is_unique_local()
-                || ip.is_unicast_link_local()
-                || ip
-                    .to_ipv4_mapped()
-                    .is_some_and(|v4| private_ip(IpAddr::V4(v4)))
-        }
-    }
-}
-
-fn hosts<'a>(line: &'a str, host: Option<&str>, mut found: impl FnMut(&'a str)) {
-    if let Some(name) = host.filter(|s| !s.is_ascii()) {
-        named(line, name, &mut found);
-    }
-    for field in line.split(|c: char| !c.is_ascii_hexdigit() && !matches!(c, ':' | '.')) {
-        if field.contains("::") || field.matches(':').count() >= 2 {
-            let addr = field.trim_end_matches('.');
-            if addr.parse().is_ok_and(private_ip) {
-                found(addr);
-            }
-        }
-    }
-    for field in line.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.')) {
-        let addr = field.trim_matches('.');
-        if addr.is_empty() || addr.eq_ignore_ascii_case("localhost") {
-            continue;
-        }
-        let lower = addr.to_ascii_lowercase();
-        if addr.parse().is_ok_and(private_ip)
-            || host.is_some_and(|h| h.eq_ignore_ascii_case(addr))
-            || [".local", ".internal", ".lan", ".ts.net"]
-                .iter()
-                .any(|d| lower.ends_with(d))
-        {
-            found(addr);
-        }
-    }
-}
-
-// The rules share one table. Only matches that are not keys may be compared
-// with the repository. A key block is recognized even with just its first line.
-fn candidates<'a>(text: &'a str, facts: &Facts) -> Vec<(Finding, Option<&'a str>)> {
+// The rules share one table. Only matches that are not keys or explicit
+// project redaction rules may be compared with the repository. A key block is
+// recognized even with just its first line.
+fn candidates<'a>(
+    text: &'a str,
+    facts: &Facts,
+    profile: Option<&ProjectRedactionProfileV1>,
+) -> Vec<(Finding, Option<&'a str>)> {
     let mut out = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let start = out.len();
@@ -336,27 +73,57 @@ fn candidates<'a>(text: &'a str, facts: &Facts) -> Vec<(Finding, Option<&'a str>
                 value,
             ))
         };
-        homes(line, facts.home.as_deref(), |s| {
-            add(Kind::HomePath, Some(s))
-        });
-        emails(line, |s| add(Kind::Email, Some(s)));
-        for login in &facts.logins {
-            named(line, login, |s| add(Kind::Login, Some(s)));
+        for (_, segment) in unmasked_segments(line, profile) {
+            home_spans(segment, facts.home.as_deref(), |from, to| {
+                add(Kind::HomePath, Some(&segment[from..to]))
+            });
+            email_spans(segment, |from, to| {
+                add(Kind::Email, Some(&segment[from..to]))
+            });
+            for login in &facts.logins {
+                named_spans(segment, login, |from, to| {
+                    add(Kind::Login, Some(&segment[from..to]))
+                });
+            }
+            host_spans(segment, facts.host.as_deref(), |from, to| {
+                add(Kind::PrivateHost, Some(&segment[from..to]))
+            });
         }
-        hosts(line, facts.host.as_deref(), |s| {
-            add(Kind::PrivateHost, Some(s))
-        });
         if dure_team::redact::holds_known_key(line) {
             add(Kind::Key, None);
         }
         out[start..].sort_by_key(|(_, s)| s.map(|v| v.as_ptr()));
     }
+    if let Some(profile) = profile {
+        let mut profile_lines: Vec<usize> = find_secret_spans(text, profile)
+            .into_iter()
+            .chain(find_all_pattern_spans(text, profile))
+            .map(|span| line_number_at(text, span.start))
+            .collect();
+        profile_lines.sort_unstable();
+        profile_lines.dedup();
+        for line in profile_lines {
+            out.push((
+                Finding {
+                    kind: Kind::ProjectRule,
+                    line,
+                },
+                None,
+            ));
+        }
+        out.sort_by_key(|(finding, _)| finding.line);
+    }
     out.dedup_by_key(|(finding, v)| (finding.kind, v.map(|s| s.as_ptr()), finding.line));
     out
 }
 
-fn findings(text: &str, facts: &Facts, published: &HashSet<&str>) -> Vec<Finding> {
-    candidates(text, facts)
+fn findings(
+    text: &str,
+    facts: &Facts,
+    profile: Option<&ProjectRedactionProfileV1>,
+    published: &HashSet<&str>,
+) -> Vec<Finding> {
+    candidates(text, facts, profile)
         .into_iter()
         .filter_map(|(finding, value)| {
             (!value.is_some_and(|v| published.contains(v))).then_some(finding)
@@ -428,6 +195,7 @@ async fn base(root: &Path, provider: &str) -> Option<String> {
 async fn against_repository(
     text: &str,
     facts: &Facts,
+    profile: Option<&ProjectRedactionProfileV1>,
     root: Option<&Path>,
     provider: &str,
     limit: Duration,
@@ -438,7 +206,7 @@ async fn against_repository(
         let mut checked = HashSet::new();
         let mut commit = None;
         let mut remaining = MAX;
-        for (_, value) in candidates(text, facts) {
+        for (_, value) in candidates(text, facts, profile) {
             if remaining == 0 || tokio::time::Instant::now() >= deadline {
                 break;
             }
@@ -465,17 +233,22 @@ async fn against_repository(
             remaining -= 1;
         }
     }
-    findings(text, facts, &published)
+    findings(text, facts, profile, &published)
 }
 
 async fn check(
     state: &ServiceState,
+    project_id: Option<&ProjectIdV1>,
     root: Option<&Path>,
     provider: &str,
     text: &str,
-) -> Vec<Finding> {
+) -> Result<Vec<Finding>, BackendDispatchError> {
+    let profile = match project_id {
+        Some(project_id) => crate::project_redaction::read_profile(state, project_id)?,
+        None => None,
+    };
     let facts = Facts::read(state).await;
-    against_repository(text, &facts, root, provider, LIMIT).await
+    Ok(against_repository(text, &facts, profile.as_ref(), root, provider, LIMIT).await)
 }
 
 pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchError {
@@ -493,6 +266,7 @@ pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchEr
             Kind::Login => "a Dure login",
             Kind::PrivateHost => "a private host",
             Kind::Key => "a key or token",
+            Kind::ProjectRule => "a project redaction match",
         };
         let line = finding.line;
         message.push_str(&if i == 0 {
@@ -558,10 +332,16 @@ impl Clean {
             .any(|(other, at)| other == checked && at.elapsed() < CLEAN_FOR)
     }
 
-    #[cfg(test)]
     pub(crate) fn forget(&self) {
-        self.0.lock().unwrap().clear();
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
+}
+
+fn project_id_of(project: &crate::project_catalog::ProjectAuthority) -> Option<ProjectIdV1> {
+    ProjectIdV1::new(project.projection().id.clone()).ok()
 }
 
 /// The check before a start, which the start then goes by.
@@ -570,8 +350,16 @@ pub(crate) async fn first_check(
     project: Option<&crate::project_catalog::ProjectAuthority>,
     provider: &str,
     text: &str,
-) -> Vec<Finding> {
-    let found = check(state, project.map(|p| p.root()), provider, text).await;
+) -> Result<Vec<Finding>, BackendDispatchError> {
+    let project_id = project.and_then(project_id_of);
+    let found = check(
+        state,
+        project_id.as_ref(),
+        project.map(|p| p.root()),
+        provider,
+        text,
+    )
+    .await?;
     if found.is_empty()
         && let Some(project) = project
     {
@@ -580,7 +368,7 @@ pub(crate) async fn first_check(
             .cloud_tasks
             .keep(Checked::new(digest, provider, project));
     }
-    found
+    Ok(found)
 }
 
 /// Whether the cloud was given this start's task already, or may have been.
@@ -606,7 +394,15 @@ pub(crate) async fn before_note(
     let confirmed = confirmed == Some(digest.as_str());
     let checked = Checked::new(digest, provider, project);
     if !confirmed && !state.cloud_tasks.holds(&checked) {
-        let found = check(state, (!owned).then(|| project.root()), provider, text).await;
+        let project_id = (!owned).then(|| project_id_of(project)).flatten();
+        let found = check(
+            state,
+            project_id.as_ref(),
+            (!owned).then(|| project.root()),
+            provider,
+            text,
+        )
+        .await?;
         if !found.is_empty() {
             return Err(refusal(provider, &found));
         }
@@ -642,7 +438,19 @@ pub(crate) async fn guard_apply(
         .and_then(|catalog| crate::agent_start::execution_project(state, &catalog, receipt).ok())
         .filter(|p| crate::agent_spawn_apply::validate_project_authority(receipt, p).is_ok());
     let provider = receipt.plan.request.provider_id.as_str();
-    let found = check(state, project.as_ref().map(|p| p.root()), provider, text).await;
+    let project_id = project.as_ref().and_then(project_id_of).or_else(|| {
+        (receipt.plan.authority.project_id.as_str() != receipt.plan.agent_id.as_str())
+            .then(|| ProjectIdV1::new(receipt.plan.authority.project_id.as_str()).ok())
+            .flatten()
+    });
+    let found = check(
+        state,
+        project_id.as_ref(),
+        project.as_ref().map(|p| p.root()),
+        provider,
+        text,
+    )
+    .await?;
     if found.is_empty() {
         return Ok(());
     }

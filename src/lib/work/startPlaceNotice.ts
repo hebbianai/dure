@@ -170,6 +170,7 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 				case "login":
 				case "private_host":
 				case "key":
+				case "project_rule":
 					return t(`work.place.why.${why.kind}`, { line: why.line });
 				default:
 					return undefined;

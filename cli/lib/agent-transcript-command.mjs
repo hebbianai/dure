@@ -1,9 +1,12 @@
 import {
+  agentTranscriptFromProvider,
   collectAgentTranscript,
   formatAgentTranscript,
+  nativeAgentTranscriptSource,
 } from "./agent-transcript.mjs";
 import { recordedAgentBackend, requestWithin } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { CommandExit } from "./process-exit.mjs";
 import { agentDisplayName, agentPlacement, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { remoteCloudSession } from "./contracts/remote-cloud.mjs";
@@ -20,7 +23,7 @@ import { idFits, shortIds } from "./short-id.mjs";
 export const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript
 
 Usage:
-  dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]
+  dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--redact | --json]
 
 Options:
   -n N              Show the last N messages (default 20)
@@ -28,6 +31,7 @@ Options:
   --workspace ID    Select an agent by workspace ID, or its first 6 or more characters,
                     when multiple agents share the same name
   --backend ID      Use a specific backend profile
+  --redact          Redact built-in private details and the project's redaction profile
   --json            Output structured JSON instead of formatted text
 
 The transcript includes conversation turns, agent responses, and tool calls. A chat
@@ -183,6 +187,7 @@ export async function collectBackendAgentTranscript({
   expectedInteractionSessionId,
   requestBackend = performBackendProfileRequest,
   signal,
+  onProject,
 } = {}) {
   if (
     (agentId === undefined
@@ -228,6 +233,10 @@ export async function collectBackendAgentTranscript({
     expectedInteractionSessionId,
     unlaunchedNote(run, profile.id),
   );
+  onProject?.({
+    projectId: inspected.result?.projectionContext?.project?.projectId ?? run?.projectId,
+    projectPath: inspected.result?.projectionContext?.project?.rootPath,
+  });
 
   let cloud;
   const transcript = await collectAgentTranscript({
@@ -270,4 +279,47 @@ export function formatBackendAgentTranscript(transcript, { json = false, backend
   if (!cloud.url) return `${asked}${text}`;
   const status = cloud.status === "working" ? "Working in Claude’s cloud" : cloud.result ?? "Sent";
   return `${status} · [Open in Claude](${cloud.url})\n${cloud.stop}\n\n${asked}${text}`;
+}
+
+const PROVIDER_TRANSCRIPT_APP_CAPABILITY = "provider_transcript.read_v1";
+const PROVIDER_TRANSCRIPT_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+export async function writeNativeAgentTranscript(
+  agent,
+  opts,
+  { loadServer, requestAppControlRequest, redactText, fail, stdout = process.stdout },
+) {
+  if (opts.backendSpecified) fail("--backend does not apply to a native CLI transcript.");
+  const source = nativeAgentTranscriptSource(agent);
+  if (source.kind === "unsupported") {
+    fail(`Native transcript export is not supported for provider '${agent.provider}'.`);
+  }
+  if (source.kind === "remote") {
+    fail("Native transcript export is not yet available for remote SSH Agents.");
+  }
+  if (source.kind === "identity_unavailable") {
+    fail("The Agent has no exact provider conversation ID yet. Wait for the conversation identity to be observed and try again.");
+  }
+  const descriptor = loadServer();
+  if (!Array.isArray(descriptor?.capabilities) || !descriptor.capabilities.includes(PROVIDER_TRANSCRIPT_APP_CAPABILITY)) {
+    fail("The running Dure app cannot export native transcripts. Restart it on a build that supports provider_transcript.read_v1.");
+  }
+  try {
+    const response = await requestAppControlRequest({
+      descriptor,
+      path: "/transcript",
+      body: { provider: source.provider, conversationId: source.conversationId },
+      maxResponseBytes: PROVIDER_TRANSCRIPT_RESPONSE_BYTES,
+    });
+    const transcript = agentTranscriptFromProvider({
+      source,
+      entryLimit: opts.all ? null : opts.lines || 20,
+      transcript: response.transcript,
+    });
+    const formatted = formatAgentTranscript(transcript, { json: opts.json });
+    stdout.write(opts.redact ? await redactText(formatted, { projectName: agent.project, projectPath: agent.cwd, opts }) : formatted);
+  } catch (error) {
+    if (error instanceof CommandExit) throw error;
+    fail(error instanceof Error ? error.message : String(error));
+  }
 }

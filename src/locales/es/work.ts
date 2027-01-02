@@ -342,6 +342,7 @@ export const work: Record<string, string> = {
 	"work.place.why.login": "la línea {line} contiene el nombre o el ID de una cuenta de Dure.",
 	"work.place.why.private_host": "la línea {line} contiene un nombre de equipo o una dirección privada.",
 	"work.place.why.key": "la línea {line} contiene una clave o un token.",
+	"work.place.why.project_rule": "la línea {line} coincide con el perfil de ocultación de este proyecto.",
 	"work.place.why.room": "ninguna cuenta que pueda ejecutar este proyecto en {cloud} tiene margen.",
 	"work.place.why.unmeasured": "Dure no sabe cuánto queda del plan de la cuenta, y una tarea que no envías tú a la nube nunca gasta uso de pago.",
 	"work.place.why.unused": "por lo que sabe Dure, {cloud} aún no está configurado para este proyecto y esta cuenta. Cuando funcione una tarea que envíes allí, las siguientes podrán ir solas.",

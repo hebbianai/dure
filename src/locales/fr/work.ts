@@ -342,6 +342,7 @@ export const work: Record<string, string> = {
 	"work.place.why.login": "la ligne {line} contient un identifiant de connexion Dure.",
 	"work.place.why.private_host": "la ligne {line} contient un nom de machine ou une adresse privée.",
 	"work.place.why.key": "la ligne {line} contient une clé ou un jeton.",
+	"work.place.why.project_rule": "la ligne {line} correspond au profil de masquage de ce projet.",
 	"work.place.why.room": "aucun compte capable d'exécuter ce projet dans {cloud} n'a de marge.",
 	"work.place.why.unmeasured": "Dure ne sait pas ce qu'il reste du forfait du compte, et une tâche que vous n'envoyez pas vous-même dans le cloud n'utilise jamais d'usage payant.",
 	"work.place.why.unused": "à la connaissance de Dure, {cloud} n'est pas encore configuré pour ce projet et ce compte. Dès qu'une tâche que vous y envoyez aboutit, les suivantes peuvent y aller d'elles-mêmes.",

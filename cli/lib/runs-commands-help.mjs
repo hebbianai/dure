@@ -14,7 +14,7 @@ export const RUNS_COMMANDS = Object.freeze({
   footer: "dure runs --help has the rest.",
   rows: [
     form("list", "[--cursor CURSOR] [--backend ID] [--json]"),
-    form("show", "<agent> [--backend ID] [--json]"),
+    form("show", "<agent> [--backend ID] [--redact | --json]"),
     form("rename", "<agent> NAME [--backend ID] [--json]"),
     form("open", "<agent> --space ID|NAME [--backend ID] [--json]"),
     form("resume", "<agent> [--permission-override require_approvals|auto_edit|bypass_approvals]",

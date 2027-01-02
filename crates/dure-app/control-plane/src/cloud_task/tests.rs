@@ -1,4 +1,7 @@
 use super::*;
+use dure_app::{
+    ProjectRedactionPatternKindV1, ProjectRedactionPatternV1, ProjectRedactionSecretV1,
+};
 use serde_json::{Value, json};
 
 fn facts() -> Facts {
@@ -18,7 +21,7 @@ fn facts() -> Facts {
 fn examples_report_only_kinds_and_lines() {
     let cases: Vec<(String, Value)> = serde_json::from_str(include_str!("examples.json")).unwrap();
     for (index, (text, expected)) in cases.iter().enumerate() {
-        let found = findings(text, &facts(), &HashSet::new());
+        let found = findings(text, &facts(), None, &HashSet::new());
         if let Some(n) = expected.as_u64() {
             assert_eq!(found.len() as u64, n);
         } else {
@@ -34,14 +37,14 @@ fn the_exact_path_and_email_must_be_in_the_commit() {
     let text = "Use /home/moon/file.rs에서 or 'test@bluebox.dev'.";
     let published = HashSet::from(["/home/moon", "test@bluebox.dev"]);
     assert_eq!(
-        findings(text, &facts, &published),
+        findings(text, &facts, None, &published),
         vec![Finding {
             kind: Kind::HomePath,
             line: 1
         }]
     );
     let published = HashSet::from(["/home/moon/file.rs", "test@bluebox.dev"]);
-    assert!(findings(text, &facts, &published).is_empty());
+    assert!(findings(text, &facts, None, &published).is_empty());
 }
 
 #[tokio::test]
@@ -76,8 +79,9 @@ async fn repository_files_at_the_cloud_commit_alone_exempt_matches() {
     git(&["add", "readme"]);
     git(&["commit", "-qm", "Add test file"]);
     let facts = facts();
-    let check =
-        async |provider, limit| against_repository(text, &facts, Some(root), provider, limit).await;
+    let check = async |provider, limit| {
+        against_repository(text, &facts, None, Some(root), provider, limit).await
+    };
     assert_eq!(check("codex", LIMIT).await.len(), 3);
     assert_eq!(
         check("claude", LIMIT).await,
@@ -108,6 +112,7 @@ fn non_latin_computer_names_and_placeholder_home_names() {
     let found = findings(
         "달새에서 실행\n/home/runner/project",
         &facts,
+        None,
         &HashSet::new(),
     );
     assert_eq!(
@@ -116,5 +121,86 @@ fn non_latin_computer_names_and_placeholder_home_names() {
             kind: Kind::PrivateHost,
             line: 1
         }]
+    );
+}
+
+#[test]
+fn project_redaction_profile_rules_always_block_cloud_and_never_leak_values() {
+    let mut profile =
+        ProjectRedactionProfileV1::empty(ProjectIdV1::new("proj-alpha").unwrap(), 1000);
+    profile
+        .upsert_pattern(
+            ProjectRedactionPatternV1 {
+                name: "corp-domain".into(),
+                kind: ProjectRedactionPatternKindV1::Wildcard,
+                pattern: "*.corp.example".into(),
+                case_sensitive: false,
+                replacement: None,
+            },
+            1000,
+        )
+        .unwrap();
+    profile
+        .upsert_secret(
+            ProjectRedactionSecretV1 {
+                name: "vault-pass".into(),
+                value: "hidden-secret-value-77".into(),
+                replacement: None,
+                updated_at_ms: 1000,
+            },
+            1000,
+        )
+        .unwrap();
+
+    let text = "ok line\nconnect api.corp.example\nuse hidden-secret-value-77";
+    let published = HashSet::from(["api.corp.example", "hidden-secret-value-77"]);
+    let found = findings(text, &Facts::default(), Some(&profile), &published);
+    assert_eq!(
+        found,
+        vec![
+            Finding {
+                kind: Kind::ProjectRule,
+                line: 2
+            },
+            Finding {
+                kind: Kind::ProjectRule,
+                line: 3
+            },
+        ]
+    );
+
+    let err = refusal("codex", &found);
+    let msg = &err.message;
+    assert!(!msg.contains("api.corp.example"), "{msg}");
+    assert!(!msg.contains("hidden-secret-value-77"), "{msg}");
+    assert!(
+        msg.contains("Line 2 has a project redaction match"),
+        "{msg}"
+    );
+    assert!(msg.contains("line 3 a project redaction match"), "{msg}");
+
+    // Known redaction markers emitted by `dure redact` (including a rule name
+    // ending in `.internal`) do not cause false-positive cloud refusals.
+    let mut dotted = ProjectRedactionProfileV1::empty(ProjectIdV1::new("proj-a").unwrap(), 1000);
+    dotted
+        .upsert_pattern(
+            ProjectRedactionPatternV1 {
+                name: "corp.internal".into(),
+                kind: ProjectRedactionPatternKindV1::Wildcard,
+                pattern: "*.corp.internal".into(),
+                case_sensitive: false,
+                replacement: None,
+            },
+            1000,
+        )
+        .unwrap();
+    assert!(
+        findings(
+            "Connect to [redacted:corp.internal]",
+            &Facts::default(),
+            Some(&dotted),
+            &HashSet::new()
+        )
+        .is_empty()
     );
 }

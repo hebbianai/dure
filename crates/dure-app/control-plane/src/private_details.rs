@@ -1,0 +1,824 @@
+//! Shared private-detail detection and text redaction owner (#5647, #5696).
+//!
+//! One module owns both:
+//! 1. Finding built-in private details (home folder paths, personal email
+//!    addresses, registered Dure logins, private hosts/IPs) and project
+//!    redaction profile matches, returning exact byte spans without duplicating
+//!    scanners between cloud-task guards and redaction.
+//! 2. Redacting text in place with Dure's built-in secret redactor
+//!    (`dure_team::redact`), built-in private-detail matchers, and an optional
+//!    per-project redaction profile.
+
+use std::collections::{BTreeSet, HashSet};
+use std::net::IpAddr;
+
+use dure_app::{
+    ProjectRedactionMatchKindV1, ProjectRedactionProfileV1, ProjectRedactionSpanV1,
+    ProviderCredentialProfileStore as _, find_all_pattern_spans, find_secret_spans,
+    is_exact_known_marker, unmasked_segments,
+};
+use serde::Serialize;
+
+use crate::ServiceState;
+
+/// Maximum passes for convergence when redacting text (matches `dure_team::redact`).
+const MAX_REDACT_PASSES: usize = 4;
+
+/// Built-in private-detail facts read from this backend's environment and store.
+#[derive(Default)]
+pub(crate) struct Facts {
+    pub(crate) home: Option<String>,
+    pub(crate) host: Option<String>,
+    pub(crate) logins: HashSet<String>,
+}
+
+impl Facts {
+    pub(crate) fn add_login(&mut self, provider: &str, id: &str, name: &str) {
+        if !id.is_empty() {
+            self.logins.insert(id.to_owned());
+        }
+        if name.chars().count() >= 6
+            && !name.eq_ignore_ascii_case(provider)
+            && !name.eq_ignore_ascii_case(dure_app::provider_display_name(provider))
+        {
+            self.logins.insert(name.to_owned());
+        }
+    }
+
+    pub(crate) async fn read(state: &ServiceState) -> Self {
+        let mut facts = Self {
+            home: std::env::home_dir().and_then(|p| p.into_os_string().into_string().ok()),
+            host: computer_name(),
+            ..Self::default()
+        };
+        for provider in state.agent_providers.provider_ids() {
+            let Ok(profiles) = state.store.provider_credential_profiles(provider).await else {
+                continue;
+            };
+            if profiles.is_empty() {
+                continue;
+            }
+            let names = state
+                .store
+                .provider_account_names(provider)
+                .await
+                .unwrap_or_default();
+            for profile in profiles {
+                let name = dure_app::provider_account_label(
+                    &names,
+                    &profile.reference_id,
+                    Some(&profile.credential_generation),
+                );
+                facts.add_login(provider.as_str(), &profile.reference_id, name);
+            }
+        }
+        facts
+    }
+}
+
+#[cfg(unix)]
+fn computer_name() -> Option<String> {
+    let mut bytes = [0u8; 256];
+    // SAFETY: gethostname receives a writable buffer of the specified size.
+    if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+        return None;
+    }
+    let end = bytes.iter().position(|&b| b == 0)?;
+    std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
+}
+
+#[cfg(windows)]
+fn computer_name() -> Option<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetComputerNameW(buffer: *mut u16, size: *mut u32) -> i32;
+    }
+    let mut name = [0u16; 256];
+    let mut size = name.len() as u32;
+    // SAFETY: size is the writable capacity in UTF-16 units, then the length.
+    if unsafe { GetComputerNameW(name.as_mut_ptr(), &mut size) } == 0 {
+        return None;
+    }
+    String::from_utf16(&name[..size as usize]).ok()
+}
+
+fn hangul(c: char) -> bool {
+    matches!(c, '가'..='힣' | 'ㄱ'..='ㅣ')
+}
+
+// An attached Korean particle is outside a Latin name or a path.
+fn word(c: char) -> bool {
+    c == '_' || (c.is_alphanumeric() && !hangul(c))
+}
+
+/// Byte spans of whole-word case-insensitive occurrences of `name` in `line`.
+pub(crate) fn named_spans(line: &str, name: &str, mut found: impl FnMut(usize, usize)) {
+    if name.is_empty() {
+        return;
+    }
+    for (at, _) in line.char_indices() {
+        if line[..at].ends_with(word) {
+            continue;
+        }
+        if let Some(value) = line[at..].get(..name.len())
+            && value.eq_ignore_ascii_case(name)
+            && !line[at + name.len()..].starts_with(word)
+        {
+            found(at, at + name.len());
+        }
+    }
+}
+
+fn path_end(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\''
+                | '\x60'
+                | '<'
+                | '>'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | ','
+                | ';'
+                | ':'
+                | '?'
+                | '!'
+                | '。'
+                | '，'
+        )
+}
+
+/// Byte spans of home folder paths in `line`.
+pub(crate) fn home_spans(line: &str, home: Option<&str>, mut found: impl FnMut(usize, usize)) {
+    for (at, c) in line.char_indices() {
+        let rest = &line[at..];
+        let drive = c.is_ascii_alphabetic() && rest.as_bytes().get(1) == Some(&b':');
+        if !drive && c != '/' && !home.is_some_and(|h| h.starts_with(c)) {
+            continue;
+        }
+        let own = home.filter(|h| {
+            h.len() > 1
+                && rest.strip_prefix(*h).is_some_and(|tail| {
+                    tail.is_empty()
+                        || tail.starts_with(['/', '\\', '.'])
+                        || tail.starts_with(path_end)
+                        || tail.starts_with(hangul)
+                })
+        });
+        let prefix = if drive
+            && rest.get(2..9).is_some_and(|s| {
+                s.eq_ignore_ascii_case("\\Users\\") || s.eq_ignore_ascii_case("/Users/")
+            }) {
+            9
+        } else if rest.starts_with("/Users/") && !line[..at].ends_with(':') {
+            7
+        } else if rest.starts_with("/home/") {
+            6
+        } else if let Some(h) = own {
+            h.len()
+        } else {
+            continue;
+        };
+        let tail = &rest[prefix..];
+        // A known home can contain spaces. So can an account folder on Windows.
+        let from = if let Some(h) = own {
+            h.len()
+        } else if drive
+            && let Some(slash) = tail.find(['\\', '/'])
+            && tail[..slash].chars().all(|c| c == ' ' || !path_end(c))
+        {
+            prefix + slash
+        } else {
+            prefix
+        };
+        let raw = rest[..from + rest[from..].find(path_end).unwrap_or(rest.len() - from)]
+            .trim_end_matches('.');
+        let latin = raw.trim_end_matches(hangul);
+        let value = if latin.len() >= from && !latin.ends_with(['/', '\\']) {
+            latin
+        } else {
+            raw
+        };
+        let user = value
+            .get(prefix..)
+            .unwrap_or_default()
+            .split(['/', '\\'])
+            .next()
+            .unwrap_or_default();
+        if own.is_none_or(|h| h.len() != prefix)
+            // "/Users/…", "/home/*" and "/Users/$USER" name nobody.
+            && (!user.contains(char::is_alphanumeric)
+                || user.starts_with(['$', '%'])
+                || matches!(
+                    user.to_ascii_lowercase().as_str(),
+                    "you" | "user" | "username" | "name" | "me" | "runner" | "shared" | "public"
+                ))
+        {
+            continue;
+        }
+        found(at, at + value.len());
+    }
+}
+
+/// Byte spans of personal email addresses in `line`.
+pub(crate) fn email_spans(line: &str, mut found: impl FnMut(usize, usize)) {
+    for (at, _) in line.match_indices('@') {
+        let (before, after) = (&line[..at], &line[at + 1..]);
+        let local = before
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && !".!#$%&'*+/=?^_{}|~-".contains(c))
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches(['\'', '.']);
+        let domain = after
+            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-'))
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        if local.is_empty()
+            || !domain.contains('.')
+            || domain.split('.').any(str::is_empty)
+            || (local == "git" && after[domain.len()..].starts_with(':'))
+        {
+            continue;
+        }
+        let lower = domain.to_ascii_lowercase();
+        if [
+            "example.com",
+            "example.net",
+            "example.org",
+            "example",
+            "invalid",
+            "localhost",
+            "test",
+        ]
+        .iter()
+        .any(|d| lower == *d || lower.strip_suffix(d).is_some_and(|s| s.ends_with('.')))
+        {
+            continue;
+        }
+        let start = at - local.len();
+        let end = at + 1 + domain.len();
+        let value = &line[start..end];
+        if dure_source_control::addresses::is_personal(value) {
+            found(start, end);
+        }
+    }
+}
+
+fn private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_private() || ip.is_link_local() || matches!(ip.octets(), [100, 64..=127, _, _])
+        }
+        IpAddr::V6(ip) => {
+            ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| private_ip(IpAddr::V4(v4)))
+        }
+    }
+}
+
+/// Yields `(start, end)` byte ranges of non-empty runs of characters satisfying
+/// `keep`.
+fn token_runs<'a>(
+    line: &'a str,
+    keep: impl Fn(char) -> bool + 'a,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut iter = line.char_indices().peekable();
+    std::iter::from_fn(move || {
+        while let Some((start, ch)) = iter.next() {
+            if !keep(ch) {
+                continue;
+            }
+            let mut end = start + ch.len_utf8();
+            while let Some(&(next_idx, next_ch)) = iter.peek() {
+                if !keep(next_ch) {
+                    break;
+                }
+                end = next_idx + next_ch.len_utf8();
+                iter.next();
+            }
+            return Some((start, end));
+        }
+        None
+    })
+}
+
+/// Byte spans of private host names and private/Tailscale IP addresses in `line`.
+pub(crate) fn host_spans(line: &str, host: Option<&str>, mut found: impl FnMut(usize, usize)) {
+    if let Some(name) = host.filter(|s| !s.is_ascii()) {
+        named_spans(line, name, &mut found);
+    }
+    for (start, end) in token_runs(line, |c| c.is_ascii_hexdigit() || matches!(c, ':' | '.')) {
+        let field = &line[start..end];
+        if field.contains("::") || field.matches(':').count() >= 2 {
+            let trimmed = field.trim_end_matches('.');
+            if trimmed.parse().is_ok_and(private_ip) {
+                found(start, start + trimmed.len());
+            }
+        }
+    }
+    for (start, end) in token_runs(line, |c| {
+        c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
+    }) {
+        let field = &line[start..end];
+        let lead = field.len() - field.trim_start_matches('.').len();
+        let trimmed = field[lead..].trim_end_matches('.');
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("localhost") {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.parse().is_ok_and(private_ip)
+            || host.is_some_and(|h| h.eq_ignore_ascii_case(trimmed))
+            || [".local", ".internal", ".lan", ".ts.net"]
+                .iter()
+                .any(|d| lower.ends_with(d))
+        {
+            let span_start = start + lead;
+            found(span_start, span_start + trimmed.len());
+        }
+    }
+}
+
+/// Replacement counts by category (never carries matched values).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RedactCounts {
+    pub(crate) home_path: usize,
+    pub(crate) email: usize,
+    pub(crate) login: usize,
+    pub(crate) private_host: usize,
+    pub(crate) secret: usize,
+    pub(crate) project_pattern: usize,
+    pub(crate) project_secret: usize,
+}
+
+impl RedactCounts {
+    pub(crate) fn total(&self) -> usize {
+        self.home_path
+            + self.email
+            + self.login
+            + self.private_host
+            + self.secret
+            + self.project_pattern
+            + self.project_secret
+    }
+}
+
+/// Result of redacting text with built-in rules and an optional project profile.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RedactedText {
+    pub(crate) text: String,
+    pub(crate) counts: RedactCounts,
+    pub(crate) rules: Vec<String>,
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum SpanKind {
+    ProjectSecret,
+    BuiltinSecret,
+    ProjectPattern,
+    HomePath,
+    Email,
+    PrivateHost,
+    Login,
+}
+
+struct ReplacementSpan {
+    start: usize,
+    end: usize,
+    kind: SpanKind,
+    replacement: String,
+    rule_name: Option<String>,
+}
+
+/// Redacts `text` in unified span-merged passes using:
+/// 1. Dure's built-in secret scanner (`dure_team::redact::find_spans`) on the
+///    complete unmodified text (so neither named secrets nor embedded markers
+///    can sever a credential, URL password, or PEM key block).
+/// 2. Project profile named secrets and custom patterns.
+/// 3. Built-in private details (home paths, personal emails, registered Dure
+///    logins, private hosts/IPs) on unmasked segments.
+///
+/// Overlapping spans are merged on the unmodified text before replacement:
+/// earliest start and longest span win, so a narrower rule (such as a short
+/// named secret inside a password or home path) never leaks the rest of the
+/// enclosing secret. Repeats up to [`MAX_REDACT_PASSES`] until a pass makes no
+/// change so output is idempotent under re-redaction.
+pub(crate) fn redact_text(
+    text: &str,
+    facts: &Facts,
+    profile: Option<&ProjectRedactionProfileV1>,
+) -> RedactedText {
+    let mut current = text.to_owned();
+    let mut counts = RedactCounts::default();
+    let mut rules = BTreeSet::new();
+
+    for _ in 0..MAX_REDACT_PASSES {
+        let mut spans = Vec::new();
+        for (start, end) in dure_team::redact::find_spans(&current) {
+            if is_exact_known_marker(&current[start..end], profile) {
+                continue;
+            }
+            spans.push(ReplacementSpan {
+                start,
+                end,
+                kind: SpanKind::BuiltinSecret,
+                replacement: dure_team::redact::REDACTED.into(),
+                rule_name: None,
+            });
+        }
+        if let Some(profile) = profile {
+            spans.extend(to_replacement_spans(find_secret_spans(&current, profile)));
+            spans.extend(to_replacement_spans(find_all_pattern_spans(
+                &current, profile,
+            )));
+        }
+        collect_builtin_detail_spans(&current, facts, profile, &mut spans);
+        if spans.is_empty() {
+            break;
+        }
+        let next = apply_spans(&current, spans, &mut counts, &mut rules);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+
+    RedactedText {
+        text: current,
+        counts,
+        rules: rules.into_iter().collect(),
+    }
+}
+
+fn to_replacement_spans(spans: Vec<ProjectRedactionSpanV1>) -> Vec<ReplacementSpan> {
+    spans
+        .into_iter()
+        .map(|span| ReplacementSpan {
+            start: span.start,
+            end: span.end,
+            kind: match span.kind {
+                ProjectRedactionMatchKindV1::Secret => SpanKind::ProjectSecret,
+                ProjectRedactionMatchKindV1::Pattern => SpanKind::ProjectPattern,
+            },
+            replacement: span.replacement,
+            rule_name: Some(span.rule_name),
+        })
+        .collect()
+}
+
+fn collect_builtin_detail_spans(
+    text: &str,
+    facts: &Facts,
+    profile: Option<&ProjectRedactionProfileV1>,
+    out: &mut Vec<ReplacementSpan>,
+) {
+    for (seg_offset, segment) in unmasked_segments(text, profile) {
+        let mut line_start = 0;
+        for line in segment.split_inclusive('\n') {
+            let trimmed = line.strip_suffix('\n').unwrap_or(line);
+            let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+            let base = seg_offset + line_start;
+            home_spans(trimmed, facts.home.as_deref(), |start, end| {
+                out.push(ReplacementSpan {
+                    start: base + start,
+                    end: base + end,
+                    kind: SpanKind::HomePath,
+                    replacement: "[redacted:home-path]".into(),
+                    rule_name: None,
+                });
+            });
+            email_spans(trimmed, |start, end| {
+                out.push(ReplacementSpan {
+                    start: base + start,
+                    end: base + end,
+                    kind: SpanKind::Email,
+                    replacement: "[redacted:email]".into(),
+                    rule_name: None,
+                });
+            });
+            for login in &facts.logins {
+                named_spans(trimmed, login, |start, end| {
+                    out.push(ReplacementSpan {
+                        start: base + start,
+                        end: base + end,
+                        kind: SpanKind::Login,
+                        replacement: "[redacted:login]".into(),
+                        rule_name: None,
+                    });
+                });
+            }
+            host_spans(trimmed, facts.host.as_deref(), |start, end| {
+                out.push(ReplacementSpan {
+                    start: base + start,
+                    end: base + end,
+                    kind: SpanKind::PrivateHost,
+                    replacement: "[redacted:host]".into(),
+                    rule_name: None,
+                });
+            });
+            line_start += line.len();
+        }
+    }
+}
+
+fn apply_spans(
+    text: &str,
+    mut spans: Vec<ReplacementSpan>,
+    counts: &mut RedactCounts,
+    rules: &mut BTreeSet<String>,
+) -> String {
+    // Earlier start wins; at the same start, longer span wins; then higher
+    // priority kind (project secret > project pattern > home > email > host > login).
+    spans.sort_by(|left, right| {
+        left.start
+            .cmp(&right.start)
+            .then_with(|| right.end.cmp(&left.end))
+            .then_with(|| left.kind.cmp(&right.kind))
+            .then_with(|| left.rule_name.cmp(&right.rule_name))
+    });
+    let mut merged: Vec<ReplacementSpan> = Vec::with_capacity(spans.len());
+    for span in spans {
+        if span.start >= span.end {
+            continue;
+        }
+        if let Some(last) = merged.last_mut()
+            && span.start < last.end
+        {
+            // Extend to cover partial overlap so no tail escapes unredacted,
+            // and record any absorbed project rule name.
+            if span.end > last.end {
+                last.end = span.end;
+            }
+            if let Some(name) = span.rule_name {
+                rules.insert(name);
+            }
+            continue;
+        }
+        merged.push(span);
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for span in merged {
+        out.push_str(&text[cursor..span.start]);
+        out.push_str(&span.replacement);
+        match span.kind {
+            SpanKind::HomePath => counts.home_path += 1,
+            SpanKind::Email => counts.email += 1,
+            SpanKind::Login => counts.login += 1,
+            SpanKind::PrivateHost => counts.private_host += 1,
+            SpanKind::BuiltinSecret => counts.secret += 1,
+            SpanKind::ProjectPattern => counts.project_pattern += 1,
+            SpanKind::ProjectSecret => counts.project_secret += 1,
+        }
+        if let Some(name) = span.rule_name {
+            rules.insert(name);
+        }
+        cursor = span.end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_app::{
+        ProjectIdV1, ProjectRedactionPatternKindV1, ProjectRedactionPatternV1,
+        ProjectRedactionSecretV1,
+    };
+
+    fn test_facts() -> Facts {
+        let mut facts = Facts {
+            home: Some("/vol/frost/teal".into()),
+            host: Some("blue-box".into()),
+            ..Facts::default()
+        };
+        facts.add_login("codex", "work7", "moonlight");
+        facts
+    }
+
+    fn test_profile() -> ProjectRedactionProfileV1 {
+        let mut profile =
+            ProjectRedactionProfileV1::empty(ProjectIdV1::new("proj-alpha").unwrap(), 1000);
+        profile
+            .upsert_pattern(
+                ProjectRedactionPatternV1 {
+                    name: "corp-host".into(),
+                    kind: ProjectRedactionPatternKindV1::Wildcard,
+                    pattern: "*.corp.internal".into(),
+                    case_sensitive: false,
+                    replacement: None,
+                },
+                1000,
+            )
+            .unwrap();
+        profile
+            .upsert_pattern(
+                ProjectRedactionPatternV1 {
+                    name: "acct-id".into(),
+                    kind: ProjectRedactionPatternKindV1::Wildcard,
+                    pattern: "acct-*".into(),
+                    case_sensitive: false,
+                    replacement: None,
+                },
+                1000,
+            )
+            .unwrap();
+        profile
+            .upsert_secret(
+                ProjectRedactionSecretV1 {
+                    name: "deploy-secret".into(),
+                    value: "s3cr3t-deploy-token-xyz".into(),
+                    replacement: None,
+                    updated_at_ms: 1000,
+                },
+                1000,
+            )
+            .unwrap();
+        profile
+    }
+
+    #[test]
+    fn redacts_builtins_project_patterns_named_secrets_and_is_idempotent() {
+        let facts = test_facts();
+        let profile = test_profile();
+        let input = concat!(
+            "Host blue-box at 10.2.3.4 reached https://db-01.corp.internal:5432\n",
+            "User moonlight (work7) <alice@bird.dev> in /vol/frost/teal/work\n",
+            "Account acct-9f2a1c used s3cr3t-deploy-token-xyz and ghp_12345678901234567890\n",
+        );
+
+        let first = redact_text(input, &facts, Some(&profile));
+        assert!(!first.text.contains("blue-box"), "{}", first.text);
+        assert!(!first.text.contains("10.2.3.4"), "{}", first.text);
+        assert!(
+            !first.text.contains("db-01.corp.internal"),
+            "{}",
+            first.text
+        );
+        assert!(!first.text.contains("moonlight"), "{}", first.text);
+        assert!(!first.text.contains("work7"), "{}", first.text);
+        assert!(!first.text.contains("alice@bird.dev"), "{}", first.text);
+        assert!(!first.text.contains("/vol/frost/teal"), "{}", first.text);
+        assert!(!first.text.contains("acct-9f2a1c"), "{}", first.text);
+        assert!(
+            !first.text.contains("s3cr3t-deploy-token-xyz"),
+            "{}",
+            first.text
+        );
+        assert!(
+            !first.text.contains("ghp_12345678901234567890"),
+            "{}",
+            first.text
+        );
+
+        assert!(
+            first.text.contains("[redacted:corp-host]"),
+            "{}",
+            first.text
+        );
+        assert!(first.text.contains("[redacted:acct-id]"), "{}", first.text);
+        assert!(
+            first.text.contains("[redacted:deploy-secret]"),
+            "{}",
+            first.text
+        );
+        assert!(
+            first.text.contains("[redacted:home-path]"),
+            "{}",
+            first.text
+        );
+        assert!(first.text.contains("[redacted:email]"), "{}", first.text);
+        assert!(first.text.contains("[redacted:login]"), "{}", first.text);
+        assert!(first.text.contains("[redacted:host]"), "{}", first.text);
+        assert!(first.text.contains("[redacted]"), "{}", first.text);
+        assert_eq!(first.rules, vec!["acct-id", "corp-host", "deploy-secret"]);
+
+        // Re-redacting already-redacted text changes nothing and counts 0 hits.
+        let second = redact_text(&first.text, &facts, Some(&profile));
+        assert_eq!(second.text, first.text);
+        assert_eq!(second.counts.total(), 0);
+        assert!(second.rules.is_empty());
+    }
+
+    #[test]
+    fn named_secret_behind_assignment_keeps_its_named_placeholder() {
+        let facts = Facts::default();
+        let profile = test_profile();
+        let input = "password=s3cr3t-deploy-token-xyz ok";
+        let out = redact_text(input, &facts, Some(&profile));
+        assert_eq!(out.text, "password=[redacted:deploy-secret] ok");
+        assert_eq!(out.counts.project_secret, 1);
+        assert_eq!(out.counts.secret, 0);
+    }
+
+    #[test]
+    fn works_without_project_profile_using_builtins_only() {
+        let facts = test_facts();
+        let out = redact_text("See /Users/lunarbird/app on sky.lan.", &facts, None);
+        assert_eq!(out.text, "See [redacted:home-path] on [redacted:host].");
+        assert_eq!(out.counts.home_path, 1);
+        assert_eq!(out.counts.private_host, 1);
+        assert_eq!(out.counts.total(), 2);
+    }
+
+    #[test]
+    fn spoofed_redacted_marker_cannot_bypass_secret_or_profile_redaction() {
+        let facts = test_facts();
+        let profile = test_profile();
+        let input =
+            "spoof [redacted:ghp_12345678901234567890] and [redacted:s3cr3t-deploy-token-xyz]";
+        let out = redact_text(input, &facts, Some(&profile));
+        assert!(
+            !out.text.contains("ghp_12345678901234567890"),
+            "{}",
+            out.text
+        );
+        assert!(
+            !out.text.contains("s3cr3t-deploy-token-xyz"),
+            "{}",
+            out.text
+        );
+        assert!(out.counts.secret >= 1);
+        assert_eq!(out.counts.project_secret, 1);
+    }
+
+    #[test]
+    fn named_secret_substring_and_embedded_markers_never_leak_enclosing_secrets() {
+        let facts = test_facts();
+        let mut profile = test_profile();
+        profile
+            .upsert_secret(
+                ProjectRedactionSecretV1 {
+                    name: "salt".into(),
+                    value: "abcd".into(),
+                    replacement: None,
+                    updated_at_ms: 1000,
+                },
+                1000,
+            )
+            .unwrap();
+        profile
+            .upsert_secret(
+                ProjectRedactionSecretV1 {
+                    name: "multiline".into(),
+                    value: "LINE_ONE_SECRET\nLINE_TWO_SECRET".into(),
+                    replacement: None,
+                    updated_at_ms: 1000,
+                },
+                1000,
+            )
+            .unwrap();
+
+        let input = concat!(
+            "https://user:abcdRealPass123@prod.com\r\n",
+            "password=\"abcdRealPass123\"\r\n",
+            "Authorization: Bearer abcdRealToken123456\r\n",
+            "ghp_abcd12345678901234567890\r\n",
+            "/Users/abcd/secret and alice@abcd.com and C:\\Users\\alice\\work\r\n",
+            "postgres://admin:mySecretPass[redacted:host]@db.example.com\r\n",
+            "password=\"[redacted:email]RealPass1234\"\r\n",
+            "-----BEGIN PRIVATE KEY-----\n[redacted:host]\nabcd\nREAL_KEY_BODY\n-----END PRIVATE KEY-----\r\n",
+            "wrap LINE_ONE_SECRET\nLINE_TWO_SECRET end\r\n",
+        );
+
+        let out = redact_text(input, &facts, Some(&profile));
+        for leaked in [
+            "abcdRealPass123",
+            "RealPass123",
+            "RealToken123456",
+            "12345678901234567890",
+            "/Users/abcd/secret",
+            "alice@abcd.com",
+            r"C:\Users\alice\work",
+            "mySecretPass",
+            "RealPass1234",
+            "REAL_KEY_BODY",
+            "LINE_ONE_SECRET",
+            "LINE_TWO_SECRET",
+        ] {
+            assert!(
+                !out.text.contains(leaked),
+                "leaked {leaked:?} in:\n{}",
+                out.text
+            );
+        }
+        assert!(out.text.contains("\r\n"), "CRLF should be preserved");
+        assert!(out.text.contains("[redacted:multiline]"), "{}", out.text);
+
+        // Idempotent under re-redaction.
+        let again = redact_text(&out.text, &facts, Some(&profile));
+        assert_eq!(again.text, out.text);
+        assert_eq!(again.counts.total(), 0);
+    }
+}

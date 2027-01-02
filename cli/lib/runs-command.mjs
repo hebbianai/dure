@@ -66,6 +66,7 @@ export const RUNS_OPTIONS = Object.freeze({
   "without-background-work": { type: "string" }, "stop-processes": { type: "string" },
   "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
   "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
+  redact: { type: "boolean" },
   timeout: { type: "string" }, json: { type: "boolean" },
 });
 
@@ -188,6 +189,7 @@ export async function collectRunsCommand({
       (action === "rename" && !opts.rest[2].trim()) ||
       (action !== "list" && !SELECTOR.test(selector)) ||
       (opts.cursor !== undefined && (action !== "list" || !isDureDomainIdV1(opts.cursor))) ||
+      (opts.redact && (action !== "show" || opts.json)) ||
       (action === "open" ? !opts.space : opts.space !== undefined) ||
       (opts.confirmRestart && !["resume", "switch-account", "move"].includes(action)) ||
       (opts.permissionOverride !== undefined && (action !== "resume" || !isPermissionOverride(opts.permissionOverride))) ||
@@ -421,6 +423,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
+      opts.redact ||
       opts.whenIdle || opts.withoutWork || opts.stopProcesses !== undefined || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
       // Only the Agent that has the conversation moves between accounts.
       (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||

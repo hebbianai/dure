@@ -342,6 +342,7 @@ export const work: Record<string, string> = {
 	"work.place.why.login": "{line} 行目に Dure のログイン名または ID があります。",
 	"work.place.why.private_host": "{line} 行目に端末名またはプライベートアドレスがあります。",
 	"work.place.why.key": "{line} 行目にキーまたはトークンがあります。",
+	"work.place.why.project_rule": "{line} 行目がこのプロジェクトのマスク設定に一致します。",
 	"work.place.why.room": "このプロジェクトを {cloud} で実行できるアカウントに、残りのあるものがありません。",
 	"work.place.why.unmeasured": "アカウントのプランにどれだけ残っているか分かりません。自分でクラウドに送っていないタスクは、有料の追加使用量を使いません。",
 	"work.place.why.unused": "Dure が知る限り、{cloud} はこのプロジェクトとアカウント用にまだ設定されていません。自分で送ったタスクが一度うまくいけば、次からは自動で送れます。",

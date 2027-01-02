@@ -34,6 +34,16 @@ export const PROJECTS_COMMANDS = Object.freeze({
       usage: ["dure projects accounts <id> [--backend ID] [--json] [--verbose] [--deadline-ms N]"],
       summary: ["Show which accounts this project's agents may use"],
     },
+    {
+      name: "redact",
+      usage: [
+        "dure projects redact show <project> [--backend ID] [--json]",
+        "dure projects redact add-pattern <project> <name> (--literal TEXT | --wildcard GLOB)",
+        "dure projects redact add-secret <project> <name> (--stdin | --env VAR | --file PATH)",
+        "dure projects redact remove <project> <name> | clear <project>",
+      ],
+      summary: ["Inspect or configure a project's private redaction profile"],
+    },
   ],
   notes: [
     {
@@ -73,6 +83,17 @@ Known limit: this keeps agents to the rule. It doesn't protect against a
 program that runs as your own user and changes Dure's files. While a project's
 record can't be read, its agents also don't retry after a provider's passing error.
 Not covered: an agent that sends text to an agent of another project.`,
+    },
+    {
+      about: ["redact"],
+      text: `Configure per-project redaction patterns and named secrets layered on top of
+Dure's built-in rules (home paths, personal emails, registered logins, private
+hosts/IPs, and known keys/tokens). Profiles are stored privately on the selected
+backend and enforced by cloud task checks, dure redact, and --redact on
+dure read, dure transcript, and dure runs show.
+Named secret values are read only via --stdin, --env VAR, or --file PATH (never
+argv) and are never printed by show. Only a person outside an agent session may
+add, remove, or clear rules. Run \`dure projects redact --help\` for full options.`,
     },
     {
       text: `  --backend ID      Select the backend (otherwise DURE_BACKEND_PROFILE or default).
