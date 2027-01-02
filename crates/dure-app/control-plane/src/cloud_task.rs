@@ -165,6 +165,33 @@ fn path_end(c: char) -> bool {
         )
 }
 
+// A home folder begins a path. Inside one, `home` and `Users` are ordinary folder names.
+fn inside_path(before: &str) -> bool {
+    let parent = before
+        .rsplit(|c| path_end(c) || c == '=')
+        .next()
+        .unwrap_or_default();
+    let named = parent.ends_with(|c| word(c) || matches!(c, '.' | '-' | '~' | '+'))
+        && !parent.ends_with("...");
+    if !named && !(parent.ends_with('*') && parent.contains('/')) {
+        return false;
+    }
+    // An option or a variable directly before it: -I/Users/…, $ROOT/home/…
+    if parent.starts_with(['-', '$']) && !parent.contains('/') {
+        return false;
+    }
+    if parent.starts_with("//") {
+        let scheme = &before[..before.len() - parent.len()];
+        return scheme.ends_with("http:") || scheme.ends_with("https:");
+    }
+    // Where systems, mounts and containers keep home folders.
+    !matches!(parent, "/var" | "/usr" | "/export" | "/System/Volumes/Data")
+        && !matches!(
+            parent.strip_prefix('/').and_then(|p| p.split('/').next()),
+            Some("mnt" | "Volumes" | "host" | "rootfs" | "media" | "net" | "nfs" | "srv" | "data")
+        )
+}
+
 // Only known settings pages or an explicitly named settings route can stand for an unknown home.
 fn home_route(before: &str, value: &str, after: &str) -> bool {
     match value {
@@ -226,17 +253,8 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
             continue;
         };
         let boundary = before.is_empty() || before.ends_with(path_end) || before.ends_with('=');
-        if own.is_none() && !boundary && !drive && !before.ends_with("file://") {
-            let parent = before
-                .rsplit(|c| path_end(c) || c == '=')
-                .next()
-                .unwrap_or_default();
-            if !matches!(
-                parent.strip_prefix('/').and_then(|p| p.split('/').next()),
-                Some("mnt" | "Volumes" | "host" | "rootfs")
-            ) {
-                continue;
-            }
+        if own.is_none() && !drive && inside_path(before) {
+            continue;
         }
         let tail = &rest[prefix..];
         // A known home can contain spaces. So can an account folder on Windows.
@@ -285,15 +303,16 @@ fn version(domain: &str) -> bool {
     // Keep domains such as v2.3.4-studio.net even when the first labels look like a release.
     if version
         .rsplit_once('.')
-        .is_some_and(|(_, last)| last.bytes().all(|b| b.is_ascii_alphabetic()))
+        .is_some_and(|(_, last)| last.len() > 1 && last.bytes().all(|b| b.is_ascii_alphabetic()))
     {
         return false;
     }
     let core = version.split_once('-').map_or(version, |(core, _)| core);
     matches!(core.matches('.').count(), 1 | 2)
-        && core
-            .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        && core.split('.').enumerate().all(|(at, part)| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                || at > 0 && part.eq_ignore_ascii_case("x")
+        })
 }
 
 fn emails<'a>(line: &'a str, mut found: impl FnMut(&'a str)) {
