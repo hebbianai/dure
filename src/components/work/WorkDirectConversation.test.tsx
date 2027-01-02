@@ -14,6 +14,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import * as toast from "@/lib/toast";
 import * as diffReview from "@/lib/ipc/diffReview";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -390,6 +391,20 @@ describe("finding questions in Work", () => {
 		shown.rerender(view([latest], 0, true));
 		await settle();
 		expect(showEarlier).toHaveBeenCalledTimes(1);
+		expect(document.querySelector("[data-highlighted=true]")).toBeNull();
+	});
+
+	it.each(["go", "all"] as const)("reports a missing card when the last page arrives for %s", async (choice) => {
+		const { view, latest, settle } = setup();
+		const notice = vi.spyOn(toast, "showToast").mockReturnValue(0);
+		const shown = render(view([latest], 2, true));
+		const control = screen.getByRole("button", { name: t(choice === "go" ? "work.questions.go" : "work.questions.all") });
+		if (choice === "go") fireEvent.click(control);
+		else fireEvent.keyDown(control, { key: "Enter" });
+		expect(notice).not.toHaveBeenCalled();
+		shown.rerender(view([{ ...latest, id: "m-1", seq: 1, deletedAtMs: 10, body: "" }, latest], 2));
+		await settle();
+		expect(notice).toHaveBeenCalledExactlyOnceWith(t("team.message.notHere"));
 		expect(document.querySelector("[data-highlighted=true]")).toBeNull();
 	});
 

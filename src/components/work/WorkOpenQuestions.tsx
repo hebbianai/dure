@@ -25,9 +25,9 @@ export function WorkOpenQuestions({ conversation, messages, count }: {
 	const first = messages[0]?.seq;
 	const missing = questions.length < count && snapshot.earlier?.has(conversation) === true;
 	const oldest = missing ? undefined : questions[0];
-	const [menu, setMenu] = useState(false);
-	const [pending, setPending] = useState(false);
-	const reading = first !== undefined && missing && (pending || menu);
+	const [action, setAction] = useState<"jump" | "loadMenu" | "menu">();
+	const menu = action === "menu" || action === "loadMenu";
+	const reading = first !== undefined && missing && (action === "jump" || action === "loadMenu");
 	const [pagesRead, setPagesRead] = useState(0);
 	const goToMessage = useChannelsView((state) => state.goToMessage);
 	const today = useLocalDayTick(menu);
@@ -44,17 +44,17 @@ export function WorkOpenQuestions({ conversation, messages, count }: {
 				setPagesRead(pagesRead + 1);
 				return;
 			}
-			setPending(false);
-			setMenu(false);
-			if (!result.taken) showToast(noticeText(result.notice));
+			setAction(undefined);
+			showToast(result.taken ? t("team.message.notHere") : noticeText(result.notice));
 		});
 		return () => { current = false; };
 	}, [actions, conversation, pagesRead, reading]);
 	useEffect(() => {
-		if (!pending || missing) return;
-		setPending(false);
-		if (oldest) goToMessage(conversation, oldest.seq);
-	}, [conversation, goToMessage, missing, oldest, pending]);
+		if (missing || !action || action === "menu") return;
+		setAction(action === "loadMenu" && questions.length > 1 ? "menu" : undefined);
+		if (questions.length < count) showToast(t("team.message.notHere"));
+		else if (action === "jump" && oldest) goToMessage(conversation, oldest.seq);
+	}, [action, conversation, count, goToMessage, missing, oldest, questions.length]);
 
 	if (first === undefined || (!missing && (!oldest || oldest === messages[messages.length - 1]))) return null;
 	const preview = oldest && questionLine(oldest);
@@ -62,7 +62,7 @@ export function WorkOpenQuestions({ conversation, messages, count }: {
 		<div data-slot="work-open-questions" className="flex shrink-0 items-center gap-1 border-b px-3 py-1 text-xs">
 			<span className="shrink-0 font-medium">{questionCountLabel(count)}</span>
 			{count > 1 && (
-				<DropdownMenu open={menu} onOpenChange={setMenu}>
+				<DropdownMenu open={menu} onOpenChange={(open) => setAction(open ? (missing ? "loadMenu" : "menu") : undefined)}>
 					<DropdownMenuTrigger asChild>
 						<Button type="button" variant="ghost" size="icon-xs" aria-label={t("work.questions.all")}>
 							<ChevronDown />
@@ -82,9 +82,9 @@ export function WorkOpenQuestions({ conversation, messages, count }: {
 				</DropdownMenu>
 			)}
 			<span className="min-w-0 flex-1 truncate text-muted-foreground">{preview && `· ${preview}`}</span>
-			<Button type="button" size="xs" variant="ghost" disabled={pending}
-				onClick={() => oldest ? goToMessage(conversation, oldest.seq) : setPending(true)}>
-				{pending ? t("common.loading") : t("work.questions.go")}
+			<Button type="button" size="xs" variant="ghost" disabled={action === "jump"}
+				onClick={() => oldest ? goToMessage(conversation, oldest.seq) : setAction("jump")}>
+				{action === "jump" ? t("common.loading") : t("work.questions.go")}
 			</Button>
 		</div>
 	);
