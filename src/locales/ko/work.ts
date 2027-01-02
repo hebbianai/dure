@@ -642,6 +642,7 @@ export const work: Record<string, string> = {
 	"work.backendLoop.loop.agentCompaction": "지금은 Dure가 에이전트 대화의 한도와 인수인계를 지켜볼 수 없습니다.",
 	"work.backendLoop.loop.chatContinuation": "지금은 Dure가 대기 중인 메시지를 보내거나 채팅 목표를 자동으로 이어갈 수 없습니다.",
 	"work.backendLoop.loop.childResultDelivery": "지금은 Dure가 하위 에이전트의 업데이트를 리드 에이전트에 전달할 수 없습니다.",
+	"work.backendLoop.loop.commitments": "지금은 Dure가 기한이 된 약속에 대해 에이전트를 깨울 수 없습니다.",
 	"work.backendLoop.loop.interactionWake": "지금은 Dure가 대기 중인 메시지에 맞춰 에이전트를 깨울 수 없습니다.",
 	"work.backendLoop.loop.firstPrompt": "지금은 Dure가 새 에이전트가 첫 메시지를 받았는지 확인할 수 없습니다.",
 	"work.backendLoop.loop.dispatchDeadlines": "지금은 Dure가 위임된 에이전트 작업의 기한을 추적할 수 없습니다.",

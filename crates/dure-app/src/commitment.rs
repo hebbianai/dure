@@ -13,6 +13,8 @@ pub const COMMITMENT_SCHEMA_VERSION_V1: u16 = 1;
 pub const COMMITMENT_CAPABILITY_V1: &str = "commitments.v1";
 /// Maximum commitments returned in one list response; `complete` is false when more exist.
 pub const MAX_COMMITMENTS_LISTED_V1: usize = 256;
+/// Maximum open commitments allowed for a single owning agent at one time.
+pub const MAX_OPEN_COMMITMENTS_PER_AGENT_V1: usize = 256;
 pub const MAX_COMMITMENT_TEXT_BYTES_V1: usize = 2048;
 /// Largest timestamp representable by JavaScript `Date` (year 275760), keeping
 /// wire timestamps safe for CLI and web clients.

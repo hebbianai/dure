@@ -32,3 +32,6 @@ dure owe show owe-0123456789
   shows open commitments owed by you and owed to you, ordered by due time.
   Counterparts named by agent name, `project/name`, or Agent ID are linked by
   their durable Agent ID so renaming or restarting them keeps visibility intact.
+- **Local writes & limits:** Recording and updating commitments (`add`, `move`,
+  `done`, `cancel`) run locally on macOS and Linux backends (up to 256 open
+  commitments per owning agent); reading (`list`, `show`) also works over SSH.

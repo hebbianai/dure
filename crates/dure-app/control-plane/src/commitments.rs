@@ -32,10 +32,8 @@ pub(crate) const MOVE: &str = "commitment.move";
 pub(crate) const CANCEL: &str = "commitment.cancel";
 
 pub(crate) const OPERATIONS: [&str; 6] = [ADD, LIST, SHOW, DONE, MOVE, CANCEL];
-/// Operations that mutate commitments and require a verified single-request peer.
+/// Operations that mutate commitments and require a verified local non-gateway peer.
 pub(crate) const MUTATION_OPERATIONS: [&str; 4] = [ADD, MOVE, DONE, CANCEL];
-/// Operations that consume verified OS peer identity on the local socket.
-pub(crate) const PEER_OPERATIONS: [&str; 5] = [ADD, LIST, MOVE, DONE, CANCEL];
 
 /// Longest wait between checks while an open agent commitment is pending:
 /// a sleeping computer's monotonic clock pauses while the wall clock moves on.
@@ -239,6 +237,11 @@ fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
         DomainStoreErrorV1::IdentityConflict { reason, .. } => {
             BackendDispatchError::terminal("commitment_already_closed").with_message(&reason)
         }
+        DomainStoreErrorV1::Unavailable {
+            entity: "commitment_open_limit",
+            reason,
+            ..
+        } => BackendDispatchError::terminal("commitment_open_limit").with_message(&reason),
         _ => "commitment_store_failed".into(),
     }
 }
@@ -265,8 +268,14 @@ enum AuthenticatedCaller {
 async fn authenticate_mutator(
     state: &ServiceState,
     peer: Option<&agent_process::Peer>,
+    via_gateway: bool,
     claim: Option<&CallerAgentClaimV1>,
 ) -> Result<AuthenticatedCaller, BackendDispatchError> {
+    if via_gateway {
+        return Err(not_the_agent(
+            "Commitments cannot be changed through an SSH gateway.",
+        ));
+    }
     if let Some(claim) = claim
         && (!claim.is_valid() || (claim.agent_id.is_some() && claim.session.is_some()))
     {
@@ -599,14 +608,24 @@ pub(crate) async fn invoke(
     operation: &str,
     body: &Value,
     peer: Option<&agent_process::Peer>,
+    via_gateway: bool,
 ) -> Result<Value, BackendDispatchError> {
     match operation {
-        ADD => add(state, body, peer).await,
+        ADD => add(state, body, peer, via_gateway).await,
         LIST => list(state, body, peer).await,
         SHOW => show(state, body).await,
-        MOVE => reschedule(state, body, peer).await,
-        DONE => close(state, body, peer, CommitmentStatusV1::Done).await,
-        CANCEL => close(state, body, peer, CommitmentStatusV1::Cancelled).await,
+        MOVE => reschedule(state, body, peer, via_gateway).await,
+        DONE => close(state, body, peer, via_gateway, CommitmentStatusV1::Done).await,
+        CANCEL => {
+            close(
+                state,
+                body,
+                peer,
+                via_gateway,
+                CommitmentStatusV1::Cancelled,
+            )
+            .await
+        }
         _ => Err("backend_operation_unsupported".into()),
     }
 }
@@ -615,6 +634,7 @@ async fn add(
     state: &ServiceState,
     body: &Value,
     peer: Option<&agent_process::Peer>,
+    via_gateway: bool,
 ) -> Result<Value, BackendDispatchError> {
     let request: AddBody = parse(body)?;
     if request.schema_version != COMMITMENT_SCHEMA_VERSION_V1 {
@@ -632,7 +652,7 @@ async fn add(
         None => None,
     };
 
-    let caller = authenticate_mutator(state, peer, request.caller.as_ref()).await?;
+    let caller = authenticate_mutator(state, peer, via_gateway, request.caller.as_ref()).await?;
     let caller_agent_id = match &caller {
         AuthenticatedCaller::Agent(id) => Some(id),
         AuthenticatedCaller::Person => None,
@@ -755,6 +775,7 @@ async fn reschedule(
     state: &ServiceState,
     body: &Value,
     peer: Option<&agent_process::Peer>,
+    via_gateway: bool,
 ) -> Result<Value, BackendDispatchError> {
     let request: MoveBody = parse(body)?;
     if request.schema_version != COMMITMENT_SCHEMA_VERSION_V1 {
@@ -764,7 +785,7 @@ async fn reschedule(
     validate_commitment_id(commitment_id).map_err(store_error)?;
     validate_due_at_ms(request.due_at_ms).map_err(store_error)?;
     let note = normalize_note(request.note.as_deref())?;
-    let caller = authenticate_mutator(state, peer, request.caller.as_ref()).await?;
+    let caller = authenticate_mutator(state, peer, via_gateway, request.caller.as_ref()).await?;
     authorize_commitment_mutation(state, commitment_id, &caller).await?;
     let observed_at_ms = now_ms().map_err(|_| "backend_clock_invalid")?;
     let outcome = state
@@ -791,6 +812,7 @@ async fn close(
     state: &ServiceState,
     body: &Value,
     peer: Option<&agent_process::Peer>,
+    via_gateway: bool,
     target: CommitmentStatusV1,
 ) -> Result<Value, BackendDispatchError> {
     let request: CloseBody = parse(body)?;
@@ -800,7 +822,7 @@ async fn close(
     let commitment_id = request.commitment_id.trim();
     validate_commitment_id(commitment_id).map_err(store_error)?;
     let note = normalize_note(request.note.as_deref())?;
-    let caller = authenticate_mutator(state, peer, request.caller.as_ref()).await?;
+    let caller = authenticate_mutator(state, peer, via_gateway, request.caller.as_ref()).await?;
     authorize_commitment_mutation(state, commitment_id, &caller).await?;
     let observed_at_ms = now_ms().map_err(|_| "backend_clock_invalid")?;
     let outcome = state

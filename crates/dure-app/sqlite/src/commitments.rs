@@ -1,8 +1,9 @@
 use dure_app::{
     AgentIdV1, COMMITMENT_SCHEMA_VERSION_V1, CommitmentAddOutcomeV1, CommitmentListFilterV1,
     CommitmentMutationOutcomeV1, CommitmentPartyKindV1, CommitmentRecordV1, CommitmentStatusV1,
-    CommitmentWakeOutcomeV1, DomainStoreErrorV1, MAX_COMMITMENTS_LISTED_V1, NewCommitmentV1,
-    validate_commitment_id, validate_due_at_ms, validate_optional_note,
+    CommitmentWakeOutcomeV1, DomainStoreErrorV1, MAX_COMMITMENTS_LISTED_V1,
+    MAX_OPEN_COMMITMENTS_PER_AGENT_V1, NewCommitmentV1, validate_commitment_id, validate_due_at_ms,
+    validate_optional_note,
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
@@ -239,6 +240,24 @@ impl SqliteDomainStore {
                     id: new.commitment_id.clone(),
                     reason: "commitment id already exists".to_owned(),
                 });
+            }
+            if let Some(owner_agent_id) = &new.owner_agent_id {
+                let open_count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM commitments WHERE status = 'open' AND owner_agent_id = ?1",
+                )
+                .bind(owner_agent_id.as_str())
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|error| map_sqlx("count_agent_open_commitments", error))?;
+                if open_count >= MAX_OPEN_COMMITMENTS_PER_AGENT_V1 as i64 {
+                    return Err(DomainStoreErrorV1::Unavailable {
+                        entity: "commitment_open_limit",
+                        id: owner_agent_id.as_str().to_owned(),
+                        reason: format!(
+                            "agent already has {MAX_OPEN_COMMITMENTS_PER_AGENT_V1} open commitments; complete or cancel one first"
+                        ),
+                    });
+                }
             }
             sqlx::query(
                 "INSERT INTO commitments (
@@ -972,5 +991,51 @@ mod tests {
             .unwrap();
         assert_eq!(closed.commitment.closed_at_ms, Some(1_100));
         assert_eq!(closed.commitment.updated_at_ms, 1_100);
+    }
+
+    #[tokio::test]
+    async fn per_agent_open_commitment_limit_refuses_new_writes_until_one_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(&dir.path().join("domain.sqlite"))
+            .await
+            .unwrap();
+
+        for i in 0..dure_app::MAX_OPEN_COMMITMENTS_PER_AGENT_V1 {
+            let mut row = sample(&format!("owe-cap{i:07x}"), 10_000 + i as i64);
+            if i == 0 {
+                row.idempotency_key = Some("cap-key-0".into());
+            }
+            store.add_commitment(&row, 1_000).await.unwrap();
+        }
+
+        // At capacity: idempotent replay of an existing commitment still succeeds.
+        let mut replay = sample("owe-capreplay1", 10_000);
+        replay.idempotency_key = Some("cap-key-0".into());
+        let replayed = store.add_commitment(&replay, 1_100).await.unwrap();
+        assert!(!replayed.created);
+        assert_eq!(replayed.commitment.commitment_id, "owe-cap0000000");
+
+        // A new open commitment for the same agent is refused.
+        let overflow = sample("owe-overflow01", 99_999);
+        let err = store.add_commitment(&overflow, 1_200).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                DomainStoreErrorV1::Unavailable {
+                    entity: "commitment_open_limit",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+
+        // Closing one commitment frees a slot for the next open commitment.
+        store
+            .close_commitment("owe-cap0000000", CommitmentStatusV1::Done, None, 1_300)
+            .await
+            .unwrap();
+        let admitted = store.add_commitment(&overflow, 1_400).await.unwrap();
+        assert!(admitted.created);
+        assert_eq!(admitted.commitment.commitment_id, "owe-overflow01");
     }
 }

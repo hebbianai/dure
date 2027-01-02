@@ -4619,8 +4619,10 @@ pub(crate) async fn dispatch_authorized(
         | commitments::DONE
         | commitments::MOVE
         | commitments::CANCEL => {
-            boxed_operation(|| commitments::invoke(state, &request.operation, &request.body, peer))
-                .await
+            boxed_operation(|| {
+                commitments::invoke(state, &request.operation, &request.body, peer, false)
+            })
+            .await
         }
         work_claim::PUT | "work_claim.list" | "work_claim.progress" | "work_claim.release" => {
             if request.operation == "work_claim.progress"
@@ -5644,6 +5646,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
                         let started = std::time::Instant::now();
+                        let commitment_mutation =
+                            commitments::MUTATION_OPERATIONS.contains(&request.operation.as_str());
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
                         let peer = peer.clone().filter(|peer| {
@@ -5651,12 +5655,20 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
-                                        || commitments::PEER_OPERATIONS
-                                            .contains(&request.operation.as_str())
+                                        || request.operation == commitments::LIST
+                                        || (commitment_mutation
+                                            && agent_process::is_still(
+                                                opened.as_ref(),
+                                                reader.get_ref(),
+                                            ))
                                         || request.operation == inbox_wake_policy::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        let commitment_via_gateway = commitment_mutation
+                            && opened
+                                .as_ref()
+                                .is_some_and(|program| program.is_gateway_peer());
                         let app_writer = opened
                             .as_ref()
                             .filter(|program| {
@@ -5712,6 +5724,18 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         &request.request_id,
                                         &request.expected.required_capabilities,
                                     )
+                                    .await;
+                                }
+                                if commitment_mutation {
+                                    return boxed_operation(|| {
+                                        commitments::invoke(
+                                            &dispatch_state,
+                                            &request.operation,
+                                            &request.body,
+                                            peer.as_ref(),
+                                            commitment_via_gateway,
+                                        )
+                                    })
                                     .await;
                                 }
                                 dispatch_authorized(

@@ -235,7 +235,6 @@
       "team.personal_secret.v1",
       "backend.scope.v1",
       "agent_goal.v1",
-      "commitments.v1",
       "work_claim.v1",
       "work_claim.per_issue.v1",
       "work_claim.progress.v1",
@@ -279,6 +278,7 @@
         "apps.relay.v1",
         "apps.server.v1",
         "backend.app_answers.v1",
+        "commitments.v1",
         "macos_local_network.v1"
       ],
       "linux": [
@@ -287,7 +287,8 @@
         "account_usage.collect.antigravity.v1",
         "account_usage.collect.grok.v1",
         "apps.server.v1",
-        "backend.app_answers.v1"
+        "backend.app_answers.v1",
+        "commitments.v1"
       ]
     }
   }

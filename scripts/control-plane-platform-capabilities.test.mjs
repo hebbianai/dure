@@ -123,3 +123,12 @@ it("knows Grok collection on remote Linux backends and advertises it only on Lin
   expect(capabilitiesForPlatform(identity, "darwin")).not.toContain(grok);
   expect(capabilitiesForPlatform(identity, "win32")).not.toContain(grok);
 });
+
+it("advertises commitments on macOS and Linux only while staying known everywhere", () => {
+  const identity = parseBuildIdentityManifest(REPOSITORY_MANIFEST);
+  const cap = "commitments.v1";
+  expect(KNOWN_CONTROL_PLANE_CAPABILITIES).toContain(cap);
+  expect(capabilitiesForPlatform(identity, "linux")).toContain(cap);
+  expect(capabilitiesForPlatform(identity, "darwin")).toContain(cap);
+  expect(capabilitiesForPlatform(identity, "win32")).not.toContain(cap);
+});

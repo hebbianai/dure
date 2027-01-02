@@ -145,11 +145,68 @@ impl Program {
         false
     }
 
+    /// Whether this peer is another process running `dure-control-plane`
+    /// (such as `dure-control-plane gateway` relaying an SSH client), or a
+    /// separate peer whose executable cannot be inspected (fail closed).
+    /// Always `false` for the current process itself.
+    pub fn is_gateway_peer(&self) -> bool {
+        if self.process.process_id() == std::process::id() {
+            return false;
+        }
+        if self.is_backend_program() {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let Some(path) = executable_path(&self.process) else {
+                return true;
+            };
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_control_plane_binary_name)
+            {
+                return true;
+            }
+            std::env::current_exe()
+                .ok()
+                .and_then(|own| own.canonicalize().ok())
+                .zip(path.canonicalize().ok())
+                .is_some_and(|(own, peer)| own == peer)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let running = format!("/proc/{}/exe", self.process.process_id());
+            let Ok(link) = std::fs::read_link(&running) else {
+                return true;
+            };
+            let raw = link.as_os_str().as_bytes();
+            let trimmed = raw.strip_suffix(b" (deleted)").unwrap_or(raw);
+            let trimmed_path = Path::new(std::ffi::OsStr::from_bytes(trimmed));
+            if trimmed_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_control_plane_binary_name)
+            {
+                return true;
+            }
+            LocalFileIdentity::at(Path::new("/proc/self/exe")).ok() == Some(self.file)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        false
+    }
+
     /// Whether `process` is this program's own, so that what was checked of
     /// the one holds for the other.
     pub fn runs_as(&self, process: &Exact) -> bool {
         self.process == *process
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn is_control_plane_binary_name(name: &str) -> bool {
+    name == "dure-control-plane" || name.starts_with("dure-control-plane-")
 }
 
 /// None where the system doesn't say, or the process changed meanwhile.
@@ -782,6 +839,11 @@ async fn a_connections_program_stays_equal_only_for_the_same_process_and_file() 
     let opened = program(&backend).unwrap();
     assert_eq!(program(&backend).as_ref(), Some(&opened));
     assert_eq!(opened.process.process_id(), std::process::id());
+    assert!(!opened.is_gateway_peer());
+    assert!(is_control_plane_binary_name("dure-control-plane"));
+    assert!(is_control_plane_binary_name("dure-control-plane-v139"));
+    assert!(!is_control_plane_binary_name("node"));
+    assert!(!is_control_plane_binary_name("dure-control-planex"));
     if let Some(process) = exact_peer(&backend) {
         assert!(opened.runs_as(&process));
     }
