@@ -35,10 +35,10 @@ impl DureWait {
         }
     }
 
-    /// A turn runs its command as a child as soon as the queue grants it.
+    /// A turn starts its command as soon as the queue grants it.
     #[must_use]
-    pub fn waiting(self, has_child: bool) -> bool {
-        self == Self::Wait || !has_child
+    pub fn waiting(self, has_command: bool) -> bool {
+        self == Self::Wait || !has_command
     }
 }
 
