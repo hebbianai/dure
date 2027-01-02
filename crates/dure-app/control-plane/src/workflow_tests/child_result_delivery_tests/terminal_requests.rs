@@ -271,6 +271,64 @@ async fn quiet_child_reaches_a_running_chat_parent_once() {
 }
 
 #[tokio::test]
+async fn quiet_child_respects_the_run_policy_and_an_explicit_queue_wait() {
+    use crate::heavy_turn::{HardwareProfile, HeavyTurns, TurnInfo};
+    use crate::workflow_tests::child_result_policy_tests::set_policy;
+    let (_root, mut state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
+    let lead = BusyLead::start(&state, &["worker"]).await;
+    let run = &lead.runs[0];
+    let since = crate::now_ms().unwrap() - 8_000_000;
+    let quiet = |state: &ServiceState, at| {
+        lead.rewrite_report(state, 0, |session| {
+            session["agentRuntimeState"]["quiet_since_unix_ms"] = json!(at);
+        });
+    };
+    quiet(&state, since);
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    set_policy(&state, run, "none").await;
+    pass(&state, &mut deliveries).await;
+    assert!(lead.provider.steered().is_empty());
+
+    set_policy(&state, run, "attention").await;
+    state.heavy_turns = Arc::new(HeavyTurns::with_hardware(
+        HardwareProfile {
+            logical_cores: None,
+            physical_memory_bytes: None,
+        },
+        Some(1),
+    ));
+    let enter = |agent_id| {
+        state
+            .heavy_turns
+            .enter(
+                TurnInfo {
+                    turn_id: String::new(),
+                    agent_id,
+                    holder: None,
+                    command: "build".into(),
+                    cwd: None,
+                    enqueued_at_ms: since,
+                    started_at_ms: None,
+                    position: None,
+                },
+                None,
+            )
+            .1
+    };
+    let slot = enter(None);
+    let _waiting = enter(Some(run.plan.agent_id.clone()));
+    pass(&state, &mut deliveries).await;
+    drop(slot);
+    pass(&state, &mut deliveries).await;
+    assert!(lead.provider.steered().is_empty());
+
+    quiet(&state, since + 4_000_000);
+    pass(&state, &mut deliveries).await;
+    assert_eq!(lead.provider.steered().len(), 1);
+}
+
+#[tokio::test]
 async fn unread_requests_follow_each_child_across_restarts() {
     let lead = Lead::new(vec![DeliveryOutcome::Succeed; 6]).await;
     let state = &lead.state;

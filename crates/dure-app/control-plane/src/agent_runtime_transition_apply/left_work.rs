@@ -892,6 +892,30 @@ async fn read<T: Send + 'static>(
         .ok()?
 }
 
+/// An explicit CLI wait below a quiet provider explains its silence. Look
+/// only when a notice is due and keep all arguments on this computer.
+pub(crate) async fn has_dure_wait(provider: u32) -> bool {
+    read(move || {
+        let table = table_with(provider, FRESH).ok()?;
+        Some(descendants(&table, provider).into_iter().any(|one| {
+            hebbian_process_sampler::process_argv(one.pid).is_some_and(|argv| is_dure_wait(&argv))
+        }))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+fn is_dure_wait(argv: &[String]) -> bool {
+    fn name(path: &str) -> Option<&str> {
+        std::path::Path::new(path).file_name()?.to_str()
+    }
+    let cli = match argv {
+        [node, args @ ..] if matches!(name(node), Some("node" | "node.exe")) => args,
+        args => args,
+    };
+    matches!(cli, [program, command, ..] if matches!(name(program), Some("dure" | "dure.mjs" | "dure.exe")) && command == "wait")
+}
+
 /// The complete process table, `process` in it, no older than `max_age`.
 pub(super) fn table_with(process: u32, max_age: Duration) -> io::Result<Vec<ProcessRecord>> {
     Ok(SharedProcessSampler::host_default()?
@@ -996,6 +1020,22 @@ mod tests {
     use super::*;
 
     const PROVIDER: u32 = 10;
+
+    #[test]
+    fn a_quiet_child_wait_is_a_cli_invocation_and_never_quoted_text() {
+        let waiting =
+            |args: &[&str]| is_dure_wait(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(waiting(&["/bin/dure", "wait", "--children", "any"]));
+        assert!(waiting(&[
+            "/bin/node",
+            "/a path/dure.mjs",
+            "wait",
+            "worker"
+        ]));
+        assert!(!waiting(&["sh", "-c", "dure wait worker"]));
+        assert!(!waiting(&["node", "build.mjs", "dure", "wait"]));
+        assert!(!waiting(&["dure", "turn", "build"]));
+    }
 
     fn row(pid: u32, parent_pid: u32, session_id: u32, command: &str) -> ProcessRecord {
         ProcessRecord {
