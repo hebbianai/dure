@@ -387,7 +387,7 @@ async fn a_task_that_claudes_cloud_cannot_take_starts_from_its_folders_commit() 
     runtimes
         .register(
             claude,
-            Arc::new(crate::workflow_tests::project_accounts_tests::CloudPreflightRuntime),
+            Arc::new(crate::service_fixture::CloudPreflightRuntime),
         )
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
