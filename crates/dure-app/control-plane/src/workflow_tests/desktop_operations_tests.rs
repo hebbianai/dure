@@ -1,6 +1,35 @@
 use super::*;
 use crate::backend_log::event::LogField;
 
+#[tokio::test]
+async fn projection_deadline_identifies_the_agent_lock_only_in_the_log() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let agent = AgentIdV1::new("busy-agent").unwrap();
+    let _busy = state.agent_operations.acquire(&agent).await;
+    let operation = "agent_runtime.projection.inspect";
+    let _ = backend_log::take_recorded();
+    tokio::time::pause();
+    let response = request_over_test_connection(
+        Arc::new(state),
+        operation,
+        operation,
+        json!({ "schemaVersion": 1, "agentId": agent }),
+    )
+    .await;
+    assert_eq!(
+        response["error"]["code"],
+        "backend_request_deadline_exceeded"
+    );
+    assert!(!response.to_string().contains("agent_lock"));
+    let events = backend_log::take_recorded();
+    let deadline = events
+        .iter()
+        .find(|event| event.name() == "request_deadline_exceeded")
+        .unwrap();
+    assert_eq!(deadline.field("operation"), Some(&json!(operation)));
+    assert_eq!(deadline.field("step"), Some(&json!("agent_lock")));
+}
+
 #[test]
 fn deadline_names_cover_other_clients_and_only_known_operations() {
     for operation in [

@@ -732,6 +732,20 @@ log_codes! {
         BackendRequestDeadlineExceeded => "backend_request_deadline_exceeded",
     }
 
+    /// Which part of a runtime inspection was still pending at the deadline.
+    RequestStep {
+        AgentLock => "agent_lock",
+        RuntimeSnapshot => "runtime_snapshot",
+        Continuation => "continuation",
+        ConversationHolder => "conversation_holder",
+        RehostJournal => "rehost_journal",
+        RuntimeReceipt => "runtime_receipt",
+        ProjectionContext => "projection_context",
+        SharedConversation => "shared_conversation",
+        HmuxProbe => "hmux_probe",
+        ChatSession => "chat_session",
+    }
+
     /// A file of Dure's own.
     OwnFile {
         /// What a run of the backend leaves about itself.
@@ -1241,11 +1255,12 @@ log_events! {
     );
 
     /// A backend request passed its deadline (#3099): which operation, how
-    /// long it waited, and its fixed refusal code.
+    /// long it waited, its fixed refusal code and the step when known.
     request_deadline_exceeded(
         operation: BackendOperation,
         elapsed: Duration,
         code: RequestDeadlineCode,
+        step: Option<RequestStep>,
     );
 
     /// A file of Dure's own could not be read, written or removed.

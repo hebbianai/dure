@@ -213,6 +213,7 @@ fn request_deadline_exceeded_logs_known_operation_elapsed_and_fixed_code() {
                 &[
                     "agent_conversation.deliver_input",
                     "agent_conversation.read",
+                    "agent_runtime.projection.inspect",
                 ],
                 &["agent_unfinished.list"],
             ],
@@ -223,21 +224,19 @@ fn request_deadline_exceeded_logs_known_operation_elapsed_and_fixed_code() {
         named("agent_unfinished.list").value(),
         "agent_unfinished.list"
     );
-    let first = request_deadline_exceeded(
-        named("agent_conversation.deliver_input"),
-        Duration::from_millis(20_005),
-        RequestDeadlineCode::BackendRequestDeadlineExceeded,
-    );
-    let second = request_deadline_exceeded(
-        named("agent_conversation.deliver_input"),
-        Duration::from_millis(20_500),
-        RequestDeadlineCode::BackendRequestDeadlineExceeded,
-    );
-    assert!(first.repeats(&second));
-    let other_op = request_deadline_exceeded(
-        named("agent_conversation.read"),
-        Duration::from_millis(20_005),
-        RequestDeadlineCode::BackendRequestDeadlineExceeded,
-    );
-    assert!(!first.repeats(&other_op));
+    let deadline = |operation, elapsed, step| {
+        request_deadline_exceeded(
+            named(operation),
+            Duration::from_millis(elapsed),
+            RequestDeadlineCode::BackendRequestDeadlineExceeded,
+            step,
+        )
+    };
+    let deliver = "agent_conversation.deliver_input";
+    let first = deadline(deliver, 20_005, None);
+    assert!(first.repeats(&deadline(deliver, 20_500, None)));
+    assert!(!first.repeats(&deadline("agent_conversation.read", 20_005, None)));
+    let projection = "agent_runtime.projection.inspect";
+    let lock = deadline(projection, 20_005, Some(RequestStep::AgentLock));
+    assert!(!lock.repeats(&deadline(projection, 20_005, Some(RequestStep::HmuxProbe))));
 }

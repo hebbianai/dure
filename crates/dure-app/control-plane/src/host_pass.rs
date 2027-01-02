@@ -1029,7 +1029,15 @@ pub(crate) async fn superseded(
     provider: &dure_app::ProviderIdV1,
     source: Option<&AgentCheckpointBindingAuthorityV1>,
 ) -> HashMap<String, ConversationAgent> {
+    use crate::backend_log::event::RequestStep as Step;
+    use crate::request_execution::during;
     use dure_app::AgentRuntimeBindingAuthorityV1;
+
+    let probe = |targets| async move {
+        during(Step::HmuxProbe, query_batch(state, targets))
+            .await
+            .unwrap_or_default()
+    };
     let conversation = source.and_then(|a| a.binding.provider_conversation_id.as_deref());
     if source.is_some() && conversation.is_none() {
         return HashMap::new();
@@ -1063,9 +1071,7 @@ pub(crate) async fn superseded(
         {
             return HashMap::new();
         }
-        let receipts = query_batch(state, selectors(std::iter::once(old)))
-            .await
-            .unwrap_or_default();
+        let receipts = probe(selectors(std::iter::once(old))).await;
         if !receipts.iter().any(|p| p.gone(old)) {
             return HashMap::new();
         }
@@ -1100,7 +1106,10 @@ pub(crate) async fn superseded(
             }
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
                 if let Some(runtime) = state.structured_runtimes.resolve(provider)
-                    && matches!(runtime.live_generation(&binding).await, Ok(Some(_)))
+                    && matches!(
+                        during(Step::ChatSession, runtime.live_generation(&binding)).await,
+                        Ok(Some(_))
+                    )
                 {
                     live.entry(id).or_default().push(agent);
                 }
@@ -1112,12 +1121,7 @@ pub(crate) async fn superseded(
         gone.push((old.binding.agent_id.as_str(), id.to_owned()));
     }
     for batch in terminals.chunks(BATCH as usize) {
-        let receipts = query_batch(
-            state,
-            selectors(batch.iter().map(|(authority, ..)| authority)),
-        )
-        .await
-        .unwrap_or_default();
+        let receipts = probe(selectors(batch.iter().map(|(authority, ..)| authority))).await;
         for (authority, id, agent) in batch {
             if let Some(probe) = receipts.iter().find(|p| p.observes(authority)) {
                 if probe.conversation(authority).is_some_and(|c| {

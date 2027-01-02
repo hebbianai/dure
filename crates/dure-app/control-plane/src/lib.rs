@@ -5395,8 +5395,7 @@ fn backend_error_body(error: BackendDispatchError) -> Value {
 }
 
 /// What became of an executed request, in the codes every client knows.
-/// Logs any request that passed its deadline (#3099): operation, elapsed ms,
-/// and fixed code only.
+/// Only the backend log records where a request was waiting.
 fn execution_result(
     operation: &str,
     elapsed: Duration,
@@ -5405,9 +5404,8 @@ fn execution_result(
     use request_execution::RequestExecutionOutcome;
     match outcome {
         RequestExecutionOutcome::Completed(result) => result,
-        RequestExecutionOutcome::ResponseDeadlineExceeded => {
-            log_request_deadline_exceeded(operation, elapsed);
-            Err(BackendDispatchError::deadline_exceeded())
+        RequestExecutionOutcome::ResponseDeadlineExceeded(step) => {
+            Err(request_deadline_exceeded(operation, elapsed, step))
         }
         // Nobody reads the answer to a client that has gone.
         RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::deadline_exceeded()),
@@ -5418,12 +5416,18 @@ fn execution_result(
     }
 }
 
-pub(crate) fn log_request_deadline_exceeded(operation: &str, elapsed: Duration) {
+fn request_deadline_exceeded(
+    operation: &str,
+    elapsed: Duration,
+    step: Option<backend_log::event::RequestStep>,
+) -> BackendDispatchError {
     backend_log::record(backend_log::event::request_deadline_exceeded(
         deadline_operation::named(operation),
         elapsed,
         backend_log::event::RequestDeadlineCode::BackendRequestDeadlineExceeded,
+        step,
     ));
+    BackendDispatchError::deadline_exceeded()
 }
 
 fn backend_request_response(
