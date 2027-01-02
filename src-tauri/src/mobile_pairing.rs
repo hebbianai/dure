@@ -29,7 +29,7 @@
 //! `eprintln!`이나 `log`로 흘리는 곳이 없다.
 
 #[cfg(unix)]
-use nix::ifaddrs::{InterfaceAddress, getifaddrs};
+use nix::ifaddrs::{getifaddrs, InterfaceAddress};
 #[cfg(unix)]
 use nix::net::if_::InterfaceFlags;
 use serde::{Deserialize, Serialize};
@@ -144,19 +144,13 @@ impl PairingProcess {
     /// Whether the pairing started for `device_id` still runs: it may be giving
     /// its phone a key.
     pub(crate) fn runs_for(&self, device_id: &str) -> bool {
-        let guard = self
-            .running
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
         let running = guard.as_ref();
         running.is_some_and(|running| running.device_id.as_deref() == Some(device_id))
     }
 
     fn stop_if(&self, which: impl FnOnce(&Running) -> bool) -> bool {
-        let mut guard = self
-            .running
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
         if !guard.as_ref().is_some_and(which) {
             return false;
         }
@@ -727,13 +721,7 @@ pub(crate) fn phone_pairings_from(
     device_id: &str,
     removed_at_ms: u64,
 ) -> Result<Vec<String>, String> {
-    ssh_pairings_of_device(
-        listing,
-        device_id,
-        KeysOf::ThePhone {
-            until_ms: removed_at_ms,
-        },
-    )
+    ssh_pairings_of_device(listing, device_id, KeysOf::ThePhone { until_ms: removed_at_ms })
 }
 
 /// Remove the keys of `pairings` from each server that got them. One that Hmux
@@ -1046,7 +1034,7 @@ mod tests {
     /// correction level and encoding.
     #[test]
     fn the_hub_pairing_offer_stays_small_enough_to_scan_comfortably() {
-        use dure_phone_hub::pairing::{HubOffer, OfferGrant, encode};
+        use dure_phone_hub::pairing::{encode, HubOffer, OfferGrant};
         let offer = HubOffer {
             endpoint: "192.168.0.7:47823".into(),
             fingerprint: format!("SHA256:{}", "A".repeat(43)),
@@ -1097,15 +1085,12 @@ mod tests {
             .unwrap();
         let file = temporary.path().to_owned();
         let args: Vec<_> = command.get_args().collect();
-        assert!(
-            args.windows(2)
-                .any(|pair| pair[0] == "--inventory" && pair[1] == file)
-        );
-        assert!(
-            !args
-                .iter()
-                .any(|arg| arg.to_string_lossy().starts_with("--host-ids"))
-        );
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--inventory" && pair[1] == file));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.to_string_lossy().starts_with("--host-ids")));
         assert_ne!(file, real);
         assert_eq!(std::fs::read(&file).unwrap(), br#"{"sshHosts":[]}"#);
         #[cfg(unix)]
@@ -1123,16 +1108,13 @@ mod tests {
         let mut asked = request(true);
         asked.ssh_host_ids.push("lab".into());
         let inventory = std::path::Path::new("active-channel/agents.json");
-        assert!(
-            prepare_pairing(&mut command, &asked, true, inventory)
-                .unwrap()
-                .is_none()
-        );
+        assert!(prepare_pairing(&mut command, &asked, true, inventory)
+            .unwrap()
+            .is_none());
         let args: Vec<_> = command.get_args().collect();
-        assert!(
-            args.windows(2)
-                .any(|pair| pair[0] == "--inventory" && pair[1] == inventory)
-        );
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--inventory" && pair[1] == inventory));
         assert!(command.get_args().any(|arg| arg == "--host-ids=lab"));
     }
 
@@ -1167,11 +1149,9 @@ mod tests {
         let inventory = std::path::Path::new("/tmp/inventory");
         prepare_pairing(&mut command, &request(true), true, inventory).unwrap();
         let arguments: Vec<_> = command.get_args().collect();
-        assert!(
-            arguments
-                .windows(2)
-                .any(|pair| pair[0] == "--inventory" && pair[1] == inventory)
-        );
+        assert!(arguments
+            .windows(2)
+            .any(|pair| pair[0] == "--inventory" && pair[1] == inventory));
         assert!(command.get_args().any(|arg| arg == "--remote-only"));
 
         let mut empty = Command::new("hmux");
@@ -1371,31 +1351,16 @@ mod tests {
         let listing = r#"{"devices": [{ "device_id": "device_2f9c81aa" }]}"#;
 
         assert!(
-            ssh_pairings_of_device(
-                listing,
-                "device_00000000",
-                KeysOf::ThePhone { until_ms: 30 }
-            )
-            .unwrap()
-            .is_empty()
+            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone { until_ms: 30 })
+                .unwrap()
+                .is_empty()
         );
         assert!(
-            ssh_pairings_of_device(
-                r#"{"devices": []}"#,
-                "device_2f9c81aa",
-                KeysOf::ThePhone { until_ms: 30 }
-            )
-            .unwrap()
-            .is_empty()
+            ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa", KeysOf::ThePhone { until_ms: 30 })
+                .unwrap()
+                .is_empty()
         );
-        assert!(
-            ssh_pairings_of_device(
-                "사람이 읽는 문장",
-                "device_2f9c81aa",
-                KeysOf::ThePhone { until_ms: 30 }
-            )
-            .is_err()
-        );
+        assert!(ssh_pairings_of_device("사람이 읽는 문장", "device_2f9c81aa", KeysOf::ThePhone { until_ms: 30 }).is_err());
     }
 
     /// 지문을 아직 적지 않던 판의 기록은 자기 자신하고만 묶인다. 빈 값끼리

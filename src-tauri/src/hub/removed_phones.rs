@@ -31,7 +31,7 @@
 
 use super::kept::Kept;
 use super::open_codes::INVITED_FOR;
-use super::phones::{AskedServer, Cut, Hubs, SERVERS_LEFT_WITHIN, SshInvites, leave_servers};
+use super::phones::{leave_servers, AskedServer, Cut, Hubs, SshInvites, SERVERS_LEFT_WITHIN};
 use crate::mobile_pairing::PairingRevokeFailure;
 use dure_phone_hub::pairing_codes::Withdrawal;
 use serde::{Deserialize, Serialize};

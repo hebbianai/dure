@@ -1,12 +1,12 @@
 //! Removing a phone: at a hub with its own device list, which a phone reaches
 //! through a relay and over TLS, with scripted servers.
 
-use super::super::backend_hub::script::{ScriptedBackend, status};
+use super::super::backend_hub::script::{status, ScriptedBackend};
 use super::super::backend_hub::{BackendHub, BackendHubError, PhoneHubRequests};
 use super::super::host_hub::HostHub;
 use super::super::phones::PhoneHost;
 use super::*;
-use dure_hub_protocol::catalog::{HUB_CATALOG_VERSION, HubCatalog};
+use dure_hub_protocol::catalog::{HubCatalog, HUB_CATALOG_VERSION};
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::identity::{self, DeviceToken};
@@ -14,7 +14,7 @@ use dure_phone_hub::listener::server_config;
 use dure_phone_hub::relay_dial::{self, RelayLink};
 use dure_phone_hub::server::CatalogSource;
 use dure_phone_hub::test_phone;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::io::Write as _;
 use std::sync::Arc;
 

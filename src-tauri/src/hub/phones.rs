@@ -228,7 +228,10 @@ pub(super) async fn withdraw_code(
     served(hubs, route)?.withdraw_code(device_id).await
 }
 
-pub(super) async fn devices(hubs: &impl Hubs, route: Route) -> Result<Vec<PairedDevice>, String> {
+pub(super) async fn devices(
+    hubs: &impl Hubs,
+    route: Route,
+) -> Result<Vec<PairedDevice>, String> {
     served(hubs, route)?.devices().await
 }
 
@@ -313,7 +316,10 @@ async fn together<F: Future>(asks: impl Iterator<Item = F>) -> Vec<F::Output> {
 
 /// The certificate of the hub that serves this app's phones: who a phone says
 /// it is here when it redeems a Host's code (#2247). None while there is none.
-pub(super) async fn certificate(hubs: &impl Hubs, route: Route) -> Result<Option<String>, String> {
+pub(super) async fn certificate(
+    hubs: &impl Hubs,
+    route: Route,
+) -> Result<Option<String>, String> {
     served(hubs, route)?.certificate().await
 }
 
@@ -382,11 +388,7 @@ pub(super) async fn told_by_host(
     let phones = devices(hubs, route).await.unwrap_or_default();
     let (here, there): (Vec<String>, Vec<String>) = phones
         .into_iter()
-        .filter(|phone| {
-            phone
-                .alerts
-                .is_none_or(|alerts| alerts.may_take(alert.kind))
-        })
+        .filter(|phone| phone.alerts.is_none_or(|alerts| alerts.may_take(alert.kind)))
         .filter_map(|phone| {
             let held = phone
                 .held_hosts

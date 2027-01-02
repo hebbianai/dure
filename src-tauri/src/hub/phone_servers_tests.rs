@@ -204,11 +204,10 @@ impl Hmux for Fake {
     }
     fn end(&self, id: &str) {
         let mut s = self.state();
-        assert!(
-            s.rows
-                .iter()
-                .any(|r| r.device_id == id && r.fingerprint == "phone-key")
-        );
+        assert!(s
+            .rows
+            .iter()
+            .any(|r| r.device_id == id && r.fingerprint == "phone-key"));
         assert!(self.removed().waiting(id).is_empty());
         s.invitations.retain(|i| i != id);
     }
@@ -282,10 +281,9 @@ fn disabled_or_old_hmux_does_no_work() {
         f.old.store(enabled, Ordering::Relaxed);
         let work = Work::new(enabled);
         assert!(!work.reserve(&f, PHONE, &[], Instant::now() + Duration::from_secs(1)));
-        assert!(
-            work.run(&f, &f, &f.codes(), &f.removed(), Instant::now)
-                .is_ok()
-        );
+        assert!(work
+            .run(&f, &f, &f.codes(), &f.removed(), Instant::now)
+            .is_ok());
         let s = f.state();
         assert!(s.attempts.is_empty() && s.asks.is_empty() && s.published.is_empty());
     }
@@ -320,11 +318,10 @@ fn another_invitations_key_waits_for_its_server_without_cutting_the_phone() {
     let s = f.state();
     let moved = s.attempts[0].clone().unwrap();
     assert_eq!(s.removals, std::slice::from_ref(&moved));
-    assert!(
-        s.rows
-            .iter()
-            .any(|row| row.device_id == moved && row.fingerprint == "invitation")
-    );
+    assert!(s
+        .rows
+        .iter()
+        .any(|row| row.device_id == moved && row.fingerprint == "invitation"));
     assert_eq!(s.published.last().unwrap().1, [server("build", true)]);
     drop(s);
     f.cleanup(true);
@@ -355,19 +352,17 @@ fn restart_after_each_record_step_retires_only_the_displaced_key() {
         f.turn(&Work::new(true));
         let s = f.state();
         assert!(s.invitations.is_empty());
-        assert!(
-            s.rows
-                .iter()
-                .any(|r| r.device_id == PHONE && r.fingerprint == "phone-key")
-        );
+        assert!(s
+            .rows
+            .iter()
+            .any(|r| r.device_id == PHONE && r.fingerprint == "phone-key"));
         assert!(f.removed().waiting(PHONE).is_empty());
         assert!(f.removed().ids().contains(&"aside".to_string()));
-        assert!(
-            s.rows
-                .iter()
-                .filter(|r| r.fingerprint == "invitation")
-                .all(|r| f.removed().ids().contains(&r.device_id))
-        );
+        assert!(s
+            .rows
+            .iter()
+            .filter(|r| r.fingerprint == "invitation")
+            .all(|r| f.removed().ids().contains(&r.device_id)));
         assert!(s.grants.is_empty());
         drop(s);
         f.cleanup(true);
@@ -560,11 +555,10 @@ fn a_finished_failure_is_listed_and_a_pending_server_is_not() {
     let s = f.state();
     let last = &s.published.last().unwrap().1;
     assert!(last.contains(&server("build", true)) && last.contains(&server("down", false)));
-    assert!(
-        s.published
-            .iter()
-            .all(|(_, hosts)| hosts.iter().all(|h| h.id != "build" || h.installed))
-    );
+    assert!(s
+        .published
+        .iter()
+        .all(|(_, hosts)| hosts.iter().all(|h| h.id != "build" || h.installed)));
     drop(s);
     let mut row = pairing("x", "other", &["waiting"]).hosts.remove(0);
     row.pending = true;
@@ -572,15 +566,14 @@ fn a_finished_failure_is_listed_and_a_pending_server_is_not() {
     row.host = server("waiting", false);
     f.state().rows[0].hosts.push(row);
     f.turn(&work);
-    assert!(
-        !f.state()
-            .published
-            .last()
-            .unwrap()
-            .1
-            .iter()
-            .any(|h| h.id == "waiting")
-    );
+    assert!(!f
+        .state()
+        .published
+        .last()
+        .unwrap()
+        .1
+        .iter()
+        .any(|h| h.id == "waiting"));
 }
 
 #[test]
@@ -682,10 +675,9 @@ fn a_failed_record_does_not_block_the_next_phone() {
         Instant::now() + Duration::from_secs(300)
     ));
 
-    assert!(
-        work.run(&f, &f, &f.codes(), &f.removed(), Instant::now)
-            .is_err()
-    );
+    assert!(work
+        .run(&f, &f, &f.codes(), &f.removed(), Instant::now)
+        .is_err());
     let s = f.state();
     assert_eq!(s.attempts.len(), 2);
     assert_eq!(s.rows.len(), 1);
