@@ -76,7 +76,10 @@ describe("the hosted temporary item", () => {
 		let present = false;
 		const report = checkTemporaryItem(group, builds, (program, args, options) => {
 			if (program === "/usr/bin/security") {
-				expect(args.at(-1)).toMatch(/\/Library\/Keychains\/login.keychain-db$/);
+				expect(args).toEqual([
+					"find-generic-password", "-s", "io.hebbian.ade.keychain-access-probe", "-a", expect.any(String),
+					path.join(os.homedir(), "Library/Keychains/login.keychain-db"),
+				]);
 				names.add(args[4]);
 				return { status: wrong.login ?? 44 };
 			}

@@ -84,8 +84,8 @@ export function probeProblem(probeCase, run) {
 	return `expected ${probeCase.expected} where ${probeCase.means}, got ${status}`;
 }
 
-function run(command, args) {
-	const result = spawnSync(command, args, { encoding: "utf8" });
+function run(command, args, timeout) {
+	const result = spawnSync(command, args, { encoding: "utf8", timeout });
 	if (result.error || result.status !== 0) {
 		throw new Error(
 			`macos_keychain_probe_${path.basename(command)}_failed: ${result.error?.message ?? result.stderr}`,
@@ -115,7 +115,7 @@ export function runProbeCases(cases, { workDir, bundleIdentifier, identity, prof
 		"clang", "-fobjc-arc", "-O2", "-Wall", "-Werror", "-o", binary, PROBE_SOURCE,
 		"-framework", "Security", "-framework", "Foundation", "-framework", "LocalAuthentication",
 	]);
-	function sign(name) {
+	function sign(name, timeout) {
 		const build = BUILDS[name];
 		const bundle = path.join(workDir, name, "Probe.app");
 		fs.mkdirSync(path.join(bundle, "Contents", "MacOS"), { recursive: true });
@@ -126,7 +126,7 @@ export function runProbeCases(cases, { workDir, bundleIdentifier, identity, prof
 			"--force", "--sign", build.identity === "adhoc" ? "-" : identity, "--options", "runtime",
 			...(build.entitlements ? ["--entitlements", entitlementsPath] : []),
 			bundle,
-		]);
+		], timeout);
 		return path.join(bundle, "Contents", "MacOS", EXECUTABLE);
 	}
 	const executables = {};
@@ -145,7 +145,7 @@ export function runProbeCases(cases, { workDir, bundleIdentifier, identity, prof
 	if (reportItem && group && !problems.length && hostedRunner(process.env)) {
 		let report;
 		try {
-			executables.unentitled = sign("unentitled");
+			executables.unentitled = sign("unentitled", 30_000);
 			report = checkTemporaryItem(group, executables);
 		} catch {
 			report = { passed: false, lines: ["could not run the temporary item check"] };
