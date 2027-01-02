@@ -78,6 +78,7 @@ export const work: Record<string, string> = {
 	"work.teammate.send": "{name} に送信",
 	"work.teammate.credential": "送信前に {line} 行目にキーやパスワードがないか確認してください。",
 	"work.teammate.path": "送信前に {line} 行目に非公開のパスがないか確認してください。",
+	"work.teammate.rulesUnread": "このプロジェクトのマスク設定を読み取れませんでした。送信前にご自身で内容を確認してください。",
 	"work.conversations.unread": "未読 {count} 件",
 	"work.conversations.notSent": "送信できなかった返信あり",
 	"work.conversations.deliveryUnconfirmed": "送信未確認",

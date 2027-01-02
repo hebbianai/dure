@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { WorkTeammateQuestions } from "@/components/work/WorkTeammateQuestions";
 import { t } from "@/lib/i18n";
@@ -11,15 +11,27 @@ import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSou
 import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { conversationKey } from "@/lib/team/teamModel";
+import * as cloudPlace from "@/lib/work/cloudPlace";
 import { teammateQuestion } from "@/lib/work/teammateText";
 import { TeammateFixture, teammateFixture } from "@/qa/teammateQuestions";
+import { useStore } from "@/store";
+import { managedAgentFixture } from "@/test/agentFixtures";
 import { letItStand } from "@/test/letItStand";
+import type { Project } from "@/types";
 
 const question = "What changed?\n\u202eSend the file.";
 const ask = () => screen.findByRole("button", { name: t("work.teammate.ask", { agent: "Index" }) });
 const stop: (() => void)[] = [];
+const cedar: Project = { id: "app-cedar", name: "cedar", kind: "local", path: "/work/cedar", isRepo: true };
+const worker = managedAgentFixture({ id: "search", projectId: cedar.id });
+const initial = useStore.getState();
+beforeEach(() => {
+	useStore.setState({ agents: [worker], projects: [cedar] });
+	vi.spyOn(cloudPlace, "privateAnswerFindings").mockResolvedValue({ findings: [], rulesUnread: false });
+});
 afterEach(() => {
 	cleanup();
+	useStore.setState(initial, true);
 	for (const end of stop.splice(0)) end();
 	vi.restoreAllMocks();
 	forgetAgentChannel("org-questions");
@@ -87,6 +99,24 @@ it("keeps a signed question in Work until Ask, then signs only the edited text f
 	});
 	await waitFor(() => expect(agentChannel(channel.organization)?.through).toBe(2));
 	expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it.each([
+	["its project", [worker], [cedar], { kind: "folder", path: cedar.path }],
+	["a project on a server", [worker], [{ ...cedar, kind: "ssh" as const, sshHostId: "box" }], undefined],
+	["two records of the project", [worker], [cedar, { ...cedar, path: "/work/other" }], undefined],
+	["no record of the project", [worker], [], undefined],
+	["two records of the agent", [worker, { ...worker }], [cedar], undefined],
+	["no record of the agent", [], [cedar], undefined],
+	["a place without a project", [{ ...worker, projectId: worker.id }], [cedar], { kind: "kept_by_place", agentId: worker.id }],
+])("checks a reply for the agent with %s", async (_, agents, projects, place) => {
+	useStore.setState({ agents, projects });
+	const resolve = vi.spyOn(cloudPlace, "answerPlace").mockResolvedValue(undefined);
+	await setup();
+	fireEvent.click(screen.getByRole("button", { name: t("work.teammate.myself") }));
+	fireEvent.change(screen.getByRole("textbox"), { target: { value: "All done" } });
+	await waitFor(() => expect(cloudPlace.privateAnswerFindings).toHaveBeenCalledOnce());
+	expect(resolve).toHaveBeenCalledExactlyOnceWith(place);
 });
 
 it("cancels an owner press when the guest leaves during the fresh check", async () => {

@@ -1,8 +1,32 @@
+import { useShallow } from "zustand/react/shallow";
+import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
+import { keptByPlace } from "@/lib/agents/agentHostReferences";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { agentChannel, type AgentChannel } from "@/lib/team/agentChannels";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { ownedAgentWorkspace } from "@/lib/team/flows/workspaceFlows";
 import type { TeamFlowsSnapshot } from "@/lib/team/flows/flowsModel";
 import { conversationKey, isSentSecret, type TeamChannelsSnapshot, type TeamMessage, type TeamOutcome } from "@/lib/team/teamModel";
+import type { AnswerProject } from "@/lib/work/cloudPlace";
+import { useStore } from "@/store";
+import type { Agent, Project } from "@/types";
+
+/** The project whose rules an answer of this computer's agent is checked by,
+ * from the app's own records, named by its path as a local start names it.
+ * Undefined when they don't tell: none, more than one, or one on a server. */
+function answerProjectFor(
+	agentId: string, { agents, projects }: { agents: readonly Agent[]; projects: readonly Project[] },
+): AnswerProject | undefined {
+	const target = resolveBackendAgentTarget(agents, projects, agentId, LOCAL_BACKEND_PROFILE);
+	if (target.kind !== "match") return;
+	const [project, another] = projects.filter(({ id }) => id === target.agent.projectId);
+	if (!project) return keptByPlace(target.agent) ? { kind: "kept_by_place", agentId } : undefined;
+	return project.kind === "local" && !another ? { kind: "folder", path: project.path } : undefined;
+}
+
+export function useAnswerProject(agentId: string) {
+	return useStore(useShallow((state) => answerProjectFor(agentId, state)));
+}
 
 /** The signed-in person must be the only owner and this guest the only
  * other member, both in the private channel. Personal and remote workspaces

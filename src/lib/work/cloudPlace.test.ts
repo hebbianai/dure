@@ -1,14 +1,17 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as inspection from "@/lib/agents/agentRuntimeProjectionInspection";
 import { currentLang, setLang } from "@/lib/i18n";
 import * as backend from "@/lib/ipc/dureBackend";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
+	answerPlace,
 	checkCloudTask,
 	chooseCloudPlace,
 	cloudProblem,
 	cloudProvider,
 	cloudWriter,
+	privateAnswerFindings,
 	readCloudEnvironments,
 } from "./cloudPlace";
 
@@ -137,4 +140,64 @@ it("still asks for a place without text on a backend that predates the check", a
 	} finally {
 		create.mockRestore();
 	}
+});
+
+describe("the check of an answer to a teammate", () => {
+	const project = { kind: "folder", path: "/work/cedar" } as const;
+	const noProject = { kind: "no_project" } as const;
+	const clean = { result: { schemaVersion: 1 } };
+	const failure = (code: string, details?: Record<string, unknown>) =>
+		new backend.DureBackendRequestError(code, "", { kind: "operation", disposition: "terminal" }, details);
+	const found = failure("cloud_task_private", { findings: [{ kind: "email", line: 1 }] });
+	const unreadable = failure("project_redaction_unreadable");
+	const older = failure("backend_transport_capability_missing", { capability: "agent_spawn.cloud_task_private.v1" });
+	const email = [expect.objectContaining({ kind: "email", line: 1 })];
+
+	it.each([
+		["a clean check", project, [clean], [], false],
+		["a match", project, [found], email, false],
+		["rules that can't be read", project, [unreadable, found], email, true],
+		["a folder that is gone", project, [failure("backend_project_root_unavailable"), clean], [], true],
+		["a refusal it can't read", project, [failure("cloud_task_private"), clean], [], true],
+		["an unknown project", undefined, [found], email, true],
+		["no answer at all", project, [unreadable, unreadable], [], true],
+		["no project", noProject, [found], email, false],
+		["no project and a failed check", noProject, [unreadable], [], false],
+		["an older backend", project, [older], [], false],
+		["an older backend and an unknown project", undefined, [older], [], false],
+	])("for %s", async (_, place, answers, findings, rulesUnread) => {
+		const request = vi.fn();
+		for (const answer of answers) {
+			if (answer instanceof Error) request.mockRejectedValueOnce(answer);
+			else request.mockResolvedValueOnce(answer);
+		}
+		const create = vi.spyOn(backend, "createDureBackendRequester").mockReturnValue(request);
+		try {
+			expect(await privateAnswerFindings("Text", place)).toEqual({ findings, rulesUnread });
+			expect(create.mock.calls.every(([{ profileId }]) => profileId === "local")).toBe(true);
+			expect(request.mock.calls.map(([operation, body]) => [operation, body.place])).toEqual(
+				[place ?? noProject, noProject].slice(0, answers.length).map((asked) => ["agent_spawn.choose_place", asked]),
+			);
+		} finally {
+			create.mockRestore();
+		}
+	});
+
+	it.each([
+		["its own folder", { projectId: "agent-1" }, noProject],
+		["a project the app hasn't added", { projectId: "backend-cedar" }, { kind: "project", projectId: "backend-cedar" }],
+		["no context", undefined, undefined],
+	])("asks the backend where an agent kept by its place works: %s", async (_, context, place) => {
+		const inspect = vi.spyOn(inspection, "inspectAgentRuntimeProjection").mockResolvedValue({
+			state: "closed", ...(context && { projectionContext: { agent: { agentId: "agent-1" }, project: context } }),
+		} as never);
+		try {
+			expect(await answerPlace({ kind: "kept_by_place", agentId: "agent-1" })).toEqual(place);
+			expect(inspect).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", backendProfileId: "local" });
+			inspect.mockRejectedValue(new Error("offline"));
+			expect(await answerPlace({ kind: "kept_by_place", agentId: "agent-1" })).toBeUndefined();
+		} finally {
+			inspect.mockRestore();
+		}
+	});
 });

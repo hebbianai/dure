@@ -32,7 +32,9 @@ export function teammateQuestion(teammate: string, question: string): string {
 
 /** Keep the local hint on older backends and for details like a password
  * written in prose or a path outside a home folder. Show a kind once per line. */
-export function answerWarning(answer: string, findings: readonly PrivateFindingNotice[] = []): string | undefined {
+export function answerWarning(
+	answer: string, findings: readonly PrivateFindingNotice[] = [], rulesUnread = false,
+): string | undefined {
 	const lines = answer.split("\n");
 	const warnings = new Map<string, string>();
 	for (const { kind, line, text } of findings) {
@@ -48,5 +50,6 @@ export function answerWarning(answer: string, findings: readonly PrivateFindingN
 			warnings.set(`home_path:${line}`, t("work.teammate.path", { line }));
 		}
 	}
+	if (rulesUnread) warnings.set("rules", t("work.teammate.rulesUnread"));
 	return warnings.size ? sentences([...warnings.values()]) : undefined;
 }
