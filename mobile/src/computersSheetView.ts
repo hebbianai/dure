@@ -1,5 +1,5 @@
 /** The sheet the Work list foot's computers entry opens: which computers
- * answer now, each with the servers whose agents it brings (#2824), and
+ * answer now, each with the servers it grants or lists, and
  * pairing a computer or adding an SSH host. */
 
 import iconChevronRight from "./assets/icon-chevron-right.svg";
@@ -22,7 +22,7 @@ export interface SheetComputer {
   readonly label: string;
   /** It answers now. */
   readonly connected: boolean;
-  /** A server: the ID of the paired computer above it, which brings its agents. */
+  /** A server: the ID of the paired computer above it. */
   readonly via?: string;
   /** It can't be reached, and what its agents said was read then. */
   readonly asOfMs?: number;
@@ -39,38 +39,64 @@ export interface ComputersState {
   readonly places?: readonly PlaceReach[];
 }
 
-/** The paired computers, each followed by the servers whose agents it brings,
- * then this phone's SSH hosts, and whether each answers now. A server answers
- * while its computer does and its last read did. */
+/** A shared server stands under one computer, but any of its granting
+ * computers or the phone itself can reach it (#5650). */
 export function sheetComputers(state: ComputersState): SheetComputer[] {
+  const hubs = sortHubs(state.hubs);
+  const isHubOn = (id: string) => !!state.hubSessions[id]?.reachable;
   const places = state.places ?? [];
-  const asOf = (connected: boolean, place: PlaceReach | undefined) =>
-    !connected && place?.readAtMs !== undefined ? { asOfMs: place.readAtMs } : {};
+  const serverPlaces = places
+    .filter(place => isServer(place.id))
+    .map(place => ({ ...place, ...placeOf(place.id) }));
+  const granted: SheetComputer[] = [];
+  const standalone: SheetComputer[] = [];
+
+  for (const server of state.servers) {
+    const granters = hubs.filter(hub => server.granted_by?.includes(hub.id));
+    const owner = granters.find(hub => isHubOn(hub.id)) ?? granters[0];
+    const row = { id: server.id, label: serverName(server) };
+    if (!owner) {
+      standalone.push({ ...row, connected: !hostDown(state, server.id) });
+      continue;
+    }
+
+    const boxId = server.computer_id ?? server.id;
+    const granterIds = new Set(granters.map(hub => hub.id));
+    const matches = serverPlaces.filter(place => place.boxId === boxId && granterIds.has(place.hubId));
+    const onlineMatches = matches.filter(place => isHubOn(place.hubId));
+    const connected = onlineMatches.some(place => place.reachable)
+      // A grant with no listed agents on any online computer has no place to report a failed read.
+      || (isHubOn(owner.id) && onlineMatches.length === 0 && !hostDown(state, server.id))
+      || hostReached(state, server.id);
+    granted.push({ ...row, connected, via: owner.id, ...asOf(connected, ...matches) });
+  }
+
   return [
-    ...sortHubs(state.hubs).flatMap((hub): SheetComputer[] => {
-      const connected = !!state.hubSessions[hub.id]?.reachable;
-      const servers = places
-        .filter((place) => isServer(place.id) && placeOf(place.id).hubId === hub.id)
-        .sort((a, b) => a.label.localeCompare(b.label, "ko") || a.id.localeCompare(b.id))
-        .map((place): SheetComputer => {
-          const answers = connected && place.reachable;
-          const row = serverForBox(state.servers, hub.id, placeOf(place.id).boxId);
-          return { id: place.id, label: row ? serverName(row) : place.label, connected: answers, via: hub.id, ...asOf(answers, place) };
-        });
+    ...hubs.flatMap((hub): SheetComputer[] => {
+      const connected = isHubOn(hub.id);
+      const servers = granted.filter(row => row.via === hub.id);
+      for (const place of serverPlaces) {
+        if (place.hubId !== hub.id || serverForBox(state.servers, hub.id, place.boxId)) continue;
+        const answers = connected && place.reachable;
+        servers.push({ id: place.id, label: place.label, connected: answers, via: hub.id, ...asOf(answers, place) });
+      }
+      servers.sort((a, b) => a.label.localeCompare(b.label, "ko") || a.id.localeCompare(b.id));
       const own = places.find((place) => place.id === hub.id);
       return [{ id: hub.id, label: hubListLabel(hub), connected, ...asOf(connected, own) }, ...servers];
     }),
-    ...state.servers.map((server) => ({
-      id: server.id, label: serverName(server), connected: !hostDown(state, server.id),
-    })),
+    ...standalone,
   ];
 }
 
-/** What the foot's computers entry says of the sheet's rows: how many answer,
- * and the name of what doesn't when it is one thing. A computer that can't be
- * reached takes its servers with it, so what is out counts by its root: a
- * computer or SSH host, or a server whose own computer answers. A name that a
- * row which answers also has (a computer paired twice) is not named. */
+function asOf(connected: boolean, ...places: (PlaceReach | undefined)[]) {
+  if (connected) return {};
+  const readings = places.flatMap(place => place?.readAtMs ?? []);
+  return readings.length ? { asOfMs: Math.max(...readings) } : {};
+}
+
+/** Count every row that answers, including servers reached directly. When
+ * naming the one thing that's away, group unreachable servers with their
+ * offline computer. Skip a name shared by a connected row. */
 export function footComputers(computers: readonly SheetComputer[]): {
   readonly paired: number;
   readonly connected: number;
@@ -88,8 +114,14 @@ export function footComputers(computers: readonly SheetComputer[]): {
   };
 }
 
-/** An SSH host is down when its own check failed, or the census asked it and it listed nothing. The census
- * never asks one a paired computer lists: that one answers through the computer. */
+/** An unchecked host gives no evidence of direct reach while its computer is offline. */
+function hostReached(state: ComputersState, id: string): boolean {
+  const check = state.hostChecks[id];
+  if (check !== undefined) return check.reachable;
+  return state.reports?.find(report => report.server_id === id)?.outcome.state === "listed";
+}
+
+/** An SSH host is down when its own check failed, or the census asked it and it listed nothing. */
 function hostDown(state: Pick<ComputersState, "hostChecks" | "reports">, id: string): boolean {
   const check = state.hostChecks[id];
   const report = state.reports?.find((candidate) => candidate.server_id === id);
