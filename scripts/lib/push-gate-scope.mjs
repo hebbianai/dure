@@ -699,6 +699,7 @@ const SUITE_OWNS = Object.freeze({
   // microphone, or tests the process sampler on macOS.
   desktop: (path) =>
     path === FIXTURE_EXECUTABLE_PATH ||
+    path === ERROR_REPORT_VALUES_PATH ||
     [
       "src-tauri/",
       "plugins/",
