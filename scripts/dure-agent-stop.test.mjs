@@ -60,6 +60,14 @@ describe("dure stop", () => {
     expect(f.operations().slice(-3)).toEqual(["agent_runtime.stop", "agent_conversation.inspect", "agent_conversation.read_queue"]);
   });
 
+  it("still stops when the waiting messages can't be counted, and says so", async () => {
+    const f = fixture({ observation: runtimeOf("agent-lead", { state: "restarting", interactionProfile: "structured_protocol" }),
+      capabilities: ["agent_runtime.projection.inspect", "agent_conversation.inspect"] });
+    const report = await f.collect("lead");
+    expect(report).toMatchObject({ ok: true, kept: true, unsent: { queued: null } });
+    expect(formatAgentStopReport(report, "lead")).toContain("Could not check how many messages are waiting.");
+  });
+
   it("ends the session and keeps the Agent, with no notice or removal", async () => {
     const f = fixture();
     const report = await f.collect("lead");
