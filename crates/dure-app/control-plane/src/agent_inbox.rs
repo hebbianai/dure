@@ -225,6 +225,12 @@ pub(crate) struct InboxMessageIds {
     pub(crate) input_id: String,
 }
 
+impl InboxMessageIds {
+    pub(crate) fn typing_key(&self) -> String {
+        format!("typed:{}", self.input_id)
+    }
+}
+
 /// Where the recipient receives Messages now.
 pub(crate) enum AgentInbox {
     /// A terminal Session's durable inbox; the Session is woken to read it.
@@ -852,6 +858,8 @@ async fn open_message(
 /// A sender that must remember the final Host call across restarts.
 pub(crate) enum Typing<'a> {
     Work(WorkTyping<'a>),
+    /// The original outcome ID survives a change of recipient.
+    QuietChild(&'a str),
     PullRequest(&'a Delivery),
     Review(i64),
     Context {
@@ -866,10 +874,22 @@ impl Typing<'_> {
     async fn record(
         &self,
         state: &ServiceState,
+        ids: &InboxMessageIds,
         sending: bool,
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Work(work) => work.record(sending).await,
+            Self::QuietChild(outcome) => {
+                if !state
+                    .store
+                    .record_child_typing(outcome, &ids.interaction_id, &ids.typing_key(), sending)
+                    .await
+                    .map_err(crate::orchestration_store_error)?
+                {
+                    return Err(RECIPIENT_BUSY.into());
+                }
+                Ok(())
+            }
             Self::Review(id) => {
                 let status = if sending { "uncertain" } else { "waiting" };
                 if !state.is_mutation_authority()
@@ -920,7 +940,7 @@ async fn type_message(
         Claim::Held(claim) => claim,
     };
     let text = message.typed();
-    let typed_key = format!("typed:{key}");
+    let typed_key = message.ids.typing_key();
     let request = if at_start {
         WorkflowPromptDeliveryRequestV1 {
             runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux")
@@ -948,7 +968,7 @@ async fn type_message(
         return Err(RECIPIENT_UNAVAILABLE.into());
     }
     if let Some(typing) = &typing {
-        typing.record(state, true).await?;
+        typing.record(state, &message.ids, true).await?;
     }
     let outcome = match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(_) => {
@@ -985,7 +1005,7 @@ async fn type_message(
                     let sender = match typing {
                         // Its row says what became of it, and only the person
                         // sends it again.
-                        Some(Typing::Context { .. }) => return Ok(()),
+                        Some(Typing::Context { .. } | Typing::QuietChild(_)) => return Ok(()),
                         Some(Typing::Work(work)) => HeldFor::Note(HeldNote {
                             key,
                             attempt: HeldAttempt::Work(work.attempt()),
@@ -1007,7 +1027,7 @@ async fn type_message(
         }
         Err(failure) if !failure.may_have_written => {
             if let Some(typing) = typing {
-                typing.record(state, false).await?;
+                typing.record(state, &message.ids, false).await?;
             }
             return Err(failure.code.into());
         }
