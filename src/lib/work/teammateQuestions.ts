@@ -21,7 +21,7 @@ export function questionPair(
 	if (!owner || !guest) return;
 	// An admission may succeed even when the channel grant failed. The
 	// owner can still revoke that membership, but cannot exchange messages.
-	if (!listed || listed.conversation.kind !== "channel" ||
+	if (listed?.conversation.kind !== "channel" ||
 		listed.conversation.visibility !== "private" || listed.placeNotice ||
 		listed.conversation.name !== channel.agentName || !listed.granted.includes("thread.reply") || team.moreMembers?.has(key) ||
 		members?.length !== 2 || !members.includes(owner.principal) || !members.includes(guest.principal)) return { guest };
