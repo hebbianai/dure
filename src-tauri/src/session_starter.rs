@@ -687,10 +687,10 @@ mod tests {
         symlink(&outside, &symlink_hex).unwrap();
         let plists_dir = install_root.join(".plists");
         fs::create_dir_all(&plists_dir).unwrap();
-        drop(child.0.take().map(|mut c| {
+        if let Some(mut c) = child.0.take() {
             let _ = c.kill();
             let _ = c.wait();
-        }));
+        }
         ensure_installed(&resources_v2, &home, &verify_ok).unwrap();
         assert!(
             !v1_dir.exists(),

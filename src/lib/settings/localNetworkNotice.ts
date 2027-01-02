@@ -75,7 +75,7 @@ export function hasLocalAgentOrTerminal(
 
 export const LOCAL_NETWORK_PROBE_INTERVAL_MS = 3_000;
 export const LOCAL_NETWORK_PROBE_MAX_MS = 30_000;
-export const LOCAL_NETWORK_PROBE_REQUIRED_PASSES = 2;
+const LOCAL_NETWORK_PROBE_REQUIRED_PASSES = 2;
 
 const STARTER_BUILD_UUID_RE =
 	/^[\dA-F]{8}-[\dA-F]{4}-[\dA-F]{4}-[\dA-F]{4}-[\dA-F]{12}$/;
