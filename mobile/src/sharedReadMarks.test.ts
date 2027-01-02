@@ -1,8 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
+
+const invoke = vi.hoisted(() =>
+	vi.fn(async () => ({ applied: true, readThrough: 3, code: null })),
+);
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
 import type { CensusModel } from "./censusView";
 import { homeRows, markedAgentId, readMarkKey } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
-import { createReadMarkWriter, readMarkTarget, readMarkTargetOf } from "./sharedReadMarks";
+import {
+	createReadMarkWriter,
+	createSharedSeenResults,
+	readMarkTarget,
+	readMarkTargetOf,
+} from "./sharedReadMarks";
 
 const now = 1_700_000_000_000;
 
@@ -171,5 +182,35 @@ describe("createReadMarkWriter", () => {
 		write({ ...target, readThrough: 5 });
 		write({ ...target, terminalEpoch: "u" });
 		expect(send).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("createSharedSeenResults", () => {
+	it("never raises read marks while the document is hidden (#5689)", () => {
+		invoke.mockClear();
+		localStorage.clear();
+		const listed = rows([session("a", {}, { terminalEpoch: "terminal-1", turns: 3, readThrough: 1 })]);
+		localStorage.setItem("dure.homeSeenResults.v1", JSON.stringify([[key("a"), Date.now()]]));
+		let visibility: DocumentVisibilityState = "hidden";
+		const visibilitySpy = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockImplementation(() => visibility);
+		const shared = createSharedSeenResults(() => listed);
+		try {
+			shared.readMarks();
+			expect(invoke).not.toHaveBeenCalled();
+
+			visibility = "visible";
+			shared.readMarks();
+			expect(invoke).toHaveBeenCalledTimes(1);
+			expect(invoke).toHaveBeenCalledWith("hub_mark_agent_read", {
+				id: "qa-hub",
+				input: { agentId: "agent-a", terminalEpoch: "terminal-1", readThrough: 3 },
+			});
+		} finally {
+			shared.dispose();
+			localStorage.clear();
+			visibilitySpy.mockRestore();
+		}
 	});
 });

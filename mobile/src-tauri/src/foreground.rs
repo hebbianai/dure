@@ -26,25 +26,15 @@ pub(crate) async fn app_in_front_and_unlocked(app: &tauri::AppHandle) -> bool {
     }
 }
 
+/// Dispatches `work` onto libSystem's GCD main queue rather than through tao's
+/// `run_on_main_thread`: tao's observer runs only in `kCFRunLoopDefaultMode`
+/// and would stall while the user scrolls WKWebView (`UITrackingRunLoopMode`)
+/// or during a background launch without an active scene, whereas the GCD main
+/// queue drains in common modes.
 #[cfg(target_os = "ios")]
-fn ios_in_front_and_unlocked() -> bool {
+pub(crate) fn run_on_main_queue<F: FnOnce() + Send + 'static>(work: F) {
     use std::ffi::c_void;
-    use std::sync::mpsc;
 
-    fn read_on_main(mtm: objc2::MainThreadMarker) -> bool {
-        let application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
-        application.applicationState() == objc2_ui_kit::UIApplicationState::Active
-            && application.isProtectedDataAvailable()
-    }
-
-    if let Some(mtm) = objc2::MainThreadMarker::new() {
-        return read_on_main(mtm);
-    }
-
-    // Dispatch directly onto libSystem's GCD main queue rather than through
-    // tao's `run_on_main_thread`: tao's observer runs only in
-    // `kCFRunLoopDefaultMode` and would stall while the user scrolls WKWebView
-    // (`UITrackingRunLoopMode`), whereas the GCD main queue drains in common modes.
     #[repr(C)]
     struct DispatchQueue {
         _private: [u8; 0],
@@ -57,20 +47,39 @@ fn ios_in_front_and_unlocked() -> bool {
             work: unsafe extern "C" fn(*mut c_void),
         );
     }
-    unsafe extern "C" fn run(context: *mut c_void) {
+    unsafe extern "C" fn run<F: FnOnce()>(context: *mut c_void) {
         // SAFETY: `context` came from `Box::into_raw` below and runs once.
-        let sender = unsafe { Box::from_raw(context.cast::<mpsc::SyncSender<bool>>()) };
-        let active = objc2::MainThreadMarker::new().is_some_and(read_on_main);
-        let _ = sender.send(active);
+        let work = unsafe { Box::from_raw(context.cast::<F>()) };
+        work();
     }
 
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let context = Box::into_raw(Box::new(sender)).cast::<c_void>();
+    let context = Box::into_raw(Box::new(work)).cast::<c_void>();
     // SAFETY: `_dispatch_main_q` is libSystem's process-lifetime main queue,
     // and `run` reclaims `context` when executed.
     unsafe {
-        dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), context, run);
+        dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), context, run::<F>);
     }
+}
+
+#[cfg(target_os = "ios")]
+fn ios_in_front_and_unlocked() -> bool {
+    use std::sync::mpsc;
+
+    fn read_on_main(mtm: objc2::MainThreadMarker) -> bool {
+        let application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
+        application.applicationState() == objc2_ui_kit::UIApplicationState::Active
+            && application.isProtectedDataAvailable()
+    }
+
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        return read_on_main(mtm);
+    }
+
+    let (sender, receiver) = mpsc::sync_channel(1);
+    run_on_main_queue(move || {
+        let active = objc2::MainThreadMarker::new().is_some_and(read_on_main);
+        let _ = sender.send(active);
+    });
     receiver
         .recv_timeout(std::time::Duration::from_secs(1))
         .unwrap_or(false)

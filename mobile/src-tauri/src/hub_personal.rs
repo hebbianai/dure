@@ -228,6 +228,13 @@ pub async fn hub_personal_query(
     result
 }
 
+/// Marking a conversation read requires the app to be active in the foreground
+/// and the device unlocked so a background launch or lock race cannot clear
+/// unread state (#5689). Explicit replies/opens are not blocked here.
+fn command_blocked_in_background(command: &PersonalCommand, app_in_front: bool) -> bool {
+    !app_in_front && matches!(command, PersonalCommand::MarkRead { .. })
+}
+
 /// Answer, mark read, or open the conversation with an agent.
 #[tauri::command]
 pub async fn hub_personal_command(
@@ -235,6 +242,12 @@ pub async fn hub_personal_command(
     id: String,
     input: PersonalCommandInput,
 ) -> Result<PersonalOutcome, CommandError> {
+    if matches!(input.command, PersonalCommand::MarkRead { .. }) {
+        let in_front = crate::foreground::app_in_front_and_unlocked(&app).await;
+        if command_blocked_in_background(&input.command, in_front) {
+            return Ok(PersonalOutcome::Failed(PersonalFailure::Unavailable));
+        }
+    }
     let reconciles_personal = input.box_id == OWN_BOX
         && matches!(
             input.command,
@@ -503,5 +516,21 @@ mod tests {
             assert!(command_on_stream(&mut stream, "token", command()).is_err());
             assert!(!stream.written.ends_with(&sent));
         }
+    }
+
+    #[test]
+    fn mark_read_requires_foreground_while_post_and_open_do_not() {
+        let mark_read = PersonalCommand::MarkRead {
+            conversation: "cnv-1".into(),
+            seq: 3,
+        };
+        let open = PersonalCommand::Open {
+            agent_id: "agent-1".into(),
+        };
+        let post = command().command;
+        assert!(command_blocked_in_background(&mark_read, false));
+        assert!(!command_blocked_in_background(&mark_read, true));
+        assert!(!command_blocked_in_background(&post, false));
+        assert!(!command_blocked_in_background(&open, false));
     }
 }

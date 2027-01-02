@@ -679,6 +679,43 @@ describe("the Work list over the last conversation", () => {
 		expect(kept.read).toBe(0);
 	});
 
+	it("keeps an unread last conversation unread locally and on the computer across a background start (#5689)", async () => {
+		localStorage.setItem(LAST, JSON.stringify({ talk }));
+		let visibility: DocumentVisibilityState = "hidden";
+		const visibilitySpy = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockImplementation(() => visibility);
+		try {
+			const kept = computer();
+			dispose = startApp(root);
+			await settled();
+
+			// Started in the background (e.g. a silent push wake): no page startup IPC,
+			// no conversation mounted, and nothing marked read or seen.
+			expect(native.invoke).not.toHaveBeenCalled();
+			expect(kept.read).toBe(0);
+			expect(localStorage.getItem("dure.homeSeenResults.v1")).toBeNull();
+			expect(root.querySelector(".workspace__behind")).toBeNull();
+			expect(root.querySelector(".talk")).toBeNull();
+
+			// Opening the app later shows Home over the unread last conversation, still
+			// unread locally and on the computer until the person actually opens it.
+			visibility = "visible";
+			document.dispatchEvent(new Event("visibilitychange"));
+			await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("A or B?"));
+			await settled();
+			expect(kept.read).toBe(0);
+			expect(native.invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("hub_personal_command");
+			expect(root.querySelector(".work-row--waits")).not.toBeNull();
+
+			// Explicitly opening the conversation marks it read as usual.
+			root.querySelector<HTMLButtonElement>(".work-row__open")?.click();
+			await vi.waitFor(() => expect(kept.read).toBe(1));
+		} finally {
+			visibilitySpy.mockRestore();
+		}
+	});
+
 	it("peeks without changing the conversation, and keeps both reading positions, files and the answer to a message", async () => {
 		const kept = await open();
 		const body = () => root.querySelector<HTMLElement>(".home__body")!;
