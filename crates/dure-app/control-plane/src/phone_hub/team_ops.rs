@@ -69,7 +69,7 @@ pub(super) async fn dispatch(
         None => None,
     };
     if required.is_some_and(|protected| protected != hosting.team.protected()) {
-        return Err(BackendDispatchError::from("team_protection_mismatch"));
+        return Err(BackendDispatchError::from("phone_hub_request_invalid"));
     }
     let body = &request;
     match operation {

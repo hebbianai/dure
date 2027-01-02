@@ -1929,14 +1929,14 @@ async fn team_protection_persists_without_mixing_trial_and_new_foundings() {
     let old = operation(&service, team_ops::CREATE, trial.clone()).await;
     let list = json!({ "schemaVersion": 1, "protected": true });
     let refused = service.dispatch(team_ops::LIST, &list).await.unwrap_err();
-    assert_eq!(refused.code, "team_protection_mismatch");
+    assert_eq!(refused.code, "phone_hub_request_invalid");
     let mut protected = trial.clone();
     protected["protected"] = json!(true);
     let refused = service
         .dispatch(team_ops::CREATE, &protected)
         .await
         .unwrap_err();
-    assert_eq!(refused.code, "team_protection_mismatch");
+    assert_eq!(refused.code, "phone_hub_request_invalid");
 
     switch(&service, false).await;
     let schema = json!({ "schemaVersion": 1 });
@@ -1962,7 +1962,7 @@ async fn team_protection_persists_without_mixing_trial_and_new_foundings() {
         .dispatch(team_ops::CREATE, &trial)
         .await
         .unwrap_err();
-    assert_eq!(refused.code, "team_protection_mismatch");
+    assert_eq!(refused.code, "phone_hub_request_invalid");
     let new = operation(&service, team_ops::CREATE, protected.clone()).await;
     assert_ne!(old["organizationId"], new["organizationId"]);
     service.shutdown().await;
