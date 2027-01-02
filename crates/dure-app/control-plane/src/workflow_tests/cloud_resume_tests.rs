@@ -543,6 +543,7 @@ async fn automatic_turns_omit_repeated_details_but_keep_the_local_words() {
     let wire = automatic("unchecked").await;
     assert!(!wire.contains("unchecked for"));
     assert!(wire.contains("redaction rules can't be read"));
+    dure_provider_profile::clear_project_redaction(&state.home, project).unwrap();
 
     let next = "Read /Users/sharedmarker/notes";
     assert_eq!(
