@@ -160,6 +160,15 @@ The backend keeps it and starts its runs, with the app closed too unless they
 run in a terminal. The first form starts a new agent each time, the second
 writes to one that exists. → schedules
 
+## Dated commitments
+
+When you promise a person or another agent something by a time, record it with
+`dure owe add --to person --due 09:00 "report status"` (or `--in 2h`).
+`dure owe list` lists open commitments owed by or to you, ordered by due time;
+`dure owe move ID --due ...`, `dure owe done ID` and `dure owe cancel ID`
+update them. Commitments live in the backend, survive compaction, restarts and
+account switches, and wake you when due. → owe
+
 ## Other computers
 
 `dure client host add ALIAS` adds a server from your SSH config and prints its

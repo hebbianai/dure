@@ -1,0 +1,731 @@
+use super::child_result_delivery_tests::{ChatConversation, RecordingCommands, chat_agent};
+use super::native_session_lookup_tests::seed_native_owner;
+use super::*;
+use dure_app::{COMMITMENT_CAPABILITY_V1, CommitmentPartyKindV1, NewCommitmentV1};
+
+async fn commitment_request(state: &Arc<ServiceState>, operation: &str, body: Value) -> Value {
+    request_over_test_connection(Arc::clone(state), operation, COMMITMENT_CAPABILITY_V1, body).await
+}
+
+struct ChatAgentFixture {
+    conversation: ChatConversation,
+    provider: Arc<RecordingCommands>,
+}
+
+async fn chat_agents_fixture(
+    agents: &[(&str, &str)],
+) -> (
+    TempDir,
+    Arc<ServiceState>,
+    BTreeMap<String, ChatAgentFixture>,
+) {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let mut chats = BTreeMap::new();
+    for (id, display_name) in agents {
+        let (conversation, provider) = chat_agent(
+            &state,
+            id,
+            display_name,
+            &format!("provider-{id}"),
+            &format!("interaction-{id}"),
+        )
+        .await;
+        chats.insert(
+            (*id).to_owned(),
+            ChatAgentFixture {
+                conversation,
+                provider,
+            },
+        );
+    }
+    (root, Arc::new(state), chats)
+}
+
+async fn drain_delivered(state: &ServiceState, chat: &ChatAgentFixture) -> Vec<String> {
+    let _ = state
+        .agent_conversations
+        .start_queued_turn(&chat.conversation.binding)
+        .await;
+    let mut all = chat.provider.inputs();
+    all.extend(chat.provider.steered());
+    all
+}
+
+#[tokio::test]
+async fn commitments_add_list_show_move_done_and_cancel_over_the_backend_wire() {
+    assert!(control_plane_capabilities().contains(&COMMITMENT_CAPABILITY_V1.to_owned()));
+    let (_root, state, _chats) =
+        chat_agents_fixture(&[("agent-scout", "scout"), ("agent-lead", "lead")]).await;
+
+    // Agent adds a commitment to another agent; counterpart resolves by durable AgentId.
+    let first = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "lead",
+            "dueAtMs": 2_000_000_000_000i64,
+            "text": "Deliver release checklist\r\nwith notes",
+            "idempotencyKey": "owe-key-1",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    assert_eq!(first["kind"], BACKEND_RESPONSE_KIND, "{first}");
+    assert_eq!(first["result"]["created"], true);
+    let first_id = first["result"]["commitment"]["commitmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(first_id.starts_with("owe-"), "{first_id}");
+    assert_eq!(first["result"]["commitment"]["owner"], "scout");
+    assert_eq!(first["result"]["commitment"]["ownerAgentId"], "agent-scout");
+    assert_eq!(first["result"]["commitment"]["counterpart"], "lead");
+    assert_eq!(first["result"]["commitment"]["counterpartKind"], "agent");
+    assert_eq!(
+        first["result"]["commitment"]["counterpartAgentId"],
+        "agent-lead"
+    );
+    assert_eq!(
+        first["result"]["commitment"]["text"],
+        "Deliver release checklist\nwith notes"
+    );
+
+    // Same idempotency key replays safely without creating a second commitment.
+    let replay = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "lead",
+            "dueAtMs": 2_000_000_000_000i64,
+            "text": "Deliver release checklist\nwith notes",
+            "idempotencyKey": "owe-key-1",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    assert_eq!(replay["result"]["created"], false);
+    assert_eq!(replay["result"]["commitment"]["commitmentId"], first_id);
+
+    // Empty idempotencyKey is rejected instead of silently ignored.
+    let empty_key = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "lead",
+            "dueAtMs": 2_000_000_000_000i64,
+            "text": "Something",
+            "idempotencyKey": "   ",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    assert_eq!(empty_key["kind"], BACKEND_ERROR_KIND, "{empty_key}");
+    assert_eq!(empty_key["error"]["code"], "backend_request_invalid");
+
+    // --to me inside an agent session resolves to that agent.
+    let self_owe = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "me",
+            "dueAtMs": 2_500_000_000_000i64,
+            "text": "Check nightly logs",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    assert_eq!(self_owe["kind"], BACKEND_RESPONSE_KIND, "{self_owe}");
+    assert_eq!(
+        self_owe["result"]["commitment"]["counterpartAgentId"],
+        "agent-scout"
+    );
+    assert_eq!(self_owe["result"]["commitment"]["counterpartKind"], "agent");
+    let self_id = self_owe["result"]["commitment"]["commitmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Earlier commitment to a person sorts ahead of the later ones.
+    let second = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "person",
+            "dueAtMs": 1_900_000_000_000i64,
+            "text": "Send morning report",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    let second_id = second["result"]["commitment"]["commitmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(second["result"]["commitment"]["counterpartKind"], "person");
+    assert!(second["result"]["commitment"]["counterpartAgentId"].is_null());
+
+    // Counterpart ("agent-lead") sees commitments owed to it by default.
+    let lead_view = commitment_request(
+        &state,
+        "commitment.list",
+        json!({ "schemaVersion": 1, "caller": { "agentId": "agent-lead" } }),
+    )
+    .await;
+    assert_eq!(
+        lead_view["result"]["commitments"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        lead_view["result"]["commitments"][0]["commitmentId"],
+        first_id
+    );
+
+    // Owner ("agent-scout") sees all three, ordered by dueAtMs ascending.
+    let scout_view = commitment_request(
+        &state,
+        "commitment.list",
+        json!({ "schemaVersion": 1, "caller": { "agentId": "agent-scout" } }),
+    )
+    .await;
+    let ids: Vec<&str> = scout_view["result"]["commitments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["commitmentId"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![second_id.as_str(), first_id.as_str(), self_id.as_str()]
+    );
+
+    // Show fetches one commitment in full.
+    let shown = commitment_request(
+        &state,
+        "commitment.show",
+        json!({ "schemaVersion": 1, "commitmentId": first_id }),
+    )
+    .await;
+    assert_eq!(shown["result"]["commitment"]["commitmentId"], first_id);
+
+    // Move updates dueAtMs and note (by owning agent).
+    let moved = commitment_request(
+        &state,
+        "commitment.move",
+        json!({
+            "schemaVersion": 1,
+            "commitmentId": second_id,
+            "dueAtMs": 2_100_000_000_000i64,
+            "note": "Waiting on nightly run",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    assert_eq!(moved["result"]["changed"], true);
+    assert_eq!(
+        moved["result"]["commitment"]["dueAtMs"],
+        2_100_000_000_000i64
+    );
+    assert_eq!(
+        moved["result"]["commitment"]["note"],
+        "Waiting on nightly run"
+    );
+
+    // Done marks first commitment done; cancel marks second and self cancelled.
+    let done = commitment_request(
+        &state,
+        "commitment.done",
+        json!({
+            "schemaVersion": 1,
+            "commitmentId": first_id,
+            "note": "Published",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    assert_eq!(done["result"]["commitment"]["status"], "done");
+    assert_eq!(done["result"]["commitment"]["note"], "Published");
+
+    // Person (no caller) can also cancel any agent's commitment.
+    let cancelled = commitment_request(
+        &state,
+        "commitment.cancel",
+        json!({ "schemaVersion": 1, "commitmentId": second_id, "note": "Superseded" }),
+    )
+    .await;
+    assert_eq!(cancelled["result"]["commitment"]["status"], "cancelled");
+
+    let cancelled_self = commitment_request(
+        &state,
+        "commitment.cancel",
+        json!({
+            "schemaVersion": 1,
+            "commitmentId": self_id,
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    assert_eq!(
+        cancelled_self["result"]["commitment"]["status"],
+        "cancelled"
+    );
+
+    // Open list is now empty; status=all returns all three closed commitments.
+    let open_after = commitment_request(
+        &state,
+        "commitment.list",
+        json!({ "schemaVersion": 1, "all": true }),
+    )
+    .await;
+    assert_eq!(open_after["result"]["commitments"], json!([]));
+    let all_after = commitment_request(
+        &state,
+        "commitment.list",
+        json!({ "schemaVersion": 1, "all": true, "status": "all" }),
+    )
+    .await;
+    assert_eq!(
+        all_after["result"]["commitments"].as_array().unwrap().len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn agents_cannot_create_or_mutate_commitments_owned_by_another_agent() {
+    let (_root, state, _chats) =
+        chat_agents_fixture(&[("agent-scout", "scout"), ("agent-lead", "lead")]).await;
+
+    // An agent cannot record a commitment owned by another agent (--by lead).
+    let spoofed_add = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "owner": "lead",
+            "to": "person",
+            "dueAtMs": 2_000_000_000_000i64,
+            "text": "Injected reminder",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    assert_eq!(spoofed_add["kind"], BACKEND_ERROR_KIND, "{spoofed_add}");
+    assert_eq!(spoofed_add["error"]["code"], "not_the_agent");
+
+    // Record a legitimate commitment owned by agent-lead (by person).
+    let legit = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "owner": "lead",
+            "to": "person",
+            "dueAtMs": 2_000_000_000_000i64,
+            "text": "Lead deliverable",
+        }),
+    )
+    .await;
+    assert_eq!(legit["kind"], BACKEND_RESPONSE_KIND, "{legit}");
+    let id = legit["result"]["commitment"]["commitmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // agent-scout cannot move, done, or cancel agent-lead's commitment.
+    for (op, body) in [
+        (
+            "commitment.move",
+            json!({
+                "schemaVersion": 1,
+                "commitmentId": id,
+                "dueAtMs": 2_100_000_000_000i64,
+                "caller": { "agentId": "agent-scout" },
+            }),
+        ),
+        (
+            "commitment.done",
+            json!({
+                "schemaVersion": 1,
+                "commitmentId": id,
+                "caller": { "agentId": "agent-scout" },
+            }),
+        ),
+        (
+            "commitment.cancel",
+            json!({
+                "schemaVersion": 1,
+                "commitmentId": id,
+                "caller": { "agentId": "agent-scout" },
+            }),
+        ),
+    ] {
+        let refused = commitment_request(&state, op, body).await;
+        assert_eq!(refused["kind"], BACKEND_ERROR_KIND, "{op}: {refused}");
+        assert_eq!(refused["error"]["code"], "not_the_agent", "{op}: {refused}");
+    }
+
+    // agent-lead CAN complete its own commitment.
+    let ok = commitment_request(
+        &state,
+        "commitment.done",
+        json!({
+            "schemaVersion": 1,
+            "commitmentId": id,
+            "caller": { "agentId": "agent-lead" },
+        }),
+    )
+    .await;
+    assert_eq!(ok["kind"], BACKEND_RESPONSE_KIND, "{ok}");
+    assert_eq!(ok["result"]["commitment"]["status"], "done");
+}
+
+#[tokio::test]
+async fn due_commitments_wake_owner_once_and_rearm_when_moved() {
+    let (_root, state, chats) = chat_agents_fixture(&[("agent-scout", "scout")]).await;
+    let scout = &chats["agent-scout"];
+
+    let added = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "person",
+            "dueAtMs": 5_000,
+            "text": "Send 09:00 summary",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    let id = added["result"]["commitment"]["commitmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Before due time: no wake delivered, next wake points to 5_000.
+    let next = crate::commitments::process_due_once(&state, 4_000).await;
+    assert_eq!(next, Some(5_000));
+    assert!(drain_delivered(&state, scout).await.is_empty());
+
+    // At due time: queues a wake turn for the idle agent once with commitment details.
+    let next = crate::commitments::process_due_once(&state, 5_000).await;
+    assert_eq!(next, None);
+    let first_delivery = drain_delivered(&state, scout).await;
+    assert_eq!(first_delivery.len(), 1);
+    assert!(first_delivery[0].contains(&id), "{}", first_delivery[0]);
+    assert!(
+        first_delivery[0].contains("Send 09:00 summary"),
+        "{}",
+        first_delivery[0]
+    );
+    let shown = commitment_request(
+        &state,
+        "commitment.show",
+        json!({ "schemaVersion": 1, "commitmentId": id }),
+    )
+    .await;
+    assert_eq!(shown["result"]["commitment"]["wakeOutcome"], "sent");
+    assert_eq!(shown["result"]["commitment"]["wokenForDueAtMs"], 5_000);
+
+    // Running again after already waking sends nothing duplicate.
+    assert_eq!(
+        crate::commitments::process_due_once(&state, 6_000).await,
+        None
+    );
+    assert_eq!(drain_delivered(&state, scout).await.len(), 1);
+
+    // Moving to a new due time clears wake state and wakes again at the new time.
+    let moved = commitment_request(
+        &state,
+        "commitment.move",
+        json!({ "schemaVersion": 1, "commitmentId": id, "dueAtMs": 9_000 }),
+    )
+    .await;
+    assert!(moved["result"]["commitment"]["wokenForDueAtMs"].is_null());
+    assert_eq!(
+        crate::commitments::process_due_once(&state, 8_000).await,
+        Some(9_000)
+    );
+    assert_eq!(drain_delivered(&state, scout).await.len(), 1);
+
+    assert_eq!(
+        crate::commitments::process_due_once(&state, 9_500).await,
+        None
+    );
+    assert_eq!(drain_delivered(&state, scout).await.len(), 2);
+}
+
+#[tokio::test]
+async fn compaction_reminder_steers_active_turns_without_waking_idle_agents_and_successor_appendix_stays_bounded()
+ {
+    let (_root, state, mut chats) = chat_agents_fixture(&[("agent-scout", "scout")]).await;
+    let scout_id = AgentIdV1::new("agent-scout").unwrap();
+
+    // Without open commitments, successor appendix is None and compaction reminder is a no-op.
+    assert!(
+        crate::commitments::successor_appendix(&state, &scout_id, 10_000, 1_536)
+            .await
+            .is_none()
+    );
+    crate::commitments::remind_after_compaction(&state, &scout_id, "conv-1", 10_000, 10_500).await;
+    assert!(
+        drain_delivered(&state, &chats["agent-scout"])
+            .await
+            .is_empty()
+    );
+
+    let added = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "person",
+            "dueAtMs": 9_000_000_000_000i64,
+            "text": "Decision on migration",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    let created_at_ms = added["result"]["commitment"]["createdAtMs"]
+        .as_i64()
+        .unwrap();
+    let id = added["result"]["commitment"]["commitmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Successor appendix carries the open commitment and stays within its byte budget.
+    let appendix =
+        crate::commitments::successor_appendix(&state, &scout_id, created_at_ms + 1_000, 1_536)
+            .await
+            .expect("open commitments appendix");
+    assert!(appendix.contains(&id), "{appendix}");
+    assert!(appendix.contains("Decision on migration"), "{appendix}");
+    assert!(appendix.len() <= 1_536);
+
+    // A tight budget falls back to the compact one-line summary, and zero fits nothing.
+    let compact =
+        crate::commitments::successor_appendix(&state, &scout_id, created_at_ms + 1_000, 80)
+            .await
+            .expect("compact fallback");
+    assert!(compact.contains("1 open commitment"), "{compact}");
+    assert!(compact.len() <= 80);
+    assert!(
+        crate::commitments::successor_appendix(&state, &scout_id, created_at_ms + 1_000, 10)
+            .await
+            .is_none()
+    );
+
+    // Compaction before the commitment existed does not remind.
+    crate::commitments::remind_after_compaction(
+        &state,
+        &scout_id,
+        "conv-1",
+        created_at_ms - 1,
+        created_at_ms + 1_000,
+    )
+    .await;
+    assert!(
+        drain_delivered(&state, &chats["agent-scout"])
+            .await
+            .is_empty()
+    );
+
+    // While the agent is idle, compaction reminder uses AgentInbox::advise and does NOT start an
+    // unprompted turn or queue work.
+    let stop_end = created_at_ms + 500;
+    crate::commitments::remind_after_compaction(
+        &state,
+        &scout_id,
+        "conv-1",
+        stop_end,
+        stop_end + 100,
+    )
+    .await;
+    assert!(
+        drain_delivered(&state, &chats["agent-scout"])
+            .await
+            .is_empty()
+    );
+
+    // Start an active turn on the Chat agent, advance past the 5-minute advisory backoff,
+    // and verify the reminder steers into the active turn exactly once for this compaction stop.
+    {
+        let scout = chats.get_mut("agent-scout").unwrap();
+        let started = scout.conversation.lifecycle(
+            "scout-turn-start",
+            AgentTimelineLifecycleStateV1::TurnStarted,
+        );
+        scout.conversation.commit(&state, vec![started]).await;
+    }
+    let after_backoff = stop_end + 400_000;
+    crate::commitments::remind_after_compaction(
+        &state,
+        &scout_id,
+        "conv-1",
+        stop_end,
+        after_backoff,
+    )
+    .await;
+    crate::commitments::remind_after_compaction(
+        &state,
+        &scout_id,
+        "conv-1",
+        stop_end,
+        after_backoff + 400_000,
+    )
+    .await;
+    let steered = chats["agent-scout"].provider.steered();
+    assert_eq!(steered.len(), 1, "{steered:?}");
+    assert!(steered[0].contains(&id), "{}", steered[0]);
+    assert!(
+        steered[0].contains("Decision on migration"),
+        "{}",
+        steered[0]
+    );
+}
+
+#[tokio::test]
+async fn unavailable_terminal_agent_keeps_retry_and_does_not_starve_other_agents() {
+    let (_root, state, chats) = chat_agents_fixture(&[("agent-scout", "scout")]).await;
+    let scout = &chats["agent-scout"];
+
+    // An app-started terminal agent has a checkpoint binding but no managed runtime selection.
+    seed_native_owner(&state, "agent-terminal", "sess-term-1", "ws-term-1").await;
+
+    // Seed 35 overdue commitments (more than DUE_BATCH_LIMIT=32) for the unreachable terminal
+    // agent ahead of one overdue commitment for the live Chat agent.
+    for i in 0..35i64 {
+        state
+            .store
+            .add_commitment(
+                &NewCommitmentV1 {
+                    commitment_id: format!("owe-term{i:06x}"),
+                    owner: "terminal-worker".into(),
+                    owner_agent_id: Some(AgentIdV1::new("agent-terminal").unwrap()),
+                    counterpart: "person".into(),
+                    counterpart_kind: CommitmentPartyKindV1::Person,
+                    counterpart_agent_id: None,
+                    text: format!("Terminal item {i}"),
+                    due_at_ms: 1_000 + i,
+                    idempotency_key: None,
+                },
+                500,
+            )
+            .await
+            .unwrap();
+    }
+    let scout_added = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "person",
+            "dueAtMs": 2_000,
+            "text": "Scout wake behind unavailable terminal",
+            "caller": { "agentId": "agent-scout" },
+        }),
+    )
+    .await;
+    let scout_id = scout_added["result"]["commitment"]["commitmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // One pass paginates past all 35 unavailable terminal commitments and wakes agent-scout.
+    let next = crate::commitments::process_due_once(&state, 5_000).await;
+    assert!(
+        next.is_some(),
+        "retry should be scheduled for unavailable terminal agent"
+    );
+
+    // The live Chat agent received its wake despite 35 unavailable rows ahead of it.
+    let delivered = drain_delivered(&state, scout).await;
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert!(delivered[0].contains(&scout_id), "{}", delivered[0]);
+
+    // The app-started terminal agent was NOT falsely settled as agent_gone.
+    let terminal_item = commitment_request(
+        &state,
+        "commitment.show",
+        json!({ "schemaVersion": 1, "commitmentId": "owe-term000000" }),
+    )
+    .await;
+    assert!(
+        terminal_item["result"]["commitment"]["wakeOutcome"].is_null(),
+        "{terminal_item}"
+    );
+}
+
+#[tokio::test]
+async fn ambiguous_agent_name_is_refused_and_gone_owner_settles_wake() {
+    let (_root, state, _chats) =
+        chat_agents_fixture(&[("agent-alpha", "worker"), ("agent-beta", "worker")]).await;
+
+    let ambiguous = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "worker",
+            "dueAtMs": 2_000_000_000_000i64,
+            "text": "Send diff",
+        }),
+    )
+    .await;
+    assert_eq!(ambiguous["kind"], BACKEND_ERROR_KIND, "{ambiguous}");
+    assert_eq!(ambiguous["error"]["code"], "commitment_multiple_agents");
+
+    let ambiguous_list = commitment_request(
+        &state,
+        "commitment.list",
+        json!({
+            "schemaVersion": 1,
+            "to": "worker",
+        }),
+    )
+    .await;
+    assert_eq!(
+        ambiguous_list["kind"], BACKEND_ERROR_KIND,
+        "{ambiguous_list}"
+    );
+    assert_eq!(
+        ambiguous_list["error"]["code"],
+        "commitment_multiple_agents"
+    );
+
+    // A commitment owned by a non-existent/unmanaged agent settles wake cleanly as agent_gone.
+    state
+        .store
+        .add_commitment(
+            &NewCommitmentV1 {
+                commitment_id: "owe-deadbeef00".into(),
+                owner: "ghost".into(),
+                owner_agent_id: Some(AgentIdV1::new("agent-ghost").unwrap()),
+                counterpart: "person".into(),
+                counterpart_kind: CommitmentPartyKindV1::Person,
+                counterpart_agent_id: None,
+                text: "Old promise".into(),
+                due_at_ms: 1_000,
+                idempotency_key: None,
+            },
+            500,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::commitments::process_due_once(&state, 2_000).await,
+        None
+    );
+    let shown = commitment_request(
+        &state,
+        "commitment.show",
+        json!({ "schemaVersion": 1, "commitmentId": "owe-deadbeef00" }),
+    )
+    .await;
+    assert_eq!(shown["result"]["commitment"]["wakeOutcome"], "agent_gone");
+}

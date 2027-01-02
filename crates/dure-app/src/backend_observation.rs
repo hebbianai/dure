@@ -42,6 +42,8 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_spawn.queue.list"
             | "agent_unfinished.changes.subscribe"
             | "agent_unfinished.list"
+            | "commitment.list"
+            | "commitment.show"
             | "work_claim.list"
             | "work_claim.progress"
     )
@@ -90,6 +92,8 @@ mod tests {
             "agent_spawn.queue.list",
             "agent_unfinished.changes.subscribe",
             "agent_unfinished.list",
+            "commitment.list",
+            "commitment.show",
             "work_claim.list",
             "work_claim.progress",
         ] {
@@ -116,6 +120,10 @@ mod tests {
             "agent_spawn.queue.reorder",
             "agent_spawn.queue.start_now",
             "agent_unfinished.dismiss",
+            "commitment.add",
+            "commitment.done",
+            "commitment.move",
+            "commitment.cancel",
             "work_claim.put",
             "work_claim.release",
         ] {

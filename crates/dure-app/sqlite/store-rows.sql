@@ -548,3 +548,7 @@ VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_timeline_row
 -- step 132 -> 133
 INSERT INTO client_outbox_clients (client_id, label, last_seen_at_ms, accepts_json)
 VALUES ('client-outbox-accepts-133', 'this computer 0123', 1699999980000, '["message","child_result","relay","recipient_words"]');
+
+-- step 133 -> 134
+INSERT INTO commitments (commitment_id, owner, owner_agent_id, counterpart, counterpart_kind, counterpart_agent_id, text, due_at_ms, status, note, idempotency_key, created_at_ms, updated_at_ms, closed_at_ms, woken_for_due_at_ms, woken_at_ms, wake_outcome, last_compaction_stop_ms)
+VALUES ('owe-0123456789', 'scout', 'agent-1', 'lead', 'agent', 'agent-2', 'Report release checks', 1700003600000, 'done', 'Sent after CI queue', 'owe-idem-134', 1699999980000, 1700000040000, 1700003660000, 1700003600000, 1700003601000, 'sent', 1700000100000);

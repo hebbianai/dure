@@ -177,6 +177,7 @@ mod caller_agent_claim;
 mod capability_wire;
 mod client_link;
 mod client_outbox;
+mod commitments;
 mod conversation_storage;
 mod macos_local_network;
 mod project_accounts;
@@ -905,6 +906,8 @@ struct ServiceState {
     rehost_watches: managed_rehost_recovery::RehostWatches,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,
+    commitments_wakeup: Notify,
+    commitments_compaction_backoff: commitments::CompactionReminderBackoff,
     runtime_idle: agent_runtime_transition_apply::deferred::idle::IdleRuntime,
     project_catalog_lock: Mutex<()>,
     workflow_lock: Mutex<()>,
@@ -4607,6 +4610,15 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| client_outbox::invoke(state, &request.operation, &request.body))
                 .await
         }
+        commitments::ADD
+        | commitments::LIST
+        | commitments::SHOW
+        | commitments::DONE
+        | commitments::MOVE
+        | commitments::CANCEL => {
+            boxed_operation(|| commitments::invoke(state, &request.operation, &request.body, peer))
+                .await
+        }
         work_claim::PUT | "work_claim.list" | "work_claim.progress" | "work_claim.release" => {
             if request.operation == "work_claim.progress"
                 && !request
@@ -5636,6 +5648,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
+                                        || commitments::PEER_OPERATIONS
+                                            .contains(&request.operation.as_str())
                                         || request.operation == inbox_wake_policy::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)

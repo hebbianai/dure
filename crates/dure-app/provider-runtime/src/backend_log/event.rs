@@ -1106,6 +1106,7 @@ log_codes! {
         PullRequestFollow => "pull_request_follow",
         PullRequestReview => "pull_request_review",
         AgentLifecycle => "agent_lifecycle",
+        Commitments => "commitments",
         Schedules => "schedules",
         AgentStartQueue => "agent_start_queue",
         ScheduleLifecycle => "schedule_lifecycle",

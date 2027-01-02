@@ -1,5 +1,5 @@
 // Commands that live in their own module and reach the selected backend:
-// `dure goal`, `dure claim`/`dure claims`, `dure storage` and `dure turn`.
+// `dure goal`, `dure claim`/`dure claims`, `dure owe`/`dure owes`, `dure storage` and `dure turn`.
 // Each module parses its own arguments; a usage error it throws exits 2.
 
 const COMMANDS = {
@@ -11,6 +11,10 @@ const COMMANDS = {
     const { runClaimCommand } = await import("./claim-command.mjs");
     return runClaimCommand(name, args, options);
   },
+  owe: async (args, options, name) => {
+    const { runOweCommand } = await import("./owe-command.mjs");
+    return runOweCommand(name, args, options);
+  },
   storage: async (args, options) => {
     const { runStorageCommand } = await import("./storage-command.mjs");
     return runStorageCommand(args, options);
@@ -21,6 +25,7 @@ const COMMANDS = {
   },
 };
 COMMANDS.claims = COMMANDS.claim;
+COMMANDS.owes = COMMANDS.owe;
 
 /** What `dure help` says of these commands, one block in its list. */
 export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch NAME] [--paths PATTERN...] [--check] [--json]
@@ -28,6 +33,11 @@ export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch 
                                       --release --issue N drops one issue. --release drops all for the holder.
   dure claims [--repo PATH | --all] [--json]
                                       List who claimed which issue, branch and paths
+  dure owe add --to <who> (--due <time> | --in <duration>) <text...>
+                                      Record a durable commitment; wakes the owner when due
+  dure owe [list] [--by <who>] [--to <who>] [--all] [--status open|done|cancelled|all] [--json]
+  dure owe done|move|cancel|show <id> ...
+                                      List, reschedule, complete, cancel or inspect commitments
   dure storage [--project PROJECT] [--all] [--json]
                                       Free space and build output per project and worktree (Beta)
   dure storage reclaim [--project PROJECT] [--yes] [--json]

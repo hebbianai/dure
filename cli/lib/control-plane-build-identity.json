@@ -235,6 +235,7 @@
       "team.personal_secret.v1",
       "backend.scope.v1",
       "agent_goal.v1",
+      "commitments.v1",
       "work_claim.v1",
       "work_claim.per_issue.v1",
       "work_claim.progress.v1",

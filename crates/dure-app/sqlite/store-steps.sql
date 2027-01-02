@@ -2718,3 +2718,34 @@ CREATE TABLE IF NOT EXISTS agent_history_index (
 
 -- step 132 -> 133 (oldest reader 53, oldest writer 53)
 ALTER TABLE client_outbox_clients ADD COLUMN accepts_json TEXT;
+
+-- step 133 -> 134 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS commitments (
+    commitment_id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    owner_agent_id TEXT,
+    counterpart TEXT NOT NULL,
+    counterpart_kind TEXT NOT NULL CHECK (counterpart_kind IN ('person', 'agent')),
+    counterpart_agent_id TEXT,
+    text TEXT NOT NULL,
+    due_at_ms INTEGER NOT NULL CHECK (due_at_ms >= 0),
+    status TEXT NOT NULL CHECK (status IN ('open', 'done', 'cancelled')),
+    note TEXT,
+    idempotency_key TEXT UNIQUE,
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= created_at_ms),
+    closed_at_ms INTEGER CHECK (closed_at_ms IS NULL OR closed_at_ms >= created_at_ms),
+    woken_for_due_at_ms INTEGER CHECK (woken_for_due_at_ms IS NULL OR woken_for_due_at_ms >= 0),
+    woken_at_ms INTEGER CHECK (woken_at_ms IS NULL OR woken_at_ms >= 0),
+    wake_outcome TEXT CHECK (wake_outcome IS NULL OR wake_outcome IN ('sent', 'agent_gone')),
+    last_compaction_stop_ms INTEGER CHECK (last_compaction_stop_ms IS NULL OR last_compaction_stop_ms >= 0)
+);
+CREATE INDEX IF NOT EXISTS commitments_open_due_idx
+ON commitments (due_at_ms, created_at_ms, commitment_id)
+WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS commitments_owner_agent_open_idx
+ON commitments (owner_agent_id, due_at_ms, commitment_id)
+WHERE status = 'open' AND owner_agent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS commitments_counterpart_agent_open_idx
+ON commitments (counterpart_agent_id, due_at_ms, commitment_id)
+WHERE status = 'open' AND counterpart_agent_id IS NOT NULL;
