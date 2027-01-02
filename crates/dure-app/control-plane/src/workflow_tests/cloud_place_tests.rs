@@ -904,7 +904,7 @@ async fn a_cloud_start_sent_again_is_refused_only_before_its_task_went_out() {
     };
     let body = json!({ "schemaVersion": 1, "idempotencyKey": "sent-again",
         "note": "Connect to windmill.lan", "providerId": "codex",
-        "worktree": { "kind": "cloud", "environmentId": "default" },
+        "worktree": { "kind": "cloud" },
         "place": { "kind": "project", "projectId": "child-result-project" } });
     let start = async || {
         let source = crate::agent_start::Source::DesktopOrCli;
