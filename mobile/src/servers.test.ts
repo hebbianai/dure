@@ -253,6 +253,14 @@ it("resolves either computer's box to the right SSH row and never borrows anothe
   expect(serverForBox(rows, "studio", "second")).toBeUndefined();
 });
 
+it("resolves a box to a pairing with no computer on record only where no row is the computer's own", () => {
+  const unrecorded = entry({ id: "build", paired: true });
+  const own = entry({ id: "second", computer_id: "build", paired: true, granted_by: ["laptop"] });
+  expect(serverForBox([unrecorded, own], "laptop", "build")).toBe(own);
+  expect(serverForBox([unrecorded, own], "studio", "build")).toBe(unrecorded);
+  expect(serverForBox([entry({ id: "build", paired: false })], "studio", "build")).toBeUndefined();
+});
+
 describe("serverLabelEdit and host detail form label intent (#2690)", () => {
   it("opens and saves the bare name of a second server", () => {
     const row = { ...entry({ id: "second", label: "build", paired: true }), display_label: "build · Studio Mac" };

@@ -31,7 +31,10 @@ export function serverName(row: { label: string; display_label?: string }): stri
 
 /** A box ID only has meaning within the computer that supplied it. */
 export function serverForBox<T extends ServerEntry>(servers: readonly T[], hub: string, box: string): T | undefined {
-  return servers.find(row => (row.computer_id ?? row.id) === box && row.granted_by?.includes(hub));
+  const named = servers.filter(row => (row.computer_id ?? row.id) === box);
+  return named.find(row => row.granted_by?.includes(hub))
+    // A pairing from before grants were recorded may be any computer's.
+    ?? named.find(row => row.paired && !row.granted_by?.length);
 }
 
 /** What a computer's answer says about the servers it gives this phone. */
