@@ -73,7 +73,7 @@ export function WorkNewRecovery({
 		<div className="space-y-2 px-1 text-meta">
 			{cause instanceof CloudTaskQuestion ? onAnswer && (
 				<div className="space-y-1.5 pb-2">
-					<p role="status" className="[overflow-wrap:anywhere]">{cause.message}</p>
+					<p role="status" className="text-status-warn [overflow-wrap:anywhere]">{cause.message}</p>
 					<div className="flex flex-wrap gap-2">
 						<Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => onAnswer("here")}>
 							{t("work.cloud.startHere")}

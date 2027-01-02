@@ -247,7 +247,7 @@ export const work: Record<string, string> = {
 	"work.cloud.loginWithRoom": "“{account}” 계정에는 여유가 있어요.",
 	"work.cloud.startRefused": "Codex Cloud에서 이 작업을 시작하지 못했습니다.",
 	"work.cloud.startRefusedWithMessage": "Codex Cloud에서 이 작업을 시작하지 못했습니다. Codex가 보낸 메시지: “{message}”",
-	"work.cloud.checkDetails": "이 작업을 보내면 {cloud}에 다음 정보가 전달됩니다. {details}",
+	"work.cloud.checkDetails": "이 작업을 보내면 {cloud}에 다음 정보가 전달됩니다: {details}.",
 	"work.cloud.checkTask": "이 작업에는 {cloud}에 보내기 전에 지우고 싶은 정보가 있을 수 있습니다.",
 	"work.cloud.detail.home_path": "홈 폴더 경로({line}번째 줄)",
 	"work.cloud.detail.email": "이메일 주소({line}번째 줄)",
