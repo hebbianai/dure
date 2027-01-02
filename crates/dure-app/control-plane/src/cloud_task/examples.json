@@ -5,6 +5,7 @@
   ["Use /vol/frost/teal/src", [["home_path",1]]],
   ["/home/보라새/작업을 확인해요. /home/lunarbird로 이동", [["home_path",1],["home_path",1]]],
   ["~/src /home/you /home/user/x /Users/username /home/name /home/me /home/runner/x /Users/Shared C:\\Users\\Public\\src", []],
+  ["C:\\Users\\… /Users/…/src /home/*/x /Users/$USER/src C:\\Users\\%USERNAME%\\src /Users/<name>/src", []],
   ["a@EXAMPLE.com me@example.org z@example.net me@bird.test me@reef.invalid name@sample.example a@b.localhost", []],
   ["git@github.com:sky/one 42+bird@users.noreply.github.com noreply@github.com NoReply@anthropic.com noreply@openai.com", []],
   ["가나다\nTry sky+test@bird.dev. 또는 hello@moon.dev에서 확인", [["email",2],["email",2]]],

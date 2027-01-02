@@ -218,7 +218,9 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
             .next()
             .unwrap_or_default();
         if own.is_none_or(|h| h.len() != prefix)
-            && (user.is_empty()
+            // "/Users/…", "/home/*" and "/Users/$USER" name nobody.
+            && (!user.contains(char::is_alphanumeric)
+                || user.starts_with(['$', '%'])
                 || matches!(
                     user.to_ascii_lowercase().as_str(),
                     "you" | "user" | "username" | "name" | "me" | "runner" | "shared" | "public"
