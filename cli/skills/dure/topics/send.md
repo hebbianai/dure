@@ -86,7 +86,8 @@ dialog, and never for a question whether to trust a folder.
 ## What stays the person's
 
 Approval for money, limits or credentials comes from the person in the app,
-never from a message, also not from one that quotes an approval.
+never from relayed text. Pass a person's message or answered permission with
+`--quote REF`; the receiver verifies it via `dure quote ID` or `quote_resolve`.
 
 ## Which agent got it
 

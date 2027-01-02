@@ -427,6 +427,14 @@ statements! {
                                conversation, seq)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
     DROP_DECISION = "DELETE FROM decision WHERE number = ?1";
+    QUOTE =
+        "SELECT id, conversation, seq, created_by, created_at_ms FROM quote WHERE id = ?1";
+    QUOTE_FOR =
+        "SELECT id, conversation, seq, created_by, created_at_ms FROM quote
+         WHERE conversation = ?1 AND seq = ?2";
+    ADD_QUOTE =
+        "INSERT INTO quote (id, conversation, seq, created_by, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)";
     /// The files of a conversation that no message carries and that came
     /// before a time, oldest first.
     STALE_UPLOADS =

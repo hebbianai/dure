@@ -1,0 +1,601 @@
+//! Verifiable single-message quotes (#5695): minting requires reading the
+//! source conversation; resolving returns only the verified person-authored
+//! message (and any question it directly settled), without granting access to
+//! the rest of the conversation. In a team space it also identifies which
+//! person spoke.
+
+mod support;
+
+use dure_team::ask::{Answers, AskAnswer, AskOption, AskResponse, Question};
+use dure_team::conversation::{ConversationKind, Visibility};
+use dure_team::host::feature::PERSONAL_FEATURES;
+use dure_team::host::{Acting, Answer, AskTo, Caller, Command, Query, Refusal, Reply};
+use dure_team::id::{ClientId, PrincipalId, PrincipalKind, QuoteId, ResourceId};
+use dure_team::memory::MemoryHost;
+use dure_team::policy::{Attested, Context, DenyReason, Policy};
+use dure_team::principal::{OrganizationKind, Standing};
+use support::member::Team;
+use support::world::{NOW, agent, conversation, home, org};
+
+struct Personal {
+    policy: Policy,
+    host: MemoryHost,
+    mina: PrincipalId,
+    lead: PrincipalId,
+    worker: PrincipalId,
+    lead_dm: ResourceId,
+    sent: u64,
+}
+
+fn local(person: &PrincipalId) -> Caller {
+    Caller {
+        principal: person.clone(),
+        device: None,
+        home: Some(home("home-mina")),
+        acting: None,
+        context: Context {
+            now_ms: NOW,
+            attested: Attested::No,
+        },
+    }
+}
+
+fn personal() -> Personal {
+    let policy = Policy::v1();
+    let mut host = MemoryHost::empty(org("org-mina")).with_features(PERSONAL_FEATURES);
+    let founded = host
+        .found_personal(&policy, NOW, "Personal")
+        .expect("founded");
+    let mina = founded.person;
+    let register = |host: &mut MemoryHost, name: &str| {
+        let cmd = Command::RegisterAgent {
+            agent: agent(name),
+            managers: Vec::new(),
+        };
+        let Ok(Reply::Agent { principal }) = host.run(&policy, &local(&mina), &cmd) else {
+            panic!("agent {name} registered");
+        };
+        principal
+    };
+    let lead = register(&mut host, "lead");
+    let worker = register(&mut host, "worker");
+    let lead_dm = conversation("dm-lead");
+    let open = Command::OpenDm {
+        with: lead.clone(),
+        via: None,
+    };
+    assert_eq!(
+        host.run_naming(&policy, &local(&mina), &open, &lead_dm),
+        Ok(Reply::Conversation {
+            id: lead_dm.clone(),
+        })
+    );
+    Personal {
+        policy,
+        host,
+        mina,
+        lead,
+        worker,
+        lead_dm,
+        sent: 0,
+    }
+}
+
+fn permission_choice() -> Question {
+    let option = |id: &str, label: &str| AskOption {
+        id: id.to_string(),
+        label: label.to_string(),
+        description_markdown: None,
+    };
+    Question {
+        response: Some(AskResponse::Select {
+            options: vec![option("1", "Approve"), option("2", "Deny")],
+            min_selections: 1,
+            max_selections: 1,
+        }),
+        permission: true,
+        ..Question::default()
+    }
+}
+
+impl Personal {
+    fn person(&self) -> Caller {
+        local(&self.mina)
+    }
+
+    fn as_agent(&self, principal: &PrincipalId) -> Caller {
+        Caller {
+            acting: Some(Acting {
+                agent: principal.clone(),
+                for_delivery: None,
+            }),
+            ..local(&self.mina)
+        }
+    }
+
+    fn post(&mut self, caller: &Caller, body: &str, edit: impl FnOnce(&mut Command)) -> u64 {
+        self.sent += 1;
+        let mut command = Command::Post {
+            conversation: self.lead_dm.clone(),
+            thread: None,
+            body: body.to_string(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            client_id: ClientId::new(format!("c-{}", self.sent)).expect("client id"),
+            ask: None,
+            answers: None,
+            replaces: None,
+            signed: None,
+        };
+        edit(&mut command);
+        let Ok(Reply::Posted { seq, .. }) = self.host.run(&self.policy, caller, &command) else {
+            panic!("posted");
+        };
+        seq
+    }
+
+    fn quote(&mut self, caller: &Caller, seq: u64) -> Result<QuoteId, Refusal> {
+        let command = Command::Quote {
+            conversation: self.lead_dm.clone(),
+            seq,
+        };
+        match self.host.run(&self.policy, caller, &command)? {
+            Reply::Quoted { id } => Ok(id),
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    }
+
+    fn resolve(
+        &self,
+        caller: &Caller,
+        id: &QuoteId,
+    ) -> Result<dure_team::quote::ResolvedQuote, Refusal> {
+        let query = Query::Quote { id: id.clone() };
+        match self.host.ask(&self.policy, caller, &query)? {
+            Answer::Quote(resolved) => Ok(*resolved),
+            other => panic!("unexpected answer: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn another_agent_verifies_a_persons_message_without_access_to_the_rest_of_the_dm() {
+    let mut ws = personal();
+    let person = ws.person();
+    let lead = ws.as_agent(&ws.lead);
+    let worker = ws.as_agent(&ws.worker);
+
+    let secret_msg = ws.post(&person, "Private note not to share.", |_| {});
+    let approved_msg = ws.post(
+        &person,
+        "Yes, deploy staging and let worker run it.",
+        |_| {},
+    );
+    let agent_msg = ws.post(&lead, "Got it, relaying to worker.", |_| {});
+
+    // Worker cannot read lead's DM or mint quotes from it.
+    assert_eq!(
+        ws.host.ask(
+            &ws.policy,
+            &worker,
+            &Query::Messages {
+                conversation: ws.lead_dm.clone(),
+                range: dure_team::conversation::Range::Latest,
+                limit: 20,
+            }
+        ),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    assert_eq!(
+        ws.quote(&worker, approved_msg),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    // Lead cannot quote its own non-question message.
+    assert_eq!(
+        ws.quote(&lead, agent_msg),
+        Err(Refusal::InvalidQuote("not_a_person".into()))
+    );
+
+    // Lead mints a quote of the person's message; repeating returns the same id.
+    let quote_id = ws.quote(&lead, approved_msg).expect("quote minted");
+    assert_eq!(ws.quote(&lead, approved_msg), Ok(quote_id.clone()));
+    assert!(quote_id.as_str().starts_with("quo-"));
+
+    // Worker resolves the single quoted message without reading lead's DM.
+    let resolved = ws.resolve(&worker, &quote_id).expect("quote resolved");
+    assert_eq!(resolved.id, quote_id);
+    assert_eq!(resolved.author.principal, ws.mina);
+    assert!(resolved.author.kind.is(PrincipalKind::PERSON));
+    assert_eq!(resolved.author.handle, None);
+    assert_eq!(resolved.author.display_name, None);
+    assert!(!resolved.author.signed);
+    assert_eq!(resolved.body, "Yes, deploy staging and let worker run it.");
+    assert_eq!(resolved.created_at_ms, NOW);
+    assert_eq!(resolved.edited_at_ms, None);
+    assert_eq!(resolved.place.organization_kind, OrganizationKind::Personal);
+    assert_eq!(resolved.place.conversation_kind, ConversationKind::Dm);
+    assert_eq!(resolved.place.with_agent, Some(agent("lead")));
+    assert_eq!(resolved.question, None);
+
+    // Worker still cannot read secret_msg or any other message in lead's DM.
+    assert_eq!(
+        ws.quote(&worker, secret_msg),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+    assert_eq!(
+        ws.resolve(
+            &worker,
+            &QuoteId::new("quo-00000000000000000000000000000000").expect("id")
+        ),
+        Err(Refusal::UnknownQuote)
+    );
+}
+
+#[test]
+fn answered_permission_question_resolves_paired_question_and_answer_from_either_seq() {
+    let mut ws = personal();
+    let person = ws.person();
+    let lead = ws.as_agent(&ws.lead);
+    let worker = ws.as_agent(&ws.worker);
+
+    let q_seq = ws.post(&lead, "May we deploy v2 to staging?", |cmd| {
+        if let Command::Post { ask, .. } = cmd {
+            *ask = Some(Box::new(permission_choice()));
+        }
+    });
+    // Cannot quote before the person answers.
+    assert_eq!(
+        ws.quote(&lead, q_seq),
+        Err(Refusal::InvalidQuote("not_answered".into()))
+    );
+
+    let a_seq = ws.post(&person, "", |cmd| {
+        if let Command::Post { answers, .. } = cmd {
+            *answers = Some(Box::new(Answers {
+                seq: q_seq,
+                value: Some(AskAnswer::Select {
+                    option_ids: vec!["1".to_string()],
+                }),
+            }));
+        }
+    });
+
+    // Quoting either the question or the person's answer yields the same quote id.
+    let from_question = ws.quote(&lead, q_seq).expect("quoted via question");
+    let from_answer = ws.quote(&lead, a_seq).expect("quoted via answer");
+    assert_eq!(from_question, from_answer);
+
+    let resolved = ws.resolve(&worker, &from_question).expect("resolved");
+    assert_eq!(resolved.body, "Approve");
+    assert!(resolved.author.kind.is(PrincipalKind::PERSON));
+    let question = resolved.question.expect("paired question");
+    assert!(question.permission);
+    assert_eq!(question.body, "May we deploy v2 to staging?");
+    assert_eq!(question.asked_by, ws.lead);
+    assert_eq!(question.asked_by_agent, Some(agent("lead")));
+    assert_eq!(
+        question.answer,
+        Some(AskAnswer::Select {
+            option_ids: vec!["1".to_string()]
+        })
+    );
+}
+
+#[test]
+fn agent_cannot_forge_a_permission_answer_with_set_ask_or_orphaned_deleted_question() {
+    let mut ws = personal();
+    let person = ws.person();
+    let lead = ws.as_agent(&ws.lead);
+    let worker = ws.as_agent(&ws.worker);
+
+    // Two open questions so a bare person reply doesn't automatically answer either.
+    let q1 = ws.post(&lead, "Delete production database?", |cmd| {
+        if let Command::Post { ask, .. } = cmd {
+            *ask = Some(Box::new(permission_choice()));
+        }
+    });
+    let _q2 = ws.post(&lead, "Use blue button?", |cmd| {
+        if let Command::Post { ask, .. } = cmd {
+            *ask = Some(Box::new(permission_choice()));
+        }
+    });
+    let bare_yes = ws.post(&person, "Yes", |_| {});
+
+    // Lead retroactively marks q1 answered by `bare_yes`.
+    assert_eq!(
+        ws.host.run(
+            &ws.policy,
+            &lead,
+            &Command::SetAsk {
+                conversation: ws.lead_dm.clone(),
+                seq: q1,
+                to: AskTo::Answered { by: bare_yes },
+            }
+        ),
+        Ok(Reply::Done)
+    );
+    // Quoting q1 is refused because the person never directly answered q1.
+    assert_eq!(
+        ws.quote(&lead, q1),
+        Err(Refusal::InvalidQuote("not_answered_directly".into()))
+    );
+    // Quoting `bare_yes` still works as a plain message with NO paired permission question.
+    let plain_id = ws.quote(&lead, bare_yes).expect("plain message quoted");
+    let plain = ws.resolve(&worker, &plain_id).expect("resolved");
+    assert_eq!(plain.body, "Yes");
+    assert_eq!(plain.question, None);
+
+    // Deleting a question invalidates quoting its card answer (cannot misrepresent "Approve").
+    let q3 = ws.post(&lead, "Delete temp cache?", |cmd| {
+        if let Command::Post { ask, .. } = cmd {
+            *ask = Some(Box::new(permission_choice()));
+        }
+    });
+    let a3 = ws.post(&person, "", |cmd| {
+        if let Command::Post { answers, .. } = cmd {
+            *answers = Some(Box::new(Answers {
+                seq: q3,
+                value: Some(AskAnswer::Select {
+                    option_ids: vec!["1".to_string()],
+                }),
+            }));
+        }
+    });
+    let q3_quote = ws.quote(&lead, a3).expect("quoted before delete");
+    assert_eq!(
+        ws.host.run(
+            &ws.policy,
+            &lead,
+            &Command::Delete {
+                conversation: ws.lead_dm.clone(),
+                seq: q3,
+                signed: None,
+            }
+        ),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        ws.resolve(&worker, &q3_quote),
+        Err(Refusal::InvalidQuote("question_deleted".into()))
+    );
+}
+
+#[test]
+fn live_edits_and_deletions_are_reflected_when_resolving_a_quote() {
+    let mut ws = personal();
+    let person = ws.person();
+    let lead = ws.as_agent(&ws.lead);
+    let worker = ws.as_agent(&ws.worker);
+
+    let seq = ws.post(&person, "Deploy to staging.", |_| {});
+    let id = ws.quote(&lead, seq).expect("quoted");
+
+    // Edit updates live resolved text and sets edited_at_ms.
+    let edit_caller = Caller {
+        context: Context {
+            now_ms: NOW + 5_000,
+            ..person.context.clone()
+        },
+        ..person.clone()
+    };
+    assert_eq!(
+        ws.host.run(
+            &ws.policy,
+            &edit_caller,
+            &Command::Edit {
+                conversation: ws.lead_dm.clone(),
+                seq,
+                body: "Hold off on staging.".to_string(),
+                signed: None,
+            }
+        ),
+        Ok(Reply::Done)
+    );
+    let updated = ws.resolve(&worker, &id).expect("resolved after edit");
+    assert_eq!(updated.body, "Hold off on staging.");
+    assert_eq!(updated.edited_at_ms, Some(NOW + 5_000));
+
+    // Deleting the message prevents resolving retracted words.
+    assert_eq!(
+        ws.host.run(
+            &ws.policy,
+            &person,
+            &Command::Delete {
+                conversation: ws.lead_dm.clone(),
+                seq,
+                signed: None,
+            }
+        ),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        ws.resolve(&worker, &id),
+        Err(Refusal::InvalidQuote("deleted".into()))
+    );
+}
+
+#[test]
+fn team_space_quote_identifies_which_person_spoke_and_hides_private_channel_name() {
+    let mut team = Team::founded("mina");
+    team.without_hurry();
+    team.add("theo", "organization.member");
+    team.add("sam", "organization.member");
+
+    // Private channel for mina and theo (sam is NOT in it).
+    let secret = conversation("secret-ops");
+    let create_private = Command::CreateChannel {
+        name: "secret-ops".to_string(),
+        visibility: Visibility::Private,
+        client_id: ClientId::new("c-priv").expect("id"),
+    };
+    assert_eq!(
+        team.host.run_naming(
+            &team.policy,
+            &team.caller("mina", Attested::Present),
+            &create_private,
+            &secret
+        ),
+        Ok(Reply::Conversation { id: secret.clone() })
+    );
+    assert_eq!(
+        team.run(
+            "mina",
+            &Command::AddMember {
+                conversation: secret.clone(),
+                person: team.id("theo"),
+            }
+        ),
+        Ok(Reply::Done)
+    );
+
+    // Open channel everyone can see.
+    let releases = conversation("releases");
+    let create_open = Command::CreateChannel {
+        name: "releases".to_string(),
+        visibility: Visibility::Open,
+        client_id: ClientId::new("c-open").expect("id"),
+    };
+    assert_eq!(
+        team.host.run_naming(
+            &team.policy,
+            &team.caller("mina", Attested::Present),
+            &create_open,
+            &releases
+        ),
+        Ok(Reply::Conversation {
+            id: releases.clone()
+        })
+    );
+
+    let channel_post = |conv: &ResourceId, cid: &str, body: &str| Command::Post {
+        conversation: conv.clone(),
+        thread: None,
+        body: body.to_string(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: ClientId::new(cid).expect("id"),
+        ask: None,
+        answers: None,
+        replaces: None,
+        signed: None,
+    };
+
+    // Mina posts in private channel; theo quotes it for sam.
+    let Ok(Reply::Posted { seq: priv_seq, .. }) = team.run(
+        "mina",
+        &channel_post(&secret, "c-p1", "Approved for production rollout."),
+    ) else {
+        panic!("mina posted");
+    };
+    let Ok(Reply::Quoted { id: priv_quote }) = team.run(
+        "theo",
+        &Command::Quote {
+            conversation: secret.clone(),
+            seq: priv_seq,
+        },
+    ) else {
+        panic!("theo minted quote");
+    };
+
+    // Sam cannot read secret-ops directly, nor mint quotes from it.
+    assert_eq!(
+        team.run(
+            "sam",
+            &Command::Quote {
+                conversation: secret.clone(),
+                seq: priv_seq,
+            }
+        ),
+        Err(Refusal::Denied(DenyReason::NoGrant))
+    );
+
+    // Sam resolves the quote and sees WHICH person spoke (mina), signed, without leaking private channel name.
+    let Ok(Answer::Quote(resolved)) = team.ask(
+        "sam",
+        &Query::Quote {
+            id: priv_quote.clone(),
+        },
+    ) else {
+        panic!("sam resolved quote");
+    };
+    assert_eq!(resolved.body, "Approved for production rollout.");
+    assert_eq!(resolved.author.principal, team.id("mina"));
+    assert_eq!(
+        resolved.author.handle.as_ref().map(|h| h.as_str()),
+        Some("mina")
+    );
+    assert_eq!(resolved.author.display_name.as_deref(), Some("mina"));
+    assert_eq!(
+        resolved.author.role.as_ref().map(|r| r.as_str()),
+        Some("organization.owner")
+    );
+    assert_eq!(resolved.author.standing, Some(Standing::Active));
+    assert!(resolved.author.signed);
+    assert_eq!(resolved.place.organization_kind, OrganizationKind::Team);
+    assert_eq!(resolved.place.conversation_kind, ConversationKind::Channel);
+    assert_eq!(resolved.place.channel_name, None);
+
+    // Open channel includes its channel name; theo joins before posting.
+    assert_eq!(
+        team.run(
+            "theo",
+            &Command::Join {
+                conversation: releases.clone(),
+            }
+        ),
+        Ok(Reply::Done)
+    );
+    let Ok(Reply::Posted { seq: open_seq, .. }) = team.run(
+        "theo",
+        &channel_post(&releases, "c-o1", "Tagging v1.2 now."),
+    ) else {
+        panic!("theo posted");
+    };
+    let Ok(Reply::Quoted { id: open_quote }) = team.run(
+        "theo",
+        &Command::Quote {
+            conversation: releases,
+            seq: open_seq,
+        },
+    ) else {
+        panic!("theo quoted open");
+    };
+    let Ok(Answer::Quote(open_resolved)) = team.ask(
+        "sam",
+        &Query::Quote {
+            id: open_quote.clone(),
+        },
+    ) else {
+        panic!("sam resolved open quote");
+    };
+    assert_eq!(open_resolved.author.principal, team.id("theo"));
+    assert_eq!(
+        open_resolved.author.handle.as_ref().map(|h| h.as_str()),
+        Some("theo")
+    );
+    assert_eq!(
+        open_resolved.author.role.as_ref().map(|r| r.as_str()),
+        Some("organization.member")
+    );
+    assert_eq!(
+        open_resolved.place.channel_name.as_deref(),
+        Some("releases")
+    );
+
+    // If the author (theo) later leaves/is removed, the quote still resolves
+    // with `standing: Removed` so receivers know they are a former member.
+    let remove_theo = team.removal("mina", "theo");
+    assert_eq!(team.run("mina", &remove_theo), Ok(Reply::Done));
+    let Ok(Answer::Quote(former)) = team.ask("sam", &Query::Quote { id: open_quote }) else {
+        panic!("sam resolved quote from former member");
+    };
+    assert_eq!(former.author.standing, Some(Standing::Removed));
+
+    // Once sam is removed from the organization, sam can no longer resolve the quote.
+    let remove_sam = team.removal("mina", "sam");
+    assert_eq!(team.run("mina", &remove_sam), Ok(Reply::Done));
+    assert!(matches!(
+        team.ask("sam", &Query::Quote { id: priv_quote }),
+        Err(Refusal::Revoked { .. })
+    ));
+}

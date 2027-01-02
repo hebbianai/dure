@@ -726,3 +726,142 @@ async fn a_personal_watch_refuses_an_agent_claim() {
     let answer = request(&state, "team.personal_watch", body).await;
     assert_eq!(refused(answer), "team_request_invalid");
 }
+
+#[tokio::test]
+async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_founding_on_miss() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    known_agent(&state, "agent-lead", "project-one").await;
+    known_agent(&state, "agent-worker", "project-one").await;
+
+    // Resolving an unknown quote before any personal workspace exists refuses
+    // without founding the workspace on disk.
+    let missing_id = dure_team::id::QuoteId::new("quo-00000000000000000000000000000001").unwrap();
+    let miss = query(
+        &state,
+        Some("agent-worker"),
+        &Query::Quote {
+            id: missing_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(miss["refused"], json!({ "refused": "unknown_quote" }));
+    assert!(status(&state).await["personal"]["organizationId"].is_null());
+
+    // Foreign / unknown agent claims are refused even before workspace founding.
+    let unknown_agent = query(
+        &state,
+        Some("agent-missing"),
+        &Query::Quote { id: missing_id },
+    )
+    .await;
+    assert_eq!(refused(unknown_agent), "team_agent_unknown");
+
+    // Open lead's DM with the person, ask a --permission question, and answer it.
+    let opened = request(
+        &state,
+        "team.personal_open",
+        json!({ "schemaVersion": 1, "agentId": "agent-lead" }),
+    )
+    .await
+    .unwrap();
+    let dm: ResourceId = serde_json::from_value(opened["conversation"].clone()).unwrap();
+    let question = dure_team::ask::Question {
+        response: Some(dure_team::ask::AskResponse::Select {
+            options: vec![
+                dure_team::ask::AskOption {
+                    id: "1".into(),
+                    label: "Approve".into(),
+                    description_markdown: None,
+                },
+                dure_team::ask::AskOption {
+                    id: "2".into(),
+                    label: "Deny".into(),
+                    description_markdown: None,
+                },
+            ],
+            min_selections: 1,
+            max_selections: 1,
+        }),
+        permission: true,
+        ..dure_team::ask::Question::default()
+    };
+    let asked = command(
+        &state,
+        Some("agent-lead"),
+        &Command::Post {
+            conversation: dm.clone(),
+            thread: None,
+            body: "Deploy v2 to staging?".into(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            client_id: client("c-q1"),
+            ask: Some(Box::new(question)),
+            answers: None,
+            replaces: None,
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    let q_seq = asked["reply"]["seq"].as_u64().unwrap();
+    let answered = command(
+        &state,
+        None,
+        &Command::Post {
+            conversation: dm.clone(),
+            thread: None,
+            body: String::new(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            client_id: client("c-a1"),
+            ask: None,
+            answers: Some(Box::new(dure_team::ask::Answers {
+                seq: q_seq,
+                value: Some(dure_team::ask::AskAnswer::Select {
+                    option_ids: vec!["1".into()],
+                }),
+            })),
+            replaces: None,
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(answered["reply"]["reply"], "posted");
+
+    // Lead mints a quote by the question's seq.
+    let quoted = command(
+        &state,
+        Some("agent-lead"),
+        &Command::Quote {
+            conversation: dm.clone(),
+            seq: q_seq,
+        },
+    )
+    .await
+    .unwrap();
+    let quote_id: dure_team::id::QuoteId =
+        serde_json::from_value(quoted["reply"]["id"].clone()).unwrap();
+
+    // `agent-worker` was never registered in the personal workspace and cannot
+    // read lead's DM, yet it resolves the single quote with enriched agent names.
+    let blocked_dm = query(&state, Some("agent-worker"), &latest(&dm))
+        .await
+        .unwrap();
+    assert_eq!(blocked_dm["refusedAtHome"], json!("not_registered"));
+
+    let resolved = query(&state, Some("agent-worker"), &Query::Quote { id: quote_id })
+        .await
+        .unwrap();
+    let quote = &resolved["answer"]["with"];
+    assert_eq!(quote["body"], "Approve");
+    assert_eq!(quote["author"]["kind"], "person");
+    assert_eq!(quote["place"]["withAgent"], "agent-lead");
+    assert!(quote["place"]["withAgentName"].as_str().is_some());
+    assert_eq!(quote["question"]["permission"], true);
+    assert_eq!(quote["question"]["body"], "Deploy v2 to staging?");
+    assert_eq!(quote["question"]["askedByAgent"], "agent-lead");
+    assert!(quote["question"]["askedByAgentName"].as_str().is_some());
+}

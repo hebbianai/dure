@@ -33,6 +33,7 @@ mod notify;
 mod page;
 mod post;
 mod query;
+mod quotes;
 mod react;
 mod read;
 mod recent;

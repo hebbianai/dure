@@ -26,7 +26,7 @@ use crate::host::{
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
-    OrgId, PrincipalId, ResourceId, ResourceKind, RoleName,
+    OrgId, PrincipalId, QuoteId, ResourceId, ResourceKind, RoleName,
 };
 use crate::identity::{
     self, EntryHash, Gone, IdentityKeys, LogHead, LoggedPerson, Membership, PublicKey,
@@ -36,6 +36,7 @@ use crate::names::kind;
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Policy, PolicyFacts, PolicySnapshot, RelationRow};
 use crate::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts, Standing};
+use crate::quote::Quote;
 use crate::resource::{ResourceRef, Scope};
 use crate::retention::Retention;
 
@@ -77,6 +78,8 @@ pub struct MemoryHost {
     decisions: BTreeMap<u64, Decision>,
     /// The highest number a decision was given.
     last_decision: u64,
+    /// Verifiable quote references, by quote id.
+    quotes: BTreeMap<QuoteId, Quote>,
     disk: Disk,
     retention: BTreeMap<Option<ResourceId>, Retention>,
     prefs: BTreeMap<(PrincipalId, Option<ResourceId>), NotificationPref>,
@@ -173,6 +176,7 @@ impl MemoryHost {
             uploads: BTreeMap::new(),
             decisions: BTreeMap::new(),
             last_decision: 0,
+            quotes: BTreeMap::new(),
             disk: Disk::default(),
             retention: BTreeMap::new(),
             prefs: BTreeMap::new(),
@@ -759,6 +763,8 @@ impl MemoryHost {
                         }
                     }
                     self.follows.retain(|(at, root), _| !gone(at, *root));
+                    self.quotes
+                        .retain(|_, quote| !swept(&quote.conversation, quote.seq));
                     if let Some(found) = self.conversations.get_mut(&conversation) {
                         found.purged_through = through;
                     }
@@ -772,6 +778,9 @@ impl MemoryHost {
                 }
                 Change::DropDecision { number } => {
                     self.decisions.remove(&number);
+                }
+                Change::PutQuote(quote) => {
+                    self.quotes.insert(quote.id.clone(), *quote);
                 }
                 Change::SetLimit { limit, place, to } => match to {
                     Some(to) => {
@@ -1471,6 +1480,17 @@ impl HostFacts for MemoryHost {
 
     fn last_decision(&self) -> u64 {
         self.last_decision
+    }
+
+    fn quote(&self, id: &QuoteId) -> Option<Quote> {
+        self.quotes.get(id).cloned()
+    }
+
+    fn quote_for(&self, conversation: &ResourceId, seq: u64) -> Option<Quote> {
+        self.quotes
+            .values()
+            .find(|quote| &quote.conversation == conversation && quote.seq == seq)
+            .cloned()
     }
 
     fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {

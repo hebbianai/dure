@@ -1,7 +1,7 @@
 //! The ids a host gives. It gives every one itself, and nobody chooses one.
 
 use crate::id::{
-    AttachmentId, DeliveryId, DeviceId, InviteId, PrincipalId, RelationId, ResourceId,
+    AttachmentId, DeliveryId, DeviceId, InviteId, PrincipalId, QuoteId, RelationId, ResourceId,
 };
 use crate::identity::MEMBER_DEVICE;
 
@@ -48,6 +48,10 @@ pub trait IdSource {
 
     fn attachment(&mut self) -> AttachmentId {
         AttachmentId::new(written("att-", self.random())).expect(VALID)
+    }
+
+    fn quote(&mut self) -> QuoteId {
+        QuoteId::new(written("quo-", self.random())).expect(VALID)
     }
 }
 

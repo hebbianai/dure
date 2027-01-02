@@ -9,12 +9,13 @@ use crate::decision::Decision;
 use crate::file::Upload;
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
-    PrincipalId, ResourceId, RoleName,
+    PrincipalId, QuoteId, ResourceId, RoleName,
 };
 use crate::identity::{self, EntryHash, Membership, PublicKey};
 use crate::member::{Charter, Device, Invite, Person};
 use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
+use crate::quote::Quote;
 use crate::retention::Retention;
 
 /// Which of a conversation's messages a page is read from.
@@ -282,6 +283,12 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// The highest number a decision was ever given here, also one taken
     /// away since: 0 before the first.
     fn last_decision(&self) -> u64;
+
+    /// The quote reference with this id.
+    fn quote(&self, id: &QuoteId) -> Option<Quote>;
+
+    /// The quote reference already minted for this exact message, if any.
+    fn quote_for(&self, conversation: &ResourceId, seq: u64) -> Option<Quote>;
 
     /// What every file kept for `member` weighs, whether a message carries
     /// it yet or not: each file's bytes rounded up to the kibibyte

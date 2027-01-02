@@ -613,3 +613,18 @@ CREATE INDEX message_replaced ON message (conversation, seq) WHERE replaced_by I
 -- Original deliveries have no update. The host keeps the previous
 -- delivery identity and the conversation position, never the old text.
 ALTER TABLE delivery ADD COLUMN message_update TEXT;
+
+-- step 20 -> 21
+-- Verifiable single-message quote references (#5695). Minting one requires
+-- reading its conversation; resolving one by its unguessable id returns only
+-- that message (and any question it directly settled), never the rest of the
+-- conversation.
+CREATE TABLE quote (
+    id TEXT NOT NULL PRIMARY KEY,
+    conversation TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq > 0),
+    created_by TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE (conversation, seq),
+    FOREIGN KEY (conversation, seq) REFERENCES message (conversation, seq)
+) STRICT, WITHOUT ROWID;

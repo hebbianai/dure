@@ -47,6 +47,7 @@ features! {
     CONVERSATIONS_ASK = "conversations.ask.v1",
     CONVERSATIONS_DECISIONS = "conversations.decisions.v1",
     MESSAGES_REPLACE = "messages.replace.v1",
+    MESSAGES_QUOTE = "messages.quote.v1",
 }
 
 /// What a host of this build offers a team. An app shows no control for what is
@@ -67,6 +68,7 @@ pub const FEATURES: &[&str] = &[
     MODERATION,
     CONVERSATIONS_MEMBERS,
     MESSAGES_READ,
+    MESSAGES_QUOTE,
 ];
 
 /// What a host of this build offers a personal workspace (#2651): its person
@@ -97,6 +99,7 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     CONVERSATIONS_DECISIONS,
     SEARCH,
     MESSAGES_REPLACE,
+    MESSAGES_QUOTE,
 ];
 
 fn offered<'r>(
@@ -180,6 +183,7 @@ impl Command {
             Self::KeepDecision { .. } | Self::RemoveDecision { .. } => {
                 vec![CONVERSATIONS_DECISIONS]
             }
+            Self::Quote { .. } => vec![MESSAGES_QUOTE],
             Self::SetLimit { limit, .. } => {
                 let counts = counted_by(limit);
                 std::iter::once(LIMITS).chain(counts).collect()
@@ -228,6 +232,7 @@ impl Query {
             Self::Notifications => Some(NOTIFICATIONS),
             Self::Audit { .. } => Some(AUDIT),
             Self::Decisions { .. } => Some(CONVERSATIONS_DECISIONS),
+            Self::Quote { .. } => Some(MESSAGES_QUOTE),
             Self::Hello | Self::Unsupported => None,
         }
     }

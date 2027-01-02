@@ -186,6 +186,13 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Denied,
                 ),
+                // Minting a quote exposes one message outside its conversation,
+                // so record it on that conversation as a read by others.
+                Command::Quote { conversation, .. } => (
+                    action::CONVERSATION_READ,
+                    within(conversation),
+                    Kept::OthersOnce,
+                ),
                 // What a joiner shows the owner, and nothing of anyone here.
                 Command::RevealJoin { .. } | Command::Settle { .. } | Command::Unsupported => {
                     return None;
@@ -218,7 +225,8 @@ impl Host<'_> {
                     conversation: None, ..
                 }
                 | Query::Recent { .. }
-                | Query::DirectWith { .. } => {
+                | Query::DirectWith { .. }
+                | Query::Quote { .. } => {
                     (action::CONVERSATION_READ, organization(), Kept::OthersOnce)
                 }
                 // Reading the audit is recorded for everyone who does.

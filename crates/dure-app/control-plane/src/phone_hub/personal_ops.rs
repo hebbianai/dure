@@ -27,8 +27,9 @@ use dure_app::{
 };
 use dure_team::conversation::Message;
 use dure_team::frame::Cursor;
+use dure_team::home::HomeRefusal;
 use dure_team::host::feature::MESSAGES_REPLACE;
-use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query, Reply};
+use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query, Refusal, Reply};
 use dure_team::id::{AgentRef, HomeId};
 use dure_team_sqlite::StoreError;
 use serde::Deserialize;
@@ -94,8 +95,18 @@ pub(super) async fn serve(
     match operation {
         QUERY => {
             let request: QueryRequest = parse(body)?;
-            let (opened, home) = opened(state, given).await?;
             let who = who(state, request.agent.as_ref()).await?;
+            // Resolving a quote never founds a personal workspace on disk when
+            // none exists yet.
+            if matches!(request.query, Query::Quote { .. }) && given.is_none() {
+                let Some(_) = existing(state).await? else {
+                    return Ok(decided::<Answer>(
+                        Decided::Refused(Refusal::UnknownQuote),
+                        |answer| json!({ "schemaVersion": 1, "answer": answer }),
+                    ));
+                };
+            }
+            let (opened, home) = opened(state, given).await?;
             let personal = matches!(who, Who::Person { .. });
             let mut query = request.query;
             let mut kept = Vec::new();
@@ -108,15 +119,31 @@ pub(super) async fn serve(
                 _ => None,
             };
             let asked = loop {
+                let quote_id = match &query {
+                    Query::Quote { id } => Some(id.clone()),
+                    _ => None,
+                };
                 let mut asked = opened
                     .ask(&home, who.clone(), query)
                     .await
                     .map_err(personal_error)?;
+                if matches!(asked, Decided::RefusedAtHome(HomeRefusal::NotRegistered))
+                    && matches!(who, Who::Agent(_))
+                    && let Some(id) = quote_id
+                {
+                    asked = opened
+                        .resolve_quote_as_local_agent(&home, id)
+                        .await
+                        .map_err(personal_error)?;
+                }
                 if let Decided::Done(answer) = &mut asked {
                     if personal {
                         opened
                             .project_orders(state, &home, answer, given.is_some())
                             .await;
+                    }
+                    if let Answer::Quote(quote) = answer {
+                        personal_direct::name_quote(state, &opened, quote).await?;
                     }
                     if let Answer::Recent(page) = answer {
                         personal_direct::name_parties(

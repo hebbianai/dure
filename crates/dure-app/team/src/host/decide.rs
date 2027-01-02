@@ -139,7 +139,8 @@ impl Ceiling {
             | Command::SetNotifications { .. }
             | Command::MutePerson { .. }
             | Command::FollowThread { .. }
-            | Command::KeepDecision { .. } => Self::Marks,
+            | Command::KeepDecision { .. }
+            | Command::Quote { .. } => Self::Marks,
             Command::Leave { .. }
             | Command::UnseatAgent { .. }
             | Command::Delete { .. }
@@ -453,6 +454,9 @@ impl<'a> Draft<'a> {
             }
             Command::RemoveDecision { number } => {
                 self.remove_decision(&self.themselves()?, *number)
+            }
+            Command::Quote { conversation, seq } => {
+                self.create_quote(&self.actor()?, conversation, *seq)
             }
         }
     }

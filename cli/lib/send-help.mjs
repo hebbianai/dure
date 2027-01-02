@@ -35,6 +35,8 @@ Send and check
                  Leave a message without typing into a busy terminal.
   --replaces KEY With --track in a local inbox, wake for the newest unread
                  update from you with this key and label. Older copies stay.
+  --quote REF    Attach a verifiable quote of a person's message (seq,
+                 conv:seq, or quo-...; max 5). See dure quote --help.
   --from NAME    Add " · label NAME" to the header (NAME and KEY: up to 64 chars).
   --json         Print the receipt or failure on stdout without message text.
 

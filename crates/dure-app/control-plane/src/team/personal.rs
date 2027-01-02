@@ -478,6 +478,34 @@ impl Opened {
         self.serve_as(home, &who, asked, Vec::new()).await
     }
 
+    /// Resolves a quote for a live local agent of this backend that has never
+    /// been registered in the personal workspace yet (#5695): read-only, with
+    /// no rows written, while still enforcing the workspace's agent and quote
+    /// feature flags.
+    pub(crate) async fn resolve_quote_as_local_agent(
+        &self,
+        home: &HomeId,
+        id: dure_team::id::QuoteId,
+    ) -> Result<Decided<Answer>, PersonalError> {
+        let query = Query::Quote { id };
+        let asked = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
+            if !host.features.contains(&dure_team::host::feature::AGENTS) {
+                return Served {
+                    answer: Err(Refusal::FeatureMissing {
+                        feature: dure_team::host::feature::AGENTS.to_string(),
+                    }),
+                    changes: Vec::new(),
+                    effects: Vec::new(),
+                };
+            }
+            serve_query(host, caller, &query)
+        };
+        let who = Who::Person {
+            present: BTreeSet::new(),
+        };
+        self.serve_as(home, &who, asked, Vec::new()).await
+    }
+
     /// Carries out a command of `who`: an agent's as it leaves this
     /// backend, the person's with what this backend knows of its agents
     /// filled in. A command only a backend sends on its own is never taken

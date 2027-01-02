@@ -32,10 +32,11 @@ import {
 } from "./send-unlisted-target.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
+import { extractQuotes, formatQuoteLines, prepareSendQuotes } from "./quote.mjs";
 
 const MESSAGE_OPTIONS = {
   "--file": 1, "--stdin": 0, "--workspace": 1, "--no-enter": 0, "--draft-wait": 1,
-  "--ignore-draft": 0, "--track": 0, "--urgent": 0, "--quiet": 0, "--from": 1, "--replaces": 1, "--backend": 1,
+  "--ignore-draft": 0, "--track": 0, "--urgent": 0, "--quiet": 0, "--from": 1, "--replaces": 1, "--quote": 1, "--backend": 1,
   "--json": 0, "--window-label": 1, "--idempotency-key": 1, "--help": 0, "-h": 0,
 };
 export const SEND_OPTIONS = { ...MESSAGE_OPTIONS, "--to-client": 0, "--parent": 0, "--via": 1, "--client": 1, "--wait-for-room": 1 };
@@ -166,6 +167,7 @@ export function formatDelivery(agent, input, opts) {
       apiVersion: "dure.send/v1", ok: !input.exitCode || (input.exitCode === 124 && input.firstPrompt?.state === "held"),
       target: { agentId: agent.id, sessionId: input.sessionId, workspaceId: input.workspaceId },
       receipt: input.receipt,
+      ...(opts.quotes?.length ? { quotes: opts.quotes } : {}),
       ...(input.firstPrompt ? { firstPrompt: input.firstPrompt } : {}),
       ...(diagnostic ? { diagnostic } : {}),
     })}\n`;
@@ -365,13 +367,16 @@ async function sendCommand(args, {
   ownBackend = appBackendContext, signal,
 }, onMissing) {
   const target = await fromInput(() => extractToClient(args));
-  if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient, signal });
+  if (target.toClient !== undefined) {
+    return runSendToClient(target, { parseOptions, targetBackend, sendToClient, requestBackend, environment, signal });
+  }
   const beforeLiteral = target.remaining.indexOf("--");
   const head = beforeLiteral < 0 ? target.remaining : target.remaining.slice(0, beforeLiteral);
   if (head.includes("--wait-for-room")) {
     throw invalidSendArguments("--wait-for-room applies only to --to-client. Nothing was sent.");
   }
-  const { sender, replaceKey, remaining: unattributed } = await fromInput(() => extractSender(target.remaining));
+  const { quotes: quoteRefs, remaining: unquoted } = await fromInput(() => extractQuotes(target.remaining));
+  const { sender, replaceKey, remaining: unattributed } = await fromInput(() => extractSender(unquoted));
   const { source, remaining: unsourced } = await fromInput(() => extractSource(unattributed));
   const guard = await fromInput(() => extractDraftGuard(unsourced));
   const remaining = guard.remaining;
@@ -437,7 +442,7 @@ async function sendCommand(args, {
     }
     // An Agent ID or its beginning that names nothing here may name the agent
     // of the computer whose message came here, as its answer line does (#2924).
-    const plain = !tracked && !opts.workspace && sender === undefined && replaceKey === undefined && !terminalOnly.length;
+    const plain = !tracked && !opts.workspace && sender === undefined && replaceKey === undefined && !quoteRefs.length && !terminalOnly.length;
     const left = found.notAgent && plain
       ? await sendToLinkedComputer(listed, text, { backend: lookupBackend, environment: caller, request: requestBackend, sendToClient })
       : undefined;
@@ -491,6 +496,21 @@ async function sendCommand(args, {
   const command = providerCommandName(text);
   if (command && sender !== undefined) {
     throw invalidSendArguments("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
+  }
+  if (command && quoteRefs.length > 0) {
+    throw invalidSendArguments("--quote cannot be attached to a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
+  }
+  if (quoteRefs.length > 0) {
+    let quoteIds;
+    try {
+      quoteIds = await prepareSendQuotes({ refs: quoteRefs, backend, remote, requestBackend, environment });
+    } catch (error) {
+      throw new SendFailure(error?.code ?? "dure_send_quote_failed", error.message);
+    }
+    opts.quotes = quoteIds;
+    const quoteBlock = formatQuoteLines(quoteIds);
+    text = `${text}\n\n${quoteBlock}`;
+    if (inbox) requireInputSize(text);
   }
   // An inbox message carries the header as its title and keeps its body
   // exact, but for the line that says how to answer an agent of this
@@ -676,9 +696,12 @@ async function runMessageStatus(args, { targetBackend, fail, readStatus = messag
   process.stdout.write(formatMessageStatus(message, { json }));
 }
 
-/** `dure send --to-client AGENT|--parent|--via PROFILE AGENT_ID [--client ID] [--wait-for-room DURATION] <text...>`. */
-async function runSendToClient({ toClient, clientId, waitForRoom, remaining }, { parseOptions, targetBackend, sendToClient, signal }) {
-  const parsed = await fromInput(() => extractSource(remaining));
+/** `dure send --to-client AGENT|--parent|--via PROFILE AGENT_ID [--client ID] [--wait-for-room DURATION] [--quote REF]... <text...>`. */
+async function runSendToClient({ toClient, clientId, waitForRoom, remaining }, {
+  parseOptions, targetBackend, sendToClient, requestBackend = performBackendProfileRequest, environment = process.env, signal,
+}) {
+  const { quotes: quoteRefs, remaining: unquoted } = await fromInput(() => extractQuotes(remaining));
+  const parsed = await fromInput(() => extractSource(unquoted));
   const terminator = parsed.remaining.indexOf("--");
   const flags = parsed.remaining.slice(0, terminator < 0 ? undefined : terminator);
   const unsupported = NOT_FOR_CLIENT.filter((flag) => flags.includes(flag));
@@ -687,11 +710,26 @@ async function runSendToClient({ toClient, clientId, waitForRoom, remaining }, {
   }
   const opts = parseOptions(parsed.remaining);
   if (asksForUsage(opts, parsed.source, 0, parsed.remaining)) return printSendHelp();
-  const text = await inputText(parsed.source, opts.rest);
+  let text = await inputText(parsed.source, opts.rest);
   if (!text) throw invalidSendArguments("Input text must not be empty");
+  if (quoteRefs.length > 0 && providerCommandName(text)) {
+    throw invalidSendArguments("--quote cannot be attached to a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
+  }
   // The outbox is this host's own backend's, where a target with no runtime
   // binding is, whichever profile is selected.
   const backend = await targetBackend();
+  let quoteIds = [];
+  if (quoteRefs.length > 0) {
+    try {
+      quoteIds = await prepareSendQuotes({ refs: quoteRefs, backend, remote: false, requestBackend, environment });
+    } catch (error) {
+      throw new SendFailure(error?.code ?? "dure_send_quote_failed", error.message);
+    }
+    text = `${text}\n\n${formatQuoteLines(quoteIds, { crossBackend: true })}`;
+    if (Buffer.byteLength(text, "utf8") > 16 * 1024) {
+      throw invalidSendArguments("Input text with its verifiable quote reference exceeds 16 KiB. Nothing was sent.");
+    }
+  }
   const interruption = waitForRoom !== undefined && signal === undefined ? captureInterruption({ takesBack: true }) : undefined;
   const activeSignal = signal ?? interruption?.signal;
   let receipt;
@@ -704,5 +742,5 @@ async function runSendToClient({ toClient, clientId, waitForRoom, remaining }, {
   } finally {
     interruption?.dispose();
   }
-  process.stdout.write(formatToClient(toClient, receipt, { json: opts.json }));
+  process.stdout.write(formatToClient(toClient, receipt, { json: opts.json, quotes: quoteIds }));
 }

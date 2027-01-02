@@ -17,7 +17,7 @@ use crate::decision::Decision;
 use crate::file::{Received, Upload};
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, InviteId, LimitKind,
-    PrincipalId, ResourceId,
+    PrincipalId, QuoteId, ResourceId,
 };
 use crate::identity::{
     self, DeviceCertificate, EntryHash, InviteStatement, JoinAnswer, LogEntry, LogHead, PublicKey,
@@ -27,6 +27,7 @@ use crate::member::{Charter, Device, Invite, Join, Person};
 use crate::notify::{Alert, NotificationPref};
 use crate::policy::{Actor, Context, DenyReason, RelationRow, RowError};
 use crate::principal::PrincipalFacts;
+use crate::quote::Quote;
 use crate::retention::Retention;
 use crate::wire::or_bare;
 
@@ -350,6 +351,12 @@ pub enum Command {
     RemoveDecision {
         number: u64,
     },
+    /// Mints (or returns an existing) verifiable reference to a single
+    /// person-authored message or answered non-secret question (#5695).
+    Quote {
+        conversation: ResourceId,
+        seq: u64,
+    },
     /// A command this build does not know. It is refused, never guessed at.
     #[serde(other)]
     Unsupported,
@@ -427,6 +434,10 @@ pub enum Reply {
         number: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left: Option<Box<Decision>>,
+    },
+    /// A verifiable quote reference minted for the named message (#5695).
+    Quoted {
+        id: QuoteId,
     },
     /// A reply a newer host gave that this build does not know. The
     /// command was carried out; no more is known of what it answered.
@@ -554,6 +565,11 @@ pub enum Refusal {
     /// question answered on its card, a permission, or one asked for no
     /// project.
     InvalidDecision(Why),
+    /// No such verifiable quote reference exists.
+    UnknownQuote,
+    /// That message cannot be quoted or resolved as a verifiable quote
+    /// (for example: not authored by a person, deleted, unanswered, or a secret).
+    InvalidQuote(Why),
     TooManyAttachments,
     /// No such file for the author to attach, or for the asker to fetch
     /// through that message. Someone else's file, one of another
@@ -859,6 +875,8 @@ pub enum Change {
     DropDecision {
         number: u64,
     },
+    /// Keeps a verifiable quote reference to one person-authored message.
+    PutQuote(Box<Quote>),
     /// Appends an entry to the audit log. It names its own place and the
     /// hash of the entry before it: a store that finds either wrong
     /// refuses the whole change set.
@@ -913,6 +931,7 @@ impl Change {
             | Self::EditMessage { .. }
             | Self::PutUpload(_)
             | Self::PutDecision(_)
+            | Self::PutQuote(_)
             | Self::AddDelivery(_) => true,
             Self::SetReaction { on, .. } => *on,
             // An entry that lets someone in adds them, and one of a kind this
