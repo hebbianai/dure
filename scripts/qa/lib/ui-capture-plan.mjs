@@ -795,6 +795,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["full-en", "full-ko", "partial-prior-en", "partial-prior-ko", "older-host-en", "older-host-ko"],
     about: "Settings › Stats and usage › Usage by agent with own/fork/unknown split, model and login detail, incomplete prior span, and older-host fallback in English and Korean",
   },
+  "work-pinned-reorder": {
+    page: "scripts/qa/work-pinned-reorder.fixture.html",
+    viewport: { width: 304, height: 500 },
+    viewportForScene: (scene) =>
+      scene === "menu" ? { width: 520, height: 560 } : undefined,
+    scenes: ["drag-reorder", "drag-pin", "menu"],
+    about: "Work Pinned group during drag reorder, dragging an unpinned row into Pinned, and Move up / Move down in the row menu (#5685)",
+  },
 });
 
 export const UI_CAPTURE_USAGE = `Usage: pnpm ui:capture <fixture> [--before [<ref>]]

@@ -13,18 +13,27 @@ export function useWorkGroupDrop(dropOf: (key: string) => (() => void) | undefin
 	useEffect(() => {
 		if (dragged === null) setOver(false);
 	}, [dragged]);
+	const handleDragOver = (event: DragEvent<HTMLElement>) => {
+		if (!isWorkConversationDrag(event.nativeEvent)) return;
+		const key = useWorkConversationStore.getState().dragged;
+		const takes = key !== null && dropOf(key) !== undefined;
+		setOver(takes);
+		if (!takes) return;
+		event.preventDefault();
+		event.dataTransfer.dropEffect = "move";
+	};
 	return {
 		over,
-		onDragOver(event: DragEvent<HTMLElement>) {
-			if (!isWorkConversationDrag(event.nativeEvent)) return;
-			const key = useWorkConversationStore.getState().dragged;
-			const takes = key !== null && dropOf(key) !== undefined;
-			setOver(takes);
-			if (!takes) return;
-			event.preventDefault();
-			event.dataTransfer.dropEffect = "move";
-		},
+		// WebKit routes dragover reliably only when dragenter is also cancelled.
+		onDragEnter: handleDragOver,
+		onDragOver: handleDragOver,
 		onDragLeave(event: DragEvent<HTMLElement>) {
+			if (
+				event.relatedTarget instanceof Node &&
+				event.currentTarget.contains(event.relatedTarget)
+			) {
+				return;
+			}
 			if (dragLeftArea(event)) setOver(false);
 		},
 		onDrop(event: DragEvent<HTMLElement>) {

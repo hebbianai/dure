@@ -76,4 +76,49 @@ describe("an agent's pin in the store", () => {
 		await rehydrateAppStoreFromDurableStorage();
 		expect(useStore.getState().pinnedPanes).toEqual(loaded);
 	});
+
+	it("places and reorders pinned agents, keeps newly pinned agents last, and persists order across restart (#5685)", async () => {
+		const { setAgentPinned, placeAgentPin } = useStore.getState();
+		setAgentPinned("local", "a", true);
+		setAgentPinned("local", "b", true);
+		setAgentPinned("office", "c", true);
+
+		placeAgentPin("office", "c", { profile: "local", agentId: "a", position: "before" });
+		expect(pinnedAgents(useStore.getState().pinnedPanes)).toEqual([
+			{ profile: "office", agentId: "c" },
+			{ profile: "local", agentId: "a" },
+			{ profile: "local", agentId: "b" },
+		]);
+
+		// Dragging an unpinned agent into the middle pins it at that exact place.
+		placeAgentPin("local", "d", { profile: "local", agentId: "b", position: "before" });
+		expect(pinnedAgents(useStore.getState().pinnedPanes)).toEqual([
+			{ profile: "office", agentId: "c" },
+			{ profile: "local", agentId: "a" },
+			{ profile: "local", agentId: "d" },
+			{ profile: "local", agentId: "b" },
+		]);
+
+		// Newly pinned agents still go last.
+		setAgentPinned("local", "e", true);
+		expect(pinnedAgents(useStore.getState().pinnedPanes).map(({ agentId }) => agentId)).toEqual([
+			"c",
+			"a",
+			"d",
+			"b",
+			"e",
+		]);
+
+		// Survives flush + rehydrate (restart / other window reload).
+		await durableAppStorage.flush();
+		useStore.setState({ pinnedPanes: {} });
+		await rehydrateAppStoreFromDurableStorage();
+		expect(pinnedAgents(useStore.getState().pinnedPanes)).toEqual([
+			{ profile: "office", agentId: "c" },
+			{ profile: "local", agentId: "a" },
+			{ profile: "local", agentId: "d" },
+			{ profile: "local", agentId: "b" },
+			{ profile: "local", agentId: "e" },
+		]);
+	});
 });

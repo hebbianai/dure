@@ -195,6 +195,33 @@ describe("the menu of a Work row (#2965)", () => {
 		expect(mocks.pin).toHaveBeenLastCalledWith(pinned, false);
 	});
 
+	it("offers Move up and Move down in the row menu for pinned rows and updates the pin order (#5685)", () => {
+		const first = row("first", true);
+		const second = row("second", true);
+		if (!first.agent || !second.agent) throw new Error("Missing agents");
+		first.agent.pinned = 0;
+		second.agent.pinned = 1;
+		useStore.getState().setAgentPinned("local", "first", true);
+		useStore.getState().setAgentPinned("local", "second", true);
+		mocks.rows = [first, second];
+		render(<WorkConversationList />);
+
+		// Top pinned row: Move up disabled, Move down enabled.
+		fireEvent.contextMenu(named("first"));
+		const moveUp = screen.getByRole("menuitem", { name: t("work.row.moveUp") });
+		const moveDown = screen.getByRole("menuitem", { name: t("work.row.moveDown") });
+		expect(moveUp.getAttribute("aria-disabled")).toBe("true");
+		expect(moveDown.getAttribute("aria-disabled")).toBeNull();
+		fireEvent.click(moveDown);
+		expect(Object.keys(useStore.getState().pinnedPanes)).toEqual([
+			"@agent:local\nsecond",
+			"@agent:local\nfirst",
+		]);
+
+		// Cleanup store pins after test.
+		useStore.setState({ pinnedPanes: {} });
+	});
+
 	it("mutes and unmutes the agent's alerts through their owner", () => {
 		mocks.rows = [row("mine", true)];
 		mocks.muted = true;

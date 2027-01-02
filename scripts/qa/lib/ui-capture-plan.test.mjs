@@ -394,3 +394,14 @@ it("covers Add by address at both widths in English and Korean", () => {
     }
   }
 });
+
+it("captures Work Pinned drag reorder, drag-to-pin, and row menu in light and dark", () => {
+  const fixture = UI_CAPTURE_FIXTURES["work-pinned-reorder"];
+  expect(fixture?.viewport).toEqual({ width: 304, height: 500 });
+  expect(fixture?.viewportForScene("menu")).toEqual({ width: 520, height: 560 });
+  expect(uiCaptureViews(fixture)).toEqual(
+    ["drag-reorder", "drag-pin", "menu"].flatMap((scene) =>
+      ["light", "dark"].map((theme) => ({ scene, theme })),
+    ),
+  );
+});

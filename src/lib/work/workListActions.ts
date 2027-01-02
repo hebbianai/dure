@@ -1,8 +1,31 @@
+import type { AgentPinPosition } from "@/lib/agents/agentPin";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { shareReadMark } from "@/lib/team/readMarkSharing";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { useWorkListChoices, workListStorage } from "@/lib/work/workListStore";
 import { changeRow, rowChoices, type WorkListChange } from "@/lib/work/workSections";
+import { useStore } from "@/store";
+
+/** Pins or unpins a Work row's agent on its backend. */
+export function pinWorkRow(row: WorkConversationRow, pinned: boolean): void {
+	if (row.agent) {
+		useStore.getState().setAgentPinned(row.agent.profile, row.agent.id, pinned);
+	}
+}
+
+/** Places `row`'s agent pin before or after `target`'s, pinning `row` if needed. */
+export function placeWorkRowPin(
+	row: WorkConversationRow,
+	target: WorkConversationRow,
+	position: AgentPinPosition,
+): void {
+	if (!row.agent || !target.agent) return;
+	useStore.getState().placeAgentPin(row.agent.profile, row.agent.id, {
+		profile: target.agent.profile,
+		agentId: target.agent.id,
+		position,
+	});
+}
 
 /** Opening a row clears its own reminder. The timeline still owns what was
  * actually visible and how far to advance the backend read mark. */

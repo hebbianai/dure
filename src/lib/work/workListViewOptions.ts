@@ -455,12 +455,9 @@ export function projectWorkListView<R extends WorkConversationRow>({
 
 	let pinnedGroup: WorkProjectedGroup<R> | undefined;
 	if (pins.length > 0) {
-		const orderedPins =
-			view.sortBy === "name"
-				? sortRows(pins)
-				: [...pins].sort(
-						(a, b) => (a.agent?.pinned ?? 0) - (b.agent?.pinned ?? 0),
-					);
+		const orderedPins = [...pins].sort(
+			(a, b) => (a.agent?.pinned ?? 0) - (b.agent?.pinned ?? 0),
+		);
 		pinnedGroup = {
 			key: PINNED_GROUP,
 			kind: "pinned",

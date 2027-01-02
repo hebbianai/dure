@@ -2044,6 +2044,138 @@ describe("agent pin convergence", () => {
 			expect(merged.pinnedPanes).toEqual({ [agentPinKey("local", second.id)]: true });
 		},
 	);
+
+	it("keeps one window's pin reorder across concurrent pins, unpins, pane pins, and unrelated edits (#5685)", () => {
+		const third = agent("agent-third", home.id, "session-third");
+		const fourth = agent("agent-fourth", home.id, "session-fourth");
+		const a = agentPinKey("local", first.id);
+		const b = agentPinKey("local", second.id);
+		const c = agentPinKey("local", third.id);
+		const d = agentPinKey("local", fourth.id);
+		const base = appState({
+			projects: [home],
+			agents: [first, second, third, fourth],
+			pinnedPanes: { "space-a:term:1": true, [a]: true, [b]: true, [c]: true },
+		});
+
+		// Local moves C to top; remote pins D at the end and re-pins a Space pane.
+		const localMove = {
+			...base,
+			pinnedPanes: { "space-a:term:1": true, [c]: true, [a]: true, [b]: true },
+		};
+		const remotePinAndPane = {
+			...base,
+			terminalFontSize: base.terminalFontSize + 1,
+			pinnedPanes: { [a]: true, [b]: true, [c]: true, [d]: true, "space-a:term:1": true },
+		};
+
+		const mergedForward = convergePersistedAppState(base, localMove, remotePinAndPane);
+		expect(Object.keys(mergedForward.pinnedPanes).filter((k) => k.startsWith("@agent:"))).toEqual([
+			c,
+			a,
+			b,
+			d,
+		]);
+		expect(mergedForward.terminalFontSize).toBe(base.terminalFontSize + 1);
+
+		const mergedReverse = convergePersistedAppState(base, remotePinAndPane, localMove);
+		expect(Object.keys(mergedReverse.pinnedPanes).filter((k) => k.startsWith("@agent:"))).toEqual([
+			c,
+			a,
+			b,
+			d,
+		]);
+
+		// Remote unpins B while local moves C to top: move survives and B stays unpinned.
+		const remoteUnpin = {
+			...base,
+			pinnedPanes: { "space-a:term:1": true, [a]: true, [c]: true },
+		};
+		const mergedWithUnpin = convergePersistedAppState(base, localMove, remoteUnpin);
+		expect(Object.keys(mergedWithUnpin.pinnedPanes).filter((k) => k.startsWith("@agent:"))).toEqual([
+			c,
+			a,
+		]);
+	});
+
+	it("preserves a dragged-in unpinned agent's chosen slot when another window appends a new pin (#5685)", () => {
+		const third = agent("agent-third", home.id, "session-third");
+		const fourth = agent("agent-fourth", home.id, "session-fourth");
+		const a = agentPinKey("local", first.id);
+		const b = agentPinKey("local", second.id);
+		const c = agentPinKey("local", third.id);
+		const d = agentPinKey("local", fourth.id);
+		const base = appState({
+			projects: [home],
+			agents: [first, second, third, fourth],
+			pinnedPanes: { [a]: true, [b]: true },
+		});
+		// Local drags unpinned C between A and B; remote pins D normally (at the end).
+		const localDragIn = { ...base, pinnedPanes: { [a]: true, [c]: true, [b]: true } };
+		const remoteAppend = { ...base, pinnedPanes: { [a]: true, [b]: true, [d]: true } };
+
+		const merged = convergePersistedAppState(base, localDragIn, remoteAppend);
+		expect(Object.keys(merged.pinnedPanes)).toEqual([a, c, b, d]);
+	});
+
+	it("converges deterministically when two windows both moved pinned agents (#5685)", () => {
+		const third = agent("agent-third", home.id, "session-third");
+		const fourth = agent("agent-fourth", home.id, "session-fourth");
+		const fifth = agent("agent-fifth", home.id, "session-fifth");
+		const a = agentPinKey("local", first.id);
+		const b = agentPinKey("local", second.id);
+		const c = agentPinKey("local", third.id);
+		const d = agentPinKey("local", fourth.id);
+		const e = agentPinKey("local", fifth.id);
+		const base = appState({
+			projects: [home],
+			agents: [first, second, third, fourth, fifth],
+			pinnedPanes: { [a]: true, [b]: true, [c]: true },
+		});
+		// Window 1 moved C to top and pinned D; Window 2 already committed moving B to top and pinning E.
+		const local = { ...base, pinnedPanes: { [c]: true, [a]: true, [b]: true, [d]: true } };
+		const remote = { ...base, pinnedPanes: { [b]: true, [a]: true, [c]: true, [e]: true } };
+
+		const merged = convergePersistedAppState(base, local, remote);
+		// Committed remote order wins under origin-wide CAS, and local's newly pinned D is kept rather than lost.
+		expect(Object.keys(merged.pinnedPanes)).toEqual([b, a, c, e, d]);
+		expect(merged.pinnedPanes).toEqual({
+			[b]: true,
+			[a]: true,
+			[c]: true,
+			[e]: true,
+			[d]: true,
+		});
+	});
+
+	it("reads and preserves pins written by an older app without a separate order field (#5685)", () => {
+		const third = agent("agent-third", home.id, "session-third");
+		const a = agentPinKey("local", first.id);
+		const b = agentPinKey("local", second.id);
+		const c = agentPinKey("local", third.id);
+
+		// State normalized from what an older app wrote (only boolean true entries in pinnedPanes).
+		const fromOlderApp = normalizePersistedState({
+			projects: [home],
+			agents: [first, second, third],
+			pinnedPanes: { [b]: true, [a]: true, "space-a:term:1": true },
+		});
+		expect(Object.keys(fromOlderApp.pinnedPanes)).toEqual([b, a, "space-a:term:1"]);
+
+		// A newer window reorders and saves; normalizing again as an older app's trueRecord does keeps every pin and order.
+		const reordered = {
+			...fromOlderApp,
+			pinnedPanes: { "space-a:term:1": true, [a]: true, [c]: true, [b]: true },
+		};
+		const merged = convergePersistedAppState(fromOlderApp, reordered, fromOlderApp);
+		const readByOlderApp = normalizePersistedState(merged);
+		expect(Object.keys(readByOlderApp.pinnedPanes)).toEqual([
+			"space-a:term:1",
+			a,
+			c,
+			b,
+		]);
+	});
 });
 
 it.each([undefined, "codex" as const])("keeps a choice of %s over a late Auto migration in either window", (choice) => {

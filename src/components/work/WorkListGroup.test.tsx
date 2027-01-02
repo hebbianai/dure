@@ -3,21 +3,39 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { agentPinOrder } from "@/lib/agents/agentPin";
 import { t } from "@/lib/i18n";
 import { RESTING_SHOWN } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { changeRow, noChoices, organizeWorkRows } from "@/lib/work/workSections";
+import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
 const listed = vi.hoisted(() => ({
 	rows: [] as WorkRow[],
 	hints: {} as Record<string, string>,
+	useStorePins: false,
 }));
 vi.mock("@/components/work/useWorkConversations", () => ({
 	useWorkConversations: () => {
 		const choices = useWorkListChoices();
-		const list = { rows: listed.rows, every: listed.rows };
+		const pins = useStore((state) => state.pinnedPanes);
+		const rows = listed.useStorePins
+			? (() => {
+					const order = agentPinOrder(pins);
+					return listed.rows.map((row) => {
+						if (!row.agent) return row;
+						const pinned = order(row.agent.app);
+						const { pinned: _old, ...restAgent } = row.agent;
+						return {
+							...row,
+							agent: pinned === undefined ? restAgent : { ...restAgent, pinned },
+						};
+					});
+				})()
+			: listed.rows;
+		const list = { rows, every: rows };
 		const projectOf = (row: WorkRow) => {
 			const id = row.agent?.app.projectId;
 			if (!id) return undefined;
@@ -36,8 +54,11 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 afterEach(() => {
 	cleanup();
 	listed.hints = {};
+	listed.useStorePins = false;
+	useStore.setState({ pinnedPanes: {}, shortcutOverrides: {} });
 	useWorkListChoices.setState(noChoices);
 	useWorkConversationStore.setState({ all: false, dragged: null });
+	vi.useRealTimers();
 });
 
 /** One of the app's agents in `project`, under `manager`. */
@@ -274,5 +295,262 @@ describe("a row of the list dragged onto a group (#2651)", () => {
 		act(() => useWorkConversationStore.getState().drag(null));
 		expect(marked()).toEqual([]);
 		expect(groups()[0]).toEqual(["Release", "b"]);
+	});
+});
+
+describe("reordering and pinning in the Pinned group (#5685)", () => {
+	const group = (name: string) =>
+		heading(name).closest<HTMLElement>('[data-slot="work-group"]') as HTMLElement;
+	const rowItem = (id: string) =>
+		screen.getAllByRole("listitem").find((item) => item.textContent === id) as HTMLElement;
+	const rowButton = (id: string) => rowItem(id).querySelector("button") as HTMLButtonElement;
+
+	function holding(files = false) {
+		const data = new Map<string, string>(files ? [["Files", ""]] : []);
+		return {
+			effectAllowed: "uninitialized",
+			dropEffect: "none",
+			get types() {
+				return [...data.keys()];
+			},
+			setData: (type: string, value: string) => void data.set(type, value),
+			getData: (type: string) => data.get(type) ?? "",
+		};
+	}
+
+	async function drag(
+		type: "dragstart" | "dragenter" | "dragover" | "dragleave" | "drop" | "dragend",
+		target: Element,
+		dataTransfer: unknown,
+		coords: { clientX?: number; clientY?: number } = {},
+	) {
+		const event = new MouseEvent(type, {
+			bubbles: true,
+			cancelable: true,
+			clientX: coords.clientX ?? 50,
+			clientY: coords.clientY ?? 0,
+		});
+		Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+		await act(async () => void fireEvent(target, event));
+		return event.defaultPrevented;
+	}
+
+	function measurePinnedRows(top = 100, rowHeight = 40) {
+		const pinnedEl = group(t("spaces.pane.pinned"));
+		const items = [...pinnedEl.querySelectorAll<HTMLElement>("li[data-work-row-key]")];
+		items.forEach((item, index) => {
+			const rowTop = top + index * rowHeight;
+			item.getBoundingClientRect = () =>
+				({
+					left: 0,
+					right: 240,
+					top: rowTop,
+					bottom: rowTop + rowHeight,
+					width: 240,
+					height: rowHeight,
+					x: 0,
+					y: rowTop,
+					toJSON: () => ({}),
+				}) as DOMRect;
+		});
+		const totalBottom = top + items.length * rowHeight;
+		pinnedEl.getBoundingClientRect = () =>
+			({
+				left: 0,
+				right: 240,
+				top: top - 28,
+				bottom: totalBottom,
+				width: 240,
+				height: totalBottom - (top - 28),
+				x: 0,
+				y: top - 28,
+				toJSON: () => ({}),
+			}) as DOMRect;
+		return pinnedEl;
+	}
+
+	function setupPinnedList() {
+		listed.useStorePins = true;
+		listed.rows = [
+			agent("a", "web"),
+			agent("b", "web"),
+			agent("c", "data"),
+			agent("plain", "web"),
+			{ key: "unlisted", waits: false },
+		];
+		const { setAgentPinned } = useStore.getState();
+		setAgentPinned("local", "a", true);
+		setAgentPinned("local", "b", true);
+		setAgentPinned("local", "c", true);
+		render(<WorkConversationList />);
+	}
+
+	it("shows a drop line while dragging a pinned row and reorders it on drop", async () => {
+		setupPinnedList();
+		const pinnedEl = measurePinnedRows(100, 40);
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "a", "b", "c"]);
+
+		const held = holding();
+		await drag("dragstart", rowButton("c"), held);
+		expect(rowItem("c").getAttribute("data-dragging")).toBe("true");
+
+		// Self-adjacent slot (just above C) is a no-op with no line.
+		expect(await drag("dragover", pinnedEl, held, { clientY: 165 })).toBe(false);
+		expect(document.querySelector('[data-slot="work-pin-drop-line"]')).toBeNull();
+
+		// Drag over top half of A (clientY = 110): line appears before A.
+		expect(await drag("dragenter", pinnedEl, held, { clientY: 110 })).toBe(true);
+		expect(held.dropEffect).toBe("move");
+		const line = document.querySelector<HTMLElement>('[data-slot="work-pin-drop-line"]');
+		expect(line?.dataset.dropPosition).toBe("before");
+		expect(line?.closest("li")?.dataset.workRowKey).toBe("local\na");
+		// Reordering within Pinned does not highlight the Pinned heading.
+		expect(pinnedEl.hasAttribute("data-drop")).toBe(false);
+
+		// Drop at top -> C moves before A, line clears.
+		expect(await drag("drop", pinnedEl, held, { clientY: 110 })).toBe(true);
+		await drag("dragend", rowButton("c"), held);
+		expect(document.querySelector('[data-slot="work-pin-drop-line"]')).toBeNull();
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "c", "a", "b"]);
+	});
+
+	it("pins an unpinned app agent at the dropped slot and ignores rows without an agent", async () => {
+		setupPinnedList();
+		const pinnedEl = measurePinnedRows(100, 40);
+
+		// Drag unpinned "plain" between A and B (top half of B = 150).
+		const held = holding();
+		await drag("dragstart", rowButton("plain"), held);
+		expect(await drag("dragover", pinnedEl, held, { clientY: 150 })).toBe(true);
+		expect(pinnedEl.getAttribute("data-drop")).toBe("true");
+		const line = document.querySelector<HTMLElement>('[data-slot="work-pin-drop-line"]');
+		expect(line?.dataset.dropPosition).toBe("before");
+		expect(line?.closest("li")?.dataset.workRowKey).toBe("local\nb");
+
+		expect(await drag("drop", pinnedEl, held, { clientY: 150 })).toBe(true);
+		await drag("dragend", rowButton("plain"), held);
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "a", "plain", "b", "c"]);
+
+		// Unlisted row without an app agent cannot be pinned.
+		const unlistedHeld = holding();
+		await drag("dragstart", rowButton("unlisted"), unlistedHeld);
+		expect(await drag("dragover", pinnedEl, unlistedHeld, { clientY: 110 })).toBe(false);
+		expect(document.querySelector('[data-slot="work-pin-drop-line"]')).toBeNull();
+		await drag("dragend", rowButton("unlisted"), unlistedHeld);
+	});
+
+	it("pins an unpinned row when dropped onto a folded Pinned group and keeps section drops for pinned rows", async () => {
+		setupPinnedList();
+		useWorkListChoices.setState(
+			changeRow(noChoices, listed.rows[3], { operation: "move", section: "Release" }),
+		);
+		// Fold Pinned, then drop unpinned "plain" onto it -> pins at end.
+		fireEvent.click(heading(t("spaces.pane.pinned")));
+		const pinnedEl = group(t("spaces.pane.pinned"));
+		const heldPlain = holding();
+		await drag("dragstart", rowButton("plain"), heldPlain);
+		expect(await drag("dragover", pinnedEl, heldPlain)).toBe(true);
+		expect(pinnedEl.getAttribute("data-drop")).toBe("true");
+		expect(await drag("drop", pinnedEl, heldPlain)).toBe(true);
+		await drag("dragend", rowButton("plain"), heldPlain);
+		fireEvent.click(heading(t("spaces.pane.pinned")));
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "a", "b", "c", "plain"]);
+
+		// Dragging a pinned row into a section still sets its section without unpinning it.
+		const heldPinned = holding();
+		// Re-create a non-empty section to drop onto.
+		useWorkListChoices.setState(
+			changeRow(useWorkListChoices.getState(), listed.rows[4], {
+				operation: "move",
+				section: "Release",
+			}),
+		);
+		await drag("dragstart", rowButton("a"), heldPinned);
+		expect(await drag("dragover", group("Release"), heldPinned)).toBe(true);
+		expect(await drag("drop", group("Release"), heldPinned)).toBe(true);
+		await drag("dragend", rowButton("a"), heldPinned);
+		expect(useWorkListChoices.getState().sections["local\na"]).toBe("Release");
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "a", "b", "c", "plain"]);
+	});
+
+	it("moves the focused pinned row with the catalog shortcut, keeps focus across presses, and honors rebinding", async () => {
+		setupPinnedList();
+		const btnC = rowButton("c");
+		btnC.focus();
+		expect(document.activeElement).toBe(btnC);
+
+		// Press Alt+ArrowUp twice to walk C from bottom to top.
+		fireEvent.keyDown(btnC, { key: "ArrowUp", altKey: true });
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "a", "c", "b"]);
+		expect(document.activeElement).toBe(rowButton("c"));
+
+		fireEvent.keyDown(rowButton("c"), { key: "ArrowUp", altKey: true });
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "c", "a", "b"]);
+		expect(document.activeElement).toBe(rowButton("c"));
+
+		// Rebind move-pinned-down and verify the new chord takes effect while the old one stops acting.
+		act(() => {
+			useStore.setState({
+				shortcutOverrides: {
+					"move-pinned-down": { mod: true, shift: true, alt: false, key: "arrowdown" },
+				},
+			});
+		});
+		fireEvent.keyDown(rowButton("c"), { key: "ArrowDown", altKey: true });
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "c", "a", "b"]);
+
+		fireEvent.keyDown(rowButton("c"), { key: "ArrowDown", metaKey: true, shiftKey: true });
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "a", "c", "b"]);
+		expect(document.activeElement).toBe(rowButton("c"));
+
+		// Focusing an unpinned row leaves Alt+ArrowUp untouched.
+		const plainBtn = rowButton("plain");
+		plainBtn.focus();
+		const ignored = new KeyboardEvent("keydown", {
+			key: "ArrowUp",
+			altKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		plainBtn.dispatchEvent(ignored);
+		expect(ignored.defaultPrevented).toBe(false);
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "a", "c", "b"]);
+	});
+
+	it("auto-scrolls the list viewport when dragging near its edges and stops on drag end", async () => {
+		vi.useFakeTimers();
+		setupPinnedList();
+		const viewport = document.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+		Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 800 });
+		Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 200 });
+		viewport.scrollTop = 100;
+		viewport.getBoundingClientRect = () =>
+			({
+				left: 0,
+				right: 240,
+				top: 0,
+				bottom: 200,
+				width: 240,
+				height: 200,
+				x: 0,
+				y: 0,
+				toJSON: () => ({}),
+			}) as DOMRect;
+
+		const held = holding();
+		await drag("dragstart", rowButton("c"), held);
+		await drag("dragover", viewport, held, { clientY: 190 });
+		await act(async () => {
+			vi.advanceTimersByTime(100);
+		});
+		expect(viewport.scrollTop).toBeGreaterThan(100);
+		const afterDown = viewport.scrollTop;
+
+		// Drag end stops scrolling immediately.
+		await drag("dragend", rowButton("c"), held);
+		await act(async () => {
+			vi.advanceTimersByTime(100);
+		});
+		expect(viewport.scrollTop).toBe(afterDown);
 	});
 });
