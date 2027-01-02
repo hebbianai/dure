@@ -690,6 +690,15 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko", "claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
     about: "Work list and conversation bar for unfinished agents and issues without a worker, including an interrupted start, an ended worker, a narrow column and Korean",
   },
+  "work-teammate": {
+    page: "scripts/qa/work-questions.fixture.html",
+    viewport: { width: 760, height: 660 },
+    viewportForScene: (scene) => scene.endsWith("-narrow") ? { width: 390, height: 680 }
+      : scene === "teammate-guest" ? { width: 1190, height: 710 } : undefined,
+    scenes: ["teammate-off", "teammate-invite", "teammate-link", "teammate-waiting", "teammate-question",
+      "teammate-answer", "teammate-answer-narrow", "teammate-warning", "teammate-guest"],
+    about: "A teammate's question in Work, the owner reviewing it and the proposed reply",
+  },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },

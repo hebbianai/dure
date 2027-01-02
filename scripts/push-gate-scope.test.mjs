@@ -718,6 +718,7 @@ describe("push-gate-scope", () => {
       "scripts/native/helper.py",
       "scripts/native/helper.sh",
       "scripts/native/helper.c",
+      "scripts/native/helper.m",
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual(["script-tests"]);
     }

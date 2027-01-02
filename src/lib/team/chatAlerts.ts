@@ -5,10 +5,13 @@
 // The host does not serve its own queue of alerts to devices, so the app
 // decides from what its watch brings.
 import type { TeamWatched } from "@/lib/team/client/contract";
+import { placeNotice } from "@/lib/team/client/placeConflicts";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
+import { agentChannel } from "@/lib/team/agentChannels";
 import { t } from "@/lib/i18n";
 import { messagePreview } from "@/lib/team/messageContent";
 import type {
+	ChatMessagePlace,
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
@@ -19,13 +22,7 @@ import type {
 /** Why a message alerts: the core's `AlertReason`, strongest first. */
 export type ChatAlertReason = "mention" | "direct";
 
-/** Where a message is: what a window that shows it shows. */
-export interface ChatMessagePlace {
-	organization: OrganizationId;
-	conversation: ConversationId;
-	/** The root of the thread it is a reply in. */
-	thread?: number;
-}
+export type { ChatMessagePlace } from "@/lib/team/teamModel";
 
 /** A message that alerts this person once its author is named. */
 export interface ChatAlertCandidate extends ChatMessagePlace {
@@ -67,6 +64,32 @@ export function alertsByChoice(
 	if (choice.mutedUntilMs !== undefined && nowMs < choice.mutedUntilMs)
 		return false;
 	return LEVEL_ALERTS[choice.level].includes(reason);
+}
+
+/** In a private channel the owner made for an agent, the teammate's
+ * messages are addressed to the owner even without an explicit mention.
+ * A renamed or repurposed channel goes back to ordinary channel alerts.
+ * The workspace log is always read. The channel roster and grants are
+ * read on demand, so also check those when the window has them. */
+export function linkedQuestionChannel(state: WorkspaceState) {
+	const { workspace, listed, people } = state;
+	if (workspace.personal || !workspace.founded || !workspace.manages ||
+		state.memoryBroken || state.membershipConflict || state.peopleOutOfDate || state.restored) return;
+	const link = agentChannel(workspace.id);
+	if (!link) return;
+	const conversation = listed.get(link.conversation)?.conversation;
+	if (conversation?.kind !== "channel" || conversation.visibility !== "private" ||
+		conversation.name !== link.agentName || placeNotice(conversation, state.placeConflicts.get(link.conversation))) return;
+	const owner = people.get(workspace.principal);
+	if (owner?.kind !== "person" || owner.role !== "owner" || owner.gone) return;
+	const guests = [...people.values()].filter((person) => person.kind === "person" && !person.gone && person.id !== owner.id);
+	const guest = guests[0];
+	if (guests.length !== 1 || guest.kind !== "person" || (guest.role ?? "member") !== "member") return;
+	const members = state.members.get(link.conversation);
+	const grants = state.conversationGrants.get(link.conversation);
+	if (state.moreMembers.has(link.conversation) || (grants && !grants.includes("thread.reply")) ||
+		(members && (members.length !== 2 || !members.includes(owner.id) || !members.includes(guest.id)))) return;
+	return link;
 }
 
 const messageKey = (message: Pick<TeamMessage, "conversation" | "seq">) =>
@@ -168,9 +191,12 @@ function alertOf(
 		return undefined;
 	const listed = after.listed.get(message.conversation);
 	const conversation = listed?.conversation;
+	const direct = conversation?.kind === "dm"
+		? conversation.parties?.includes(viewer)
+		: linkedQuestionChannel(after)?.conversation === message.conversation;
 	const reason: ChatAlertReason | undefined = message.mentions.includes(viewer)
 		? "mention"
-		: conversation?.kind === "dm" && conversation.parties?.includes(viewer)
+		: direct
 			? "direct"
 			: undefined;
 	if (!reason || !alertsByChoice(reason, listed?.notifications, nowMs))

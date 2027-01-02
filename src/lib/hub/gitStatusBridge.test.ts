@@ -50,17 +50,32 @@ function boxAnswer(partial: Partial<RemoteGitStatus> = {}): RemoteGitStatus {
 		baseRef: null,
 		files: [],
 		filesRead: false,
-		commits: [],
-		commitsRead: false,
-		commitsReason: null,
-		review: null,
-		reviewRead: false,
-		reviewReason: null,
 		...partial,
 	};
 }
 
 describe("a session on a box this window reaches", () => {
+	it("reports only the requested changes from a box with extra status fields", async () => {
+		const { sent, report, write } = collect();
+		const file = { path: "src/app.ts", status: "M", added: 3 };
+		const answer = { ...boxAnswer({ files: [file], filesRead: true }), commitsRead: true, reviewRead: true };
+		await answerHubGitStatus(
+			{ request_id: "r", session_id: "s", intent: "read", want: "changes" },
+			{
+				locate: () => ({ kind: "remote", boxId: "host", workspaceId: "w" }),
+				status: async () => repo(),
+				diffStat: async () => stat(),
+				remoteStatus: async () => answer,
+				report,
+				write,
+			},
+		);
+		expect(sent).toEqual([{
+			requestId: "r",
+			reply: { files: [file], files_read: true, branch: "fix/payment-retry" },
+		}]);
+	});
+
 	/**
 	 * 이 창은 그 상자와 짝을 지었다 — 세션이 거기 간 경로가 그것이다. 그러니
 	 * 거절이 아니라 물어보는 것이 정직한 답이다. 터미널은 이미 그렇게 중계된다.
@@ -70,25 +85,16 @@ describe("a session on a box this window reaches", () => {
 		const asked: string[] = [];
 
 		await answerHubGitStatus(
-			{ request_id: "r", session_id: "hmux-1", want: "commits", intent: "read" as const },
+			{ request_id: "r", session_id: "hmux-1", want: "changes", intent: "read" as const },
 			{
 				locate: () => ({ kind: "remote", boxId: "host-1", workspaceId: "workspace_1" }),
 				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => stat(),
 				remoteStatus: async (boxId, sessionId, workspaceId, want) => {
 					asked.push(`${boxId}/${sessionId}/${workspaceId}/${want}`);
 					return boxAnswer({
-						commitsRead: true,
-						commits: [
-							{ short_sha: "1fb0321", subject: "s", author: "a", when: "2 hours ago" },
-						],
+						filesRead: true,
+						files: [{ path: "src/app.ts", status: "M", added: 3 }],
 					});
 				},
 				report,
@@ -96,9 +102,9 @@ describe("a session on a box this window reaches", () => {
 			},
 		);
 
-		expect(asked).toEqual(["host-1/hmux-1/workspace_1/commits"]);
-		expect(sent[0]?.reply.commits_read).toBe(true);
-		expect(sent[0]?.reply.commits).toHaveLength(1);
+		expect(asked).toEqual(["host-1/hmux-1/workspace_1/changes"]);
+		expect(sent[0]?.reply.files_read).toBe(true);
+		expect(sent[0]?.reply.files).toEqual([{ path: "src/app.ts", status: "M", added: 3 }]);
 		expect(sent[0]?.reply.code).toBeUndefined();
 	});
 
@@ -121,13 +127,6 @@ describe("a session on a box this window reaches", () => {
 				{
 					locate,
 					status: async () => repo(),
-					review: async () => ({ kind: "none" as const }),
-					createReview: async () => ({ kind: "none" as const }),
-					commits: async () => [],
-					branches: async () => [],
-					commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-					reviewerCandidates: async () => [],
-					setReviewers: async () => {},
 					diffStat: async () => stat(),
 					remoteStatus: async () => {
 						throw new Error("this window has no route");
@@ -146,13 +145,6 @@ describe("a session on a box this window reaches", () => {
 			{
 				locate: () => ({ kind: "remote", boxId: "host-1", workspaceId: "workspace_1" }),
 				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => stat(),
 				remoteStatus: async () => {
 					throw new Error("hmux_protocol_version_unsupported: …");
@@ -172,26 +164,19 @@ describe("a session on a box this window reaches", () => {
 		const { sent, report, write } = collect();
 
 		await answerHubGitStatus(
-			{ request_id: "r", session_id: "hmux-1", want: "pull_request", intent: "read" as const },
+			{ request_id: "r", session_id: "hmux-1", want: "changes", intent: "read" as const },
 			{
 				locate: () => ({ kind: "remote", boxId: "host-1", workspaceId: "workspace_1" }),
 				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => stat(),
-				remoteStatus: async () => boxAnswer({ reviewReason: "not_authenticated" }),
+				remoteStatus: async () => boxAnswer({ kind: "unavailable", reason: "reader_missing" }),
 				report,
 				write,
 			},
 		);
 
-		expect(sent[0]?.reply.code).toBe("review_not_authenticated");
-		expect(sent[0]?.reply.detail).toBe("gh is not logged in on that box");
+		expect(sent[0]?.reply.code).toBe("remote_reader_missing");
+		expect(sent[0]?.reply.detail).toBe("git is not installed on that box");
 		// 브랜치는 살아남는다 — 읽어낸 사실이다.
 		expect(sent[0]?.reply.branch).toBe("fix/payment-retry");
 	});
@@ -209,13 +194,6 @@ describe("answerHubGitStatus", () => {
 					throw new Error("a local session must never ask a box");
 				},
 				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () =>
 					stat({
 						files: [{ path: "src/app.ts", oldPath: null, added: 14, deleted: 3, status: "M" }],
@@ -255,13 +233,6 @@ describe("answerHubGitStatus", () => {
 					throw new Error("a local session must never ask a box");
 				},
 				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () =>
 					stat({ files: [{ path: "logo.png", oldPath: null, added: null, deleted: null, status: "M" }] }),
 				report,
@@ -287,13 +258,6 @@ describe("answerHubGitStatus", () => {
 					throw new Error("a local session must never ask a box");
 				},
 				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => {
 					throw new Error("불려서는 안 된다");
 				},
@@ -318,13 +282,6 @@ describe("answerHubGitStatus", () => {
 					throw new Error("a local session must never ask a box");
 				},
 				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => {
 					throw new Error("not a git repository");
 				},
@@ -352,13 +309,6 @@ describe("answerHubGitStatus", () => {
 					throw new Error("a local session must never ask a box");
 				},
 				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => {
 					throw new Error("불려서는 안 된다");
 				},
@@ -387,13 +337,6 @@ describe("answerHubGitStatus", () => {
 					throw new Error("a local session must never ask a box");
 				},
 				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () =>
 					stat({
 						files: [
@@ -436,13 +379,6 @@ describe("answerHubGitStatus", () => {
 						throw new Error("a local session must never ask a box");
 					},
 					status: async () => repo(),
-					review: async () => ({ kind: "none" as const }),
-					createReview: async () => ({ kind: "none" as const }),
-					commits: async () => [],
-					branches: async () => [],
-					commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-					reviewerCandidates: async () => [],
-					setReviewers: async () => {},
 					diffStat: async () => stat(),
 					report: async () => {
 						calls += 1;
@@ -474,13 +410,6 @@ describe("answerHubGitStatus", () => {
 				// diffstat 의 앞뒤 수는 기본 브랜치와의 merge-base 기준이라 노트북
 				// 뱃지(upstream 기준)와 다른 숫자다. 이 값이 이기면 두 화면이 서로
 				// 다른 "2 ahead" 를 말한다.
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => stat({ ahead: 40, behind: 0 }),
 				report,
 				write,
@@ -504,13 +433,6 @@ describe("answerHubGitStatus", () => {
 					throw new Error("a local session must never ask a box");
 				},
 				status: async () => repo({ branch: "" }),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => stat(),
 				report,
 				write,
@@ -532,13 +454,6 @@ describe("answerHubGitStatus", () => {
 					throw new Error("a local session must never ask a box");
 				},
 				status: async () => repo({ isRepo: false, branch: "", ahead: 0, behind: 0 }),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => stat(),
 				report,
 				write,
@@ -565,13 +480,6 @@ describe("answerHubGitStatus", () => {
 					throw new Error("a local session must never ask a box");
 				},
 				status: async () => repo({ branch: "worktree/card-tokens" }),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => {
 					throw new Error("기준 ref 를 찾지 못했습니다");
 				},
@@ -598,13 +506,6 @@ describe("answerHubGitStatus", () => {
 				status: async () => {
 					throw new Error("git status 실패");
 				},
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () =>
 					stat({ files: [{ path: "a.ts", oldPath: null, added: 1, deleted: 0, status: "M" }] }),
 				report,
@@ -634,13 +535,6 @@ describe("answerHubGitStatus", () => {
 				status: async () => {
 					throw new Error("git status 실패");
 				},
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
 				diffStat: async () => stat({ files: [] }),
 				report,
 				write,
@@ -648,252 +542,6 @@ describe("answerHubGitStatus", () => {
 		);
 
 		expect(sent[0]?.reply.detail).toBe("git status 실패");
-	});
-
-	/**
-	 * 커밋 탭은 같은 워크트리에 **다른 질문**을 한다. 파일 목록까지 매번 읽으면
-	 * 아무도 안 여는 탭 때문에 탭을 열 때마다 `git log` 를 쓰게 된다.
-	 */
-	it("커밋 탭은 커밋만 읽는다", async () => {
-		const { sent, report, write } = collect();
-		let diffStatCalls = 0;
-
-		await answerHubGitStatus(
-			{ request_id: "git-status-0", session_id: "hmux-1", want: "commits", intent: "read" as const },
-			{
-				locate: () => ({ kind: "local", worktreePath: "/repo" }),
-				remoteStatus: async () => {
-					throw new Error("a local session must never ask a box");
-				},
-				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [
-					{
-						short_sha: "0c9ca04",
-						subject: "feat(hub): keep the hub on",
-						author: "kattpish",
-						when: "18 minutes ago",
-					},
-				],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
-				diffStat: async () => {
-					diffStatCalls += 1;
-					return stat();
-				},
-				report,
-				write,
-			},
-		);
-
-		expect(diffStatCalls).toBe(0);
-		expect(sent[0]?.reply.commits).toHaveLength(1);
-		expect(sent[0]?.reply.commits?.[0]?.short_sha).toBe("0c9ca04");
-		expect(sent[0]?.reply.commits_read).toBe(true);
-		// 브랜치 카드는 같은 카드다 — 탭을 바꿔도 그 값은 그대로 있어야 한다.
-		expect(sent[0]?.reply.branch).toBe("fix/payment-retry");
-	});
-
-	/**
-	 * 커밋이 **없다**는 답과, 못 물어봤다는 침묵은 다른 사실이다.
-	 *
-	 * base 에 그대로 앉은 워크트리가 여기서 가장 흔한 상태다. 빈 목록만 보내면
-	 * 폰은 그 정상 상태를 "노트북이 아직 안 보냅니다" 로 그린다 — `review_read`
-	 * 가 PR 탭에서 푸는 것과 같은 문제다.
-	 */
-	it("기준 이후 커밋이 없다는 답을 침묵과 갈라 보낸다", async () => {
-		const { sent, report, write } = collect();
-
-		await answerHubGitStatus(
-			{ request_id: "git-status-0", session_id: "hmux-1", want: "commits", intent: "read" as const },
-			{
-				locate: () => ({ kind: "local", worktreePath: "/repo" }),
-				remoteStatus: async () => {
-					throw new Error("a local session must never ask a box");
-				},
-				status: async () => repo(),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
-				diffStat: async () => stat(),
-				report,
-				write,
-			},
-		);
-
-		expect(sent[0]?.reply.commits).toEqual([]);
-		expect(sent[0]?.reply.commits_read).toBe(true);
-		expect(sent[0]?.reply.detail).toBeUndefined();
-		// 이 답은 파일을 읽지 않았다. 폰의 브랜치 카드가 그 빈 목록으로
-		// "0 changed" 를 그리면 더러운 워크트리 위에 깨끗하다고 쓰게 된다.
-		expect(sent[0]?.reply.files_read).toBeUndefined();
-	});
-
-	/** 커밋을 못 읽어도 브랜치는 살아남는다 — 변경 탭과 같은 규칙이다. */
-	it("커밋 읽기가 실패해도 브랜치는 남는다", async () => {
-		const { sent, report, write } = collect();
-
-		await answerHubGitStatus(
-			{ request_id: "git-status-0", session_id: "hmux-1", want: "commits", intent: "read" as const },
-			{
-				locate: () => ({ kind: "local", worktreePath: "/repo" }),
-				remoteStatus: async () => {
-					throw new Error("a local session must never ask a box");
-				},
-				status: async () => repo({ branch: "worktree/card-tokens" }),
-				review: async () => ({ kind: "none" as const }),
-				createReview: async () => ({ kind: "none" as const }),
-				commits: async () => {
-					throw new Error("기준 ref 를 찾지 못했습니다");
-				},
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
-				diffStat: async () => stat(),
-				report,
-				write,
-			},
-		);
-
-		expect(sent[0]?.reply.branch).toBe("worktree/card-tokens");
-		expect(sent[0]?.reply.detail).toBe("기준 ref 를 찾지 못했습니다");
-	});
-
-	/**
-	 * "리뷰 없음" 과 "못 물어봄" 은 다른 사실이다. 접으면 gh 로그인이 안 된
-	 * 사람에게 "PR 이 없다" 고 말하게 되고, 그 사람은 만들려고 든다.
-	 */
-	it("리뷰가 없는 것과 못 물어본 것을 갈라 말한다", async () => {
-		const none = collect();
-		await answerHubGitStatus(
-			{ request_id: "r", session_id: "hmux-1", want: "pull_request", intent: "read" as const },
-			{
-				locate: () => ({ kind: "local", worktreePath: "/repo" }),
-				remoteStatus: async () => {
-					throw new Error("a local session must never ask a box");
-				},
-				status: async () => repo(),
-				review: async () => ({ kind: "none" }),
-				createReview: async () => ({ kind: "none" }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
-				diffStat: async () => stat(),
-				report: none.report,
-				write: none.write,
-			},
-		);
-		expect(none.sent[0]?.reply.review_read).toBe(true);
-		expect(none.sent[0]?.reply.review).toBeUndefined();
-		expect(none.sent[0]?.reply.detail).toBeUndefined();
-
-		const blocked = collect();
-		await answerHubGitStatus(
-			{ request_id: "r", session_id: "hmux-1", want: "pull_request", intent: "read" as const },
-			{
-				locate: () => ({ kind: "local", worktreePath: "/repo" }),
-				remoteStatus: async () => {
-					throw new Error("a local session must never ask a box");
-				},
-				status: async () => repo(),
-				review: async () => ({ kind: "unavailable", reason: "not_authenticated" }),
-				createReview: async () => ({ kind: "none" }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
-				diffStat: async () => stat(),
-				report: blocked.report,
-				write: blocked.write,
-			},
-		);
-		expect(blocked.sent[0]?.reply.review_read).toBeUndefined();
-		expect(blocked.sent[0]?.reply.code).toBe("review_not_authenticated");
-	});
-
-	/**
-	 * 만들기는 폰이 일으키는 유일한 바깥으로 나가는 일이다. 읽기 요청이 그것을
-	 * 부르면 탭을 여는 것만으로 리뷰가 생긴다.
-	 */
-	it("만들기는 요청이 그렇게 말했을 때만 부른다", async () => {
-		const { sent, report, write } = collect();
-		let created = 0;
-		let read = 0;
-
-		await answerHubGitStatus(
-			{ request_id: "r", session_id: "hmux-1", want: "pull_request", intent: "read" as const },
-			{
-				locate: () => ({ kind: "local", worktreePath: "/repo" }),
-				remoteStatus: async () => {
-					throw new Error("a local session must never ask a box");
-				},
-				status: async () => repo(),
-				review: async () => {
-					read += 1;
-					return { kind: "none" };
-				},
-				createReview: async () => {
-					created += 1;
-					return { kind: "none" };
-				},
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
-				diffStat: async () => stat(),
-				report,
-				write,
-			},
-		);
-
-		expect(created).toBe(0);
-		expect(read).toBe(1);
-		expect(sent[0]?.reply.review_read).toBe(true);
-	});
-
-	/** 브랜치가 없으면 열 리뷰도 없다. gh 를 부르지 않는다. */
-	it("브랜치가 없으면 호스트를 부르지 않는다", async () => {
-		const { sent, report, write } = collect();
-		let asked = 0;
-
-		await answerHubGitStatus(
-			{ request_id: "r", session_id: "hmux-1", want: "pull_request", intent: "read" as const },
-			{
-				locate: () => ({ kind: "local", worktreePath: "/repo" }),
-				remoteStatus: async () => {
-					throw new Error("a local session must never ask a box");
-				},
-				status: async () => repo({ branch: "" }),
-				review: async () => {
-					asked += 1;
-					return { kind: "none" };
-				},
-				createReview: async () => ({ kind: "none" }),
-				commits: async () => [],
-				branches: async () => [],
-				commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-				reviewerCandidates: async () => [],
-				setReviewers: async () => {},
-				diffStat: async () => stat(),
-				report,
-				write,
-			},
-		);
-
-		expect(asked).toBe(0);
-		expect(sent[0]?.reply.detail).toBe("No branch, so there is no review to open");
 	});
 });
 
@@ -904,14 +552,29 @@ describe("a phone that asks for a change", () => {
 			throw new Error("a local session must never ask a box");
 		},
 		status: async () => repo(),
-		review: async () => ({ kind: "none" as const }),
-		createReview: async () => ({ kind: "none" as const }),
-		commits: async () => [],
-		branches: async () => [],
-		commitDetail: async () => ({ shortSha: "46d1088", body: null, files: [] }),
-		reviewerCandidates: async () => [],
-		setReviewers: async () => {},
 	};
+
+	it("returns the refreshed changes after discarding the selected files once", async () => {
+		const { sent, written, report, write } = collect();
+		const action = { kind: "discard" as const, paths: ["src/app.ts"] };
+		await answerHubGitStatus(
+			{ request_id: "r", session_id: "s", intent: "write", action_id: "press-1", action },
+			{
+				...local,
+				diffStat: async () => {
+					expect(written).toEqual([{ worktreePath: "/repo", action }]);
+					return stat({ files: [], worktreeFiles: [] });
+				},
+				report,
+				write,
+			},
+		);
+		expect(written).toHaveLength(1);
+		expect(sent).toEqual([{
+			requestId: "r",
+			reply: { files: [], files_read: true, branch: "fix/payment-retry", ahead: 2, behind: 0, baseRef: "main" },
+		}]);
+	});
 
 	/**
 	 * 답은 바뀐 뒤의 상태다. "보냈다" 로 끝내면 폰이 다시 물어야 하고, 그 사이에
@@ -947,10 +610,6 @@ describe("a phone that asks for a change", () => {
 		expect(sent[0]?.reply.files_read).toBe(true);
 	});
 
-	/**
-	 * 백엔드의 문장을 그대로 옮긴다. 여기서 다시 쓰면 "그 파일에 커밋할 게
-	 * 없다" 와 "그 브랜치 이름은 git 이 쓰지 않는다" 가 한 문장이 된다.
-	 */
 	it("거절의 이유를 백엔드가 말한 그대로 싣는다", async () => {
 		const { sent, report } = collect();
 
@@ -960,19 +619,19 @@ describe("a phone that asks for a change", () => {
 				session_id: "hmux-1",
 				intent: "write",
 				action_id: "press-1",
-				action: { kind: "create_branch", name: "a b" },
+				action: { kind: "commit", paths: [], message: "test" },
 			},
 			{
 				...local,
 				diffStat: async () => stat(),
 				report,
 				write: async () => {
-					throw new Error("쓸 수 없는 브랜치 이름입니다");
+					throw new Error("No files are selected");
 				},
 			},
 		);
 
-		expect(sent[0]?.reply.detail).toBe("쓸 수 없는 브랜치 이름입니다");
+		expect(sent[0]?.reply.detail).toBe("No files are selected");
 		expect(sent[0]?.reply.code).toBe("write_failed");
 	});
 
@@ -990,7 +649,7 @@ describe("a phone that asks for a change", () => {
 				session_id: "hmux-1",
 				intent: "write",
 				action_id: "press-1",
-				action: { kind: "checkout", branch: "main" },
+				action: { kind: "discard", paths: ["src/app.ts"] },
 			},
 			{
 				...local,
@@ -1039,179 +698,5 @@ describe("a phone that asks for a change", () => {
 
 		expect(reads).toBe(0);
 		expect(sent[0]?.reply.detail).toBe("nope");
-	});
-
-	/**
-	 * 리뷰어는 저장소가 아니라 코드 호스트의 것이라 자기 갈래를 쓴다. 그리고
-	 * 답은 바뀐 뒤의 리뷰다 — 폰이 한 번 더 묻지 않아도 되게.
-	 */
-	it("리뷰어를 바꾸고 바뀐 뒤의 리뷰를 돌려준다", async () => {
-		const { sent, report, write } = collect();
-		const asked: { number: number; add: string[]; remove: string[] }[] = [];
-
-		await answerHubGitStatus(
-			{
-				request_id: "git-status-0",
-				session_id: "hmux-1",
-				want: "pull_request",
-				intent: "set_reviewers",
-				action_id: "press-1",
-				number: 418,
-				add: ["jay-hong"],
-				remove: ["minseo"],
-			},
-			{
-				...local,
-				diffStat: async () => stat(),
-				report,
-				write,
-				setReviewers: async (_path, number, add, remove) => {
-					asked.push({ number, add, remove });
-				},
-			},
-		);
-
-		expect(asked).toEqual([{ number: 418, add: ["jay-hong"], remove: ["minseo"] }]);
-		// 그리고 답은 거절이 아니라 읽어낸 리뷰 상태다.
-		expect(sent[0]?.reply.detail).toBeUndefined();
-		expect(sent[0]?.reply.review_read).toBe(true);
-	});
-
-	/**
-	 * 호스트의 문장 그대로. 다시 쓰면 "권한이 없다" 와 "그런 사람이 없다" 가
-	 * 한 문장이 된다. 그리고 실패한 뒤에는 리뷰를 읽지 않는다 — 읽으면 아무것도
-	 * 안 바뀐 상태가 성공한 답과 같은 모양으로 돌아간다.
-	 */
-	it("리뷰어 거절의 이유를 그대로 싣고 리뷰를 읽지 않는다", async () => {
-		const { sent, report, write } = collect();
-		let reads = 0;
-
-		await answerHubGitStatus(
-			{
-				request_id: "git-status-0",
-				session_id: "hmux-1",
-				want: "pull_request",
-				intent: "set_reviewers",
-				action_id: "press-1",
-				number: 418,
-				add: ["nobody"],
-				remove: [],
-			},
-			{
-				...local,
-				diffStat: async () => stat(),
-				review: async () => {
-					reads += 1;
-					return { kind: "none" as const };
-				},
-				report,
-				write,
-				setReviewers: async () => {
-					throw new Error("그 저장소에 쓸 권한이 없습니다");
-				},
-			},
-		);
-
-		expect(reads).toBe(0);
-		expect(sent[0]?.reply.detail).toBe("그 저장소에 쓸 권한이 없습니다");
-		expect(sent[0]?.reply.code).toBe("write_failed");
-	});
-
-	/**
-	 * 빈 목록과 못 물어본 것은 다르다. `null` 을 빈 목록으로 그리면 아무도 없는
-	 * 시트가 이유 없이 열린다.
-	 */
-	it("사람을 못 물어본 것과 아무도 없는 것을 갈라 말한다", async () => {
-		const empty = collect();
-		await answerHubGitStatus(
-			{ request_id: "r", session_id: "hmux-1", want: "reviewers", intent: "read" as const },
-			{
-				...local,
-				diffStat: async () => stat(),
-				reviewerCandidates: async () => [],
-				report: empty.report,
-				write: empty.write,
-			},
-		);
-		expect(empty.sent[0]?.reply.reviewers_read).toBe(true);
-		expect(empty.sent[0]?.reply.reviewers).toEqual([]);
-
-		const refused = collect();
-		await answerHubGitStatus(
-			{ request_id: "r", session_id: "hmux-1", want: "reviewers", intent: "read" as const },
-			{
-				...local,
-				diffStat: async () => stat(),
-				reviewerCandidates: async () => null,
-				report: refused.report,
-				write: refused.write,
-			},
-		);
-		expect(refused.sent[0]?.reply.reviewers_read).toBeUndefined();
-		expect(refused.sent[0]?.reply.detail).toBeDefined();
-	});
-
-	/**
-	 * PR 은 브랜치가 원격에 있어야 존재할 수 있고, `gh pr create --head` 는
-	 * 어떤 경우에도 올려 주지 않는다(v2.89.0 소스에서 확인: `--head` 는
-	 * `skipPushRefs` 로 모든 push 경로를 건너뛴다). 이 한 줄이 없으면 "만들기"
-	 * 는 아무도 올린 적 없는 브랜치 — 에이전트가 방금 만든 브랜치 대부분 —
-	 * 에서 서버 오류로 끝난다.
-	 */
-	it("리뷰를 열기 전에 브랜치를 올린다", async () => {
-		const { sent, written, report, write } = collect();
-
-		await answerHubGitStatus(
-			{
-				request_id: "git-status-0",
-				session_id: "hmux-1",
-				want: "pull_request",
-				intent: "create_review",
-				title: "t",
-				body: "",
-				draft: false,
-			},
-			{ ...local, diffStat: async () => stat(), report, write },
-		);
-
-		expect(written).toEqual([{ worktreePath: "/repo", action: { kind: "push" } }]);
-		expect(sent[0]?.reply.review_read).toBe(true);
-	});
-
-	/**
-	 * 올리지 못했으면 리뷰도 못 연다. 그 이유를 그대로 말하는 편이, `gh` 가
-	 * 서버에서 받아 오는 문장보다 사람이 할 일을 알려 준다.
-	 */
-	it("못 올렸으면 리뷰를 열지 않고 그 이유를 말한다", async () => {
-		const { sent, report } = collect();
-		let created = 0;
-
-		await answerHubGitStatus(
-			{
-				request_id: "git-status-0",
-				session_id: "hmux-1",
-				want: "pull_request",
-				intent: "create_review",
-				title: "t",
-				body: "",
-				draft: false,
-			},
-			{
-				...local,
-				diffStat: async () => stat(),
-				createReview: async () => {
-					created += 1;
-					return { kind: "none" as const };
-				},
-				report,
-				write: async () => {
-					throw new Error("어느 원격으로 올릴지 정해져 있지 않습니다");
-				},
-			},
-		);
-
-		expect(created).toBe(0);
-		expect(sent[0]?.reply.detail).toBe("어느 원격으로 올릴지 정해져 있지 않습니다");
-		expect(sent[0]?.reply.code).toBe("push_failed");
 	});
 });

@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
+import offerErrors from "../testdata/offer-errors-v1.json";
 import { HOLD_MS } from "./holdDrag";
 import { en } from "./locales/en";
 import { ko } from "./locales/ko";
 import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
-import type { HubProbeSession, SessionResolution } from "./ipc";
+import type { CommandError, HubProbeSession, SessionResolution } from "./ipc";
 import { answered, newFailed, newOffer, newResult } from "../qa/newAgentFixture";
 import type { ProviderMoveAnswer, ProviderMoveInput } from "./providerMoveWire";
 import type { RemoteSession } from "./sessions";
@@ -71,8 +72,12 @@ const pendingTerminalReads = new Map<string, {
 let rejectNextTerminalSend = false;
 /** Records the pump hands out after the first viewport frame, in order — the relay's control records. */
 const queuedRecords: Uint8Array[] = [];
+let holdHubList = false;
+let releaseHubList: (() => void) | undefined;
+let failHubList = false;
 let holdServerList = false;
 let releaseServerList: (() => void) | undefined;
+let failServerList = false;
 let holdServerMutation: "save" | "delete" | undefined;
 let releaseServerMutation: (() => void) | undefined;
 let failServerMutation = false;
@@ -217,6 +222,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         if (launchTap) pushActivationChannel?.onmessage?.(launchTap);
         return Promise.resolve();
       case "list_servers":
+        if (failServerList) return Promise.reject(new Error("store locked"));
         if (holdServerList) {
           holdServerList = false;
           return new Promise((resolve) => {
@@ -358,10 +364,18 @@ vi.mock("@tauri-apps/api/core", () => ({
         return Promise.resolve(scanned.startsWith("hmux-pair:2") ? "offline" : "online");
       }
       case "hub_list":
+        if (failHubList) return Promise.reject(new Error("store locked"));
+        if (holdHubList) {
+          holdHubList = false;
+          return new Promise((resolve) => {
+            releaseHubList = () => resolve(hubRows);
+          });
+        }
         return Promise.resolve(hubRows);
       case "hub_layouts":
         return Promise.resolve(hubLayouts);
       case "hub_preview":
+        if (hubPreviewError) return Promise.reject(hubPreviewError);
         // Decoded, not connected: the confirm screen runs before any socket
         // opens, so this answers from the payload alone.
         return Promise.resolve({
@@ -801,6 +815,7 @@ let hubUnreachable = false;
 
 /** 참이면 `hub_open`이 `releaseHubOpen()`을 부를 때까지 답하지 않는다. */
 let holdHubOpen = false;
+let hubPreviewError: CommandError | undefined;
 let hubProbeError: { code: string; message: string } | undefined;
 /** The computer is paired, and its first session list failed with this. */
 let hubProbeListError: { code: string; message: string } | undefined;
@@ -1122,6 +1137,8 @@ beforeEach(() => {
   hubLayouts = {};
   hubUnreachable = false;
   holdHubOpen = false;
+  pairFromScanError = undefined;
+  hubPreviewError = undefined;
   hubProbeError = undefined;
   hubProbeListError = undefined;
   hubProbeServersError = undefined;
@@ -1147,8 +1164,12 @@ beforeEach(() => {
   terminalReads.clear();
   pendingTerminalReads.clear();
   rejectNextTerminalSend = false;
+  holdHubList = false;
+  releaseHubList = undefined;
+  failHubList = false;
   holdServerList = false;
   releaseServerList = undefined;
+  failServerList = false;
   holdServerMutation = undefined;
   releaseServerMutation = undefined;
   failServerMutation = false;
@@ -1925,8 +1946,10 @@ describe("페어링", () => {
     pick(root, ".paste__submit").click();
     await settle();
 
-    expect(root.querySelector(".toast__title")?.textContent).toBe("This is not an hmux pairing code");
-    expect(root.querySelector(".toast__detail")?.textContent).toBe("pairing_not_a_code");
+    expect(root.querySelector(".toast__title")?.textContent).toBe(
+      "This is not a Dure pairing code. Show a pairing code in Dure on your computer under Settings › Phone.",
+    );
+    expect(root.querySelector(".toast__detail")).toBeNull();
   });
 
   it("says to reset the device when this phone could not save the pairing key", async () => {
@@ -3135,8 +3158,6 @@ describe("방향키 패드", () => {
     await settle();
 
     expect(root.querySelector(".scm")).not.toBeNull();
-    // 탭이 없다. 변경 목록과 커밋뿐이다(2026-09-04) — 커밋 탭도, PR 탭도,
-    // 브랜치 전환도 빠졌다.
     expect(root.querySelector(".scm__tab")).toBeNull();
     expect(root.querySelector(".scm__card")).not.toBeNull();
 
@@ -4446,6 +4467,224 @@ describe("연결의 실제 권한", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("startup store reads", () => {
+  const computersError = "Could not read the saved computers: Error: store locked";
+  const serversError = "Could not read the server list: Error: store locked";
+
+  beforeEach(() => {
+    serverRows = [];
+    censusReports = [];
+  });
+
+  function expectNoFirstRun(root: HTMLElement): void {
+    expect(root.querySelector(".first-run")).toBeNull();
+    expect(root.textContent).not.toContain("Connect your desktop");
+  }
+
+  function expectPlainBackground(root: HTMLElement): void {
+    expectNoFirstRun(root);
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
+    expect(root.textContent).toBe("");
+    expect(root.querySelector(":scope > .view:only-child:empty")).not.toBeNull();
+  }
+
+  function expectReadFailure(root: HTMLElement, message: string, busy = false): HTMLButtonElement {
+    expectNoFirstRun(root);
+    expect(root.querySelector(".toast")).toBeNull();
+    const page = pick(root, ".read-failed");
+    expect(page.querySelector(".pair-bar.first-run__bar .dure-wordmark")).not.toBeNull();
+    expect(pick(page, ".read-failed__message").textContent).toBe(message);
+    expect(page.querySelectorAll("button")).toHaveLength(1);
+    const retry = pick(page, "button.pair-button--solid");
+    expect(retry.textContent).toBe("Try again");
+    expect(retry.disabled).toBe(busy);
+    return retry;
+  }
+
+  it("shows only the background until a paired computer opens Home ahead of the server list", async () => {
+    hubRows = [hubRow()];
+    holdHubList = true;
+    holdServerList = true;
+    const root = await launch();
+    expectPlainBackground(root);
+
+    releaseHubList?.();
+    await settle();
+    expect(releaseServerList).toBeDefined();
+    expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+    expectNoFirstRun(root);
+
+    releaseServerList?.();
+    await settle();
+    expectNoFirstRun(root);
+  });
+
+  it("goes straight from the background to Home when only SSH servers are saved", async () => {
+    serverRows = [serverRow()];
+    holdServerList = true;
+    const root = await launch();
+    expect(releaseServerList).toBeDefined();
+    expectPlainBackground(root);
+
+    releaseServerList?.();
+    await settle();
+    expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+    expectNoFirstRun(root);
+  });
+
+  it("shows first run as soon as both stores answer empty without a network census", async () => {
+    holdServerList = true;
+    const root = await launch();
+    expectPlainBackground(root);
+
+    releaseServerList?.();
+    await settle();
+    expect(root.querySelector(".first-run")?.textContent).toContain("Connect your desktop");
+    const commands = invocations.map(({ command }) => command);
+    expect(commands).not.toContain("take_session_census");
+    expect(commands).not.toContain("hub_open");
+  });
+
+  it("waits for the server list before showing a computer read failure", async () => {
+    failHubList = true;
+    holdServerList = true;
+    const root = await launch();
+    expect(releaseServerList).toBeDefined();
+    expectPlainBackground(root);
+
+    releaseServerList?.();
+    await settle();
+    expectReadFailure(root, computersError);
+  });
+
+  it("keeps the retry disabled across both reads and starts only one retry", async () => {
+    failHubList = true;
+    const root = await launch();
+    failHubList = false;
+    holdHubList = holdServerList = true;
+    const reads = () => invocations.map(({ command }) => command)
+      .filter((command) => command === "hub_list" || command === "list_servers");
+    expectReadFailure(root, computersError).click();
+    const disabled = expectReadFailure(root, computersError, true);
+    disabled.click();
+    disabled.dispatchEvent(new MouseEvent("click"));
+    await settle();
+    expect(reads()).toEqual(["hub_list", "list_servers", "hub_list"]);
+
+    releaseHubList?.();
+    await settle();
+    expectReadFailure(root, computersError, true);
+    expect(reads()).toEqual(["hub_list", "list_servers", "hub_list", "list_servers"]);
+
+    releaseServerList?.();
+    await settle();
+    expect(root.querySelector(".first-run")?.textContent).toContain("Connect your desktop");
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
+    expect(invocations.map(({ command }) => command)).not.toContain("take_session_census");
+  });
+
+  it("opens Home and loads sessions without a stale error when retry finds a computer", async () => {
+    failServerList = true;
+    const root = await launch();
+    failServerList = false;
+    hubRows = [hubRow()];
+    holdServerList = true;
+    expectReadFailure(root, serversError).click();
+    await settle();
+    expectReadFailure(root, serversError, true);
+    releaseServerList?.();
+    await settle();
+    expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
+    expectNoFirstRun(root);
+    const commands = invocations.map(({ command }) => command);
+    expect(commands).toContain("take_session_census");
+    expect(commands).toContain("hub_open");
+    expect(root.textContent).toContain("배선");
+  });
+
+  it("clears the previous failure when retry finds only an SSH server", async () => {
+    failHubList = true;
+    const root = await launch();
+    failHubList = false;
+    serverRows = [serverRow()];
+    expectReadFailure(root, computersError).click();
+    await settle();
+    expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
+    expect(invocations.map(({ command }) => command)).toContain("take_session_census");
+  });
+
+  it("updates the reason and enables another retry when the other store fails", async () => {
+    failHubList = true;
+    const root = await launch();
+    failHubList = false;
+    failServerList = true;
+    expectReadFailure(root, computersError).click();
+    await settle();
+    expectReadFailure(root, serversError);
+  });
+
+  it("remembers the computer read failure after dismissing it and deleting the last server", async () => {
+    failHubList = true;
+    serverRows = [serverRow()];
+    const root = await launch();
+    pick(root, ".toast__close").click();
+    pick(root, ".work-foot__settings").click();
+    pick(root, ".settings__host").click();
+    pick(root, ".host-settings__list-row").click();
+    await settle();
+    pick(root, ".host-settings__remove").click();
+    pick(root, ".confirm-dialog__button--confirm").click();
+    await settle();
+    expect(invocations.map(({ command }) => command)).toContain("delete_server");
+    pick(root, ".host-settings .icon-tap").click();
+    pick(root, ".settings .icon-tap").click();
+    expectReadFailure(root, computersError);
+  });
+
+  it("clears the saved read failure after a successful device reset", async () => {
+    failServerList = true;
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    settingsRow(root, "reset").click();
+    pick(root, ".confirm-dialog__button--confirm").click();
+    await settle();
+    expect(root.querySelector(".first-run")?.textContent).toContain("Connect your desktop");
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
+  });
+
+  describe.each([
+    { store: "hub_list", message: computersError },
+    { store: "list_servers", message: serversError },
+  ])("when $store fails", ({ store, message }) => {
+    beforeEach(() => {
+      failHubList = store === "hub_list";
+      failServerList = store === "list_servers";
+    });
+
+    it("shows the failure and retry action on the page when nothing is listed", async () => {
+      expectReadFailure(await launch(), message);
+    });
+
+    it("keeps the error on Home through startup until a manual refresh", async () => {
+      if (failHubList) serverRows = [serverRow()];
+      else hubRows = [hubRow()];
+      const root = await launch();
+      expect(invocations.map(({ command }) => command)).toContain("take_session_census");
+      expect(pick(root, ".toast--destructive").textContent).toBe(message);
+      expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+      expect(root.querySelector(".read-failed")).toBeNull();
+      expectNoFirstRun(root);
+
+      pick(root, ".home__refresh").click();
+      await settle();
+      expect(root.querySelector(".toast--destructive")).toBeNull();
+    });
   });
 });
 
@@ -7262,6 +7501,67 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector<HTMLTextAreaElement>(".paste__payload")?.value).toBe(
       "dure-hub:3.eyJib3hfbGFiZWwiOiLrp6Xrtoף",
     );
+  });
+
+  describe.each(["en", "ko"] as const)("offer errors in %s", (language) => {
+    const catalog = language === "en" ? en : ko;
+    const titles: Record<string, string> = {
+      not_an_offer: catalog["pairing.error.offerNotCode"],
+      ssh_pairing: catalog["pairing.error.offerUnreadable"],
+      newer_version: catalog["pairing.error.offerNewerVersion"],
+      malformed: catalog["pairing.error.offerUnreadable"],
+      missing_payload: catalog["pairing.error.offerUnreadable"],
+      unknown: catalog["pairing.error.offerUnreadable"],
+    };
+
+    async function pasteOffer(pasted: string) {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+      const root = await openPairing();
+      // Exercise the hub command even for inputs normally routed to SSH.
+      if (!pasted.startsWith("dure-hub:")) {
+        const { ipc } = await import("./ipc");
+        const flow = vi.spyOn(ipc, "pairingFlowFor").mockResolvedValueOnce("hub");
+        onTestFinished(() => flow.mockRestore());
+      }
+      pick<HTMLTextAreaElement>(root, ".paste__payload").value = pasted;
+      pick(root, ".paste__submit").click();
+      await settle();
+      expect(invocations.find((call) => call.command === "hub_preview")?.args.scanned).toBe(pasted);
+      return root;
+    }
+
+    it("shows only the not-a-code advice when pasting non-code text through the real pairing flow", async () => {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+      pairFromScanError = { code: "pairing_not_a_code", message: "Invalid pairing code" };
+      const root = await openPairing();
+      pick<HTMLTextAreaElement>(root, ".paste__payload").value = "hello";
+      pick(root, ".paste__submit").click();
+      await settle();
+      expect(invocations.find((call) => call.command === "pairing_flow_for")?.args.scanned).toBe("hello");
+      expect(invocations.find((call) => call.command === "pair_from_scan")?.args.scanned).toBe("hello");
+      expect(pick(root, ".toast__title").textContent).toBe(catalog["pairing.error.offerNotCode"]);
+      expect(root.querySelector(".toast__detail")).toBeNull();
+    });
+
+    it.each([
+      ...offerErrors,
+      { case: "unknown", pasted: "dure-hub:5?o=abc", code: "some_unknown_code" },
+    ])("shows only the advice for $case when preview fails", async (entry) => {
+      hubPreviewError = { code: entry.code, message: "from Rust" };
+      const root = await pasteOffer(entry.pasted);
+      expect(pick(root, ".toast__title").textContent).toBe(titles[entry.case]);
+      expect(root.querySelector(".toast__detail")).toBeNull();
+    });
+
+    it.each(offerErrors)("shows only the advice for $case when connecting fails", async (entry) => {
+      hubProbeError = { code: entry.code, message: "from Rust" };
+      const root = await pasteOffer(entry.pasted);
+      pick(root, ".confirm__connect").click();
+      await settle();
+      expect(invocations.find((call) => call.command === "hub_probe")?.args.scanned).toBe(entry.pasted);
+      expect(pick(root, ".pair-notice").textContent).toBe(titles[entry.case]);
+      expect(root.querySelector(".pair-notice__detail")).toBeNull();
+    });
   });
 
   /** Pastes a one-time code, then presses Connect on its confirm screen. */

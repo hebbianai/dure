@@ -681,6 +681,7 @@ export {
   executableBits,
   parseMetadata,
   resolveChannelCommand,
+  sourceIdentityDigest,
   validAppIdentity,
   verificationCacheDirectory,
   writeArtifactManifest,

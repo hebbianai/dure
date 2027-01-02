@@ -59,15 +59,9 @@ import { createAccountSheetFlow } from "./accountSheetFlow";
 import type { AccountSheet } from "./accountSwitchView";
 import { type AgentSettingAction, agentSettingMenuItems, executeAgentSetting } from "./agentSettings";
 import { type RemoveConfirmState, createAgentRemover, createRemovalPrompt, removeAgentMenuItem, removingOpenAgent } from "./agentRemove";
-import { describePairingError, pairedNotice } from "./pairingCopy";
+import { describeOfferError, describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
-import {
-  renderCodeEntry,
-  renderConfirm,
-  renderFirstRun,
-  renderPaste,
-  renderScan,
-} from "./pairingScreens";
+import { renderCodeEntry, renderConfirm, renderFirstRun, renderPaste, renderReadFailed, renderScan } from "./pairingScreens";
 import { type ScanOutcome, scanPairingCode } from "./scanner";
 import { biometricBridge, cameraBridge } from "./nativeBridges";
 import {
@@ -785,6 +779,11 @@ export function startApp(root: HTMLElement): () => void {
 
   let hostRetryTimer: number | undefined;
   let connectionEpoch = 0;
+  // Empty lists mean first run only once both local stores have been read.
+  let hubsRead = false, serversRead = false;
+  let hubsReadError: string | undefined, serversReadError: string | undefined;
+  // Keep the previous reason on screen until both retry reads settle.
+  let retryingRead: string | undefined;
 
   const view = element("div", "view");
   /** Which conversation home was last drawn over (`behindKey`). */
@@ -950,43 +949,34 @@ export function startApp(root: HTMLElement): () => void {
     try {
       const listing = await ipc.listServers();
       if (epoch !== connectionEpoch) return;
-      publish({ servers: sortServers(listing.servers), banner: undefined });
+      serversRead = true;
+      serversReadError = undefined;
+      publish({ servers: sortServers(listing.servers) });
     } catch (error) {
       if (epoch !== connectionEpoch) return;
-      publish({
-        banner: t("서버 목록을 읽지 못했습니다: {message}", {
-          message: describeError(error),
-        }),
-      });
+      serversReadError = t("서버 목록을 읽지 못했습니다: {message}", { message: describeError(error) });
+      publish({ banner: serversReadError });
     }
   }
 
-  /**
-   * 저장된 컴퓨터 목록을 읽어 온다.
-   *
-   * 실패해도 배너로 끝낸다. 저장소를 읽지 못한 것과 컴퓨터가 없는 것은 다른
-   * 사실이고, 후자로 그리면 사용자는 페어링이 풀렸다고 읽고 책상으로 돌아간다.
-   */
   async function refreshHubs(publish = setState): Promise<void> {
     const epoch = connectionEpoch;
     try {
-      // 기억해 둔 묶음도 같이 읽는다. 실패하면 묶음 없이 간다 — 목록을 못 그리는
-      // 것보다 다른 축으로라도 그리는 편이 낫고, 화면이 그 사실을 위에 적는다.
+      // A missing layout must not hide a saved computer.
       const [hubs, hubLayouts] = await Promise.all([
         ipc.hubList(),
         ipc.hubLayouts().catch(() => state.hubLayouts),
       ]);
       if (epoch !== connectionEpoch) return;
+      hubsRead = true;
+      hubsReadError = undefined;
       publish({ hubs, hubLayouts });
       syncPush();
       if (hubs.length > 0) void alerts.askOnce();
     } catch (error) {
       if (epoch !== connectionEpoch) return;
-      publish({
-        banner: t("저장된 컴퓨터를 읽지 못했습니다: {message}", {
-          message: describeError(error),
-        }),
-      });
+      hubsReadError = t("저장된 컴퓨터를 읽지 못했습니다: {message}", { message: describeError(error) });
+      publish({ banner: hubsReadError });
     }
   }
 
@@ -1137,10 +1127,13 @@ export function startApp(root: HTMLElement): () => void {
     const keptScroll = transcriptScroll;
     // Both columns exist at every width. Only CSS changes their visibility and
     // geometry, so fold/rotation/resize never replaces the terminal or its IME.
-    const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
+    const hasWorkspace = !retryingRead && (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     if (!hasWorkspace && !keeping) terminalPicture.left(false);
-    const keptBanner = updateBanner(view, state.banner);
+    const readSettled = (hubsRead || !!hubsReadError) && (serversRead || !!serversReadError);
+    const readError = retryingRead ?? hubsReadError ?? serversReadError;
+    const notices: Pick<State, "banner" | "report"> = home && !hasWorkspace && (!readSettled || readError) ? {} : state;
+    const keptBanner = updateBanner(view, notices.banner);
     for (const child of [...view.children]) {
       if (child === keptBanner || (hasWorkspace && child === workspace.node) || child.classList.contains("work-queue-sheet")) continue;
       child.remove();
@@ -1176,8 +1169,8 @@ export function startApp(root: HTMLElement): () => void {
 
     // Notices float over the column rather than sitting in it, so the row
     // somebody pressed stays under the finger still on it (`toast.ts`).
-    drawNotices(view, state, keptBanner, workspace.node.isConnected ? workspace.node : null, (key) => setState({ [key]: undefined }));
-    if (state.banner) sessionCensus.noticeShown(state.banner);
+    drawNotices(view, notices, keptBanner, workspace.node.isConnected ? workspace.node : null, (key) => setState({ [key]: undefined }));
+    if (notices.banner) sessionCensus.noticeShown(notices.banner);
 
     // The screen a swipe leaves stays under it until its navigation is done.
     const held = slide.from(state.screen) && !home;
@@ -1215,7 +1208,8 @@ export function startApp(root: HTMLElement): () => void {
     switch (state.screen.kind) {
       case "home":
       case "sessions": {
-        if (!hasWorkspace) view.append(renderCensus());
+        if (!hasWorkspace && readSettled) view.append(readError
+          ? renderReadFailed(readError, !!retryingRead, () => void readSaved(readError)) : renderCensus());
         break;
       }
       case "source-control": {
@@ -1593,12 +1587,10 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     try {
-      // 짝지은 컴퓨터가 먼저다. 이미 켜져 있고, SSH 왕복 하나를 아낀다. 이
-      // 화면이 묻는 것은 변경 목록 하나뿐이다 — 커밋 탭과 브랜치 시트가 같이
-      // 사라졌다(2026-09-04).
+      // Asking the paired computer first saves a round trip over SSH.
       let outcome =
         hubId === undefined
-          ? await ipc.sshGitStatus(ask!.serverId, sessionId, ask!.workspaceId, "changes")
+          ? await ipc.sshGitStatus(ask!.serverId, sessionId, ask!.workspaceId)
           : await ipc.hubGitStatus(hubId, sessionId, "changes");
       // 노트북이 "그 세션은 다른 컴퓨터에서 돈다" 고 답하면 그건 막다른 길이
       // 아니다 — 폰은 그 컴퓨터에도 닿는다. 어느 쪽이 읽을 수 있는지는 미리
@@ -1616,7 +1608,7 @@ export function startApp(root: HTMLElement): () => void {
           return;
         }
         // 같은 것을 그 상자에 다시 묻는다.
-        outcome = await ipc.sshGitStatus(ask.serverId, sessionId, ask.workspaceId, "changes");
+        outcome = await ipc.sshGitStatus(ask.serverId, sessionId, ask.workspaceId);
       }
       settle(changesFromOutcome(outcome));
     } catch (error) {
@@ -1780,8 +1772,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function renderFileDiffScreen(screenState: Extract<Screen, { kind: "file-diff" }>): HTMLElement {
-    // 돌아갈 곳이 목록 화면일 때만 선택과 확인 시트를 건드릴 수 있다. 다른
-    // 곳에서 열린 파일 화면(커밋 상세 등)은 그 화면의 선택을 바꿀 수 없다.
+    // Only the change list owns the selection and discard confirmation.
     const back = screenState.returnTo.kind === "source-control" ? screenState.returnTo : undefined;
     return renderFileDiff(
       {
@@ -2169,21 +2160,11 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function renderCensus(): HTMLElement {
-    // Nothing paired yet: the first-run screen replaces this one whole, header
-    // and all. Figma 2863:76314 gives it its own bar and its own guide, and
-    // keeping the session header above it would show a refresh button for a
-    // census with nothing to ask.
+    // First run has its own header and no sessions to refresh.
     if (state.servers.length === 0 && state.hubs.length === 0) {
       return renderFirstRun({
         scan: () => void startScan(),
-        paste: () =>
-          setState({
-            screen: {
-              kind: "pair",
-              stage: { kind: "paste", deviceLabel: t("내 폰"), payload: "" },
-              busy: false,
-            },
-          }),
+        paste: () => setState({ screen: pairScreen({ kind: "paste", deviceLabel: defaultDeviceLabel(), payload: "" }) }),
       });
     }
 
@@ -2642,7 +2623,7 @@ export function startApp(root: HTMLElement): () => void {
       flow = await ipc.pairingFlowFor(scanned);
       if (!here()) return;
     } catch (error) {
-      if (here()) failPairing(error);
+      if (here()) failPairing(describePairingError(error));
       return;
     }
 
@@ -2679,7 +2660,7 @@ export function startApp(root: HTMLElement): () => void {
         offer = await ipc.hubPreview(scanned);
         if (!here()) return;
       } catch (error) {
-        if (here()) failPairing(error);
+        if (here()) failPairing(describeOfferError(error));
         return;
       }
       setState({
@@ -2699,11 +2680,11 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** Put the screen back in reach after a failed step, with the reason. */
-  function failPairing(error: unknown): void {
+  function failPairing(banner: Notice): void {
     const screen = state.screen;
     setState({
       screen: screen.kind === "pair" ? { ...screen, busy: false } : screen,
-      banner: describePairingError(error),
+      banner,
     });
   }
 
@@ -2780,7 +2761,7 @@ export function startApp(root: HTMLElement): () => void {
       if (!here()) return;
       // Keep the scanned payload on a mistyped offline code.
       if (offline) setState({ screen: pairScreen({ ...offline, notice: describePairingError(error) }) });
-      else failPairing(error);
+      else failPairing(describePairingError(error));
     }
   }
 
@@ -3071,6 +3052,8 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     forgetEverything();
+    hubsRead = serversRead = true;
+    hubsReadError = serversReadError = retryingRead = undefined;
     setState({
       screen: { kind: "home" },
       hubs: [],
@@ -3443,6 +3426,8 @@ export function startApp(root: HTMLElement): () => void {
     try {
       const listing = await ipc.deleteServer(draft.id);
       if (epoch !== connectionEpoch) return;
+      serversRead = true;
+      serversReadError = undefined;
       setState({
         screen: here() ? { kind: "servers" } : state.screen,
         servers: sortServers(listing.servers),
@@ -4158,18 +4143,28 @@ export function startApp(root: HTMLElement): () => void {
   // is stale from that moment until something else resizes.
   window.visualViewport?.addEventListener("scroll", refit);
 
-  render();
-  void (async () => {
-    // 컴퓨터 목록이 먼저다. 로컬 파일 하나를 읽는 일이라 즉시 끝나고, 이게
-    // 없으면 앱을 켤 때마다 첫 화면이 "컴퓨터를 연결하세요"로 떠서 이미
-    // 페어링한 사람이 다시 스캔하러 간다.
+  async function readSaved(retry?: string): Promise<void> {
+    if (disposed || retryingRead) return;
+    if (retry) {
+      retryingRead = retry;
+      setState({ banner: undefined });
+    }
+    // Only the initial launch opens Home before the server list answers.
     await refreshHubs();
     if (disposed) return;
     await refresh();
     if (disposed) return;
-    if (state.servers.length > 0 || state.hubs.length > 0) void census();
+    retryingRead = undefined;
+    if (retry) setState({});
+    if (!state.servers.length && !state.hubs.length) return;
+    void census({ keepBanner: true });
     // Alerts come from the Hubs: wait for their read only, which joins census's.
-    await readHubs();
+    await readHubs({ keepBanner: true });
+  }
+
+  render();
+  void (async () => {
+    await readSaved();
     if (disposed) return;
     void syncAlertActions(state.settings, ipc.pushAlertActions);
     try {

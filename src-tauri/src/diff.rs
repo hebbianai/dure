@@ -8,10 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
-use dure_source_control::{
-    is_argv_safe_sha, log_arguments, parse_log, parse_raw_numstat, Budget, Commit, FileChange,
-    GitReader,
-};
+use dure_source_control::{is_argv_safe_sha, parse_raw_numstat, Budget, FileChange, GitReader};
 use serde::{Deserialize, Serialize};
 
 use crate::review_budget::{REVIEW_READ_OUTPUT_LIMIT, REVIEW_READ_TIMEOUT};
@@ -305,85 +302,6 @@ pub fn agent_diff_stat(worktree: &str, base_ref: Option<&str>) -> Result<AgentDi
     })
 }
 
-/// 기준 브랜치 이후의 커밋들.
-///
-/// `agent_diff_stat` 과 같은 기준(기본 브랜치와의 merge-base)을 쓴다. 다른
-/// 기준을 쓰면 "14개 변경" 과 "커밋 3개" 가 서로 다른 범위를 말하게 되고, 한
-/// 화면에서 그 둘이 나란히 서 있다. argv 와 해석은 게이트웨이와 같은
-/// `dure_source_control` 의 것이다.
-pub fn agent_commits(worktree: &str, base_ref: Option<&str>) -> Result<Vec<Commit>, String> {
-    let (git, _) = rooted(worktree)?;
-    let (_, merge_base) = resolve_base(&git, base_ref)?;
-    let range = format!("{merge_base}..HEAD");
-    let out = read(&git, &log_arguments(&range))?;
-    Ok(parse_log(&out).commits)
-}
-
-/// 커밋 하나가 무엇을 했는지. 커밋 목록의 한 줄을 눌렀을 때 오는 질문의 답.
-///
-/// 목록의 값(제목·사람·시각)을 여기서 다시 싣지 않는다 — 화면이 이미 그것을
-/// 들고 이 화면을 열었고, 두 사본을 두면 갈리는 날이 온다. 이 문서가 더하는
-/// 것은 목록에 없던 둘이다: 메시지의 **본문**과 바뀐 파일들.
-#[derive(Serialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentCommitDetail {
-    /// git 이 정규화한 짧은 sha. 폰이 보낸 값이 아니라 저장소가 확인한 값이다.
-    pub short_sha: String,
-    /// 메시지의 첫 줄 뒤 전부. 없으면 없다 — 빈 문자열이 아니다: 본문 없는
-    /// 커밋과 "아직 안 읽었다" 는 화면에서 다른 모양이어야 한다.
-    pub body: Option<String>,
-    /// 이 커밋이 바꾼 파일들, 그 커밋 안에서의 ± 와 함께.
-    pub files: Vec<FileChange>,
-}
-
-/// 커밋 하나의 본문과 바뀐 파일들.
-///
-/// `commit` 은 커밋 목록이 내놓은 짧은 sha 다. [`is_argv_safe_sha`] 가 16진수인
-/// 것을 증명한 뒤에야 argv 가 된다 — 16진수는 플래그도 경로도 범위도 될 수 없다.
-pub fn agent_commit_detail(worktree: &str, commit: &str) -> Result<AgentCommitDetail, String> {
-    let (git, _) = rooted(worktree)?;
-    if !is_argv_safe_sha(commit) {
-        return Err("Invalid commit identifier".to_string());
-    }
-    // 이 저장소에 정말 있는 커밋인지 git 이 판정한다. 없으면 아래 두 읽기가
-    // 각각 다른 실패를 내는데, 사람에게는 한 사실("그 커밋이 없다")이다.
-    let short_sha = read(
-        &git,
-        &["rev-parse", "--short", "--verify", "--quiet", &format!("{commit}^{{commit}}")],
-    )
-    .map_err(|_| "Could not find that commit".to_string())?
-    .trim()
-    .to_string();
-
-    let body = read(
-        &git,
-        &["log", "-1", "--no-color", "--format=%b", &short_sha],
-    )?;
-    let body = body.trim_end();
-    let files = parse_raw_numstat(&read(
-        &git,
-        &[
-            "show",
-            "--format=",
-            "--raw",
-            "--numstat",
-            "-z",
-            "-M",
-            "--no-ext-diff",
-            &short_sha,
-        ],
-    )?);
-    Ok(AgentCommitDetail {
-        short_sha,
-        body: if body.is_empty() {
-            None
-        } else {
-            Some(body.to_string())
-        },
-        files,
-    })
-}
-
 /// The patch for one file selected on the phone. Reading just that file
 /// avoids transferring the full review from [`agent_diff_review_at_target`]
 /// every time the user opens a file.
@@ -608,63 +526,6 @@ mod tests {
 
     fn wt(dir: &tempfile::TempDir) -> &str {
         dir.path().to_str().unwrap()
-    }
-
-    /// 커밋 하나가 무엇을 했는지. 목록에 없던 둘을 더한다.
-    #[test]
-    fn commit_detail_reads_the_body_and_the_files() {
-        let repo = test_repo();
-        let p = repo.path();
-        fs::write(p.join("a.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
-        fs::write(p.join("second.txt"), "hi\n").unwrap();
-        git(p, &["add", "."]);
-        git(
-            p,
-            &[
-                "commit",
-                "-m",
-                "기존 설치 데이터베이스 호환 유지\n\n스키마 3→4 마이그레이션에서 기존 테이블을 보존한다.",
-            ],
-        );
-        let head = run_git(wt(&repo), &["rev-parse", "--short", "HEAD"]).expect("sha");
-
-        let detail = agent_commit_detail(wt(&repo), head.trim()).expect("detail");
-
-        assert_eq!(detail.short_sha, head.trim());
-        // 제목은 목록이 이미 들고 있다. 이 문서가 더하는 것은 그 뒤의 본문이다.
-        assert_eq!(
-            detail.body.as_deref(),
-            Some("스키마 3→4 마이그레이션에서 기존 테이블을 보존한다.")
-        );
-        let names: Vec<&str> = detail.files.iter().map(|file| file.path.as_str()).collect();
-        assert!(names.contains(&"a.txt"), "{names:?}");
-        assert!(names.contains(&"second.txt"), "{names:?}");
-    }
-
-    /// 본문 없는 커밋은 흔하다. 빈 문자열이 아니라 없음이어야, 화면이
-    /// "본문이 없다" 와 "아직 안 읽었다" 를 갈라 그릴 수 있다.
-    #[test]
-    fn a_commit_with_no_body_says_none_rather_than_empty() {
-        let repo = test_repo();
-        git(repo.path(), &["commit", "-am", "subject only"]);
-        let head = run_git(wt(&repo), &["rev-parse", "--short", "HEAD"]).expect("sha");
-
-        let detail = agent_commit_detail(wt(&repo), head.trim()).expect("detail");
-
-        assert_eq!(detail.body, None);
-    }
-
-    /// 16진수가 아닌 값도, 이 저장소에 없는 커밋도 argv 가 되기 전에 멈춘다.
-    #[test]
-    fn commit_detail_refuses_anything_that_is_not_a_commit_here() {
-        let repo = test_repo();
-
-        for candidate in ["--output=/tmp/x", "HEAD", "main..HEAD", "abc", "deadbeef"] {
-            assert!(
-                agent_commit_detail(wt(&repo), candidate).is_err(),
-                "{candidate} 를 받아들였다"
-            );
-        }
     }
 
     /// 목록에 있는 파일 하나의 본문. 이 화면이 존재하는 이유 자체다.

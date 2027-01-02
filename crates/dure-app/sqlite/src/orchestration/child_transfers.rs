@@ -22,7 +22,7 @@ pub struct TerminalPart {
     pub outcome_id: String,
     pub marker: String,
     pub name: String,
-    /// An unfinished-work notice has an episode instead of a turn outcome.
+    /// A quiet turn or unfinished work has an episode instead of a turn outcome.
     pub outcome: Option<ChildOutcomeV1>,
     pub title: String,
     pub markdown: String,
@@ -100,6 +100,32 @@ const SUPERSEDE_STEER: &str =
      WHERE operation_id=?1 AND json_extract(record_json,'$.heardPart.marker')<>?2";
 
 impl crate::SqliteDomainStore {
+    /// Find the Chat that took a notice even after the parent changed. Probe
+    /// each session's input key instead of scanning the history of all turns.
+    /// The conversation decides if an attempt was accepted or refused.
+    pub async fn child_notice_sessions(
+        &self,
+        input: &dure_app::AgentClientMessageIdV1,
+    ) -> Result<Vec<dure_app::AgentInteractionSessionIdV1>, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT interaction_session_id FROM agent_queued_turns WHERE client_message_id=?1
+             UNION SELECT s.interaction_session_id FROM agent_interaction_sessions s WHERE EXISTS(
+                 SELECT 1 FROM agent_turn_effects t
+                 WHERE t.interaction_session_id=s.interaction_session_id AND t.client_message_id=?1
+             )",
+        )
+        .bind(input.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(|session| {
+            dure_app::AgentInteractionSessionIdV1::new(session)
+                .map_err(|e| crate::error::corrupt_identifier("child_notice_session", e))
+        })
+        .collect()
+    }
+
     /// A terminal request has its own live Message, without a transfer row.
     pub async fn supersede_child_steer(
         &self,

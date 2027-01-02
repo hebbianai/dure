@@ -204,6 +204,7 @@ export const RELEASE_TOOLING_WORKFLOW_FILES = Object.freeze([
   "scripts/manage-hosted-signing-keychain.sh",
   "scripts/native/atomic-directory-move.py",
   "scripts/native/keychain-access-probe.c",
+  "scripts/native/keychain-access-probe.m",
   "scripts/native/linux-process-boundary.py",
   "scripts/native/native-build-slot.py",
   "scripts/native/owned-process-observer.c",

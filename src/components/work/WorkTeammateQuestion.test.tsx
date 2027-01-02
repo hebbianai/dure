@@ -1,0 +1,101 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { WorkTeammateQuestion } from "@/components/work/WorkTeammateQuestion";
+import { t } from "@/lib/i18n";
+import type { TeamOutcome } from "@/lib/team/teamModel";
+import { letItStand } from "@/test/letItStand";
+
+afterEach(cleanup);
+
+const button = (name: string) => screen.getByRole("button", { name });
+const send = () => button(t("work.teammate.send", { name: "Kai" }));
+const ask = () => button(t("work.teammate.ask", { agent: "Pine" }));
+const taken = async (): Promise<TeamOutcome> => ({ taken: true });
+const question = () => ({
+	agentName: "Pine", teammate: "Kai", question: "Which **file**?\n\u202e[link](https://example.org)", asked: false,
+	onAsk: vi.fn(taken), onSend: vi.fn(taken), onDismiss: vi.fn(),
+});
+
+it("relays only the full plain preview, once the owner has seen and pressed Ask", async () => {
+	const props = question();
+	const { container } = render(<WorkTeammateQuestion {...props} />);
+	const preview = `${container.querySelector("p")?.textContent}\n\n${container.querySelector("blockquote")?.textContent?.replace(/^/gm, "> ")}`;
+	expect(preview).toBe(`${t("work.teammate.prompt")}\n\n> ${t("work.teammate.from", { name: "Kai" })}\n> Which **file**?\n> \\u202e[link](https://example.org)`);
+	expect(screen.queryByRole("link")).toBeNull();
+	fireEvent.click(ask());
+	await letItStand();
+	expect(props.onAsk).not.toHaveBeenCalled();
+	await act(async () => {
+		fireEvent.click(ask());
+		fireEvent.click(ask());
+	});
+	expect(props.onAsk).toHaveBeenCalledExactlyOnceWith(preview);
+	expect(props.onSend).not.toHaveBeenCalled();
+});
+
+it("leaves the answer with the owner for review and sends their edit with its source", async () => {
+	const props = { ...question(), asked: true };
+	const { rerender } = render(<WorkTeammateQuestion {...props} />);
+	expect(screen.getByRole("status").textContent).toBe(t("work.teammate.wait", { agent: "Pine" }));
+	rerender(<WorkTeammateQuestion {...props} answer="password=example" />);
+	const field = screen.getByRole("textbox");
+	expect(field).toHaveProperty("value", "password=example");
+	const source = t("work.teammate.source", { agent: "Pine" });
+	expect(screen.getByText(source)).toBeTruthy();
+	expect(screen.getByRole("status").textContent).toBe(t("work.teammate.credential", { line: 1 }));
+	fireEvent.change(field, { target: { value: "See notes.txt\u200b" } });
+	expect(screen.queryByRole("status")).toBeNull();
+	await letItStand();
+	expect(props.onSend).not.toHaveBeenCalled();
+	await act(async () => fireEvent.click(send()));
+	expect(props.onSend).toHaveBeenCalledExactlyOnceWith(`${source}\nSee notes.txt\\u200b`);
+});
+
+it("keeps a personal draft through a late answer and a refusal without attributing it to the agent", async () => {
+	const props = { ...question(), asked: true };
+	props.onSend.mockResolvedValue({ taken: false, notice: { reason: "denied" } });
+	const { rerender } = render(<WorkTeammateQuestion {...props} />);
+	await letItStand();
+	fireEvent.click(button(t("work.teammate.myself")));
+	expect(send()).toHaveProperty("disabled", true);
+	fireEvent.change(screen.getByRole("textbox"), { target: { value: "My answer" } });
+	rerender(<WorkTeammateQuestion {...props} answer="Late answer" />);
+	await letItStand();
+	await act(async () => fireEvent.click(send()));
+	expect(props.onSend).toHaveBeenCalledExactlyOnceWith("My answer");
+	expect(screen.getByRole("textbox")).toHaveProperty("value", "My answer");
+	expect(screen.getByRole("status").textContent).toBe(t("team.notice.denied"));
+	expect(props.onAsk).not.toHaveBeenCalled();
+});
+
+it("dismisses without contacting either party", async () => {
+	const props = question();
+	render(<WorkTeammateQuestion {...props} />);
+	await letItStand();
+	fireEvent.click(button(t("work.teammate.dismiss")));
+	expect(props.onDismiss).toHaveBeenCalledOnce();
+	expect(props.onAsk).not.toHaveBeenCalled();
+	expect(props.onSend).not.toHaveBeenCalled();
+});
+
+it("requires the owner to choose an agent post explicitly and never sends on selection", () => {
+	const props = { ...question(), asked: true };
+	const post = { id: "p", clientId: "note", author: "agent", conversation: "dm", seq: 2,
+		body: "A note", mentions: [], createdAtMs: 1, replies: 0 };
+	render(<WorkTeammateQuestion {...props} posts={[post]} />);
+	expect(screen.queryByRole("textbox")).toBeNull();
+	fireEvent.click(button(t("work.teammate.choose", { agent: "Pine" })));
+	expect(screen.getByRole("textbox")).toHaveProperty("value", "A note");
+	expect(props.onSend).not.toHaveBeenCalled();
+});
+
+it("reserves a pending decision for the owner and flags a turn covering other messages", () => {
+	const props = question();
+	const { rerender } = render(<WorkTeammateQuestion {...props} blocked />);
+	expect(ask()).toHaveProperty("disabled", true);
+	expect(button(t("work.teammate.myself"))).toHaveProperty("disabled", false);
+	rerender(<WorkTeammateQuestion {...props} asked answer="Together" combined />);
+	expect(screen.getByText(t("work.teammate.combined"))).toBeTruthy();
+});

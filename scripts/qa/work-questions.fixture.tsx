@@ -25,13 +25,17 @@ import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSou
 import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { withAppAgents, withBackend } from "@/lib/work/directConversationView";
+import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { teammateQuestion } from "@/lib/work/teammateText";
+import { TeammateFixture, teammateFixture } from "@/qa/teammateQuestions";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
 import "@/index.css";
 
 const scene = (new URLSearchParams(location.search).get("scene") ?? "one").replace(/-narrow$/, "");
-const suggested = scene.startsWith("choices");
+const teammate = scene.startsWith("teammate-");
+const suggested = scene.startsWith("choices") || teammate;
 const lang = scene.endsWith("-ko") ? "ko" : "en";
 await ensureLangLoaded(lang);
 setLang(lang);
@@ -158,7 +162,13 @@ const choices = long ? [
 const question = lang === "ko" ? "검색 색인을 어디에 저장할까요?" : index.question;
 const body = [question, ...choices.map((choice, i) => (i + 1) + ". " + choice)].join("\n");
 const sent = scene === "choices-sent";
-const lastSeq = sent ? 3 : 2;
+const guestQuestion = "Can I search my notes while I’m offline?";
+const draft = scene === "teammate-warning" ? "Yes. The index is in ~/notes/search." : "Yes. The app keeps the search index on this device and updates it as you edit.";
+const shared = teammate && scene !== "teammate-off" && scene !== "teammate-invite";
+const guest = shared || scene === "teammate-invite"
+	? await teammateFixture(shared ? agent.id : "other", agent.name, guestQuestion, scene, draft) : undefined;
+const answering = scene === "teammate-answer" || scene === "teammate-warning";
+const lastSeq = answering ? 4 : sent ? 3 : 2;
 const host = createFakeTeamHost([
 	{
 		workspace: { id: ORG, name: "Personal", principal: "prn-me", personal: true },
@@ -173,9 +183,13 @@ const host = createFakeTeamHost([
 				members: ["prn-me", AGENT_PRINCIPAL],
 				messages: [
 					message(1, "prn-me", lang === "ko" ? "노트 앱에 검색 기능을 추가해 주세요." : "Add search to the notes app."),
-					suggested
+					teammate ? { ...message(2, AGENT_PRINCIPAL, "Search now works offline. I checked it with the network turned off."), clientId: `reply-${"1".repeat(64)}-1` } : suggested
 						? { ...message(2, AGENT_PRINCIPAL, body), choices }
 						: message(2, AGENT_PRINCIPAL, "I read how notes are stored. Before I start, I need to know a few things."),
+					...(answering ? [
+						{ ...message(3, "prn-me", teammateQuestion("Teammate", guestQuestion)), clientId: "question-org-questions-1-0" },
+						{ ...message(4, AGENT_PRINCIPAL, draft), clientId: `reply-${"2".repeat(64)}-3` },
+					] : []),
 					...(sent ? [{ ...message(3, "prn-me", choices[1]), answers: { seq: 2 }, receipt: "sent" as const }] : []),
 				],
 				lastReadSeq: lastSeq,
@@ -210,6 +224,10 @@ const ROW: WorkRow = {
 	},
 };
 
+if (scene === "teammate-link" && guest) useTeamFlowsView.getState().open({ kind: "resumeAgent", setup: guest.channel });
+if (scene === "teammate-invite") useTeamFlowsView.getState().open({
+	kind: "inviteAgent", agentId: agent.id, agentName: agent.name,
+});
 function WorkQuestionsFixture() {
 	const state = useSyncExternalStore(
 		(listener) => store.subscribe(listener),
@@ -229,9 +247,11 @@ function WorkQuestionsFixture() {
 		<TooltipProvider>
 			<div className="flex h-screen w-screen bg-background p-3">
 				<div className="pane-card-surface flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
-					<TeamChannelsProvider source={source}>
-						<WorkDirectConversation row={ROW} />
-					</TeamChannelsProvider>
+					<TeammateFixture fixture={guest}>
+						<TeamChannelsProvider source={source}>
+							<WorkDirectConversation row={ROW} />
+						</TeamChannelsProvider>
+					</TeammateFixture>
 				</div>
 			</div>
 		</TooltipProvider>

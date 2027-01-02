@@ -814,6 +814,7 @@ fn converge_once(
         unchanged(&write.path, write.expected, code)?;
         atomic_replace_regular_file(
             &write.path,
+            super::Old::GoesOn,
             &mut transaction,
             &mut fault,
             |file| {
