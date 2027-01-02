@@ -5777,6 +5777,32 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let still = kept.map(|capability| {
                             person_request::still_the_app(&state, &reader, &caller, capability)
                         });
+                        // Note whether a personal-workspace command arrived
+                        // directly from the verified Dure desktop app (never
+                        // from what the request claims, and never over SSH
+                        // gateway, #5695).
+                        let verified_desktop = request.operation
+                            == phone_hub::personal_ops::COMMAND
+                            && state.is_mutation_authority()
+                            && !request
+                                .expected
+                                .required_capabilities
+                                .iter()
+                                .any(|cap| cap == "backend.transport.ssh_gateway")
+                            && {
+                                let same_peer = caller.peer.filter(|peer| {
+                                    agent_process::peer_of(reader.get_ref()).as_ref() == Some(*peer)
+                                });
+                                matches!(
+                                    agent_process::check_local_desktop_peer(
+                                        &state,
+                                        reader.get_ref(),
+                                        caller.opened,
+                                        same_peer,
+                                    ),
+                                    Ok(true)
+                                )
+                            };
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 if let Some(still) = still {
@@ -5861,6 +5887,17 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         })
                                         .await
                                     };
+                                }
+                                if request.operation == phone_hub::personal_ops::COMMAND {
+                                    return boxed_operation(|| {
+                                        phone_hub::personal_ops::dispatch_from_connection(
+                                            &dispatch_state,
+                                            &request.operation,
+                                            &request.body,
+                                            verified_desktop,
+                                        )
+                                    })
+                                    .await;
                                 }
                                 if request.operation == agent_scope::PUT_OPERATION {
                                     return boxed_operation(|| {

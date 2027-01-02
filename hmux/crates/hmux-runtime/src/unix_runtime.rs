@@ -27,7 +27,6 @@ mod managed_stop_fence;
 mod managed_stop_intent;
 mod managed_stop_reconcile;
 mod presentation_checkpoint_writer;
-mod process_load;
 mod process_session;
 mod provider_exit_diagnostic;
 mod pty_input;
@@ -5966,7 +5965,9 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             .filter(|_| inspecting)
             .and_then(|sampler| runtime_identity::inspect(provider_pid, sampler));
         let process_load = sampler.as_ref().filter(|_| inspecting).and_then(|sampler| {
-            load_meter.measure(provider_pid, sampler, Instant::now(), interval)
+            load_meter.measure(Instant::now(), interval, || {
+                sampler.process_tree_usage(provider_pid)
+            })
         });
         if let Some(observation) = &process_load {
             cpu_reading = Some((observation.load.cpu_percent, observation.current_until));

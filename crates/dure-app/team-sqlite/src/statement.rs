@@ -310,8 +310,12 @@ statements! {
     DELETE_MESSAGE =
         "UPDATE message SET body = '', mentions = '[]', reactions = '[]', deleted_at_ms = ?3,
                             sent_at_ms = NULL, ask = NULL, answers = NULL, secret_used_at_ms = NULL, secret_offer = NULL, secret_wait = NULL,
-                            signed = ?4
+                            person_origin = NULL, signed = ?4
          WHERE conversation = ?1 AND seq = ?2";
+    MESSAGE_ORIGIN =
+        "SELECT person_origin FROM message WHERE conversation = ?1 AND seq = ?2";
+    SET_MESSAGE_ORIGIN =
+        "UPDATE message SET person_origin = ?3 WHERE conversation = ?1 AND seq = ?2";
     /// Only the approval on this exact card, and only once. A removed
     /// message or a failed update cannot authorize delivery.
     USE_SECRET =
@@ -427,6 +431,14 @@ statements! {
                                conversation, seq)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
     DROP_DECISION = "DELETE FROM decision WHERE number = ?1";
+    QUOTE =
+        "SELECT id, conversation, seq, created_by, created_at_ms FROM quote WHERE id = ?1";
+    QUOTE_FOR =
+        "SELECT id, conversation, seq, created_by, created_at_ms FROM quote
+         WHERE conversation = ?1 AND seq = ?2";
+    ADD_QUOTE =
+        "INSERT INTO quote (id, conversation, seq, created_by, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)";
     /// The files of a conversation that no message carries and that came
     /// before a time, oldest first.
     STALE_UPLOADS =

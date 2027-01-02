@@ -8,7 +8,7 @@
  */
 
 import { parseNotifyDeadline } from "./due-time.mjs";
-import { TEAM_CAPABILITY } from "./workspace-features.mjs";
+import { decided, personsConversation, sendPersonalWorkspace } from "./personal-workspace.mjs";
 
 export const ASK_HELP = `  Only an agent can ask. This host's backend keeps up to 20 pending
   questions per agent. The message is the question. The person can answer
@@ -122,46 +122,15 @@ function notWithdrawnWords(refused, seq) {
   return words ? words(seq) : `Dure did not withdraw the question of message ${seq} (${why}).`;
 }
 
-/** The most pages of an agent's direct messages read to find the one with its person. */
-const MOST_PAGES = 40;
-
-/** What the backend's answer came to: what was done, or a refusal. */
-function decided(result) {
-  if (result?.refused) {
-    return { refused: { code: result.refused.refused, why: result.refused.why } };
-  }
-  if (result?.refusedAtHome) return { refused: { code: result.refusedAtHome, atHome: true } };
-  return { done: result?.answer?.with ?? result?.reply };
-}
-
-/** The agent's direct messages, newest first, page by page, up to the one with its person. */
-async function personsConversation(send) {
-  let after;
-  for (let page = 0; page < MOST_PAGES; page += 1) {
-    const listed = decided(await send("team.personal_query", "query", {
-      read: "recent", kinds: ["dm"], limit: 50, ...(after ? { after } : {}),
-    }));
-    if (listed.refused) return listed;
-    const own = (listed.done?.items ?? []).find((item) =>
-      item.kind === "dm" && item.with?.length === 1 && item.with[0].kind === "person");
-    if (own) return { conversation: own.conversation };
-    after = listed.done?.next;
-    if (!after) return {};
-  }
-  return {};
-}
-
 /**
  * Withdraws the question of message `seq`, one the agent `sender` asked in
  * its conversation with the person: `{ ok: true }`, or `{ code, message }`
  * when it could not. Throws what the transport throws.
  */
 export async function withdrawQuestion({ backend, requestBackend, sender, seq }) {
-  const send = async (operation, field, value) => (await requestBackend(backend.profile, {
-    operation,
-    body: { schemaVersion: 1, [field]: value, agent: sender },
-    requiredCapabilities: [TEAM_CAPABILITY],
-  }, backend.transportOptions)).result;
+  const send = (operation, field, value) => sendPersonalWorkspace({
+    backend, requestBackend, operation, field, value, sender,
+  });
   const found = await personsConversation(send);
   if (found.refused) {
     return { code: found.refused.code, message: `Dure could not find your conversation with the person (${found.refused.code}).` };

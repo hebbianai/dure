@@ -506,10 +506,17 @@ function describeFull(full, nowMs = Date.now()) {
 }
 
 /** The stdout report of a message left for a computer, for `to`. */
-export function formatToClient(to, receipt, { json = false } = {}) {
+export function formatToClient(to, receipt, { json = false, quotes } = {}) {
   if (json) {
     const recipient = to.parent ? { parent: true } : to.relay ? { relay: to.relay } : { agent: to.agent };
-    return `${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client", ...recipient, receipt, timeline: toClientTimeline(receipt) })}\n`;
+    return `${JSON.stringify({
+      schemaVersion: 1,
+      kind: "dure.send.to_client",
+      ...recipient,
+      receipt,
+      timeline: toClientTimeline(receipt),
+      ...(quotes?.length ? { quotes } : {}),
+    })}\n`;
   }
   const [computer, entry] = [shortId(receipt.clientId), shortId(receipt.entryId)];
   const whom = to.parent ? "the agent that started this one" : shortId(to.relay?.agentId ?? to.agent);

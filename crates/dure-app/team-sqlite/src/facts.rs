@@ -6,18 +6,19 @@ use std::path::Path;
 
 use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
 use dure_team::audit::{AuditEntry, AuditRecord, Denial, Window};
-use dure_team::conversation::{Conversation, Delivery, Message, Range};
+use dure_team::conversation::{Conversation, Delivery, Message, PersonOrigin, Range};
 use dure_team::decision::Decision;
 use dure_team::file::Upload;
 use dure_team::host::{Among, Disk, HostFacts, LogEntry, SearchCursor, Sought};
 use dure_team::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
-    ResourceId, ResourceKind, RoleName,
+    QuoteId, ResourceId, ResourceKind, RoleName,
 };
 use dure_team::names::kind;
 use dure_team::notify::NotificationPref;
 use dure_team::policy::{MAX_SET_ROWS, PolicyFacts, RelationRow};
 use dure_team::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
+use dure_team::quote::Quote;
 use dure_team::resource::{ResourceRef, Scope};
 use dure_team::retention::Retention;
 use rusqlite::{Connection, params};
@@ -667,6 +668,23 @@ impl HostFacts for Facts<'_> {
     fn last_decision(&self) -> u64 {
         let last = self.found(sql::LAST_DECISION.number(self.connection, []));
         u64::try_from(last).unwrap_or(0)
+    }
+
+    fn quote(&self, id: &QuoteId) -> Option<Quote> {
+        self.found(sql::QUOTE.one(self.connection, [id.as_str()], row::quote))
+    }
+
+    fn quote_for(&self, conversation: &ResourceId, seq: u64) -> Option<Quote> {
+        let values = params![conversation.as_str(), bound(seq)];
+        self.found(sql::QUOTE_FOR.one(self.connection, values, row::quote))
+    }
+
+    fn message_origin(&self, conversation: &ResourceId, seq: u64) -> Option<PersonOrigin> {
+        let values = params![conversation.as_str(), bound(seq)];
+        self.found(sql::MESSAGE_ORIGIN.one(self.connection, values, |row| {
+            row::maybe_named(row, "person_origin")
+        }))
+        .flatten()
     }
 
     fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {

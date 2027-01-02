@@ -576,6 +576,8 @@ pub(crate) struct Entry {
     index: usize,
     program_key: u64,
     wait: Option<DureWait>,
+    #[cfg(windows)]
+    control_plane: bool,
 }
 
 /// What a listed process's command line is read against later.
@@ -662,6 +664,8 @@ impl ProcessTable {
                     index: table.records.len(),
                     program_key: program_key(process.start_time, &process.name),
                     wait: None,
+                    #[cfg(windows)]
+                    control_plane: process.name.eq_ignore_ascii_case("dure-control-plane"),
                 },
             );
             table.records.push(ProcessRecord {
@@ -914,6 +918,24 @@ impl ProcessTable {
         members
     }
 
+    fn turn_has_command(&self, pid: u32) -> bool {
+        let Some(children) = self.children.get(&pid) else {
+            return false;
+        };
+        // On Windows the CLI starts a gateway to hold the queue connection.
+        // The command runs alongside it only after the turn is granted.
+        #[cfg(windows)]
+        if let [only] = children.as_slice()
+            && self
+                .record_of
+                .get(only)
+                .is_some_and(|entry| entry.control_plane)
+        {
+            return false;
+        }
+        !children.is_empty()
+    }
+
     fn load_members(&self, root_pid: u32) -> Vec<LoadMember> {
         self.tree_members(root_pid)
             .into_iter()
@@ -925,7 +947,7 @@ impl ProcessTable {
                     waiting: pid != root_pid
                         && entry
                             .wait
-                            .is_some_and(|wait| wait.waiting(self.children.contains_key(&pid))),
+                            .is_some_and(|wait| wait.waiting(self.turn_has_command(pid))),
                 }
             })
             .collect()
@@ -1123,6 +1145,37 @@ mod tests {
         assert!(running.quiet_key.is_some());
         table.record_of.get_mut(&11).unwrap().wait = Some(DureWait::Wait);
         assert_eq!(usage(&table).quiet_key, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_turn_opens_its_gateway_before_it_starts_the_command() {
+        let process = |pid, parent_pid, name: &str| listing::Listed {
+            pid,
+            parent_pid,
+            name: name.to_owned(),
+            start_time: Some(1),
+            process_group: 0,
+            foreground_process_group: -1,
+            session_id: Some(0),
+            zombie: false,
+        };
+        let mut table = ProcessTable::from_listing(
+            vec![
+                process(11, 10, "node"),
+                process(12, 11, "dure-control-plane"),
+            ],
+            false,
+        );
+        table.record_of.get_mut(&11).unwrap().wait = Some(DureWait::Turn);
+        let sample = |table: &ProcessTable| {
+            tree_usage(table.load_members(10), |_| Some(Duration::ZERO)).unwrap()
+        };
+        let queued = sample(&table);
+        assert_eq!(queued.process_count, 3);
+        assert_eq!(queued.quiet_key, None);
+        table.children.get_mut(&11).unwrap().push(13);
+        assert!(sample(&table).quiet_key.is_some());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

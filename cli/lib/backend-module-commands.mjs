@@ -28,6 +28,10 @@ const COMMANDS = {
     const { runTurnCommand } = await import("./turn-command.mjs");
     return runTurnCommand(args, options);
   },
+  quote: async (args, options) => {
+    const { runQuoteCommand } = await import("./quote-command.mjs");
+    return runQuoteCommand(args, options);
+  },
 };
 COMMANDS.claims = COMMANDS.claim;
 COMMANDS.owes = COMMANDS.owe;
@@ -55,7 +59,11 @@ export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch 
   dure turn [--] <command> [args...]
                                       Take turns running heavy builds and tests on this computer
   dure turn --list | --limit <N|auto> [--json]
-                                      Show running/waiting heavy commands, or change the concurrency limit`;
+                                      Show running/waiting heavy commands, or change the concurrency limit
+  dure quote [show] <quote-id> [--backend ID] [--json]
+                                      Verify a single-message quote of a person's words at source
+  dure quote create <message-ref> [--backend ID] [--json]
+                                      Mint a verifiable quote reference for a person's message or answered question`;
 
 /** Every command name this module dispatches. */
 export const BACKEND_MODULE_COMMAND_NAMES = Object.freeze(Object.keys(COMMANDS));

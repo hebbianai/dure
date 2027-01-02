@@ -35,6 +35,7 @@ pub mod names;
 pub mod notify;
 pub mod policy;
 pub mod principal;
+pub mod quote;
 pub mod redact;
 pub mod resource;
 pub mod retention;

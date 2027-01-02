@@ -202,6 +202,8 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         | Change::DropUpload { .. }
         | Change::PutDecision(_)
         | Change::DropDecision { .. }
+        | Change::PutQuote(_)
+        | Change::SetMessageOrigin { .. }
         | Change::SetRetention { .. }
         | Change::SetNotifications { .. }
         | Change::Mute { .. }

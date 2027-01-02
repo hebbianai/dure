@@ -3,10 +3,11 @@
 //! they return, so every store records the same things.
 
 use super::audit::{Request, join_failed, witnessed};
-use super::decide::{decide_framed, decide_held};
+use super::decide::{decide_framed, decide_from_person, decide_held};
 use super::join::{HostFrame, JoinerFrame, Joining, join};
 use super::query::answer_framed;
 use super::{Answer, Caller, Change, Command, Effect, Host, IdSource, Query, Refusal, Reply};
+use crate::conversation::PersonOrigin;
 use crate::id::InviteId;
 
 /// What one request comes to: the answer, the changes to store with it, and
@@ -61,6 +62,24 @@ pub fn serve_held_command(
         caller,
         command,
         decide_held(host, ids, caller, command),
+    )
+}
+
+/// Decides a command whose connection the backend proved came from the
+/// person's verified Dure app or paired phone (#5695). Nothing in a request
+/// body can set this origin.
+pub fn serve_person_command(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    origin: PersonOrigin,
+) -> Served<Reply> {
+    served(
+        host,
+        caller,
+        command,
+        decide_from_person(host, ids, caller, command, origin),
     )
 }
 

@@ -208,6 +208,25 @@ impl Writer<'_> {
             Change::DropDecision { number } => {
                 sql::DROP_DECISION.write_one(self.connection, params![bound(*number)])
             }
+            Change::PutQuote(quote) => {
+                let values = params![
+                    quote.id.as_str(),
+                    quote.conversation.as_str(),
+                    bound(quote.seq),
+                    quote.created_by.as_str(),
+                    quote.created_at_ms,
+                ];
+                sql::ADD_QUOTE.write_one(self.connection, values)
+            }
+            Change::SetMessageOrigin {
+                conversation,
+                seq,
+                origin,
+            } => {
+                let origin = origin.as_ref().map(row::name).transpose()?;
+                let values = params![conversation.as_str(), bound(*seq), origin];
+                sql::SET_MESSAGE_ORIGIN.write_one(self.connection, values)
+            }
             Change::SetNotifications { .. } | Change::Mute { .. } => {
                 Err(StoreError::NotKept("notification choices"))
             }

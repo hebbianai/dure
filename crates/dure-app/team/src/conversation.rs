@@ -205,6 +205,28 @@ pub struct Replaces {
     pub earlier: u32,
 }
 
+/// How a person's message arrived when the backend could prove the connection
+/// itself (never taken from what a request body claims, #5695).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonOrigin {
+    /// From the verified Dure desktop app (for example, Apple Developer ID
+    /// signed macOS desktop via `check_local_desktop_peer`).
+    App,
+    /// From a paired phone over the phone hub.
+    Phone,
+    /// An origin this build does not know. Treated as unverified.
+    #[serde(other)]
+    Unknown,
+}
+
+impl PersonOrigin {
+    /// Whether this build recognizes this origin as a verified person client.
+    pub fn is_verified(self) -> bool {
+        matches!(self, Self::App | Self::Phone)
+    }
+}
+
 /// An author's signature on a message as it now stands.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SignedAs {
