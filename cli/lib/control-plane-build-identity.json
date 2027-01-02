@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "currentBuildId": "dure-control-plane/v138-work-claim-progress",
-  "previousBuildId": "dure-control-plane/v137-slack-connector-removed",
+  "currentBuildId": "dure-control-plane/v139-resource-reservations",
+  "previousBuildId": "dure-control-plane/v138-work-claim-progress",
   "identity": {
     "apiVersion": "dure.control-plane-identity/v1",
     "kind": "dure.control_plane.identity",
@@ -278,7 +278,8 @@
         "apps.relay.v1",
         "apps.server.v1",
         "backend.app_answers.v1",
-        "macos_local_network.v1"
+        "macos_local_network.v1",
+        "resource_reservation.v1"
       ],
       "linux": [
         "account_usage.collect.claude.v1",
@@ -286,7 +287,8 @@
         "account_usage.collect.antigravity.v1",
         "account_usage.collect.grok.v1",
         "apps.server.v1",
-        "backend.app_answers.v1"
+        "backend.app_answers.v1",
+        "resource_reservation.v1"
       ]
     }
   }
