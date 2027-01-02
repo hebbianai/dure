@@ -367,13 +367,23 @@ async fn keep_private_here(
     let provider = body["providerId"].as_str().ok_or_else(invalid)?;
     let text = body["note"].as_str().ok_or_else(invalid)?;
     agent_start::validate_prompt(text, &[])?;
-    let findings = crate::cloud_task::first_check(
+    let findings = match crate::cloud_task::first_check(
         state,
         resolved.as_ref().map(|p| &p.project),
         provider,
         text,
     )
-    .await;
+    .await
+    {
+        Ok(findings) => findings,
+        Err(error) => {
+            if body["worktree"].get("environmentId").is_some() || provider == "antigravity" {
+                return Err(error);
+            }
+            body.as_object_mut().ok_or_else(invalid)?.remove("worktree");
+            return Ok(Some(json!({"kind":"here","why":{"reason":"unreadable"}})));
+        }
+    };
     let Some(first) = findings.first() else {
         return Ok(None);
     };

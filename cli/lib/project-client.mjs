@@ -91,13 +91,11 @@ const { errorReport, backendErrorReport } = backendCommandErrorReports({
   },
 });
 
-export { errorReport as projectErrorReport };
-
 function withRootRefusal(detail) {
   return { ...detail, ...projectRootRefusal(detail.remoteCode, detail.otherAccount) };
 }
 
-export function validProjectArguments(action, opts) {
+function validProjectArguments(action, opts) {
   const [, project, reader] = opts.rest;
   if (action === "register") {
     return opts.rest.length === 2 && !!project && (!opts.pathSpecified || !!opts.path) && (!opts.nameSpecified || !!opts.name);
@@ -290,4 +288,35 @@ export function formatProjectCommand(report) {
       [project(item.id), item.displayName, root(item.rootId), repository(item.repositoryId)].join("\t"),
     ),
   ].join("\n");
+}
+
+export async function runProjectsCliCommand(
+  opts,
+  { groupSubcommand, commandUsage, PROJECTS_COMMANDS, resolveBackend, wholeProjectId, loadClientProjection, projectPathSelector, fail, stdout = process.stdout },
+) {
+  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "reader", "accounts"], opts.literalStart);
+  if (action === undefined) return 0;
+  const projectId = opts.rest[1];
+  const registering = action === "register";
+  if (!validProjectArguments(action, opts)) fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
+  const backend = await resolveBackend(opts);
+  if (action === "accounts") {
+    const { runProjectAccountsCommand } = await import("./project-accounts-client.mjs");
+    await runProjectAccountsCommand({ projectId, backend, opts, wholeProjectId, projectErrorReport: errorReport });
+    return process.exitCode ?? 0;
+  }
+  const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
+  const report = shown.error ? errorReport(action, shown.error.code, Date.now(), 0, shown.error) : await collectProjectCommand({
+    action,
+    projectId: shown.projectId,
+    reader: opts.rest[2],
+    loadRegistry: loadClientProjection,
+    projectPath: registering ? projectPathSelector(opts, backend, true) : undefined,
+    displayName: registering ? opts.name || projectId : undefined,
+    backend,
+    deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
+    verbose: opts.verbose === true,
+  });
+  stdout.write(`${opts.json ? JSON.stringify(report) : formatProjectCommand(report)}\n`);
+  return projectCommandExitCode(report);
 }
