@@ -6,7 +6,8 @@ use dure_backend_client::local_stream::{LocalStream, other_end_left};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
-use crate::backend_log::event::RequestStep;
+use crate::agent_operation_lock::{AgentWait, Holder};
+use crate::backend_log::event::{AgentId, RequestStep};
 use crate::{
     account_usage, agent_compaction, agent_conversation_api, agent_spawn_discard, agent_start,
     client_link, client_outbox, folder_questions, project_accounts, signed_folder_trust,
@@ -51,7 +52,7 @@ impl RequestExecutionPolicy {
 #[derive(Debug)]
 pub(super) enum RequestExecutionOutcome<T> {
     Completed(T),
-    ResponseDeadlineExceeded(Option<RequestStep>),
+    ResponseDeadlineExceeded(Option<Deadline>),
     /// Nobody is left to answer.
     ClientGone,
     WorkerFailed,
@@ -169,19 +170,71 @@ pub(super) fn longest_response_deadline(
     request_deadline.max(workflow_deadline)
 }
 
+#[derive(Debug)]
+struct Pending {
+    step: RequestStep,
+    lock: Option<AgentWait>,
+}
+
+#[derive(Debug)]
+pub(super) struct Deadline {
+    pub(super) step: RequestStep,
+    pub(super) agent: Option<AgentId>,
+    pub(super) holder: Option<Holder>,
+}
+
+impl Pending {
+    fn at_deadline(self) -> Deadline {
+        Deadline {
+            step: self.step,
+            agent: self.lock.as_ref().and_then(|wait| AgentId::of(&wait.agent)),
+            holder: self.lock.and_then(|wait| wait.holder()),
+        }
+    }
+}
+
 tokio::task_local! {
-    static STEP: Cell<Option<RequestStep>>;
+    static STEP: Cell<Option<Pending>>;
+}
+
+pub(super) async fn during_agent_lock<T>(wait: AgentWait, work: impl Future<Output = T>) -> T {
+    track(
+        Pending {
+            step: RequestStep::AgentLock,
+            lock: Some(wait),
+        },
+        work,
+    )
+    .await
+}
+
+pub(super) async fn during<T>(step: RequestStep, work: impl Future<Output = T>) -> T {
+    track(Pending { step, lock: None }, work).await
 }
 
 /// Name one sequential read until it completes. Include any inner timeout
 /// in `work`: dropping this future leaves the step for the request deadline.
-pub(super) async fn during<T>(step: RequestStep, work: impl Future<Output = T>) -> T {
+async fn track<T>(step: Pending, work: impl Future<Output = T>) -> T {
     let previous = STEP.try_with(|current| current.replace(Some(step)));
     let result = work.await;
     if let Ok(previous) = previous {
         STEP.with(|current| current.set(previous));
     }
     result
+}
+
+/// The deadline covers the opening snapshot of a subscription just as it
+/// covers a single response. Only the subsequent stream outlives the timer.
+pub(super) async fn with_deadline<T>(
+    limit: Duration,
+    operation: impl Future<Output = T>,
+) -> Result<T, Option<Deadline>> {
+    STEP.scope(Cell::new(None), async {
+        timeout(limit, operation)
+            .await
+            .map_err(|_| STEP.with(Cell::take).map(Pending::at_deadline))
+    })
+    .await
 }
 
 /// Runs `operation` under `policy`. `client_gone` completes once the client that
@@ -199,15 +252,13 @@ where
     match policy.action {
         ResponseDeadlineAction::CancelOperation | ResponseDeadlineAction::CancelWithClient => {
             let ends_with_client = policy.action == ResponseDeadlineAction::CancelWithClient;
-            let outcome = STEP.scope(Cell::new(None), async {
-                tokio::select! {
-                    result = timeout(policy.response_deadline, operation) => match result {
-                        Ok(result) => RequestExecutionOutcome::Completed(result),
-                        Err(_) => RequestExecutionOutcome::ResponseDeadlineExceeded(STEP.with(Cell::get)),
-                    },
-                    () = client_gone, if ends_with_client => RequestExecutionOutcome::ClientGone,
-                }
-            }).await;
+            let outcome = tokio::select! {
+                result = with_deadline(policy.response_deadline, operation) => match result {
+                    Ok(result) => RequestExecutionOutcome::Completed(result),
+                    Err(deadline) => RequestExecutionOutcome::ResponseDeadlineExceeded(deadline),
+                },
+                () = client_gone, if ends_with_client => RequestExecutionOutcome::ClientGone,
+            };
             drop(permit);
             outcome
         }
@@ -244,6 +295,29 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_queued_inspection_reports_the_holder_at_the_deadline() {
+        use crate::agent_operation_lock::AgentOperationLocks;
+        let locks = AgentOperationLocks::default();
+        let agent = dure_app::AgentIdV1::new("private-name").unwrap();
+        let first = locks.try_acquire(&agent).unwrap();
+        let mut next = std::pin::pin!(locks.acquire_all(vec![agent.clone(), agent.clone()]));
+        assert!(futures_util::poll!(&mut next).is_pending());
+        let mut inspect = std::pin::pin!(with_deadline(REQUEST, locks.for_inspection(&agent)));
+        assert!(futures_util::poll!(&mut inspect).is_pending());
+        tokio::time::advance(Duration::from_secs(8)).await;
+        drop(first);
+        let second = next.await;
+        let deadline = inspect.await.unwrap_err().unwrap();
+        assert_eq!(deadline.step, RequestStep::AgentLock);
+        assert!(deadline.agent.is_none());
+        let holder = deadline.holder.unwrap();
+        assert!(holder.site.file().ends_with("request_execution.rs"));
+        assert_eq!(holder.since.elapsed(), Duration::from_secs(12));
+        drop(second);
+        assert!(!locks.in_use(&agent));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn concurrent_deadlines_keep_only_their_own_pending_step() {
         async fn expired(work: impl Future<Output = ()> + Send + 'static) -> Option<RequestStep> {
             let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
@@ -252,7 +326,7 @@ mod tests {
             let RequestExecutionOutcome::ResponseDeadlineExceeded(step) = outcome else {
                 panic!("expected a deadline");
             };
-            step
+            step.map(|deadline| deadline.step)
         }
 
         let shared = during(RequestStep::SharedConversation, async {

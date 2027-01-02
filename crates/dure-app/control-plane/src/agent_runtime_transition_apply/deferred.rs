@@ -1,9 +1,9 @@
 //! Headless entry points reuse transition admission, fenced stop, and recovery.
 use super::*;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, Resting};
+use crate::agent_operation_lock::AgentGuard;
 use crate::child_result_delivery::ChildParent;
 use dure_app::{AgentQueuedTurnStore, AgentRuntimeTransitionWakeRequestV1, AgentStartCauseV1};
-use tokio::sync::OwnedMutexGuard;
 
 pub(crate) mod idle;
 mod idle_policy;
@@ -671,9 +671,9 @@ async fn wake_with_message(
     attempt_id: &str,
     body: &WakeBodyV1,
     message: WakeMessageV1,
-    mut guard: OwnedMutexGuard<()>,
+    mut guard: AgentGuard,
     mut prompt: Option<&mut crate::first_prompt::FirstPrompt>,
-) -> Result<OwnedMutexGuard<()>, crate::BackendDispatchError> {
+) -> Result<AgentGuard, crate::BackendDispatchError> {
     use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 
     // Before the start: an inbox that refused it later would have woken the
