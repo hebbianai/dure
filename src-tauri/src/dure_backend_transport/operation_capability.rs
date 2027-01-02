@@ -708,8 +708,13 @@ pub(super) fn turn_notice(operation: &str, declared: &[String]) -> Option<&'stat
 const NEWER_FORMS: &[(&str, &str)] = &[
     // The activity feed's records say what a prompt waiting on a person
     // waits on (#3475), when an open request began (#4149), when the
-    // current compaction began (#4421), and why a turn failed (#4550). Each
+    // current compaction began (#4421), why a turn failed (#4550),
+    // and when a quiet hour began (#5640). Each
     // form includes the earlier ones.
+    (
+        "agent_conversation.activity.v1",
+        "agent_conversation.activity.quiet.v1",
+    ),
     (
         "agent_conversation.activity.v1",
         "agent_conversation.activity.failure.v1",

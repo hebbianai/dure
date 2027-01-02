@@ -6,7 +6,7 @@ import {
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import {
 	applyStructuredAgentRuntimeUpdate,
-	createChatCompactionTimes,
+	createChatTurnTimes,
 	type StructuredAgentRuntimeTiers,
 	structuredActivityDisplayState,
 	structuredAgentBackendProfiles,
@@ -98,9 +98,9 @@ describe("structuredAgentHmuxState", () => {
 	});
 });
 
-describe("createChatCompactionTimes", () => {
+describe("createChatTurnTimes", () => {
 	it("keeps the same map until a current conversation's compaction starts, changes or ends", () => {
-		const select = createChatCompactionTimes();
+		const select = createChatTurnTimes();
 		const agents = [chatAgent];
 		const local = (reading: DureAgentActivityV1) =>
 			select(agents, { local: { "agent-1": reading } });
@@ -114,11 +114,14 @@ describe("createChatCompactionTimes", () => {
 		expect(local({ ...reading, interactionSessionId: "previous" })).toBe(empty);
 
 		const started = local(reading);
-		expect(started.get("agent-1")).toBe(100);
+		expect(started.get("agent-1")?.compactingSinceUnixMs).toBe(100);
 		expect(local({ ...reading, turnCompletedSequence: "1" })).toBe(started);
 		const restarted = local({ ...reading, compactingSinceUnixMs: 200 });
 		expect(restarted).not.toBe(started);
-		expect(restarted.get("agent-1")).toBe(200);
+		expect(restarted.get("agent-1")?.compactingSinceUnixMs).toBe(200);
+		const quiet = local(activity({ activity: "working", quietSinceUnixMs: 300 }));
+		expect(quiet.get("agent-1")?.quietSinceUnixMs).toBe(300);
+		expect(quiet.get("agent-1")?.compactingSinceUnixMs).toBeUndefined();
 		expect(local(activity()).size).toBe(0);
 	});
 });

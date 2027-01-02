@@ -245,6 +245,66 @@ async fn quiet_child_reports_once_across_restarts_and_still_finishes_its_turn() 
 }
 
 #[tokio::test]
+async fn quiet_chat_child_reports_once_per_wait_and_still_finishes() {
+    let lead = Lead::new(vec![DeliveryOutcome::Succeed; 3]).await;
+    let state = &lead.state;
+    let agent = &lead.child.plan.agent_id;
+    let mut chat = ChatConversation {
+        binding: move_child_to_chat(state, agent).await,
+        sequence: 0,
+    };
+    let provider = Arc::new(RecordingCommands::default());
+    state
+        .agent_conversation_runtimes
+        .register(chat.binding.clone(), provider.clone())
+        .unwrap();
+    chat.commit(
+        state,
+        vec![chat.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted)],
+    )
+    .await;
+    let mut deliveries = ChildResultDeliveries::new(state);
+    pass(state, &mut deliveries).await;
+    assert!(lead.prompts.requests().is_empty());
+
+    let since = crate::now_ms().unwrap() as u64 - 8_000_000;
+    for (index, start) in [since, since + 4_000_000].into_iter().enumerate() {
+        *provider.quiet_since.lock().unwrap() = Some(start);
+        state
+            .agent_conversations
+            .service()
+            .invalidate_runtime(&chat.binding)
+            .await
+            .unwrap();
+        pass(state, &mut deliveries).await;
+        assert_eq!(lead.prompts.requests().len(), index + 1);
+        deliveries = ChildResultDeliveries::new(state);
+        pass(state, &mut deliveries).await;
+        let read = lead.read().await;
+        assert_eq!(read.len(), index + 1);
+        assert_eq!(
+            read[index]["title"],
+            "fix-12 has had no output for at least an hour"
+        );
+        assert!(
+            read[index]["descriptionMarkdown"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("dure transcript {agent}"))
+        );
+        assert!(!state.run_links.is_settled(&lead.child.operation_id));
+    }
+
+    chat.commit(
+        state,
+        vec![chat.lifecycle("done", AgentTimelineLifecycleStateV1::TurnCompleted)],
+    )
+    .await;
+    pass(state, &mut deliveries).await;
+    assert_eq!(lead.read().await[2]["title"], "fix-12 finished a turn");
+}
+
+#[tokio::test]
 async fn quiet_child_reaches_a_running_chat_parent_once() {
     let (_root, state, _, _) = fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
     let lead = BusyLead::start(&state, &["worker"]).await;

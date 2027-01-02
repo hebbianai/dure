@@ -6,7 +6,7 @@ import { agentIndexOf, useIndexedAgent } from "@/components/agents/useAgentIndex
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
-import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
+import { structuredAgentActivity } from "@/lib/agents/structuredAgentRuntime";
 import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -42,7 +42,7 @@ export function useAgentCompactingSince(agent: Agent | undefined, interactionSes
 		const profile = agent.interactionProfile;
 		if (profile?.kind === "structured_protocol") {
 			if (interactionSessionId && profile.interactionSessionId !== interactionSessionId) return undefined;
-			return structuredAgentTierInputs(agent, state.structuredAgentRuntimeTiers, undefined)?.hmux?.compactingSinceUnixMs;
+			return structuredAgentActivity(agent, state.structuredAgentRuntimeTiers)?.compactingSinceUnixMs;
 		}
 		const runtime = state.sessionAgentRuntimeState[agent.sessionId];
 		const observers = state.sessionAgentRuntimeObservers[agent.sessionId];
@@ -114,8 +114,9 @@ export function useAppAgentNow(
 	profile?: string,
 ): AgentNow | undefined | null {
 	const agent = useStore((state) => agentOnProfile(state.agents, id, profile));
-	const sessionId = agent?.sessionId;
-	const chatSince = useAgentCompactingSince(agent?.interactionProfile ? agent : undefined);
+	// A Chat may still carry the session ID of its former terminal.
+	const sessionId = agent?.interactionProfile?.kind === "structured_protocol" ? undefined : agent?.sessionId;
+	const chat = useStore((state) => agent && structuredAgentActivity(agent, state.structuredAgentRuntimeTiers));
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
 	const resolved = useAgentShownState(id);
 	const runtime = useStore((state) =>
@@ -144,11 +145,11 @@ export function useAppAgentNow(
 	const cutOff = error ?? (agent?.interactionProfile && recovery.fault ? {} : undefined);
 	const restsAfterFailure = useAgentAttention((facts) => (id === undefined ? undefined : facts.restingAfterFailure[id]));
 	const heavyTurnWait = useAgentAttention((facts) => (id === undefined ? undefined : facts.heavyTurnWaits[id]));
-	if (sessionId === undefined) return null;
+	if (!agent) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
 		observed,
-		chatCompactingSinceMs: chatSince,
+		chat,
 		askedAtMs,
 		activityAtMs,
 		restingSinceMs,

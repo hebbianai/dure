@@ -1881,6 +1881,10 @@ async fn a_quiet_child_notice_names_the_remote_terminal_only_for_the_recorded_ru
     assert!(body.contains("no output"), "{body}");
     assert!(body.contains("at least an hour"), "{body}");
     assert!(
+        body.contains("dure transcript agent-child-1 --backend remote-a"),
+        "{body}"
+    );
+    assert!(
         body.contains("dure read agent-child-1 --backend remote-a"),
         "{body}"
     );

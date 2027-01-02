@@ -212,6 +212,12 @@ impl TurnReplies {
 /// direction through `commit_provider_event`; the common service never branches
 /// on provider identity.
 pub trait AgentProviderCommands: Send + Sync {
+    /// The current foreground command has spent an hour without output and
+    /// with little CPU use. Only a live connection can report this.
+    fn quiet_since_ms(&self) -> Option<u64> {
+        None
+    }
+
     /// Live activity only. Never creates or completes a timeline turn.
     fn compacting_since_ms(&self) -> Option<u64> {
         None

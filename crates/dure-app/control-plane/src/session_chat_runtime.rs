@@ -56,6 +56,8 @@ struct QueuedInputs {
 struct SessionChatRuntimeV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     compacting_since_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quiet_since_ms: Option<u64>,
     #[serde(flatten)]
     activity: AgentActivityV1,
     /// The Agent's name as this backend records it: its Run's name, or the
@@ -231,6 +233,7 @@ async fn chat_runtime(
         .filter(|code| wire_reason_code(code));
     let reason_check = activity.reason_check.filter(|_| reason_code.is_some());
     serde_json::to_value(SessionChatRuntimeV1 {
+        quiet_since_ms: activity.quiet_since_ms,
         compacting_since_ms: activity.compacting_since_ms,
         activity,
         name: name.map(|agent| agent.display_name),

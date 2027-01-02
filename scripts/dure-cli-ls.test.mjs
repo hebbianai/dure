@@ -2086,6 +2086,24 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
   const chatSession = (runtime = chatRuntime()) =>
     hmuxSession(2, { provider_id: "claude", agentRuntimeState: hostWaiting, chatRuntime: runtime });
 
+  it("shows a quiet hour from a live Chat turn alone", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const quietSinceMs = Date.now() - 83 * 60_000;
+    const remote = installRemoteBackendFixture(root, [
+      {}, { activity: "waiting" }, { attention: "input_required" }, { backgroundWork: true },
+      { quietSinceMs: "bad" }, { compactingSinceMs: quietSinceMs },
+    ].map((overrides, index) => hmuxSession(index + 1, {
+      chatRuntime: chatRuntime({ agentId: `chat-${index}`, quietSinceMs, ...overrides }),
+    })));
+    const env = remoteEnvironment(root, remote);
+    const args = ["ls", "--backend", "remote-build"];
+    expect(runSessionCli(root, hmux, args, env).stdout.match(/no output for 1h 23m/gu)).toHaveLength(1);
+    const { sessions } = JSON.parse(runSessionCli(root, hmux, [...args, "--json"], env).stdout);
+    expect(sessions.map(row => row.chatRuntime.quietSinceMs))
+      .toEqual([quietSinceMs, undefined, undefined, undefined, undefined, undefined]);
+  });
+
   it("reads the turn and the account from a backend listing, in its one request", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
