@@ -383,7 +383,11 @@ async fn quiet_child_reaches_a_plain_terminal_once_per_wait_across_restarts() {
         (state, _) = reopen_fixture_service_state(&state, &root.path().join("domain.sqlite")).await;
         state.workflow_prompt_deliverer = Arc::new(prompts.clone());
         quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
-        assert_eq!(prompts.requests().len(), attempts, "never repeat a possible write");
+        assert_eq!(
+            prompts.requests().len(),
+            attempts,
+            "never repeat a possible write"
+        );
     }
     let attempts = prompts.requests();
     let key = |i: usize| &attempts[i].delivery_idempotency_key;
@@ -391,10 +395,18 @@ async fn quiet_child_reaches_a_plain_terminal_once_per_wait_across_restarts() {
     assert_ne!(key(1), key(2));
     assert_eq!(attempts[1].session.terminal_epoch, parent.terminal_epoch);
     assert!(attempts[1].handoff.contains("fix-12 has had no output"));
-    assert!(attempts[1].handoff.contains(&format!("dure read {}", child.plan.agent_id)));
+    assert!(
+        attempts[1]
+            .handoff
+            .contains(&format!("dure read {}", child.plan.agent_id))
+    );
     report_child(&state, &host, "ready", "waiting", ("none", None), "1");
     quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
-    assert!(prompts.requests()[3].handoff.contains("fix-12 finished a turn"));
+    assert!(
+        prompts.requests()[3]
+            .handoff
+            .contains("fix-12 finished a turn")
+    );
 }
 
 #[tokio::test]

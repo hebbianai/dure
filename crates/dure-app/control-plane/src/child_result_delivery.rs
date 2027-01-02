@@ -84,7 +84,9 @@ use crate::agent_conversation_outcome::{
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
-use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds, Resting};
+use crate::agent_inbox::{
+    AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds, Resting, Typing,
+};
 use crate::agent_recovery::passing_fault;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake};
@@ -1708,17 +1710,6 @@ async fn deliberate_wait(state: &ServiceState, child: &LinkedChild) -> Option<bo
     crate::agent_runtime_transition_apply::left_work::has_dure_wait(provider).await
 }
 
-fn durable_inbox(inbox: &AgentInbox) -> bool {
-    !matches!(
-        inbox,
-        AgentInbox::Terminal(_)
-            | AgentInbox::Resting(Resting {
-                has_inbox: false,
-                ..
-            })
-    )
-}
-
 fn episode_ids(run: &OperationIdV1, original: &ChildParent, episode: &str) -> InboxMessageIds {
     let digest = outcome_digest(
         run,
@@ -1738,14 +1729,23 @@ fn episode_ids(run: &OperationIdV1, original: &ChildParent, episode: &str) -> In
     }
 }
 
-/// A Chat can keep an attempted steer even when it refused the message.
-/// After a crash between refusal and queueing, retry the missing copy.
-async fn chat_received_quiet_notice(
+/// A possible terminal write cannot be repeated. Chat can keep an attempted
+/// steer even when it refused the message, so also check its queued copy.
+async fn quiet_notice_taken(
     state: &ServiceState,
-    input: &str,
+    outcome: &str,
+    ids: &InboxMessageIds,
 ) -> Result<bool, BackendDispatchError> {
     use crate::agent_conversation_api::{InputState, refused_steer_requeue_id};
-    let id = dure_app::AgentClientMessageIdV1::new(input)
+    if state
+        .store
+        .child_typing_attempted(outcome, &ids.typing_key())
+        .await
+        .map_err(crate::orchestration_store_error)?
+    {
+        return Ok(true);
+    }
+    let id = dure_app::AgentClientMessageIdV1::new(&ids.input_id)
         .map_err(|_| BackendDispatchError::from("agent_inbox_input_invalid"))?;
     for session in state
         .store
@@ -1811,15 +1811,13 @@ async fn send_episode(
     .map_err(crate::orchestration_store_error)?;
     if terminal
         || transfers::waiting(state, &ids.interaction_id).await?
-        || (quiet && chat_received_quiet_notice(state, &ids.input_id).await?)
+        || (quiet && quiet_notice_taken(state, &ids.interaction_id, &ids).await?)
     {
         child.episode_handled = Some(episode);
         return Ok(());
     }
     let (recipient, _) = recipient(state, &child.agent_id, parent).await?;
     let inbox = match AgentInbox::waking(state, &recipient).await {
-        // A terminal without an inbox forgets typed messages on restart.
-        Ok(Some(inbox)) if quiet && !durable_inbox(&inbox) => return Ok(()),
         Ok(Some(AgentInbox::Resting(Resting {
             has_inbox: false, ..
         })))
@@ -1871,8 +1869,9 @@ async fn send_episode(
             .await
             .map_err(crate::orchestration_store_error)?;
     }
+    let outcome = ids.interaction_id.clone();
     inbox
-        .deliver(
+        .deliver_with(
             state,
             InboxMessage {
                 ids,
@@ -1882,6 +1881,9 @@ async fn send_episode(
                 hearing: Hearing::NextStep,
                 chat_notice: None,
             },
+            false,
+            quiet.then_some(Typing::QuietChild(&outcome)),
+            None,
         )
         .await?;
     child.episode_handled = Some(episode);
