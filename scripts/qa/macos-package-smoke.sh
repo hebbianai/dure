@@ -38,6 +38,17 @@ owned_processes() {
 }
 
 stop_owned() {
+  # Stop child processes (backend, Hmux hosts, agents) before their session
+  # starter parents so starters exit and boot out their own launchd jobs
+  # cleanly instead of leaving orphaned launchd entries behind.
+  starters=$(owned_listing "$1" | grep -F 'session-starter/' | awk '{ print $1 }' || true)
+  for pid in $(owned_processes "$1"); do
+    case " $starters " in
+      *" $pid "*) continue ;;
+    esac
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  sleep 2
   for pid in $(owned_processes "$1"); do
     kill -TERM "$pid" 2>/dev/null || true
   done

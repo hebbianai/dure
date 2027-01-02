@@ -40,7 +40,7 @@ mount="$work/mount"
 
 cleanup() {
   hdiutil detach "$mount" -quiet 2>/dev/null || true
-  [ ! -d "$work/update/roots" ] || sh "$smoke" --stop "$work/update/roots"
+  [ ! -d "$work/update/roots" ] || sh "$smoke" --stop "$work/update/roots" || true
   rm -rf -- "$work"
 }
 trap cleanup EXIT

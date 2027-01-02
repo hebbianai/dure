@@ -22,7 +22,12 @@ function passingInput() {
 			sessionId: "sess-before",
 			workspaceId: "ws-1",
 			hostPid: 1001,
+			hostInstanceId: "host-inst-before",
 			previousVersion: "0.3.178",
+			fallbacks: {
+				hmuxStarterFallbackCount: 0,
+				backendRanWithoutStarterCount: 0,
+			},
 		},
 		afterTerminal: {
 			agentId: "agent-term",
@@ -39,6 +44,7 @@ function passingInput() {
 				session_id: "sess-before",
 				workspace_id: "ws-1",
 				health: "healthy",
+				host_instance_id: "host-inst-before",
 				host_process: { process_id: 1001 },
 				hostLaunchMode: "launchd_starter",
 			},
@@ -46,6 +52,7 @@ function passingInput() {
 				session_id: "sess-term",
 				workspace_id: "ws-1",
 				health: "healthy",
+				host_instance_id: "host-inst-term",
 				host_process: { process_id: 2002 },
 				hostLaunchMode: "launchd_starter",
 			},
@@ -53,6 +60,7 @@ function passingInput() {
 				session_id: "sess-chat",
 				workspace_id: "ws-chat",
 				health: "healthy",
+				host_instance_id: "host-inst-chat",
 				host_process: { process_id: 3003 },
 				hostLaunchMode: "launchd_starter",
 				chatRuntime: { agentId: "agent-chat", name: "after-chat" },
@@ -104,26 +112,29 @@ describe("findSessionRow", () => {
 });
 
 describe("evaluateUpdateSessionCheck", () => {
-	test("passes when pre-update agent survives and backend + new terminal + new Chat run via launchd_starter with 0 fallbacks", () => {
+	test("passes when pre-update agent survives and backend + new terminal + new Chat run via launchd_starter with 0 new fallbacks", () => {
 		const result = evaluateUpdateSessionCheck(passingInput());
 		expect(result.ok).toBe(true);
 		expect(result.failures).toEqual([]);
 		expect(result.summary.beforeAgent.survivedPid).toBe(1001);
+		expect(result.summary.beforeAgent.survivedHostInstanceId).toBe("host-inst-before");
 		expect(result.summary.afterTerminal.hostLaunchMode).toBe("launchd_starter");
 		expect(result.summary.afterChat.hostLaunchMode).toBe("launchd_starter");
-		expect(result.summary.fallbacks).toEqual({
+		expect(result.summary.fallbacks).toMatchObject({
 			hmuxStarterFallbackCount: 0,
 			backendRanWithoutStarterCount: 0,
 		});
 	});
 
-	test("fails if the pre-update agent changed Host PID or exited", () => {
+	test("fails if the pre-update agent changed Host PID, changed host_instance_id, or exited", () => {
 		const input = passingInput();
 		input.sessions[0].host_process.process_id = 1099;
+		input.sessions[0].host_instance_id = "host-inst-restarted";
 		input.isProcessAlive = () => false;
 		const result = evaluateUpdateSessionCheck(input);
 		expect(result.ok).toBe(false);
 		expect(result.failures.join("\n")).toContain("Host PID changed from 1001 to 1099");
+		expect(result.failures.join("\n")).toContain("host_instance_id changed");
 		expect(result.failures.join("\n")).toContain("no longer alive");
 	});
 
@@ -139,7 +150,7 @@ describe("evaluateUpdateSessionCheck", () => {
 		expect(result.failures.join("\n")).toContain("new Chat Host PID 3003 diagnostics launchMode is direct");
 	});
 
-	test("fails if backend is not under starter or shared-executable UUID does not match", () => {
+	test("fails if backend is not under starter, shared-executable UUID mismatches, or macos_local_network.v1 is missing on shared layout", () => {
 		const input = passingInput();
 		input.diagnostics.runtimeIdentity.backend.launchMode = "direct";
 		input.localNetworkStatus = {
@@ -147,20 +158,33 @@ describe("evaluateUpdateSessionCheck", () => {
 			underStarter: true,
 			starterBuild: "11111111-2222-3333-4444-555555555555",
 		};
-		const result = evaluateUpdateSessionCheck(input);
-		expect(result.ok).toBe(false);
-		expect(result.failures.join("\n")).toContain("diagnostics backend launchMode is direct");
-		expect(result.failures.join("\n")).toContain("does not match Dure.app UUID");
+		const mismatch = evaluateUpdateSessionCheck(input);
+		expect(mismatch.ok).toBe(false);
+		expect(mismatch.failures.join("\n")).toContain("diagnostics backend launchMode is direct");
+		expect(mismatch.failures.join("\n")).toContain("does not match Dure.app UUID");
+
+		const missingCap = passingInput();
+		missingCap.localNetworkStatus = null;
+		const capResult = evaluateUpdateSessionCheck(missingCap);
+		expect(capResult.ok).toBe(false);
+		expect(capResult.failures.join("\n")).toContain("macos_local_network.v1 capability/status is missing");
 	});
 
-	test("fails when either Hmux or backend starter fallback counts are non-zero", () => {
-		const input = passingInput();
-		input.starterFallbacks = { count: 1, files: ["starter-fallback.jsonl"], sample: ["{}"] };
-		input.backendFallbacks = { count: 2, files: ["backend.log"], sample: ["{}"] };
-		const result = evaluateUpdateSessionCheck(input);
+	test("excludes pre-update fallback baseline and fails on any new post-update fallback", () => {
+		const unchanged = passingInput();
+		unchanged.before.fallbacks = { hmuxStarterFallbackCount: 1, backendRanWithoutStarterCount: 2 };
+		unchanged.starterFallbacks = { count: 1, files: ["starter-fallback.jsonl"], sample: ["{}"] };
+		unchanged.backendFallbacks = { count: 2, files: ["backend.log"], sample: ["{}"] };
+		expect(evaluateUpdateSessionCheck(unchanged).ok).toBe(true);
+
+		const regressed = passingInput();
+		regressed.before.fallbacks = { hmuxStarterFallbackCount: 1, backendRanWithoutStarterCount: 1 };
+		regressed.starterFallbacks = { count: 2, files: ["starter-fallback.jsonl"], sample: ["{}"] };
+		regressed.backendFallbacks = { count: 3, files: ["backend.log"], sample: ["{}"] };
+		const result = evaluateUpdateSessionCheck(regressed);
 		expect(result.ok).toBe(false);
-		expect(result.failures.join("\n")).toContain("expected 0 Hmux starter fallbacks, found 1");
-		expect(result.failures.join("\n")).toContain("expected 0 backend ran_without_starter events, found 2");
+		expect(result.failures.join("\n")).toContain("expected 0 new Hmux starter fallbacks after update, found 1");
+		expect(result.failures.join("\n")).toContain("expected 0 new backend ran_without_starter events after update, found 2");
 	});
 });
 
