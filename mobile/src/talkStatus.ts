@@ -5,17 +5,15 @@
 import { programReport } from "@/lib/agents/programStatus";
 import type { PrincipalId, TeamConversationProgress, TeamMessage } from "@/lib/team/teamModel";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
-import { sameHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { relativeTime } from "./relativeTime";
 import {
+	createWorkingStatus,
 	followWorkingMinutes,
 	type LiveTurn,
-	setWorkingTime,
-	stateWords,
-	workingWords,
+	turnStatus,
 } from "./workingTurn";
 
 export interface TalkStatusOptions {
@@ -24,6 +22,7 @@ export interface TalkStatusOptions {
 	readonly showHint: (text: string | undefined) => void;
 	readonly computer: string;
 	readonly agentName: string;
+	readonly terminal?: () => (() => void) | undefined;
 	readonly now: () => number;
 }
 
@@ -41,7 +40,8 @@ export interface TalkStatusState {
 
 export function createTalkStatus(options: TalkStatusOptions) {
 	const { status, closed, showHint, computer, agentName, now } = options;
-	let drawnTurn: LiveTurn | undefined;
+	const showTurn = createWorkingStatus(status);
+	let hasTurn = false;
 	let stopMinutes: (() => void) | undefined;
 
 	function showReport(detail: string | undefined, finding: boolean): void {
@@ -57,12 +57,13 @@ export function createTalkStatus(options: TalkStatusOptions) {
 	}
 
 	return {
-		hasTurn: () => drawnTurn !== undefined,
+		hasTurn: () => hasTurn,
 		paint({ messages, viewer, progress, match, stale, works, readAtMs, visible, disposed }: TalkStatusState): void {
 			const turn = messages && match === undefined && !stale && typeof works === "object" ? works : undefined;
 			const working = messages && match === undefined && !stale && works;
-			const report = turn?.heavyTurnWait ? undefined : programReport(turn?.programReport);
-			const quiet = working && progress && !turn?.progressUnconfirmed && turn?.compactingSinceMs === undefined && !turn?.heavyTurnWait
+			const shown = turn && turnStatus(turn);
+			const report = shown?.kind === "heavy" || shown?.kind === "quiet" ? undefined : programReport(turn?.programReport);
+			const quiet = working && progress && (!shown || shown.kind === "working")
 				? quietProgressDetail({
 					now: { kind: "responding", display: "working", reported: report },
 					sideOpen: false,
@@ -70,24 +71,8 @@ export function createTalkStatus(options: TalkStatusOptions) {
 					nowMs: turn?.turnClock?.now() ?? now(),
 					progress,
 				}) : undefined;
-			if (turn) {
-				// The status is a live region. Leave its loader and unchanged words
-				// mounted when a different row or just the program's report changed.
-				const words = status.querySelector<HTMLElement>(".working-turn");
-				const heavyChanged = !sameHeavyTurnWait(drawnTurn?.heavyTurnWait, turn.heavyTurnWait);
-				const quietWait = turn.compactingSinceMs === undefined && turn.heavyTurnWait !== undefined;
-				if (!drawnTurn || !words || drawnTurn.compactingSinceMs !== turn.compactingSinceMs || heavyChanged) {
-					status.replaceChildren(...(turn.progressUnconfirmed || quietWait ? [] : [loader(12)]), workingWords(turn));
-				} else {
-					if (drawnTurn.progressUnconfirmed !== turn.progressUnconfirmed) {
-						if (turn.progressUnconfirmed || quietWait) status.querySelector(".dure-loader")?.remove();
-						else status.prepend(loader(12));
-						if (words.firstChild && turn.compactingSinceMs === undefined && !quietWait)
-							words.firstChild.nodeValue = stateWords("working", turn);
-					}
-					if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
-						setWorkingTime(words, turn);
-				}
+			if (turn && shown) {
+				showTurn(shown, turn.turnClock, shown.kind === "quiet" && !!options.terminal?.());
 			} else {
 				const parts: Node[] = [];
 				if (!messages) {
@@ -109,7 +94,7 @@ export function createTalkStatus(options: TalkStatusOptions) {
 			} else {
 				showReport(report ? t("agents.row.programQuote", { message: report }) : undefined, false);
 			}
-			drawnTurn = turn;
+			hasTurn = turn !== undefined;
 			stopMinutes?.();
 			stopMinutes = visible && !disposed && turn?.turnClock ? followWorkingMinutes(status) : undefined;
 			status.hidden = status.childElementCount === 0;

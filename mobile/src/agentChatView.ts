@@ -72,7 +72,7 @@ import {
 import { type QuestionDraft, questionCard } from "./agentChatQuestionCard";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
 import type { CopyText } from "./chatCodeBlock";
-import { chatStatusClock, compactionCaption, type LiveTurn, workingWords } from "./workingTurn";
+import { chatStatusClock, compactionCaption, createWorkingStatus, type LiveTurn, turnStatus } from "./workingTurn";
 import { createChatFrame } from "./chatFrame";
 import { messageRow, queuedLook } from "./chatMessageRow";
 import { queuedNoticeRow, queuedPreviewTruncated } from "./chatNoticeRow";
@@ -418,9 +418,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   };
 
   const followStatus = chatStatusClock(status);
+  const showTurn = createWorkingStatus(status);
   const paintStatus = (turn: true | LiveTurn | undefined) => {
     const parts: Node[] = [];
-    let compacting = false;
+    const shown = typeof turn === "object" ? turnStatus(turn) : undefined;
     if (fallback) {
       parts.push(element("span", undefined, t(AGENT_CHAT_FALLBACK_TEXT[fallback])));
       const retry = element("button", "chat__meta-action", t("chat.retry"));
@@ -437,11 +438,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(element("span", undefined, t(WAIT_TEXT[wait])));
     } else if (!timeline) {
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
-    } else if (typeof turn === "object" && turn.compactingSinceMs !== undefined) {
-      compacting = true;
-      parts.push(loader(12), workingWords(turn));
-    } else if (typeof turn === "object" && turn.heavyTurnWait !== undefined) {
-      parts.push(workingWords(turn));
+    } else if (typeof turn === "object" && shown && shown.kind !== "working") {
+      showTurn(shown, turn.turnClock);
+      load.compactingShown(shown.kind === "compacting");
+      status.hidden = false;
+      followStatus(visible && !disposed);
+      return;
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
@@ -456,7 +458,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(element("span", undefined, t("chat.empty")));
     }
     status.replaceChildren(...parts);
-    load.compactingShown(compacting);
+    load.compactingShown(false);
     status.hidden = parts.length === 0;
     followStatus(visible && !disposed);
   };

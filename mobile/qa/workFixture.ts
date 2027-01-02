@@ -20,6 +20,7 @@ interface Agent {
 	readonly minutes: number;
 	readonly state: string;
 	readonly workingMinutes?: number;
+	readonly quietMinutes?: number;
 	readonly heavyTurnWait?: { readonly program?: string; readonly ahead: number; readonly minutes: number };
 	readonly unconfirmed?: boolean;
 	readonly settled?: "terminal" | "chat" | "cloud";
@@ -302,6 +303,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			...(agent.turnFailure && { turnFailure: agent.turnFailure }),
 			...(agent.atLimit ? { atLimit: true } : {}),
 			...(agent.workingMinutes ? { workingSinceMs: now - agent.workingMinutes * MINUTE } : {}),
+			...(agent.quietMinutes ? { quietSinceMs: now - agent.quietMinutes * MINUTE } : {}),
 			...(agent.heavyTurnWait
 				? {
 						heavyTurnWait: {
@@ -372,10 +374,10 @@ function conversation(agent: Agent, ko: boolean, now: number): TeamRecentConvers
 	};
 }
 
-/** The three pinned rows, with and without a start, then a quiet agent. */
+/** The pinned rows show ordinary work, no output and unconfirmed progress. */
 export const WORKING: Readonly<Record<string, Partial<Agent>>> = {
 	"billing-lead": { workingMinutes: 12 },
-	"atlas-lead": { state: "working", said: { en: "Checking dates.", ko: "날짜를 확인하고 있어요." } },
+	"atlas-lead": { state: "working", minutes: 83, quietMinutes: 83, said: { en: "Checking dates.", ko: "날짜를 확인하고 있어요." } },
 	"docs-lead": { state: "working", workingMinutes: 65, unconfirmed: true },
 };
 

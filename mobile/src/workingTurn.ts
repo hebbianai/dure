@@ -8,7 +8,7 @@ import {
 	sameHeavyTurnWait,
 } from "@/lib/work/heavyTurnWait";
 import type { TurnClock } from "./computerClock";
-import { element } from "./dom";
+import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 
 export interface LiveTurn extends WorkingTurn {
@@ -19,6 +19,7 @@ export interface LiveTurn extends WorkingTurn {
 export function workingTurn({
 	workingSinceMs,
 	compactingSinceMs,
+	quietSinceMs,
 	progressUnconfirmed,
 	programReport,
 	heavyTurnWait,
@@ -26,11 +27,12 @@ export function workingTurn({
 }: LiveTurn): true | LiveTurn {
 	return workingSinceMs === undefined &&
 		compactingSinceMs === undefined &&
+		quietSinceMs === undefined &&
 		!progressUnconfirmed &&
 		!programReport &&
 		heavyTurnWait === undefined
 		? true
-		: { workingSinceMs, compactingSinceMs, progressUnconfirmed, programReport, heavyTurnWait, turnClock };
+		: { workingSinceMs, compactingSinceMs, quietSinceMs, progressUnconfirmed, programReport, heavyTurnWait, turnClock };
 }
 
 export function isCompacting(turn: boolean | LiveTurn | undefined): boolean {
@@ -42,6 +44,7 @@ export function sameTurn(a: LiveTurn, b: LiveTurn): boolean {
 	return (
 		a.compactingSinceMs === b.compactingSinceMs &&
 		a.workingSinceMs === b.workingSinceMs &&
+		a.quietSinceMs === b.quietSinceMs &&
 		a.progressUnconfirmed === b.progressUnconfirmed &&
 		a.programReport === b.programReport &&
 		sameHeavyTurnWait(a.heavyTurnWait, b.heavyTurnWait)
@@ -54,14 +57,29 @@ function heavyTurnWaitBase(wait: HeavyTurnWait): string {
 		: t("work.conversations.heavyTurnWaitOther", { count: wait.ahead });
 }
 
-export function stateWords(state: AgentDisplayState, turn: WorkingTurn): string {
-	if ((state === "working" || state === "waiting") && turn.compactingSinceMs !== undefined) return t("common.compacting");
-	if (state === "working" && turn.heavyTurnWait !== undefined) {
-		return heavyTurnWaitBase(turn.heavyTurnWait);
+/** Pick the words and their clock together, for both the list and the open conversation. */
+export function turnStatus(turn: WorkingTurn) {
+	if (turn.compactingSinceMs !== undefined) return { kind: "compacting", sinceMs: turn.compactingSinceMs } as const;
+	if (turn.heavyTurnWait) return { kind: "heavy", sinceMs: turn.heavyTurnWait.sinceMs, wait: turn.heavyTurnWait } as const;
+	if (turn.quietSinceMs !== undefined) return { kind: "quiet", sinceMs: turn.quietSinceMs } as const;
+	return { kind: turn.progressUnconfirmed ? "unconfirmed" : "working", sinceMs: turn.workingSinceMs } as const;
+}
+
+type TurnStatus = ReturnType<typeof turnStatus>;
+
+function label(shown: TurnStatus, conversation: boolean): string {
+	switch (shown.kind) {
+		case "compacting": return t(conversation ? "common.compactingConversation" : "common.compacting");
+		case "heavy": return heavyTurnWaitBase(shown.wait);
+		case "quiet": return t("agents.progress.noOutput");
+		case "unconfirmed": return t("agents.progress.unconfirmed");
+		case "working": return t(AGENT_STATUS_MARK.working.labelKey);
 	}
-	return t(state === "working" && turn.progressUnconfirmed
-		? "agents.progress.unconfirmed"
-		: AGENT_STATUS_MARK[state].labelKey);
+}
+
+export function stateWords(state: AgentDisplayState, turn: WorkingTurn): string {
+	if (state === "working" || (state === "waiting" && isCompacting(turn))) return label(turnStatus(turn), false);
+	return t(AGENT_STATUS_MARK[state].labelKey);
 }
 
 export function compactionCaption(agent?: string): string {
@@ -71,23 +89,48 @@ export function compactionCaption(agent?: string): string {
 type Time = HTMLElement & { clock: TurnClock };
 
 export function workingWords(turn: LiveTurn, surface: "list" | "conversation" = "conversation"): HTMLElement {
-	const heavy = turn.compactingSinceMs === undefined ? turn.heavyTurnWait : undefined;
-	const words = element(
-		"span",
-		"working-turn",
-		surface === "conversation" && turn.compactingSinceMs !== undefined
-			? t("common.compactingConversation")
-			: stateWords("working", turn),
-	);
-	if (heavy?.program) {
-		words.append(element("span", "working-turn__program", ` · ${heavy.program}`));
+	return turnLine(turnStatus(turn), turn.turnClock, surface);
+}
+
+function turnLine(shown: TurnStatus, clock: TurnClock | undefined, surface: "list" | "conversation"): HTMLElement {
+	const words = element("span", "working-turn", label(shown, surface === "conversation"));
+	if (shown.kind === "quiet") words.classList.add("working-turn--quiet");
+	if (shown.kind === "heavy" && shown.wait.program) {
+		words.append(element("span", "working-turn__program", ` · ${shown.wait.program}`));
 	}
-	setWorkingTime(words, turn);
+	setWorkingTime(words, shown, clock);
 	return words;
 }
 
-/** The existing status line in both kinds of chat. Only a visible
- * compaction or heavy-turn wait needs a clock here. */
+/** Keep the live region's words in place across listing and timeline reads. */
+export function createWorkingStatus(status: HTMLElement) {
+	status.setAttribute("role", "status");
+	let previous: TurnStatus | undefined;
+	return (shown: TurnStatus, clock?: TurnClock, terminal = false) => {
+		const words = status.querySelector<HTMLElement>(".working-turn");
+		const explanation = shown.kind === "quiet" ? t("agents.progress.noOutputDescription", {
+			check: t(terminal ? "agents.progress.checkTerminal" : "terminal.recovery.checkOnComputer"),
+		}) : undefined;
+		if (!words || previous?.kind !== shown.kind ||
+			(shown.kind === "heavy" && !sameHeavyTurnWait(previous.wait, shown.wait))) {
+			const parts = [turnLine(shown, clock, "conversation")];
+			if (shown.kind === "working" || shown.kind === "compacting") parts.unshift(loader(12));
+			if (explanation) parts.push(element("span", "working-turn__description", explanation));
+			if (words) {
+				status.querySelector(".dure-loader")?.remove();
+				status.querySelector(".working-turn__description")?.remove();
+				words.replaceWith(...parts);
+			} else status.replaceChildren(...parts);
+		} else {
+			setWorkingTime(words, shown, clock);
+			const why = status.querySelector(".working-turn__description");
+			if (why && explanation && why.textContent !== explanation) why.textContent = explanation;
+		}
+		previous = shown;
+	};
+}
+
+/** Only a visible status with a dated turn needs a clock here. */
 export function chatStatusClock(status: HTMLElement) {
 	let stop: (() => void) | undefined;
 	return (visible: boolean) => {
@@ -97,15 +140,13 @@ export function chatStatusClock(status: HTMLElement) {
 }
 
 /** A clock can be replaced without replacing or announcing the line. */
-export function setWorkingTime(words: HTMLElement, turn: LiveTurn) {
+function setWorkingTime(words: HTMLElement, shown: TurnStatus, clock?: TurnClock) {
 	const previous = words.querySelector<Time>("[data-working-since]");
-	const isHeavy = turn.compactingSinceMs === undefined && turn.heavyTurnWait !== undefined;
-	const since = turn.compactingSinceMs ?? turn.heavyTurnWait?.sinceMs ?? turn.workingSinceMs;
-	if (since === undefined || !turn.turnClock) return previous?.remove();
-	const time = Object.assign(previous ?? element("span"), { clock: turn.turnClock });
-	time.dataset.workingSince = String(since);
-	if (isHeavy) time.dataset.heavyTurnWait = "1";
-	else delete time.dataset.heavyTurnWait;
+	if (shown.sinceMs === undefined || !clock) return previous?.remove();
+	const time = Object.assign(previous ?? element("span"), { clock });
+	if (!previous) time.setAttribute("aria-live", "off");
+	if (time.dataset.workingSince !== String(shown.sinceMs)) time.dataset.workingSince = String(shown.sinceMs);
+	if (!previous && shown.kind === "heavy") time.dataset.heavyTurnWait = "1";
 	showTime(time);
 	if (!previous) {
 		const program = words.querySelector(".working-turn__program");

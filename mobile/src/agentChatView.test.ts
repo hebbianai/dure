@@ -350,6 +350,33 @@ describe("the chat of a chat-owned agent", () => {
       .toBe("Release walkthrough reads it once it has compacted.");
   });
 
+  it("keeps the chat-only explanation mounted until the computer stops reporting no output", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const quiet = { quietSinceMs: now - 83 * 60_000, turnClock: turnClock(now) };
+    let works: typeof quiet | undefined = quiet;
+    const { container } = open({
+      fetch: async () => answer(timeline({ turn: { turn_id: "turn-2" } })),
+      works: () => works,
+    });
+    await flush();
+    const status = container.querySelector(".chat__status")!;
+    expect(status.getAttribute("role")).toBe("status");
+    const words = status.querySelector(".working-turn--quiet");
+    const why = status.querySelector(".working-turn__description");
+    expect(words?.textContent).toBe("No output · 1 hr 23 min");
+    expect(why?.textContent).toContain("Check it on the computer.");
+    expect(status.querySelector(".dure-loader, button")).toBeNull();
+    quiet.turnClock.answer(now + 60_000);
+    controller?.listed();
+    expect(words?.textContent).toBe("No output · 1 hr 24 min");
+    expect(status.querySelector(".working-turn--quiet")).toBe(words);
+    expect(status.querySelector(".working-turn__description")).toBe(why);
+    works = undefined;
+    controller?.listed();
+    expect(status.textContent).toBe(t("chat.status.working"));
+  });
+
   it("reads the compaction clock from the live listing without a timeline change", async () => {
     const current = { compactingSinceMs: 60_000, turnClock: turnClock(180_000, () => 1) };
     let works: typeof current | undefined = current;

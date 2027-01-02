@@ -228,6 +228,24 @@ describe("the Work list's order", () => {
 		]);
 	});
 
+	it("keeps a quiet turn in place without adding to the waiting count", () => {
+		const list = (quietSinceMs?: number) => listOf(model([hub("a", "Laptop", [
+			agent("asks", "input"),
+			agent("first", "working", { minutes: 1 }),
+			agent("tests", "working", { minutes: 2, patch: { presentation: { quietSinceMs } } }),
+			agent("last", "working", { minutes: 3 }),
+		])]));
+		const before = list();
+		const quiet = list(now - 83 * MINUTE);
+		expect(grouped(quiet)).toEqual(grouped(before));
+		expect(quiet.waiting).toBe(before.waiting);
+		expect(names(quiet.top)).toEqual(["Agent asks"]);
+		const tests = inGroups(quiet).find(item => workItemName(item) === "Agent tests")!;
+		expect(workItemWorks(tests)).toBe(true);
+		expect(tests.atMs).toBe(now - 2 * MINUTE);
+		expect(agentWay([tests.view!], "agent-tests", vi.fn()).works).toMatchObject({ quietSinceMs: now - 83 * MINUTE });
+	});
+
 	it("puts what waits first, then the newest words, then live agents before ones it can't reach", () => {
 		const list = listOf(
 			model(

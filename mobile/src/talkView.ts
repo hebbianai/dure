@@ -157,6 +157,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	timeline.attach(frame, () => void refresh());
 	const talkStatus = createTalkStatus({
 		status,
+		terminal: options.terminal,
 		...(closed ? { closed } : {}),
 		showHint: (text) => frame.showHint(text),
 		computer,
@@ -828,6 +829,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			readMore();
 			asks.paint();
 			frame.keepPlace(paintTerminal);
+			if (talkStatus.hasTurn()) paintStatus();
 			frame.followEnd();
 		},
 		asked() {

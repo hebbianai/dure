@@ -584,6 +584,13 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub compacting_since_ms: Option<u64>,
+    /// Since when the Host has observed no output and little CPU use on this turn.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
+    pub quiet_since_ms: Option<u64>,
     /// The Host can no longer confirm progress on this turn.
     #[serde(
         default,
@@ -2143,6 +2150,32 @@ mod tests {
             serde_json::to_value(row).unwrap()["programReport"],
             format!("Run \"a\" {}…", "🌱".repeat(271))
         );
+    }
+
+    #[test]
+    fn quiet_since_round_trips_and_bad_times_leave_the_catalog_intact() {
+        let mut current = catalog();
+        let old = serde_json::json!({"displayState":"working", "workingSinceMs":42});
+        current.sessions[0].presentation = Some(serde_json::from_value(old.clone()).unwrap());
+        let mut wire = serde_json::to_value(&current).unwrap();
+        assert_eq!(wire["sessions"][0]["presentation"], old);
+        let mut quiet = old.clone();
+        quiet["quietSinceMs"] = 1_700_000_000_000_u64.into();
+        wire["sessions"][0]["presentation"] = quiet.clone();
+        let listed: HubCatalog = serde_json::from_value(wire.clone()).unwrap();
+        let decoded = read(&mut encode(&listed).unwrap().as_slice()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&decoded.sessions[0].presentation).unwrap(),
+            quiet
+        );
+
+        for bad in serde_json::json!([0, -1, "later", {}]).as_array().unwrap() {
+            wire["sessions"][0]["presentation"]["quietSinceMs"] = bad.clone();
+            assert_eq!(
+                serde_json::from_value::<HubCatalog>(wire.clone()).unwrap(),
+                current
+            );
+        }
     }
 
     #[test]

@@ -33,6 +33,7 @@ export interface SessionAccountSummary {
 export interface WorkingTurn {
 	readonly workingSinceMs?: number;
 	readonly compactingSinceMs?: number;
+	readonly quietSinceMs?: number;
 	readonly progressUnconfirmed?: true;
 	readonly programReport?: string;
 	readonly heavyTurnWait?: HeavyTurnWait;
@@ -317,6 +318,7 @@ export function sessionPresentation(
 		}),
 		...(row.displayState === "working" && row.now?.kind === "responding" && {
 			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),
+			...(row.now.quietSinceMs !== undefined && { quietSinceMs: row.now.quietSinceMs }),
 			...(row.now.unconfirmed && { progressUnconfirmed: row.now.unconfirmed }),
 			...(row.now.reported && { programReport: row.now.reported }),
 		}),
