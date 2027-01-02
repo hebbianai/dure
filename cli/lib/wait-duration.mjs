@@ -3,7 +3,7 @@ const MAX_WAIT_FOR_ROOM_MS = 2 * 60 * 60 * 1_000;
 const MAX_UNREAD_LIMIT_MS = 24 * 60 * 60 * 1_000;
 
 /** Parses a positive whole-unit duration (`Ns`, `Nm`, `Nh`) up to `maxMs`. */
-export function parseWaitDuration(value, { flag, maxMs, maxLabel, example }) {
+function parseWaitDuration(value, { flag, maxMs, maxLabel, example }) {
   if (typeof value === "object" && value !== null && Number.isSafeInteger(value.ms) &&
       value.ms > 0 && value.ms <= maxMs && typeof value.label === "string") {
     return value;

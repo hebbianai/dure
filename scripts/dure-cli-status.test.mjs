@@ -8,7 +8,7 @@ import {
   parseStatusArguments,
   runStatusCommand,
 } from "../cli/lib/status-command.mjs";
-import { hmuxSession, installHmuxStub, runSessionCli, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
+import { hmuxSession, hostGeneration, installHmuxStub, runSessionCli, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -247,7 +247,7 @@ describe("collectStatusReport and formatStatusReport", () => {
     });
     expect(byId.get("agent-drft4444").oneLine).toContain("unsent draft holding 3 messages");
     expect(byId.get("agent-lim5555")).toMatchObject({ status: "waiting", waitsFor: { kind: "limit", from: ["provider"] } });
-    expect(byId.get("agent-rest6666")).toMatchObject({ status: "resting", oneLine: "resting (2h)" });
+    expect(byId.get("agent-rest6666")).toMatchObject({ status: "resting", oneLine: "resting (2h 0m)" });
     expect(byId.get("agent-rem7777")).toMatchObject({
       backendProfileId: "build-box",
       parentAgentId: "agent-lead1111",
@@ -300,7 +300,10 @@ describe("collectStatusReport and formatStatusReport", () => {
         source: "provider_event", turn_completed_count: "0",
       },
     });
-    const hmux = installHmuxStub(root, session, { markerPath: marker });
+    const hmux = installHmuxStub(root, [session], {
+      capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"],
+      markerPath: marker,
+    });
     const registryPath = path.join(root, "agents.json");
     fs.writeFileSync(registryPath, "not json", { mode: 0o600 });
 
@@ -315,9 +318,7 @@ describe("collectStatusReport and formatStatusReport", () => {
       id: "agent-1", name: "worker", project: "demo", sessionId: "session-1", provider: "codex", kind: "pty",
       runtimeBinding: {
         runtime: "hmux_managed_v1", source: "local", hostId: "local",
-        sessionId: "session-1", workspaceId: "workspace-1",
-        runnerPrincipal: "runner", runnerInstance: "instance", channelEpoch: "1",
-        hostInstanceId: "host-1", terminalEpoch: "terminal-1",
+        ...hostGeneration(),
       },
     }]);
     const live = runSessionCli(root, hmux, ["status"]);

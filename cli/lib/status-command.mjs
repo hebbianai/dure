@@ -15,7 +15,7 @@ import { namingProjection } from "./session-naming.mjs";
 import { isSignedOut, sessionAgentState } from "./session-runtime-projection.mjs";
 import { nameOrShortId, shortId, shortIds } from "./short-id.mjs";
 
-export const STATUS_HELP = `dure status — one-line status across agents and what each one waits for
+const STATUS_HELP = `dure status — one-line status across agents and what each one waits for
 
 Usage:
   dure status [--backend ID] [--alive] [--hide-provider ID...] [--deadline-ms N] [--probe-budget-ms N] [--json]
