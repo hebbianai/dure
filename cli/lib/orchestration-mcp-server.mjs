@@ -725,7 +725,7 @@ export async function handleMcpRequest(
     return toolResult(receipt, { nextWork });
   }
   const heldWake = HELD_WAKE_NOTICE_METHODS.has(method)
-    ? deferredWake(receipt.receipt?.deliveries)
+    ? deferredWake(receipt.receipt?.deliveries, { trackHint: false, includeMissingWake: false })
     : null;
   return withNotice(toolResult(receipt), heldWake?.message);
 }

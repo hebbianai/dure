@@ -12,7 +12,8 @@ import {
   trackedMessageTimeline,
 } from "../cli/lib/delivery-timeline.mjs";
 import { formatDelivery } from "../cli/lib/send-command.mjs";
-import { writeMessageTracking } from "../cli/lib/tracked-message.mjs";
+import { readAgentManagerLinks, readAgentNames } from "../cli/lib/listed-agent-names.mjs";
+import { MESSAGE_TRACKING, writeMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { parseUnreadLimit, parseWaitForRoom } from "../cli/lib/wait-duration.mjs";
 import { collectWait, parseWaitArguments, runWaitCommand } from "../cli/lib/wait-command.mjs";
 
@@ -145,13 +146,50 @@ describe("per-message delivery timeline and unread-limit alerts", () => {
     expect(chatRead).toMatchObject({ stage: "read", queuedAtMs: t0, wokeAtMs: t0 + 1_000, readAtMs: t0 + 5_000, overdue: false });
 
     const outboxDelivered = toClientTimeline({ state: "delivered", createdAtMs: t0, settledAtMs: t0 + 30_000 }, { nowMs: t0 + 120_000 });
-    expect(outboxDelivered).toMatchObject({
+    expect(outboxDelivered).toEqual({
       stage: "delivered", queuedAtMs: t0, deliveredAtMs: t0 + 30_000,
-      wake: { state: "unavailable", reasonCode: "remote_outbox_boundary" },
-      wokeAtMs: null, readAtMs: null,
+      wake: { state: "unavailable", atMs: null, reasonCode: "remote_outbox_boundary" },
+      wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null,
     });
     expect(formatDeliveryTimeline(outboxDelivered, { nowMs: t0 + 120_000 })).toContain("delivered to computer");
     expect(formatDeliveryTimeline(outboxDelivered, { nowMs: t0 + 120_000 })).toContain("read not disclosed across host");
+
+    // Waiting outbox entries report outbox age, whereas expired/unsupported/not_delivered map cleanly without unreadMs.
+    expect(toClientTimeline({ state: "waiting", createdAtMs: t0 }, { nowMs: t0 + 120_000 })).toMatchObject({
+      stage: "queued", unreadMs: 120_000,
+    });
+    for (const settledState of ["not_delivered", "expired", "unsupported"]) {
+      const settled = toClientTimeline({ state: settledState, createdAtMs: t0, settledAtMs: t0 + 10_000 }, { nowMs: t0 + 120_000 });
+      expect(settled.stage, settledState).toBe("not_delivered");
+      expect(settled, settledState).not.toHaveProperty("unreadMs");
+    }
+
+    // Already-observed terminal receipts without observedAtMs never mark overdue or emit unreadMs.
+    const observedNoTimestamp = trackedMessageTimeline(
+      { acceptedAtMs: t0, observed: true, acknowledged: false, deliveries: [] },
+      { nowMs: t0 + 3_600_000, unreadLimitMs: 60_000 },
+    );
+    expect(observedNoTimestamp).toMatchObject({ stage: "read", readAtMs: null, overdue: false, unreadLimitMs: 60_000 });
+    expect(observedNoTimestamp).not.toHaveProperty("unreadMs");
+
+    // Re-projecting a held Chat observation preserves wake.atMs across passes.
+    const firstHeld = chatMessageTimeline(
+      { state: "held", queuedAtMs: t0, wokeAtMs: t0 + 5_000, wait: { kind: "not_taken_up" } },
+      { sentAtMs: t0 },
+      { nowMs: t0 + 10_000 },
+    );
+    const secondHeld = chatMessageTimeline(
+      { state: "held", timeline: firstHeld, wait: { kind: "not_taken_up" } },
+      { sentAtMs: t0 },
+      { nowMs: t0 + 20_000 },
+    );
+    expect(secondHeld.wake).toEqual({ state: "held", atMs: t0 + 5_000, reasonCode: "not_taken_up" });
+
+    // MCP deferredWake options suppress missing-wake noise and omit CLI-only track commands.
+    expect(deferredWake([{ endpoint: { sessionIdentity: { sessionId: "s1" } } }], { trackHint: false, includeMissingWake: false })).toBeNull();
+    const mcpUncertain = deferredWake([{ wake: { state: "uncertain" } }], { trackHint: false, includeMissingWake: false });
+    expect(mcpUncertain).toMatchObject({ reason: "wake_uncertain" });
+    expect(mcpUncertain.message).not.toContain("dure wait --message");
   });
 
   it("alerts immediately on dure wait --message --unread-limit when a terminal message is already overdue", async () => {
@@ -246,7 +284,16 @@ describe("per-message delivery timeline and unread-limit alerts", () => {
     const receiptPath = writeMessageTracking({
       environment: { DURE_HOME: root },
       name: "message-1",
-      value: { name: "worker", backendId: "local", query: { interactionId: "message.1" } },
+      value: {
+        apiVersion: MESSAGE_TRACKING,
+        name: "worker",
+        backendId: "local",
+        session: {
+          sessionId: "session-1", workspaceId: "ws-1", runnerPrincipal: "owner",
+          runnerInstance: "runner", channelEpoch: "1", hostInstanceId: "host", terminalEpoch: "epoch",
+        },
+        query: { interactionId: "message.1", readCapability: "cap-1" },
+      },
     });
 
     const output = vi.fn();
@@ -275,5 +322,79 @@ describe("per-message delivery timeline and unread-limit alerts", () => {
     expect(printed).toContain("Timeline: queued ");
     expect(printed).toContain("woke ");
     expect(printed).toContain("unread (");
+  });
+
+  it("keeps 500ms backoff on transient timeouts after --unread-limit and does not fail acknowledged waits once read", async () => {
+    const t0 = 1_700_000_000_000;
+    let elapsed = 0;
+    const pauses = [];
+    let calls = 0;
+    const report = await collectWait(
+      parseWaitArguments(["--message", "/private/r.json", "--timeout", "2", "--unread-limit", "1s"]),
+      {
+        backend,
+        tracking: { name: "worker", query: { interactionId: "message.1" } },
+        now: () => elapsed,
+        wallNow: () => t0 + 60_000 + elapsed,
+        pause: async (ms) => { pauses.push(ms); elapsed += ms; },
+        queryMessage: async () => {
+          calls += 1;
+          if (calls === 1) throw Object.assign(new Error("timeout"), { code: "backend_transport_timeout" });
+          return {
+            receipt: {
+              interactionId: "message.1", acceptedAtMs: t0, observed: false, acknowledged: false,
+              deliveries: [{ queuedAtMs: t0, observedAtMs: null, acknowledgedAtMs: null, delivery: { receiptId: "d1", state: "queued", wake: { state: "triggered", updatedAtMs: t0 + 100 } } }],
+            },
+          };
+        },
+      },
+    );
+    expect(pauses).toEqual([500]);
+    expect(report).toMatchObject({ state: "failed", exitCode: 1, error: { code: "wait_message_unread_overdue" } });
+
+    // Waiting for --until acknowledged with --unread-limit does not falsely alert once already observed.
+    const alreadyRead = await collectWait(
+      parseWaitArguments(["--message", "/private/r.json", "--until", "acknowledged", "--timeout", "0", "--unread-limit", "1m"]),
+      {
+        backend,
+        tracking: { name: "worker", query: { interactionId: "message.1" } },
+        wallNow: () => t0 + 600_000,
+        queryMessage: async () => ({
+          receipt: {
+            interactionId: "message.1", acceptedAtMs: t0, observed: true, acknowledged: false,
+            deliveries: [{ queuedAtMs: t0, observedAtMs: t0 + 5_000, acknowledgedAtMs: null, delivery: { receiptId: "d1", state: "observed", wake: { state: "triggered", updatedAtMs: t0 + 100 } } }],
+          },
+        }),
+      },
+    );
+    expect(alreadyRead).toMatchObject({
+      state: "unknown", exitCode: 124, error: { code: "wait_timeout" },
+      observation: { timeline: { stage: "read", overdue: false } },
+    });
+  });
+
+  it("requires names across every batch in readAgentNames", async () => {
+    const ids = Array.from({ length: 130 }, (_, index) => `agent-${String(index).padStart(4, "0")}`);
+    let batch = 0;
+    const namedBackend = {
+      profile: { id: "local", expected: { capabilities: ["agent_manager.v1", "agent_name.v1"] } },
+      transportOptions: {},
+    };
+    const requestBackend = async (_profile, req) => {
+      batch += 1;
+      return {
+        result: {
+          schemaVersion: 1,
+          unread: [],
+          links: req.body.agentIds.map((agentId) => ({ agentId })),
+          ...(batch === 1 ? { names: Object.fromEntries(req.body.agentIds.map((id) => [id, `n-${id}`])) } : {}),
+        },
+      };
+    };
+    const full = await readAgentManagerLinks(namedBackend, ids, { requestBackend });
+    expect(full.links.size).toBe(130);
+    expect(full.names).toBeNull();
+    batch = 0;
+    expect(await readAgentNames(namedBackend, ids, { requestBackend })).toBeNull();
   });
 });

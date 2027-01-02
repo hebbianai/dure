@@ -62,20 +62,18 @@ export function classifyWake(deliveries) {
 }
 
 function withUnreadMetrics(timeline, { nowMs, unreadLimitMs } = {}) {
-  if (timeline.readAtMs !== null || timeline.acknowledgedAtMs !== null) {
-    return Number.isSafeInteger(unreadLimitMs) && unreadLimitMs > 0
-      ? { ...timeline, unreadLimitMs, overdue: false }
-      : timeline;
+  const limit = Number.isSafeInteger(unreadLimitMs) && unreadLimitMs > 0 ? unreadLimitMs : undefined;
+  const activeUnread = timeline.stage === "queued" || timeline.stage === "woke";
+  if (!activeUnread) {
+    return limit === undefined ? timeline : { ...timeline, unreadLimitMs: limit, overdue: false };
   }
   const unreadMs = timeline.queuedAtMs !== null && Number.isSafeInteger(nowMs)
     ? Math.max(0, nowMs - timeline.queuedAtMs)
     : undefined;
-  const limit = Number.isSafeInteger(unreadLimitMs) && unreadLimitMs > 0 ? unreadLimitMs : undefined;
-  const active = !["dropped", "unknown", "untracked", "drafted", "not_delivered"].includes(timeline.stage);
   return {
     ...timeline,
     ...(unreadMs === undefined ? {} : { unreadMs }),
-    ...(limit === undefined ? {} : { unreadLimitMs: limit, overdue: active && unreadMs !== undefined && unreadMs >= limit }),
+    ...(limit === undefined ? {} : { unreadLimitMs: limit, overdue: unreadMs !== undefined && unreadMs >= limit }),
   };
 }
 
@@ -89,11 +87,14 @@ export function sendTimeline(input) {
     const queuedAtMs = queuedTimes.length > 0 ? Math.min(...queuedTimes) : validMs(input?.acceptedAtMs);
     const observedTimes = deliveries.map((entry) => validMs(entry?.observedAtMs)).filter((ms) => ms !== null);
     const acknowledgedTimes = deliveries.map((entry) => validMs(entry?.acknowledgedAtMs)).filter((ms) => ms !== null);
-    const readAtMs = deliveries.length > 0 && observedTimes.length === deliveries.length ? Math.max(...observedTimes) : null;
-    const acknowledgedAtMs = deliveries.length > 0 && acknowledgedTimes.length === deliveries.length ? Math.max(...acknowledgedTimes) : null;
+    const allObserved = deliveries.length > 0 && deliveries.every((entry) => deliveryObserved(entry, receiptOf(entry)));
+    const allAcknowledged = deliveries.length > 0 && deliveries.every((entry) =>
+      validMs(entry?.acknowledgedAtMs) !== null || receiptOf(entry)?.state === "acknowledged");
+    const readAtMs = allObserved && observedTimes.length > 0 ? Math.max(...observedTimes) : null;
+    const acknowledgedAtMs = allAcknowledged && acknowledgedTimes.length > 0 ? Math.max(...acknowledgedTimes) : null;
     const wokeAtMs = wake.state === "triggered" ? wake.atMs : null;
-    const stage = acknowledgedAtMs !== null ? "acknowledged"
-      : readAtMs !== null ? "read"
+    const stage = allAcknowledged ? "acknowledged"
+      : allObserved ? "read"
       : wake.state === "triggered" ? "woke" : "queued";
     return { stage, queuedAtMs, wake, wokeAtMs, readAtMs, acknowledgedAtMs };
   }
@@ -105,26 +106,27 @@ export function sendTimeline(input) {
         wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null,
       };
     }
-    const atMs = validMs(input?.sentAtMs);
+    const queuedAtMs = validMs(input?.sentAtMs);
+    const wokeAtMs = validMs(input?.wokeAtMs) ?? queuedAtMs;
     if (receipt.delivery === "queued") {
       const reasonCode = receipt.wait?.kind ?? (input?.providerGone ? "provider_not_running" : null);
       return {
-        stage: "queued", queuedAtMs: atMs,
-        wake: { state: "queued", atMs, reasonCode },
+        stage: "queued", queuedAtMs,
+        wake: { state: "queued", atMs: queuedAtMs, reasonCode },
         wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null,
       };
     }
     if (receipt.wait?.kind === "not_taken_up") {
       return {
-        stage: "queued", queuedAtMs: atMs,
-        wake: { state: "held", atMs, reasonCode: "not_taken_up" },
+        stage: "queued", queuedAtMs,
+        wake: { state: "held", atMs: wokeAtMs, reasonCode: "not_taken_up" },
         wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null,
       };
     }
     return {
-      stage: "woke", queuedAtMs: atMs,
-      wake: { state: "triggered", atMs, reasonCode: null },
-      wokeAtMs: atMs, readAtMs: null, acknowledgedAtMs: null,
+      stage: "woke", queuedAtMs,
+      wake: { state: "triggered", atMs: wokeAtMs, reasonCode: null },
+      wokeAtMs, readAtMs: null, acknowledgedAtMs: null,
     };
   }
   if (receipt?.kind === "resting_agent") {
@@ -182,7 +184,9 @@ export function trackedMessageTimeline(receipt, { nowMs = Date.now(), unreadLimi
 export function chatMessageTimeline(observation, tracking, { nowMs = Date.now(), unreadLimitMs } = {}) {
   const prev = observation?.timeline;
   const queuedAtMs = validMs(observation?.queuedAtMs) ?? validMs(prev?.queuedAtMs) ?? validMs(tracking?.sentAtMs);
-  const wokeAtMs = validMs(observation?.wokeAtMs) ?? validMs(prev?.wokeAtMs);
+  const wokeAtMs = validMs(observation?.wokeAtMs)
+    ?? validMs(prev?.wokeAtMs)
+    ?? (prev?.wake?.state && prev.wake.state !== "pending" ? validMs(prev.wake.atMs) : null);
   const readAtMs = observation?.state === "taken_up"
     ? (validMs(observation?.readAtMs) ?? validMs(prev?.readAtMs) ?? validMs(nowMs))
     : null;
@@ -233,8 +237,9 @@ export function chatMessageTimeline(observation, tracking, { nowMs = Date.now(),
 export function toClientTimeline(entry, { nowMs } = {}) {
   const queuedAtMs = validMs(entry?.createdAtMs);
   const settledAtMs = validMs(entry?.settledAtMs);
-  const state = entry?.state === "queued" ? "waiting" : entry?.state;
-  const stage = state === "delivered" ? "delivered" : state === "not_delivered" ? "not_delivered" : "queued";
+  const rawState = entry?.state;
+  const stage = rawState === "queued" || rawState === "waiting" ? "queued"
+    : rawState === "delivered" ? "delivered" : "not_delivered";
   const deliveredAtMs = stage === "delivered" ? settledAtMs : null;
   const wake = { state: "unavailable", atMs: null, reasonCode: "remote_outbox_boundary" };
   return withUnreadMetrics(

@@ -3639,14 +3639,14 @@ async function main() {
     });
   }
   if (cmd === "status" || (cmd === "help" && rest[0] === "status")) {
-    const [{ runStatusCommand }, { sessionQueryCollector }, { loadSessionClientProjection }] = await Promise.all([
-      import("./lib/status-command.mjs"), import("./lib/session-query-collector.mjs"), import("./lib/client-registry.mjs")]);
+    const [{ runStatusCommand }, { sessionQueryCollector }] = await Promise.all([
+      import("./lib/status-command.mjs"), import("./lib/session-query-collector.mjs")]);
     const interruption = captureInterruption();
     try {
       process.exitCode = await runStatusCommand(cmd === "help" ? ["--help"] : rest, {
         createCollector: ({ alive, localBackend }) => sessionQueryCollector({ alive, localBackend, clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }),
         resolveBackend: (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
-        resolveLocalBackend: recordedLocalBackend, loadRegistry: loadSessionClientProjection, hmuxCommand, signal: interruption.signal,
+        resolveLocalBackend: recordedLocalBackend, loadRegistry: loadClientProjection, hmuxCommand, signal: interruption.signal,
       });
     } finally { interruption.dispose(); }
     return;
@@ -3703,7 +3703,7 @@ async function main() {
     });
   }
   const standaloneHelp = { logs: LOGS_HELP, diagnostics: DIAGNOSTICS_HELP, whoami: WHOAMI_HELP };
-  if (cmd === "help" && standaloneHelp[rest[0]]) { process.stdout.write(`${standaloneHelp[rest[0]]}\n`); return; }
+  if (cmd === "help" && Object.hasOwn(standaloneHelp, rest[0])) { process.stdout.write(`${standaloneHelp[rest[0]]}\n`); return; }
   if ((cmd === "logs" || cmd === "diagnostics") && rest.some((arg) => arg === "--help" || arg === "-h")) {
     process.stdout.write(`${standaloneHelp[cmd]}\n`);
     return;

@@ -111,19 +111,35 @@ function plural(n, word, many = `${word}s`) {
   return `${n} ${n === 1 ? word : many}`;
 }
 
-function parentFromLinkEntry(entry, noticeParents, backendProfileId) {
-  if (entry?.managerChoice) {
-    if (entry.managerChoice.topLevel === true) return null;
-    if (typeof entry.managerChoice.agentId === "string") {
-      return { agentId: entry.managerChoice.agentId, backendProfileId };
-    }
-  }
-  const noticeParent = entry?.agentId ? noticeParents?.get(entry.agentId) : undefined;
-  if (typeof noticeParent === "string") return { agentId: noticeParent, backendProfileId };
+function choiceParent(choice, backendProfileId) {
+  if (!choice) return undefined;
+  if (choice.topLevel === true) return null;
+  if (typeof choice.agentId === "string") return { agentId: choice.agentId, backendProfileId };
+  return undefined;
+}
+
+function runParentOf(entry, backendProfileId) {
   const runParent = entry?.runParent;
   if (typeof runParent?.agentId === "string") return { agentId: runParent.agentId, backendProfileId };
   if (typeof runParent?.leadAgentId === "string") return { agentId: runParent.leadAgentId, backendProfileId };
   return null;
+}
+
+/** Resolves an agent's managing parent across local and remote backends:
+ * explicit `managerChoice` (server link then own link) > `noticeParents`
+ * (server then own) > `runParent` (server then own). */
+function resolveAgentParent(agentId, backendProfileId, localId, own, server) {
+  const serverEntry = server?.links?.get(agentId);
+  const ownEntry = own?.links?.get(agentId);
+  const serverChoice = choiceParent(serverEntry?.managerChoice, localId);
+  if (serverChoice !== undefined) return serverChoice;
+  const ownChoice = choiceParent(ownEntry?.managerChoice, backendProfileId);
+  if (ownChoice !== undefined) return ownChoice;
+  const serverNotice = server?.noticeParents?.get(agentId);
+  if (typeof serverNotice === "string") return { agentId: serverNotice, backendProfileId: localId };
+  const ownNotice = own?.noticeParents?.get(agentId);
+  if (typeof ownNotice === "string") return { agentId: ownNotice, backendProfileId };
+  return runParentOf(serverEntry, localId) ?? runParentOf(ownEntry, backendProfileId);
 }
 
 /** Reads `client_link.consents` from the local backend when supported. */
@@ -203,27 +219,13 @@ function extractSessionAgents(session, backendProfileId) {
       agentId: agent.id ?? null,
       sessionId: session.sessionId,
       workspaceId: session.workspaceId,
-      name: calledNow({ givenName: agent.givenName, name: agent.displayName ?? agent.name ?? agent.id }) ?? agent.id,
+      name: calledNow({ givenName: agent.givenName, name: agent.displayName ?? agent.name ?? agent.id }) ?? agent.id ?? session.sessionId,
       project: agent.project ?? null,
       provider: session.provider?.id ?? "unknown",
       runtime,
       liveness,
       session,
     }));
-  }
-  if (session.resting) {
-    return [{
-      backendProfileId,
-      agentId: session.resting.agentId ?? null,
-      sessionId: session.sessionId,
-      workspaceId: session.workspaceId,
-      name: session.resting.name ?? session.resting.agentId ?? session.sessionId,
-      project: null,
-      provider: session.provider?.id ?? "unknown",
-      runtime,
-      liveness: "resting",
-      session,
-    }];
   }
   return [{
     backendProfileId,
@@ -329,11 +331,16 @@ function summarizeAgent(entry, remoteWaiting, nowMs) {
       session.recoveryWaits?.[0];
     if (recovery) {
       const at = formatClock(recovery.resumeAtMs, observedAtMs);
+      const isLimit = Boolean(session.limitStop) || state.turnFailure === "usage_limit" || state.turnFailure === "rate_limit";
       return {
         status: "waiting",
-        oneLine: at ? `waiting on limit reset (auto-continues at ${at})` : "waiting on automatic recovery",
+        oneLine: isLimit
+          ? (at ? `waiting on limit reset (auto-continues at ${at})` : "waiting on limit reset")
+          : (at ? `waiting on automatic retry (auto-continues at ${at})` : "waiting on automatic retry"),
         waitsFor: {
-          kind: "limit", summary: "automatic recovery", from: ["provider"],
+          kind: isLimit ? "limit" : "recovery",
+          summary: isLimit ? "limit reset" : "automatic retry",
+          from: ["provider"],
           ...(Number.isSafeInteger(recovery.resumeAtMs) ? { untilMs: recovery.resumeAtMs } : {}),
         },
       };
@@ -437,26 +444,37 @@ function applyChildWaits(agents) {
     list.push(agent);
     childrenOf.set(parentKey, list);
   }
-  for (const [parentKey, children] of childrenOf) {
-    const parent = byKey.get(parentKey);
-    const active = children.filter((child) => ["working", "needs_attention", "waiting", "error"].includes(child.status));
-    if (active.length === 0) continue;
-    const shown = active.slice(0, MAX_NAMED_CHILDREN).map((child) => `${child.name} (${childShortStatus(child)})`);
-    const more = active.length > MAX_NAMED_CHILDREN ? `, +${active.length - MAX_NAMED_CHILDREN} more` : "";
-    const summary = `${plural(active.length, "child", "children")}: ${shown.join(", ")}${more}`;
-    const childWait = {
-      kind: "children",
-      summary: plural(active.length, "child", "children"),
-      from: active.map((child) => child.name),
-      count: active.length,
-    };
-    if (parent.status === "idle") {
-      parent.status = "waiting";
-      parent.oneLine = `waiting on ${summary}`;
-      parent.waitsFor = childWait;
-    } else if (parent.status === "working" && parent.waitsFor === null && parent.oneLine === "waiting + background work") {
-      parent.oneLine = `waiting + background work · ${summary}`;
-      parent.waitsFor = childWait;
+  // Iterate to a fixed point so multi-level parent/child trees propagate
+  // upward regardless of session listing order.
+  const promoted = new Set();
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [parentKey, children] of childrenOf) {
+      if (promoted.has(parentKey)) continue;
+      const parent = byKey.get(parentKey);
+      const active = children.filter((child) => ["working", "needs_attention", "waiting", "error"].includes(child.status));
+      if (active.length === 0) continue;
+      const shown = active.slice(0, MAX_NAMED_CHILDREN).map((child) => `${child.name} (${childShortStatus(child)})`);
+      const more = active.length > MAX_NAMED_CHILDREN ? `, +${active.length - MAX_NAMED_CHILDREN} more` : "";
+      const summary = `${plural(active.length, "child", "children")}: ${shown.join(", ")}${more}`;
+      const childWait = {
+        kind: "children",
+        summary: plural(active.length, "child", "children"),
+        from: active.map((child) => child.name),
+        count: active.length,
+      };
+      if (parent.status === "idle") {
+        parent.status = "waiting";
+        parent.oneLine = `waiting on ${summary}`;
+        parent.waitsFor = childWait;
+        promoted.add(parentKey);
+        changed = true;
+      } else if (parent.status === "working" && parent.waitsFor === null && parent.oneLine === "waiting + background work") {
+        parent.oneLine = `waiting + background work · ${summary}`;
+        parent.waitsFor = childWait;
+        promoted.add(parentKey);
+        changed = true;
+      }
     }
   }
 }
@@ -496,7 +514,7 @@ export async function collectStatusReport(options, {
     const single = await collect({ ...baseQuery, backend: selected });
     const ok = single.kind === LIST_KIND;
     sessionReport = {
-      complete: ok,
+      complete: ok && Boolean(single.complete),
       partial: !ok || Boolean(single.partial),
       backends: [{
         backendProfileId: options.backend,
@@ -512,6 +530,16 @@ export async function collectStatusReport(options, {
       resolveBackend: resolveAndCache,
       ...(loadCatalog ? { loadCatalog } : {}),
     });
+    if (sessionReport?.kind === "dure.sessions.error" || !Array.isArray(sessionReport?.sessions)) {
+      return {
+        schemaVersion: 1,
+        apiVersion: "dure.status/v1",
+        kind: "dure.status.error",
+        error: sessionReport?.error ?? { code: "dure_session_query_failed", message: "Backend catalog could not be read." },
+        durationMs: Math.max(0, now() - startedAt),
+        exitCode: 2,
+      };
+    }
   }
 
   const hidden = new Set(options.hideProvider ?? []);
@@ -558,7 +586,7 @@ export async function collectStatusReport(options, {
   const linkOpts = { requestBackend, deadlineMs: linkDeadlineMs, signal };
 
   const backendIds = [...idsByBackend.keys()];
-  const [ownLinksList, serverLinksList, links] = await Promise.all([
+  const [ownLinksList, serverLinksList, allLinks] = await Promise.all([
     Promise.all(backendIds.map(async (id) => {
       const backend = resolvedBackends.get(id) ?? (id === localId ? localBackend : null);
       return [id, await readAgentManagerLinks(backend, idsByBackend.get(id), linkOpts)];
@@ -569,6 +597,9 @@ export async function collectStatusReport(options, {
     ])),
     readClientLinks(localBackend, linkOpts),
   ]);
+  const links = options.backendSpecified && options.backend !== localId
+    ? allLinks.filter((link) => link.profileId === options.backend || link.waiting.some((item) => item.on === options.backend))
+    : allLinks;
   const ownLinks = new Map(ownLinksList);
   const serverLinks = new Map(serverLinksList);
 
@@ -576,20 +607,9 @@ export async function collectStatusReport(options, {
   const agents = entries.map((entry) => {
     const own = ownLinks.get(entry.backendProfileId);
     const server = serverLinks.get(entry.backendProfileId);
-    let parent = null;
-    if (entry.agentId) {
-      const serverEntry = server?.links?.get(entry.agentId);
-      if (serverEntry?.managerChoice?.topLevel === true) {
-        parent = null;
-      } else {
-        if (serverEntry) {
-          parent = parentFromLinkEntry(serverEntry, server.noticeParents, localId);
-        }
-        if (!parent && own?.links?.has(entry.agentId)) {
-          parent = parentFromLinkEntry(own.links.get(entry.agentId), own.noticeParents, entry.backendProfileId);
-        }
-      }
-    }
+    const parent = entry.agentId
+      ? resolveAgentParent(entry.agentId, entry.backendProfileId, localId, own, server)
+      : null;
     const remoteWaiting = remoteWaitingForAgent(links, entry.backendProfileId, localId, entry);
     const summary = summarizeAgent(entry, remoteWaiting, nowMs);
     return {
@@ -656,7 +676,9 @@ export function formatStatusReport(report, { nowMs = report.observedAtMs ?? Date
 
   const lines = [];
   const multipleBackends = report.backends.length > 1;
-  const listedBackends = report.backends.filter((backend) => backend.status === "ok" && backend.sameBackendAs === undefined);
+  const backendsWithAgents = new Set(report.agents.map((agent) => agent.backendProfileId));
+  const listedBackends = report.backends.filter((backend) =>
+    backend.status === "ok" && (backend.sameBackendAs === undefined || backendsWithAgents.has(backend.backendProfileId)));
 
   for (const backend of listedBackends) {
     const own = report.agents.filter((agent) => agent.backendProfileId === backend.backendProfileId);
@@ -775,6 +797,14 @@ export async function runStatusCommand(args, {
     collect: resolvedCollect, resolveBackend, localBackend: resolvedLocal, registry: resolvedRegistry,
     hmuxCommand: typeof hmuxCommand === "function" ? hmuxCommand() : hmuxCommand, loadCatalog, requestBackend, signal,
   });
+  if (report.kind === "dure.status.error") {
+    if (options.json) {
+      output(`${JSON.stringify(report)}\n`);
+    } else {
+      stderr(`${report.error?.message ?? report.error?.code ?? "Status query failed."}\n`);
+    }
+    return report.exitCode;
+  }
   output(options.json ? `${JSON.stringify(report)}\n` : formatStatusReport(report));
   return report.exitCode;
 }

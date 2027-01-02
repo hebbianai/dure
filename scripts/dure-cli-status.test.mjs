@@ -331,5 +331,108 @@ describe("collectStatusReport and formatStatusReport", () => {
       apiVersion: "dure.status/v1",
       agents: [{ agentId: "agent-1", status: "needs_attention", waitsFor: { kind: "person", summary: "approval", from: ["person"] } }],
     });
+
+    // Prototype properties on `dure help <word>` never print native functions.
+    const protoHelp = runSessionCli(root, hmux, ["help", "toString"]);
+    expect(protoHelp.status).toBe(0);
+    expect(protoHelp.stdout).not.toContain("[native code]");
+    expect(protoHelp.stdout).toContain("Usage:");
+  });
+
+  it("handles corrupt backend catalogs, cross-host own managerChoice precedence, sameBackendAs aliases, and 3-level trees", async () => {
+    // 1. Corrupt backend catalog returns a clean dure.status.error instead of throwing.
+    const output = vi.fn();
+    const stderr = vi.fn();
+    const errCode = await runStatusCommand([], {
+      collect: vi.fn(async ({ backend }) => ({
+        kind: "dure.sessions.error",
+        error: { code: backend.error.code, message: backend.error.message },
+      })),
+      resolveBackend: vi.fn(),
+      loadCatalog: () => { throw Object.assign(new Error("bad profiles"), { code: "backend_profiles_invalid" }); },
+      output,
+      stderr,
+    });
+    expect(errCode).toBe(2);
+    expect(stderr.mock.calls.join("")).toContain("bad profiles");
+
+    // 2. Cross-host own.managerChoice overrides local serverEntry.runParent, and 3-level trees propagate regardless of order.
+    const localProfile = {
+      profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: ["agent_manager.v1", "agent_manager.servers.v1"] } },
+      transportOptions: {},
+    };
+    const remoteProfile = {
+      profile: { id: "build-box", transport: { kind: "ssh" }, expected: { capabilities: ["agent_manager.v1"] } },
+      transportOptions: {},
+    };
+    const requestBackend = vi.fn(async (profile, req) => {
+      if (profile.id === "local" && !req.body.profileId) {
+        return {
+          result: {
+            schemaVersion: 1, unread: [],
+            links: [
+              { agentId: "agent-mid2222", runParent: { agentId: "agent-top1111" } },
+              { agentId: "agent-leaf3333", runParent: { agentId: "agent-mid2222" } },
+            ],
+          },
+        };
+      }
+      if (profile.id === "local" && req.body.profileId === "build-box") {
+        return {
+          result: {
+            schemaVersion: 1, unread: [],
+            links: [{ agentId: "agent-rem1111", runParent: { agentId: "agent-top1111" } }],
+          },
+        };
+      }
+      // Remote backend explicitly moved agent-rem1111 to top-level.
+      return {
+        result: {
+          schemaVersion: 1, unread: [],
+          links: [{ agentId: "agent-rem1111", managerChoice: { topLevel: true } }],
+        },
+      };
+    });
+    const collect = vi.fn(async ({ backend }) => ({
+      kind: "dure.sessions.list", complete: true, inventoryComplete: true, observationComplete: true,
+      aliveComplete: true, partial: false, durationMs: 1, limits: {}, truncation: { items: false, omittedCount: 0 },
+      // Deliberately place grandparent BEFORE intermediate parent so single-pass would fail.
+      sessions: backend.profile.id === "local"
+        ? [
+          makeSession({ id: "s-top", agentId: "agent-top1111", agentName: "grandparent", activity: "waiting" }),
+          makeSession({ id: "s-mid", agentId: "agent-mid2222", agentName: "parent", activity: "waiting" }),
+          makeSession({ id: "s-leaf", agentId: "agent-leaf3333", agentName: "leaf", activity: "working" }),
+        ]
+        : [makeSession({ id: "s-rem", agentId: "agent-rem1111", agentName: "detached", activity: "working" })],
+    }));
+
+    const report = await collectStatusReport(parseStatusArguments([]), {
+      collect,
+      resolveBackend: async (id) => (id === "local" ? localProfile : remoteProfile),
+      localBackend: localProfile,
+      loadCatalog: () => ({ profiles: [{ id: "local", transport: { kind: "local" } }, { id: "build-box", transport: { kind: "ssh" } }] }),
+      requestBackend,
+      now: () => T0,
+    });
+    const byId = new Map(report.agents.map((a) => [a.agentId, a]));
+    expect(byId.get("agent-rem1111").parentAgentId).toBeNull();
+    expect(byId.get("agent-mid2222")).toMatchObject({ status: "waiting", waitsFor: { kind: "children", from: ["leaf"] } });
+    expect(byId.get("agent-top1111")).toMatchObject({ status: "waiting", waitsFor: { kind: "children", from: ["parent"] } });
+
+    // 3. formatStatusReport still emits agents attributed to a sameBackendAs alias profile.
+    const aliasText = formatStatusReport({
+      observedAtMs: T0,
+      backends: [
+        { backendProfileId: "primary", status: "ok" },
+        { backendProfileId: "alias", status: "ok", sameBackendAs: "primary" },
+      ],
+      agents: [{
+        backendProfileId: "alias", agentId: "agent-a1", sessionId: "s-a1", workspaceId: "ws-1",
+        name: "aliased", project: null, provider: "claude", runtime: "terminal", liveness: "alive",
+        parentAgentId: null, parentBackendProfileId: null, status: "working", oneLine: "working", waitsFor: null,
+      }],
+      links: [],
+    });
+    expect(aliasText).toContain("aliased");
   });
 });

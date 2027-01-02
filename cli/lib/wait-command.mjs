@@ -507,10 +507,7 @@ export async function collectWait(options, {
         if (observed.error) {
           lastError = observed.error;
           if (TRANSIENT_OBSERVATION_ERRORS.includes(lastError.code)) {
-            const untilOverdue = subject === "message" && options.unreadLimit && Number.isSafeInteger(observation?.timeline?.queuedAtMs)
-        ? Math.max(1, (observation.timeline.queuedAtMs + options.unreadLimit.ms) - wallNow())
-        : Infinity;
-      await pause(Math.min(500, untilOverdue, Math.max(1, options.timeoutMs - (now() - startedAt))));
+            await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
             continue;
           }
           return result("unknown", 2, lastError.code, "The parent's Run records are unavailable. Query the same target; nothing was retried.");
@@ -567,10 +564,7 @@ export async function collectWait(options, {
         ["written", "let_go"].includes(asking.answer()?.state);
       if (TRANSIENT_OBSERVATION_ERRORS.includes(lastError?.code) ||
           (["first_prompt", "run", "task"].includes(subject) && !remembered && unreadHost(lastError))) {
-        const untilOverdue = subject === "message" && options.unreadLimit && Number.isSafeInteger(observation?.timeline?.queuedAtMs)
-        ? Math.max(1, (observation.timeline.queuedAtMs + options.unreadLimit.ms) - wallNow())
-        : Infinity;
-      await pause(Math.min(500, untilOverdue, Math.max(1, options.timeoutMs - (now() - startedAt))));
+        await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
         continue;
       }
       if (["first_prompt", "task", "run"].includes(subject)) {
@@ -703,10 +697,7 @@ export async function collectWait(options, {
         // A single failed Host probe must not terminate a previously pinned wait.
         // Keep its last response and cursor, but never treat the manifest as live evidence.
         if (!liveness.exactGeneration && observation) {
-          const untilOverdue = subject === "message" && options.unreadLimit && Number.isSafeInteger(observation?.timeline?.queuedAtMs)
-        ? Math.max(1, (observation.timeline.queuedAtMs + options.unreadLimit.ms) - wallNow())
-        : Infinity;
-      await pause(Math.min(500, untilOverdue, Math.max(1, options.timeoutMs - (now() - startedAt))));
+          await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
           continue;
         }
         if (!liveness.exactGeneration || !runtime.agentRuntimeState) return result("unknown", 2, "wait_response_unavailable", "Observation ended before the deadline because an exact Host response observation is unavailable. See diagnostic.reason and nextAction; process liveness or silence cannot prove completion.");
@@ -724,10 +715,7 @@ export async function collectWait(options, {
           if (current.attention !== "none") return result("unknown", 2, "wait_response_attention_required", "The provider requests attention; inspect its input, approval or error before continuing.");
         }
       }
-      const untilOverdue = subject === "message" && options.unreadLimit && Number.isSafeInteger(observation?.timeline?.queuedAtMs)
-        ? Math.max(1, (observation.timeline.queuedAtMs + options.unreadLimit.ms) - wallNow())
-        : Infinity;
-      await pause(Math.min(500, untilOverdue, Math.max(1, options.timeoutMs - (now() - startedAt))));
+      await pause(nextPollDelayMs(options, observation, now, wallNow, startedAt));
     }
     return result("unknown", 130, "wait_interrupted", "Only this observer was interrupted; its target was not stopped.");
   } catch (error) {
@@ -799,12 +787,22 @@ export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal
   return report.exitCode;
 }
 
-function unreadOverdueMessage(recipient, timeline, unreadLimit, nowMs) {
+function nextPollDelayMs(options, observation, now, wallNow, startedAt) {
+  const remaining = Math.max(1, options.timeoutMs - (now() - startedAt));
+  if (options.subject !== "message" || !options.unreadLimit || observation?.timeline?.overdue === true) {
+    return Math.min(500, remaining);
+  }
+  const queuedAtMs = observation?.timeline?.queuedAtMs;
+  if (!Number.isSafeInteger(queuedAtMs)) return Math.min(500, remaining);
+  const untilOverdue = (queuedAtMs + options.unreadLimit.ms) - wallNow();
+  return untilOverdue > 0 ? Math.min(500, untilOverdue, remaining) : Math.min(500, remaining);
+}
+
+function unreadOverdueMessage(recipient, timeline, unreadLimit) {
   const target = recipient ? `to ${recipient} ` : "";
   const age = timeline.unreadMs !== undefined ? ageText(0, timeline.unreadMs) : unreadLimit.label;
   const wake = timeline.wake?.state
     ? ` (wake: ${timeline.wake.state}${timeline.wake.reasonCode ? `, ${timeline.wake.reasonCode}` : ""})`
     : "";
-  const line = formatDeliveryTimeline(timeline, { nowMs });
-  return `Message ${target}has stayed unread for ${age}, past the ${unreadLimit.label} limit${wake}. ${line}. Do not resend without checking the target.`;
+  return `Message ${target}has stayed unread for ${age}, past the ${unreadLimit.label} limit${wake}. Do not resend without checking the target.`;
 }

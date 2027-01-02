@@ -747,9 +747,9 @@ describe("dure send to an Agent its backend found", () => {
     expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
       target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
       receipt: { kind: "structured_chat", delivery: "sent", inputId: c.f.writes()[0].body.clientMessageId },
-      timeline: { stage: "woke", queuedAtMs: null,
-        wake: { state: "triggered", atMs: null, reasonCode: null },
-        wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null } });
+      timeline: { stage: "woke", queuedAtMs: expect.any(Number),
+        wake: { state: "triggered", atMs: expect.any(Number), reasonCode: null },
+        wokeAtMs: expect.any(Number), readAtMs: null, acknowledgedAtMs: null } });
   });
 
   describe("a message queued for a Chat agent whose provider is gone (#2954)", () => {
@@ -785,8 +785,8 @@ describe("dure send to an Agent its backend found", () => {
       expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
         target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
         receipt: { kind: "structured_chat", delivery: "queued", inputId: c.f.writes()[0].body.clientMessageId },
-        timeline: { stage: "queued", queuedAtMs: null,
-          wake: { state: "queued", atMs: null, reasonCode: "provider_not_running" },
+        timeline: { stage: "queued", queuedAtMs: expect.any(Number),
+          wake: { state: "queued", atMs: expect.any(Number), reasonCode: "provider_not_running" },
           wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null },
         diagnostic: { reason: "restart_failed", message: WORDS, follow: FOLLOW } });
     });

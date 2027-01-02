@@ -48,7 +48,7 @@ export async function readAgentManagerLinks(backend, agentIds, {
     const noticeParents = new Map();
     const names = new Map();
     const unread = new Set();
-    let hasNames = false;
+    let allHaveNames = true;
     for (const [index, response] of answers.entries()) {
       const result = response?.result;
       if (result?.schemaVersion !== 1 || !Array.isArray(result.unread) || !Array.isArray(result.links)) return null;
@@ -71,14 +71,15 @@ export async function readAgentManagerLinks(backend, agentIds, {
         }
       }
       if (record(result.names)) {
-        hasNames = true;
         for (const [id, value] of Object.entries(result.names)) {
           if (!requested.has(id) || batchUnread.has(id) || (value !== null && typeof value !== "string")) return null;
           if (typeof value === "string") names.set(id, value);
         }
+      } else {
+        allHaveNames = false;
       }
     }
-    return { links, noticeParents, names: hasNames ? names : null, unread };
+    return { links, noticeParents, names: allHaveNames ? names : null, unread };
   } catch {
     return null;
   }
