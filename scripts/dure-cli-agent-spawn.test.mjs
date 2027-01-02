@@ -151,6 +151,31 @@ function backendResult(result) {
 }
 
 describe("agent spawn query contract", () => {
+  it("rejects a cloud or existing checkout receipt when New was left to choose a local worktree", async () => {
+    const backend = { profile: { ...profile(), expected: { capabilities: ["agent_spawn.start.v1"] } } };
+    for (const value of [succeededStructuredReceipt(request({ worktree: { kind: "cloud" } })),
+      adoptExistingCheckout(succeededStructuredReceipt())]) {
+      value.plan.request.agentNameSupplied = true;
+      const report = await collectAgentSpawnQuery({
+        ...request({ worktree: undefined }), action: "preview", newAgent: true, prompt, backend,
+        requestBackend: async () => backendResult({ schemaVersion: 1, receipt: value,
+          place: { kind: "project", path: "/repo" }, conversation: null }),
+      });
+      expect(report.error.code).toBe("backend_agent_spawn_identity_mismatch");
+    }
+  });
+
+  it("requires a worktree for legacy preview and a dedicated one for setup", async () => {
+    const requestBackend = vi.fn();
+    for (const options of [{ newAgent: false }, { newAgent: true, setupCommand: "prepare" }]) {
+      const report = await collectAgentSpawnQuery({
+        ...request({ worktree: undefined }), action: "preview", prompt, ...options, backend: { profile: profile() }, requestBackend,
+      });
+      expect(report.error.code).toBe("agent_spawn_request_invalid");
+    }
+    expect(requestBackend).not.toHaveBeenCalled();
+  });
+
   it("accepts a selected-checkout preview and reads its durable receipt", async () => {
     const value = adoptExistingCheckout(succeededNativeReceipt());
     const policy = value.plan.request.worktree;
@@ -2848,23 +2873,28 @@ describe("dure run and spawn CLI", () => {
     } finally { await new Promise((resolve) => backend.server.close(resolve)); }
   });
 
-  it.each([
-    [{ kind: "cloud", environmentId: "org~asenvcfg_qa" }, { kind: "cloud", environmentId: "org~asenvcfg_qa" }, "Dure chose Codex Cloud."],
-    [{ kind: "here", why: { reason: "unpublished", files: 1, commits: 0 } }, { kind: "project_root" },
-      "Dure chose this computer: 1 changed file isn't pushed, so the cloud wouldn't see it."],
-    [undefined, { kind: "project_root" }, "Dure chose this computer: Dure couldn't check whether the cloud can run it."],
-  ])("starts once where Dure chose, and says it in one line: %j", async (destination, worktree, line) => {
+  async function withPlaceBackend(destination, check, { git = true } = {}) {
     const root = temporaryRoot();
     const { profile, socketPath } = managedLocalCatalog(root, ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1",
-      "agent_spawn.cloud.v1", "agent_spawn.choose_place.v1"], { backendId: "fixture" });
+      "agent_spawn.cloud.v1", "agent_spawn.choose_place.v1", "agent_spawn.cloud_choice.v1"], { backendId: "fixture" });
+    const worktrees = new Map();
     const backend = localBackendServer(profile, ({ operation, body }) => {
       if (operation === "agent_spawn.choose_place") {
         if (!destination) throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_spawn_request_invalid", disposition: "terminal" } });
+        if (worktrees.has(body.idempotencyKey)) return { schemaVersion: 1, destination: { kind: "here", why: { reason: "planned" } } };
         return { schemaVersion: 1, destination };
       }
-      const { note, place, name, prepareOnly, ...settings } = body;
+      const { note, place, name = "worker", prepareOnly, ...settings } = body;
+      if (!worktrees.has(body.idempotencyKey)) {
+        const branch = worktrees.size === 0 ? "agent/first-1a2b3c4d" : "agent/second-11223344";
+        const selected = body.worktree ?? (git ? { kind: "dedicated", branch } : { kind: "project_root" });
+        worktrees.set(body.idempotencyKey, selected.kind === "dedicated" ? { ...worktree(), ...selected } : selected);
+      }
+      settings.worktree = worktrees.get(body.idempotencyKey);
       const applied = succeededStructuredReceipt({ ...settings, agentName: name, agentNameSupplied: true,
         projectId: place.projectId, promptDigest: `sha256:${createHash("sha256").update(note).digest("hex")}` });
+      const lease = applied.completed[0].evidence.lease;
+      if (lease) lease.directory_name = settings.worktree.branch.split("/").at(-1);
       const preview = receipt(applied.plan.request);
       preview.plan = applied.plan;
       return { schemaVersion: 1, receipt: prepareOnly ? preview : applied,
@@ -2873,19 +2903,93 @@ describe("dure run and spawn CLI", () => {
     });
     try {
       await listen(backend.server, socketPath);
-      const result = await runCliAsync(root, ["run", "--cloud-if-possible", "--provider", "codex", "--project", "dure",
-        "--name", "worker", "--no-parent", "--json", prompt], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(result.stderr.split("\n").filter((text) => text.startsWith("Dure chose"))).toEqual([line]);
-      const asked = backend.requests.filter(({ operation }) => operation === "agent_spawn.choose_place");
-      const starts = backend.requests.filter(({ operation }) => operation === "agent_spawn.start");
+      await check(async (...flags) => {
+        const before = backend.requests.length;
+        const result = await runCliAsync(root, ["run", ...flags, "--provider", "codex", "--project", "dure",
+          "--no-parent", "--json", prompt], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        const sent = backend.requests.slice(before);
+        const asked = sent.filter(({ operation }) => operation === "agent_spawn.choose_place");
+        const starts = sent.filter(({ operation }) => operation === "agent_spawn.start");
+        expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
+        const lines = result.stderr.split("\n").filter((text) => text.startsWith("Dure chose"));
+        return { asked, starts, lines, request: JSON.parse(result.stdout).receipt.plan.request };
+      });
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  }
+
+  it.each([
+    [{ kind: "cloud", environmentId: "org~asenvcfg_qa" }, { kind: "cloud", environmentId: "org~asenvcfg_qa" }, "Dure chose Codex Cloud."],
+    [{ kind: "here", why: { reason: "unpublished", files: 1, commits: 0 } }, undefined,
+      "Dure chose this computer: 1 changed file isn't pushed, so the cloud wouldn't see it. It works in its own worktree, branch agent/first-1a2b3c4d. It doesn't have your changed files. To work with them, use --here."],
+    [undefined, undefined, "Dure chose this computer: Dure couldn't check whether the cloud can run it. It works in its own worktree, branch agent/first-1a2b3c4d."],
+  ])("starts once where Dure chose, and says it in one line: %j", async (destination, worktree, line) => {
+    await withPlaceBackend(destination, async (run) => {
+      const { asked, starts, lines } = await run("--cloud-if-possible", "--name", "worker");
+      expect(lines).toEqual([line]);
       expect(asked).toHaveLength(1);
-      expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
       for (const { body } of starts) {
         expect(body.worktree).toStrictEqual(worktree);
         expect(body.idempotencyKey).toBe(asked[0].body.idempotencyKey);
       }
-    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+    });
+  });
+
+  it("gets distinct worktrees for consecutive starts here and reuses the first plan on retry", async () => {
+    await withPlaceBackend({ kind: "here", why: { reason: "room" } }, async (run) => {
+      const first = await run("--cloud-if-possible");
+      const second = await run();
+      expect(second.asked[0].body.onlyIfChosen).toBe(true);
+      expect(second.request.idempotencyKey).not.toBe(first.request.idempotencyKey);
+      expect(first.request.worktree.branch).toBe("agent/first-1a2b3c4d");
+      expect(second.request.worktree.branch).toBe("agent/second-11223344");
+      const retry = await run("--cloud-if-possible", "--idempotency-key", first.request.idempotencyKey);
+      expect(retry.request).toEqual(first.request);
+      for (const { starts, lines, request } of [first, second, retry]) {
+        for (const { body } of starts) {
+          expect(body).not.toHaveProperty("worktree");
+          expect(body).not.toHaveProperty("name");
+        }
+        expect(lines).toEqual([expect.stringContaining(`It works in its own worktree, branch ${request.worktree.branch}.`)]);
+      }
+    });
+  });
+
+  it("accepts an older CLI's project folder plan on retry", async () => {
+    await withPlaceBackend({ kind: "here", why: { reason: "room" } }, async (run) => {
+      const flags = ["--cloud-if-possible", "--name", "worker", "--idempotency-key", "kept"];
+      const first = await run(...flags, "--no-worktree");
+      for (const { body } of first.starts) expect(body.worktree).toEqual({ kind: "project_root" });
+      const retry = await run(...flags);
+      for (const { body } of retry.starts) expect(body).not.toHaveProperty("worktree");
+      expect(retry.request).toEqual(first.request);
+      expect(retry.lines).toEqual(["Dure chose this computer, as when this Run was first sent."]);
+    });
+  });
+
+  it("names no branch for a folder without Git", async () => {
+    await withPlaceBackend({ kind: "here", why: { reason: "repository" } }, async (run) => {
+      const { starts, lines, request } = await run("--cloud-if-possible", "--name", "worker");
+      for (const { body } of starts) expect(body).not.toHaveProperty("worktree");
+      expect(request.worktree).toEqual({ kind: "project_root" });
+      expect(lines).toEqual(["Dure chose this computer: the project isn't a repository on GitHub, where the cloud takes it from."]);
+    }, { git: false });
+  });
+
+  it.each([
+    [{ kind: "cloud" }, { kind: "cloud" }, "Dure chose Codex Cloud."],
+    [{ kind: "here", why: { reason: "room" } }, { kind: "dedicated", branch: "agent/fix" },
+      "Dure chose this computer: no Codex account that can run this project in the cloud has room. It works in its own worktree, branch agent/fix."],
+  ])("uses the worktree name for the agent and only names the branch here: %j", async (destination, expected, line) => {
+    await withPlaceBackend(destination, async (run) => {
+      const { asked, starts, lines } = await run("--cloud-if-possible", "--worktree", "fix");
+      expect(asked).toHaveLength(1);
+      expect(lines).toEqual([line]);
+      for (const { body } of starts) {
+        expect(body.name).toBe("fix");
+        expect(body.worktree).toStrictEqual(expected);
+      }
+    });
   });
 
   it("never falls back to local when Cloud is unavailable or options conflict", () => {

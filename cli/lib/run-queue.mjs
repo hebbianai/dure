@@ -352,7 +352,7 @@ export async function enqueueAgentRunWhenMemoryShort({
   projectId,
   projectPath,
   providerId, workLevel,
-  worktree = { kind: "project_root" },
+  worktree,
   permissionOverride,
   model,
   effort,
@@ -546,7 +546,7 @@ export async function maybeQueueAgentRun(opts, context) {
     runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, handOff, backend, deadlineMs,
   } = context;
   const guarded = await enqueueAgentRunWhenMemoryShort({
-    explicitName: opts.name,
+    explicitName: context.suppliedName,
     issue: opts.issue,
     appSelected: opts.account === undefined,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,

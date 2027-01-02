@@ -9,8 +9,8 @@ dure read NAME --json
 
 A cloud agent works in Work with text only. Use `dure send` for follow-ups,
 `dure read` for results and `dure runs show NAME` for status. Keep secrets out
-of the task. Local worktrees, setup commands, permissions, models, effort,
-terminals and inboxes require a start on a computer.
+of the task. Setup commands, permissions, models, effort, terminals and
+inboxes require a start on a computer.
 
 ## Pick a login and environment
 
@@ -48,8 +48,14 @@ the project and leaves its checkout alone. Unpushed work stays in the cloud.
 Codex Cloud use or Claude readiness, account room and options that require a
 computer. Only a person can make this the default for a repository in the
 app. It applies when you choose no place and need no computer-only option.
-Dure can't judge the task. Use `--here` for local apps, devices, services,
-logins or OS features.
+
+When Dure chooses this computer, the agent gets its own worktree from the
+last commit. Outside Git it uses the project folder. Use `--here` for local
+tools, logins or uncommitted changes in the project folder.
+
+With `--cloud-if-possible --worktree NAME`, the local branch is `agent/NAME`.
+Dure names the cloud branch. In either place, the agent takes NAME unless
+you pass `--name`. On its own, `--worktree NAME` keeps the task here.
 
 The start says where it went and why. A retry with the same key keeps that
 choice. Dure substitutes a new agent here only after a definite cloud refusal
