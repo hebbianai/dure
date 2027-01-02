@@ -61,6 +61,7 @@ export function noticeRow(
 /** How much of a queued input the computer sends: `PREVIEW_CHARS` in its
  * store. One that long was cut there. */
 const QUEUED_PREVIEW_CHARS = 512;
+export const queuedPreviewTruncated = (preview: string) => [...preview].length >= QUEUED_PREVIEW_CHARS;
 
 /**
  * The row for a notice that waits for the running turn to end (#2340): the
@@ -74,7 +75,7 @@ export function queuedNoticeRow(
   opened: Set<string>,
   key: string,
 ): HTMLElement {
-  const told: Told = { markdown: preview, truncated: [...preview].length >= QUEUED_PREVIEW_CHARS };
+  const told: Told = { markdown: preview, truncated: queuedPreviewTruncated(preview) };
   const row = noticeRow(notice, told, copyText, opened, key, iconBell);
   row.dataset.queuedNotice = notice.kind;
   return row;

@@ -75,7 +75,7 @@ import type { CopyText } from "./chatCodeBlock";
 import { chatStatusClock, compactionCaption, type LiveTurn, workingWords } from "./workingTurn";
 import { createChatFrame } from "./chatFrame";
 import { messageRow, queuedLook } from "./chatMessageRow";
-import { queuedNoticeRow } from "./chatNoticeRow";
+import { queuedNoticeRow, queuedPreviewTruncated } from "./chatNoticeRow";
 import { type CloudAnswers, pushMessage, waitingChanges } from "./cloudChanges";
 import { type AgentChatHeader, type AgentChatHeaderActions, createAgentChatPage } from "./agentChatScreen";
 import { gatherToolRuns, isToolRun } from "./chatTools";
@@ -143,6 +143,7 @@ export interface AgentChatViewOptions extends LoadOptions {
 }
 
 export interface AgentChatController {
+  hasDraft(key?: ReplyKey): boolean;
   restoreReply(): void;
   mount(container: HTMLElement): void;
   /** Asks and watches only while shown. */
@@ -396,14 +397,13 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
     for (const [index, queued] of (timeline?.queued ?? []).entries()) {
       const queuedNotice = chatItemNotice(queued.notice);
-      outgoing.append(
-        queuedLook(
-          queuedNotice
-            ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
-            : personRow(queued.preview, false, options.copyText),
-          caption ?? compacting ?? t(queuedHint),
-        ),
-      );
+      const row = queuedNotice
+        ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
+        : personRow(queued.preview, false, options.copyText);
+      if (!queuedNotice && queuedPreviewTruncated(queued.preview)) {
+        row.append(element("p", "chat__truncated", t("chat.inbox.truncated")));
+      }
+      outgoing.append(queuedLook(row, caption ?? compacting ?? t(queuedHint)));
     }
     for (const text of missing) outgoing.append(waitingRow(text, options.copyText, caption));
     if (sending !== undefined && !resending && (!moving || missingReceipts([sending], timeline).length)) {
@@ -836,6 +836,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   paint();
 
   return {
+    hasDraft: (key) => !!input.value.trim() && (!key || (options.replyKey?.hubId === key.hubId && options.replyKey.agentId === key.agentId)),
     restoreReply,
     listed() {
       paintMessages(true);

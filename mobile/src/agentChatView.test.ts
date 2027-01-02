@@ -1000,6 +1000,14 @@ describe("the chat of a chat-owned agent", () => {
     ]);
   });
 
+  it("marks a person's queued preview only at the computer's 512-character limit", async () => {
+    const queued = [511, 512].map((n) => ({ preview: "🙂".repeat(n) }));
+    const { container } = open({ fetch: async () => answer(timeline({ queued })) });
+    await flush();
+    const rows = [...container.querySelectorAll(".chat__row--user.chat__row--queued")];
+    expect(rows.map((row) => row.querySelector(".chat__truncated")?.textContent)).toEqual([undefined, t("chat.inbox.truncated")]);
+  });
+
   it("shows a queued remote message as a queued notice, not as the person's own queued input (#2340)", async () => {
     const sender = {
       label: "claude-3 on build-box",
