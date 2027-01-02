@@ -229,7 +229,23 @@ jobs:
           $packed = Join-Path $env:RUNNER_TEMP "signed"
           7z x $setup "-o$packed" -y | Out-Null
           if ($LASTEXITCODE) { throw "The signed installer can't be unpacked" }
-          $files = @($setup) + (Get-ChildItem $packed -Recurse -Include *.exe, *.dll).FullName
+          # Windows judges every file it loads as a program by what it is, whatever its name.
+          function Get-Kind($path) {
+            $stream = [IO.File]::OpenRead($path)
+            try {
+              $bytes = [byte[]]::new(262)
+              $null = $stream.ReadAtLeast($bytes, 262, $false)
+            } finally { $stream.Dispose() }
+            $start = [Convert]::ToHexString($bytes)
+            if ($start.StartsWith("4D5A")) { return "program" }
+            # zip, gzip, zstd, xz, bzip2, 7z and tar
+            if ($start -match "^(504B0304|1F8B|28B52FFD|FD377A58|425A68|377ABCAF|.{514}7573746172)") { return "archive" }
+          }
+          $programs = foreach ($file in (Get-ChildItem $packed -Recurse -File -Force).FullName) {
+            $kind = Get-Kind $file
+            if ($kind -eq "archive") { throw "Nobody checks the programs in an archive: $file" }
+            if ($kind -eq "program") { $file }
+          }
           foreach ($name in "dure.exe", "hmux.exe", "hmux-runtime.exe", "uninstall.exe") {
             if (-not (Test-Path "$packed\$name")) { throw "The signed installer lacks $name" }
           }
@@ -238,15 +254,22 @@ jobs:
           $tested = Join-Path $env:RUNNER_TEMP "programs"
           $kept = foreach ($root in $tested, $packed) {
             , @(Get-ChildItem "$root\resources" -Recurse -File | ForEach-Object {
-              $hash = if ($_.Extension -in ".exe", ".dll") { "" } else { (Get-FileHash -LiteralPath $_.FullName).Hash }
+              $hash = if ((Get-Kind $_.FullName) -eq "program") { "" } else { (Get-FileHash -LiteralPath $_.FullName).Hash }
               "$($_.FullName.Substring($root.Length)) $hash"
             } | Sort-Object)
           }
           $differs = Compare-Object $kept[0] $kept[1]
           if ($differs) { throw "Not the resources that were tested: $($differs.InputObject -join ', ')" }
           $signer = (Get-AuthenticodeSignature $setup).SignerCertificate.Subject
-          foreach ($file in $files) {
-            $signature = Get-AuthenticodeSignature $file
+          foreach ($file in @($setup) + $programs) {
+            # Tauri keeps the signature of a program's maker, such as Node's. That program is the tested one, unchanged.
+            $before = if ($file -ne $setup) { $file.Replace($packed, $tested) }
+            if ($before -and (Get-AuthenticodeSignature -LiteralPath $before).Status -eq "Valid") {
+              if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $before).Hash) { throw "Not the program that was tested: $file" }
+              Write-Output "Kept its maker's signature: $file"
+              continue
+            }
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
             Write-Output "$($signature.Status) $($signature.SignerCertificate.Subject) $file"
             if ($signature.Status -ne "Valid" -or -not $signature.TimeStamperCertificate) { throw "Not signed with a timestamp: $file" }
             if ($signature.SignerCertificate.Subject -ne $signer) { throw "Signed by another than the installer: $file" }
