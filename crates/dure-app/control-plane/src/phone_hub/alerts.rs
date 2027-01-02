@@ -1,4 +1,5 @@
 use super::kept_file::Switch;
+use super::reconcile_wakes::{OpenAlert, ReconcileWakes};
 use crate::backend_log::event::{FileStep, OwnFile, SystemRefusal as _, own_file_failed};
 use crate::backend_log::{self, record_file_failed};
 use crate::private_record;
@@ -390,6 +391,8 @@ pub(crate) struct AlertOwner {
     /// An alert reached a phone, or is no longer being sent
     /// (`alert_told.rs`).
     landed: tokio::sync::Notify,
+    /// Optional background wake tracker notified on `Delivery::Delivered` (#5689).
+    wakes: Option<Arc<ReconcileWakes>>,
 }
 
 /// Where an episode stands before it is sent.
@@ -405,11 +408,27 @@ enum Start {
 impl AlertOwner {
     /// The owner of the hub in `home`. It reads what is recorded there once it
     /// hears that a phone may come ([`Self::tend`]).
+    #[cfg(test)]
     pub(crate) fn new(home: &Path) -> Arc<Self> {
         Self::with_clock(home, Box::new(now_ms))
     }
 
+    /// Like [`Self::new`], notifying `wakes` whenever an alert reaches a phone
+    /// (`Delivery::Delivered`).
+    pub(crate) fn with_wakes(home: &Path, wakes: Arc<ReconcileWakes>) -> Arc<Self> {
+        Self::with_clock_and_wakes(home, Box::new(now_ms), Some(wakes))
+    }
+
+    #[cfg(test)]
     fn with_clock(home: &Path, now_ms: Box<dyn Fn() -> u64 + Send + Sync>) -> Arc<Self> {
+        Self::with_clock_and_wakes(home, now_ms, None)
+    }
+
+    fn with_clock_and_wakes(
+        home: &Path,
+        now_ms: Box<dyn Fn() -> u64 + Send + Sync>,
+        wakes: Option<Arc<ReconcileWakes>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             path: home.join(FILE),
             state: Mutex::new(State {
@@ -433,6 +452,7 @@ impl AlertOwner {
             now_ms,
             notice_sends: notices::sends(),
             landed: tokio::sync::Notify::new(),
+            wakes,
         })
     }
 
@@ -648,6 +668,16 @@ impl AlertOwner {
             Err(why) => return Raised::Failed(why),
         };
         self.note_told(&event_id, &delivered);
+        if let Some(wakes) = &self.wakes
+            && let Some(open) = OpenAlert::from_alert(&alert, from)
+        {
+            let reached: Vec<String> = delivered
+                .iter()
+                .filter(|(_, delivery)| *delivery == Delivery::Delivered)
+                .map(|(phone, _)| phone.clone())
+                .collect();
+            wakes.record_delivered(open, &reached);
+        }
         // The service has not taken these, so nothing is asked of it. They
         // are tried again as if it had not answered: an episode still open
         // once it takes one is told then, and a finished turn gets old.

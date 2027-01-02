@@ -6,7 +6,7 @@
 
 use super::chats::BackendChats;
 use crate::SqliteDomainStore;
-use crate::agent_read::{MAX_AGENTS, RaiseRefusal, raise};
+use crate::agent_read::{MAX_AGENTS, RaiseRefusal, raise_for};
 use dure_app::{AgentIdV1, AgentReadMarkV1};
 use dure_hub_protocol::agent_read::{AgentReadRefusal, HubAgentReadResult};
 use dure_phone_hub::agent_read::{AgentReads, Marks};
@@ -16,6 +16,25 @@ use std::time::Duration;
 impl AgentReads for BackendChats {
     fn mark(
         &self,
+        agent_id: &str,
+        terminal_epoch: &str,
+        read_through: u64,
+        within: Duration,
+        permission: &PhonePermission,
+    ) -> HubAgentReadResult {
+        self.mark_for(
+            "",
+            agent_id,
+            terminal_epoch,
+            read_through,
+            within,
+            permission,
+        )
+    }
+
+    fn mark_for(
+        &self,
+        device_id: &str,
         agent_id: &str,
         terminal_epoch: &str,
         read_through: u64,
@@ -39,7 +58,8 @@ impl AgentReads for BackendChats {
         if permission.to_write().is_err() {
             return unavailable();
         }
-        match self.wait(within, raise(&backend, &mark)) {
+        let acting_phone = (!device_id.is_empty()).then_some(device_id);
+        match self.wait(within, raise_for(&backend, &mark, acting_phone)) {
             Some(Ok(written)) => HubAgentReadResult::applied(written.mark.read_through),
             Some(Err(RaiseRefusal::Invalid)) => HubAgentReadResult::refused(
                 "The request names no turn this computer keeps",

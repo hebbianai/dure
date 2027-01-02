@@ -96,6 +96,7 @@ pub(crate) mod personal_replies;
 pub(crate) mod personal_route;
 pub(crate) mod personal_secret;
 mod reads;
+pub(crate) mod reconcile_wakes;
 mod recorded_conversations;
 pub(crate) mod recovery;
 mod registrations;
@@ -425,6 +426,8 @@ struct Alerting {
     rows: Arc<WatchedRows>,
     /// The phones the push service has not taken yet.
     registrations: Arc<Registrations>,
+    /// Silent background wake scheduler for settled alerts (#5689).
+    wakes: Arc<reconcile_wakes::ReconcileWakes>,
     /// The service that holds the mutes of the agents it runs.
     backend: Weak<ServiceState>,
 }
@@ -479,6 +482,8 @@ struct Hosting {
     reach: Arc<OwnReach>,
     /// The one way an alert leaves this backend.
     alerts: Arc<AlertOwner>,
+    /// Silent background wake scheduler for settled alerts (#5689).
+    wakes: Arc<reconcile_wakes::ReconcileWakes>,
     /// What the hub's readers read of each agent, in memory only.
     rows: Arc<WatchedRows>,
     /// When the push service is asked again about a phone it has not taken.
@@ -538,9 +543,14 @@ impl Hosting {
         // Also one the list no longer named.
         if let Whom::One(device_id) = whom {
             self.link.disconnect_device(device_id);
+            self.wakes.forget_phone(device_id);
+        }
+        if matches!(whom, Whom::Everyone) {
+            self.wakes.clear();
         }
         for phone in &revoked.phones {
             self.link.disconnect_device(&phone.device_id);
+            self.wakes.forget_phone(&phone.device_id);
         }
         if matches!(hosted(self)?.registry.recorded(), Ok(Some(list)) if list.devices.is_empty()) {
             // Also a phone that came and went between two looks.
@@ -650,6 +660,9 @@ impl Hosting {
         // A computer tells a full Host's own hub its choices once and is gone.
         let told_here = self.is_host() || self.screen.link.attached();
         self.alerts.tend(switch, told_here);
+        if switch == Switch::Off {
+            self.wakes.clear();
+        }
         // No screen tells a full Host's own hub of servers, and what a copy says
         // of them is another computer's.
         let copied = matches!(&self.state, HomeState::Hosted(identity) if identity.copied);
@@ -880,6 +893,11 @@ impl PhoneHubService {
             .clone()
     }
 
+    /// Background wake scheduler while this backend hosts a non-copied home.
+    pub(crate) fn wakes(&self) -> Option<Arc<reconcile_wakes::ReconcileWakes>> {
+        self.alerting().map(|alerting| alerting.wakes)
+    }
+
     /// The chat agents whose last turn in a cloud the hub's feed told as
     /// unconfirmed ([`WatchedRows::unconfirmed`]).
     fn unconfirmed_cloud_turns(&self) -> Vec<String> {
@@ -927,6 +945,15 @@ impl PhoneHubService {
     /// Keep what the watch raises through, and the layout agents are named
     /// by, as `hosting` now has them.
     fn hold_readers(&self, hosting: Option<&Hosting>) {
+        if let Some(hosting) = hosting {
+            let registry = match &hosting.state {
+                HomeState::Hosted(identity) if !identity.copied => {
+                    Some(Arc::clone(&identity.registry))
+                }
+                _ => None,
+            };
+            hosting.wakes.set_registry(registry);
+        }
         let alerting = hosting.and_then(|hosting| match &hosting.state {
             HomeState::Hosted(identity) if !identity.copied => Some(Alerting {
                 owner: Arc::clone(&hosting.alerts),
@@ -936,6 +963,7 @@ impl PhoneHubService {
                 screen: Arc::clone(&hosting.screen.link),
                 rows: Arc::clone(&hosting.rows),
                 registrations: Arc::clone(&hosting.registrations),
+                wakes: Arc::clone(&hosting.wakes),
                 backend: Weak::clone(&hosting.backend),
             }),
             _ => None,
@@ -1540,7 +1568,8 @@ impl PhoneHubService {
         let directory = self.home.directory();
         let boxes = Arc::new(KeptBoxes::new(&directory, Box::new(|_| {})));
         let kept = Arc::new(KeptLayout::new(&directory));
-        let alerts = AlertOwner::new(&directory);
+        let wakes = reconcile_wakes::ReconcileWakes::new(Arc::clone(&self.push));
+        let alerts = AlertOwner::with_wakes(&directory, Arc::clone(&wakes));
         let switch = self.switch.read(&lock);
         let team = Arc::new(TeamHost::open(
             self.team.selected(switch.choice == Choice::Protected),
@@ -1610,6 +1639,7 @@ impl PhoneHubService {
             ssh: self.ssh.clone(),
             reach: Arc::default(),
             alerts,
+            wakes,
             rows,
             registrations: Arc::default(),
             notices_on: self.notices.on(),
@@ -1847,6 +1877,9 @@ impl PhoneHubService {
             owner: Arc::clone(&hosting.alerts),
             nudges: self.nudges.clone(),
         }))
+        .observing_alert_wakes(
+            Arc::clone(&hosting.wakes) as Arc<dyn dure_phone_hub::alerts::AlertWakeObserver>
+        )
         .serving_agent_contexts(contexts)
         .serving_agent_chats(Arc::new(BackendAgentChats {
             agents: chats.clone(),
@@ -1917,6 +1950,7 @@ impl PhoneHubService {
             return;
         };
         hosting.personal.stop_route();
+        hosting.wakes.close();
         self.hold_readers(None);
         hosting.screen.close();
         hosting.reach.close();
