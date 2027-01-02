@@ -1,4 +1,5 @@
 /** What New says of a start that needs the person, with its facts behind a fold. */
+import { privateFindings } from "../../cli/lib/contracts/start-place.mjs";
 import { asRecord } from "@/lib/payloadGuards";
 import { givingMessage } from "@/lib/work/startOutcome";
 import { FOLDER_WAITING, providerRefusal, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
@@ -43,6 +44,10 @@ export function newAgentRefusal(
 				project: context?.project || t("new.project"),
 			}),
 		};
+	}
+	if (error.code === "cloud_task_private") {
+		const [first] = privateFindings(asRecord(error.details)?.findings);
+		return { next: first ? t(`talk.place.why.${first.kind}`) : t("new.cloud.notSent") };
 	}
 	if (error.code === "cloud_task_limit") {
 		const alternative = asRecord(error.details)?.alternative;

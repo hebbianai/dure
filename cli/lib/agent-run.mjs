@@ -329,7 +329,8 @@ export async function collectAgentRun(options = {}) {
     const asked = !options.placeChoice ? "--cloud" : options.placeChoice.context.onlyIfChosen ? "" : "--cloud-if-possible";
     error.message = "This task wasn't sent to " + cloud + "." + why +
       ` Change the text and run the command again, or ${asked ? `use --here instead of ${asked}` : "add --here"} to run it on this computer.` +
-      (options.generatedKey ? "" : " Use a new --idempotency-key when you change the text.");
+      (options.generatedKey ? "" : " Use a new --idempotency-key when you change the text.") +
+      " Only a person can send it as it is, in Dure.";
   }
   return result;
 }

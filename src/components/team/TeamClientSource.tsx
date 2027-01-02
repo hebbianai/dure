@@ -1,5 +1,6 @@
 import {
 	type ReactNode,
+	createContext,
 	useCallback,
 	useEffect,
 	useMemo,
@@ -15,6 +16,7 @@ import {
 	channelsActions,
 	channelsSnapshot,
 } from "@/lib/team/client/channelsSource";
+import { isPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import {
 	createTeamClientStore,
@@ -24,7 +26,11 @@ import {
 import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
 import { restoreIds } from "@/lib/team/restoreNotice";
 import { useRestoreNoticeMemory } from "@/lib/team/restoreNoticeStore";
-import { conversationOf } from "@/lib/team/teamModel";
+import { conversationOf, type TeamChannelsSource } from "@/lib/team/teamModel";
+
+/** Work has its own personal Channels provider. Keep the joined workspaces
+ * available separately so their posts never use the personal route. */
+export const JoinedChannels = createContext<(TeamChannelsSource & { client: TeamClient }) | null>(null);
 
 const NOTHING_HELD: TeamClientState = { workspaces: new Map(), read: false };
 
@@ -96,13 +102,13 @@ export function TeamClientSource({
 		[state, organization],
 	);
 	const source = useMemo(
-		() => (actions ? { snapshot, actions } : null),
-		[snapshot, actions],
+		() => (actions && client ? { snapshot, actions, client } : null),
+		[snapshot, actions, client],
 	);
 	return (
 		<TeamChannelsProvider source={source}>
 			<TeamFlowsSource store={store} calls={store ? flows : undefined}>
-				{children}
+				<JoinedChannels.Provider value={flows && source && !isPausedTeamClient(source.client) ? source : null}>{children}</JoinedChannels.Provider>
 			</TeamFlowsSource>
 		</TeamChannelsProvider>
 	);

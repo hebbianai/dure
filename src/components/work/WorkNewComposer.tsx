@@ -10,6 +10,7 @@ import {
 import { markOnboardingDismissed } from "@/lib/onboarding/onboardingEntry";
 import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
 import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
+import { CloudTaskQuestion } from "@/lib/work/startPlace";
 import { WorkNewRecovery } from "./WorkNewRecovery";
 import { WorkNewGreeting } from "./WorkNewGreeting";
 import {
@@ -122,9 +123,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => patch);
 	const [failed, setCause] = useState<unknown>();
 	const [failure, setError] = useState<string>();
-	const [failedFor, setFailedFor] = useState<Pick<typeof state.choices,
-		"provider" | "hostId" | "projectId" | "permission" | "interactionPreference" | "workLevel" | "effort"
-	>>();
+	const [failedFor, setFailedFor] = useState<NewAgentChoices & { body?: string }>();
 	// Whose installer finished after a start that missed it, until the next send.
 	const [installed, setInstalled] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
 	const hostName =
@@ -143,6 +142,16 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 	const { refusal, refusedStart, localSetup, unfinished } = useWorkProviderRefusal(
 		state, failed, failedFor, setCause, setError,
 	);
+	const asking = failed instanceof CloudTaskQuestion && !state.attempt && !draft.files.length &&
+		failedFor?.body === draft.body && failedFor.provider === state.choices.provider &&
+		failedFor.cloud === state.choices.cloud && failedFor.cloudIfPossible === state.choices.cloudIfPossible &&
+		state.choices.cloudSetFor === undefined;
+	useEffect(() => {
+		if (failed instanceof CloudTaskQuestion && !asking) {
+			setCause(undefined);
+			setFailedFor(undefined);
+		}
+	}, [failed, asking]);
 	const cause = elsewhere || refusal || refusedStart || unfinished ? undefined : failed;
 	// A saved start that couldn't be checked because this computer's backend
 	// wasn't up is checked again once it is (#4418), which starts nothing.
@@ -326,7 +335,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 	function reportFailure(cause: unknown, request?: NewAgentChoices, refused = true) {
 		setCause(cause);
 		setFailedFor(request);
-		if (!request) {
+		if (!request || cause instanceof CloudTaskQuestion) {
 			setInstalled(undefined);
 			setError(undefined);
 			return;
@@ -349,10 +358,11 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		input.current?.focus();
 		attachments.take(files);
 	});
-	const submit = async (manual?: ManualLogin, picked?: ProviderPick) => {
+	const submit = async (manual?: ManualLogin, picked?: ProviderPick, answer?: "here" | "cloud") => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
 			(picked ? state.attempt || unavailable : manual ? !refusal || state.attempt || unavailable : cannotStart) ||
+			(answer && (!asking || current !== draft)) ||
 			current.sending ||
 			queueAction.isQueueing() ||
 			folderOpen ||
@@ -364,6 +374,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		if (!state.attempt && !picked && attachments.deferSubmit(manual)) return;
 		let attempt = state.attempt ?? {
 			...(manual ? startOnLogin(state.choices, manual) : state.choices),
+			...(answer === "here" ? { cloud: undefined, cloudIfPossible: undefined, placeChosen: true as const } : {}),
 			// What the menu doesn't offer here isn't sent either.
 			...(state.isRepo ? {} : { checkouts: undefined }),
 			// `made_by_new` (agent_start.rs) knows a person's start by this form.
@@ -379,11 +390,13 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		await sendAttempt(
 			attempt,
 			Boolean(state.attempt && blocked),
+			answer === "cloud",
 		);
 	};
 	const sendAttempt = async (
 		attempt: NonNullable<typeof state.attempt>,
 		checkOnly: boolean,
+		sendAnyway = false,
 	) => {
 		changeDraft({ sending: true });
 		setChecking(checkOnly);
@@ -391,7 +404,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 		setCause(undefined);
 		setInstalled(undefined);
 		try {
-			const result = await providerCheck.send(
+			const result = sendAnyway ? await launch(attempt, undefined, "sendAnyway") : await providerCheck.send(
 				checkOnly ? { ...attempt, checkOnly: true } : attempt,
 				(manual) => { attempt = manual; checked.current = manual.requestId; },
 			);
@@ -623,6 +636,8 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 							terminal={terminal}
 							state={state}
 							cause={cause}
+							onAnswer={asking ? (answer) => void submit(undefined, undefined, answer) : undefined}
+							disabled={Boolean(cannotStart || composerLocked || attachments.pending)}
 							onStartOn={(startOn) => {
 								const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 								if (state.attempt && !current.sending) void sendAttempt({ ...state.attempt, startOn }, false);
@@ -730,6 +745,7 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 					onKeyDown: (event) => {
 						if (event.key === "Escape") {
 							event.preventDefault();
+							if (asking) return;
 							if (attachments.waitingForProfile) attachments.cancelProfile();
 							else onCancel?.();
 						}

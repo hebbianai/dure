@@ -310,32 +310,14 @@ function outcome(partial: Partial<SourceControlOutcome> = {}): SourceControlOutc
     root: null,
     code: null,
     files_read: true,
-    commits: [],
-    commits_read: false,
-    review: null,
-    review_read: false,
-    branches: [],
-    branches_read: false,
-    reviewers: [],
-    reviewers_read: false,
-    commit_body: null,
     ...partial,
   };
 }
 
 describe("changesFromOutcome", () => {
-  /**
-   * 브랜치 카드는 물어본 탭의 개수만 말한다.
-   *
-   * 커밋 탭과 PR 탭의 답은 파일을 싣지 않는다. 그 빈 목록으로 개수를 그리면
-   * 더러운 워크트리 위에 "0 changed" 라고 쓰게 된다 — 읽지도 않은 것에 대한
-   * 주장이고, 노트북 경로에서 이미 그렇게 되고 있었다.
-   */
   it("읽지 않은 파일 목록으로 개수를 주장하지 않는다", () => {
     const asked = changesFromOutcome(outcome({ files_read: true, files: [] }));
-    const notAsked = changesFromOutcome(
-      outcome({ files_read: false, files: [], commits_read: true }),
-    );
+    const notAsked = changesFromOutcome(outcome({ files_read: false, files: [] }));
 
     expect(asked).toMatchObject({ kind: "read", filesRead: true });
     expect(notAsked.kind === "read" && notAsked.filesRead).toBeUndefined();
@@ -438,11 +420,6 @@ describe("changesFromOutcome", () => {
   });
 });
 
-/**
- * 탭 줄이 없다. 커밋 탭이 브랜치 전환·올리기·PR 폼과 함께 빠졌다(2026-09-04) —
- * 이 화면은 변경 목록과 커밋뿐이고, 시안(3042:80841)이 그리는 대로 헤더 바로
- * 아래 브랜치 카드로 시작한다.
- */
 describe("변경뿐인 화면", () => {
   const read: SourceControlChanges = {
     kind: "read",

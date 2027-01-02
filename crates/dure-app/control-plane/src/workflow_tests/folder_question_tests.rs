@@ -1636,3 +1636,122 @@ async fn a_cloud_start_asks_only_for_the_provider_that_looks_at_the_folder() {
 
 #[path = "signed_folder_trust_tests.rs"]
 mod signed;
+
+#[tokio::test]
+async fn confirmed_cloud_task_waits_for_claudes_folder() {
+    use dure_app::AgentTimelineStore as _;
+    for (restart, lost, by_agent) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let mut on = untrusting_chat(None).await;
+        let state = &mut on.state;
+        let _repo =
+            crate::workflow_tests::child_result_delivery_tests::register_child_project(state).await;
+        let _app = state.folder_questions.changes().feed();
+        let note = "Connect to windmill.lan";
+        // Seed a prepared start without contacting GitHub or running Claude.
+        let key = "fbad1234-1234-4123-8123-123456789abc";
+        let auth = BackendRequestAuthority {
+            backend_id: state.descriptor.backend_id.clone(),
+            generation: state.descriptor.generation.clone(),
+        };
+        let catalog = crate::projects_catalog(state).await.unwrap();
+        let project = catalog.project("child-result-project").unwrap();
+        let identity = crate::agent_spawn_api::StartIdentity {
+            nonce: &agent_start::nonce(&auth.backend_id, key),
+            started_by_agent: by_agent,
+        };
+        let intent = serde_json::from_value(json!({
+            "schemaVersion":1, "idempotencyKey":key, "projectId":"child-result-project",
+            "providerId":"claude", "agentName":"review", "agentNameSupplied":true,
+            "worktree":{"kind":"cloud"}, "promptDigest":dure_app::AgentSpawnPromptDigestV1::sha256(note)
+        })).unwrap();
+        let plan = crate::agent_spawn_api::preview_for_start(
+            &state.store,
+            &state.agent_providers,
+            &auth,
+            project.projection().clone(),
+            intent,
+            now_ms().unwrap(),
+            (identity, false, None),
+        )
+        .await
+        .unwrap();
+        let mut wire = orchestration_backend_request(state, "confirmed", "", Value::Null);
+        wire.operation = "agent_spawn.start".into();
+        wire.input_origin = Some(dure_app::AgentInputOriginV1::Person);
+        wire.expected.required_capabilities = vec![
+            "agent_spawn.start.v1".into(),
+            "agent_spawn.cloud_claude.v1".into(),
+            crate::cloud_task::CAPABILITY.into(),
+            dure_app::AGENT_PERSON_INPUT_CAPABILITY_V1.into(),
+        ];
+        wire.body = json!({"schemaVersion":1,"idempotencyKey":key, "name":"review",
+            "note":note,"confirmedPromptDigest":dure_app::AgentSpawnPromptDigestV1::sha256(note),
+            "providerId":"claude","worktree":{"kind":"cloud"},
+            "place":{"kind":"project","projectId":"child-result-project"}});
+        if by_agent {
+            let error = dispatch(state, &wire).await.unwrap_err();
+            assert_eq!(error.code, "cloud_task_private");
+            assert!(!format!("{error:?}").contains("windmill"));
+            assert!(questions(state).await.is_empty());
+            continue;
+        }
+        let waiting = dispatch(state, &wire).await.unwrap();
+        assert_eq!(
+            waiting["receipt"]["recovery"]["error_code"], WAITING,
+            "{waiting}"
+        );
+        assert!(on.launcher.requests().is_empty());
+        if restart {
+            state.phone_hub.shutdown().await;
+            let mut reopened = crate::service_fixture::reopen_goal_runtime_fixture(
+                state,
+                state.store.database_path(),
+            )
+            .await;
+            reopened.credential_profiles = state.credential_profiles.clone();
+            reopened.structured_runtimes = state.structured_runtimes.clone();
+            reopened.phone_hub.host(Weak::new()).await.unwrap();
+            *state = reopened;
+            crate::folder_questions::forget_ended(state).await.unwrap();
+        }
+        let asked = questions(state).await;
+        assert_eq!(asked.len(), 1);
+        let folders = &state.folder_questions.folders;
+        let id = &plan.operation_id;
+        let saved = serde_json::to_string(&folders.of(&state.home, id).unwrap()).unwrap();
+        assert!(!saved.contains("windmill"));
+        if lost {
+            folders.forget(&state.home, id).unwrap();
+        }
+        on.given.store(true, Ordering::SeqCst);
+        let agent = &plan.plan.agent_id;
+        assert!(
+            state
+                .store
+                .agent_interaction_for_agent(agent)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let result = settle(state, &asked[0], "go_on").await;
+        let binding = state
+            .store
+            .agent_interaction_for_agent(agent)
+            .await
+            .unwrap();
+        if lost {
+            assert_eq!(result.unwrap_err().code, "cloud_task_private");
+            assert!(binding.is_none());
+        } else {
+            let started = result.unwrap();
+            // EndingChat records the launch and then ends.
+            assert!(binding.is_some(), "{started}");
+            assert!(questions(state).await.is_empty());
+        }
+    }
+}

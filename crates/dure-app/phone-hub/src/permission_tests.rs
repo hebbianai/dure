@@ -99,9 +99,6 @@ kinds! {
     Attach => WriteFrames,
     GitStatus => Read,
     FileDiff => Read,
-    CommitDetail => Read,
-    CreatePullRequest => Write,
-    SetReviewers => Write,
     SourceControlWrite => Write,
     LaunchOffer => Read,
     AgentSpawnOfferV1 => Read,
@@ -601,29 +598,10 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &framed,
         ),
         with(
-            HubRequest::CreatePullRequest {
-                session_id: id("session"),
-                title: id("title"),
-                body: id("body"),
-                draft: false,
-            },
-            &[],
-        ),
-        with(
-            HubRequest::SetReviewers {
-                session_id: id("session"),
-                action_id: id("action"),
-                number: 1,
-                add: vec![id("someone")],
-                remove: Vec::new(),
-            },
-            &[],
-        ),
-        with(
             HubRequest::SourceControlWrite {
                 session_id: id("session"),
                 action_id: id("action"),
-                action: SourceControlAction::Push,
+                action: SourceControlAction::Discard { paths: vec![id("file")] },
             },
             &[],
         ),

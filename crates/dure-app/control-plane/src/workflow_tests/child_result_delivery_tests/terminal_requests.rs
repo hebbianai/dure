@@ -203,6 +203,176 @@ async fn pass(state: &ServiceState, deliveries: &mut ChildResultDeliveries) {
 }
 
 #[tokio::test]
+async fn quiet_child_reports_once_across_restarts_and_still_finishes_its_turn() {
+    let mut lead = Lead::new(vec![DeliveryOutcome::Succeed; 3]).await;
+    let mut deliveries = ChildResultDeliveries::new(&lead.state);
+    let mut hosts = HostPass::default();
+    let state = &lead.state;
+    report_child(state, &lead.host, "ready", "working", ("none", None), "0");
+    quiet_pass(state, &mut deliveries).await;
+    host_pass_reads_child(state, &mut hosts, &lead.host, true).await;
+    assert!(lead.prompts.requests().is_empty());
+
+    // The Host still reports working. Only the quiet window changed.
+    let since = crate::now_ms().unwrap() - 8_000_000;
+    report_quiet_child(state, &lead.host, since);
+    host_pass_reads_child(state, &mut hosts, &lead.host, true).await;
+    quiet_pass(state, &mut deliveries).await;
+    assert_eq!(lead.prompts.requests().len(), 1);
+    assert!(!state.run_links.is_settled(&lead.child.operation_id));
+    assert_eq!(
+        lead.read().await[0]["title"],
+        "fix-12 has had no output for at least an hour"
+    );
+
+    lead.restart().await;
+    let state = &lead.state;
+    let mut deliveries = ChildResultDeliveries::new(state);
+    quiet_pass(state, &mut deliveries).await;
+    assert_eq!(lead.prompts.requests().len(), 1);
+
+    // More work and then a second wait, with no completed turn between them.
+    report_child(state, &lead.host, "ready", "working", ("none", None), "0");
+    quiet_pass(state, &mut deliveries).await;
+    report_quiet_child(state, &lead.host, since + 4_000_000);
+    quiet_pass(state, &mut deliveries).await;
+    assert_eq!(lead.prompts.requests().len(), 2);
+    assert_eq!(lead.read().await.len(), 2);
+    report_child(state, &lead.host, "ready", "waiting", ("none", None), "1");
+    quiet_pass(state, &mut deliveries).await;
+    assert_eq!(lead.read().await[2]["title"], "fix-12 finished a turn");
+    assert!(state.run_links.is_settled(&lead.child.operation_id));
+}
+
+#[tokio::test]
+async fn quiet_child_reaches_a_running_chat_parent_once() {
+    let (_root, state, _, _) = fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
+    let lead = BusyLead::start(&state, &["worker"]).await;
+    report_quiet_child(
+        &state,
+        &lead.children[0],
+        crate::now_ms().unwrap() - 3_700_000,
+    );
+    for _ in 0..2 {
+        quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    }
+    let messages = lead.provider.steered();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("worker"));
+    assert!(messages[0].contains("no output"));
+    assert!(lead.queue(&state).await.is_empty());
+}
+
+#[tokio::test]
+async fn quiet_child_respects_the_run_policy_and_an_explicit_queue_wait() {
+    use crate::heavy_turn::{HardwareProfile, HeavyTurns, TurnInfo};
+    use crate::workflow_tests::child_result_policy_tests::set_policy;
+    let (_root, mut state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
+    let lead = BusyLead::start(&state, &["worker"]).await;
+    let run = &lead.runs[0];
+    let since = crate::now_ms().unwrap() - 8_000_000;
+    report_quiet_child(&state, &lead.children[0], since);
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    set_policy(&state, run, "none").await;
+    quiet_pass(&state, &mut deliveries).await;
+    assert!(lead.provider.steered().is_empty());
+
+    set_policy(&state, run, "attention").await;
+    state.heavy_turns = Arc::new(HeavyTurns::with_hardware(
+        HardwareProfile {
+            logical_cores: None,
+            physical_memory_bytes: None,
+        },
+        Some(1),
+    ));
+    let enter = |agent_id| {
+        state
+            .heavy_turns
+            .enter(
+                TurnInfo {
+                    turn_id: String::new(),
+                    agent_id,
+                    holder: None,
+                    command: "build".into(),
+                    cwd: None,
+                    enqueued_at_ms: since,
+                    started_at_ms: None,
+                    position: None,
+                },
+                None,
+            )
+            .1
+    };
+    let slot = enter(None);
+    let _waiting = enter(Some(run.plan.agent_id.clone()));
+    quiet_pass(&state, &mut deliveries).await;
+    drop(slot);
+    quiet_pass(&state, &mut deliveries).await;
+    assert!(lead.provider.steered().is_empty());
+
+    report_quiet_child(&state, &lead.children[0], since + 4_000_000);
+    quiet_pass(&state, &mut deliveries).await;
+    assert_eq!(lead.provider.steered().len(), 1);
+}
+
+#[tokio::test]
+async fn quiet_child_defers_an_unreadable_tree_without_delaying_the_result() {
+    use crate::agent_runtime_transition_apply::left_work::QUIET_WAIT;
+    let lead = Lead::new(vec![DeliveryOutcome::Succeed; 2]).await;
+    let state = &lead.state;
+    let mut deliveries = ChildResultDeliveries::new(state);
+    let since = crate::now_ms().unwrap() - 8_000_000;
+    report_quiet_child(state, &lead.host, since);
+    QUIET_WAIT.scope(None, pass(state, &mut deliveries)).await;
+    quiet_pass(state, &mut deliveries).await;
+    assert!(lead.prompts.requests().is_empty());
+    deliveries.minutes_later(5);
+    quiet_pass(state, &mut deliveries).await;
+    assert_eq!(lead.read().await.len(), 1);
+    report_quiet_child(state, &lead.host, since + 4_000_000);
+    QUIET_WAIT.scope(None, pass(state, &mut deliveries)).await;
+    report_child(state, &lead.host, "ready", "waiting", ("none", None), "1");
+    pass(state, &mut deliveries).await;
+    assert_eq!(lead.read().await[1]["title"], "fix-12 finished a turn");
+}
+
+#[tokio::test]
+async fn quiet_child_never_types_a_notice_into_a_terminal_without_an_inbox() {
+    let (_root, state, _, prompts) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    let _repo = register_child_project(&state).await;
+    let lead =
+        spawn_registered_child(&state, json!({"agentName":"lead","idempotencyKey":"lead"})).await;
+    let parent = state
+        .store
+        .agent_checkpoint_binding_authority(&lead.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &parent, "ready", "waiting", ("none", None), "0");
+    let child = spawn_registered_child(
+        &state,
+        json!({"parentAgent":{"agentId":lead.plan.agent_id}}),
+    )
+    .await;
+    let host = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_quiet_child(&state, &host, crate::now_ms().unwrap() - 4_000_000);
+    for _ in 0..2 {
+        quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    }
+    assert!(prompts.requests().is_empty());
+}
+
+#[tokio::test]
 async fn unread_requests_follow_each_child_across_restarts() {
     let lead = Lead::new(vec![DeliveryOutcome::Succeed; 6]).await;
     let state = &lead.state;

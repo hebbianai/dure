@@ -284,11 +284,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "cloud-refused", "cloud-refused-long-ko", "waits", "waits-narrow",
+    scenes: ["cloud-one", "cloud-five", ...["en", "es", "fr", "ja", "ko", "pt", "zh"].map((lang) => `cloud-five-narrow-${lang}`),
+      "empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "cloud-refused", "cloud-refused-long-ko", "waits", "waits-narrow",
       "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
       "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
-    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, the question before sending task details to the cloud, a start that failed, and one that waits about its folder",
   },
   "work-new-server-permissions": {
     page: "scripts/qa/work-new.fixture.html",
@@ -688,6 +689,15 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko", "claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
     about: "Work list and conversation bar for unfinished agents and issues without a worker, including an interrupted start, an ended worker, a narrow column and Korean",
+  },
+  "work-teammate": {
+    page: "scripts/qa/work-questions.fixture.html",
+    viewport: { width: 760, height: 660 },
+    viewportForScene: (scene) => scene.endsWith("-narrow") ? { width: 390, height: 680 }
+      : scene === "teammate-guest" ? { width: 1190, height: 710 } : undefined,
+    scenes: ["teammate-off", "teammate-invite", "teammate-link", "teammate-waiting", "teammate-question",
+      "teammate-answer", "teammate-answer-narrow", "teammate-warning", "teammate-guest"],
+    about: "A teammate's question in Work, the owner reviewing it and the proposed reply",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

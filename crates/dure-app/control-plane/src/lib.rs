@@ -2406,12 +2406,13 @@ async fn apply_agent_spawn_once(
     // generation. The persisted plan generation identifies its creator; it
     // must remain resumable by a validated successor serving the same store.
     let observed = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    let checked = checked.filter(|check| check.covers(&observed.plan.request));
     if matches!(
         observed.plan.request.worktree,
         AgentSpawnWorktreePolicyV1::Cloud { .. }
     ) && observed.state != dure_app::AgentSpawnJournalStateV1::Succeeded
         && let Some(prompt) = body.prompt.as_deref()
-        && !checked.is_some_and(|check| check.covers(&observed.plan.request))
+        && checked.is_none()
     {
         cloud_task::guard_apply(state, authority, &observed, prompt).await?;
     }
@@ -2494,9 +2495,14 @@ async fn apply_agent_spawn_once(
                 Arc::clone(&state.agent_conversations),
             )
         });
-    let keep_folder = |operation_id: &dure_app::OperationIdV1, folder| {
-        let folders = &state.folder_questions.folders;
-        folders.keep(&state.home, operation_id, folder)
+    let keep_folder = |operation_id: &dure_app::OperationIdV1,
+                       mut folder: asked_folders::AskedFolder| {
+        folder.confirmed_prompt_digest =
+            checked.as_ref().and_then(cloud_task::Checked::confirmation);
+        state
+            .folder_questions
+            .folders
+            .keep(&state.home, operation_id, folder)
     };
     let execution = if requires_external_context {
         // Only the plan is recorded, under the locked authorization: no stage

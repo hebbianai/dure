@@ -332,6 +332,8 @@ describe("agent spawn query contract", () => {
       expect(second.stdout + second.stderr).toContain("new --idempotency-key");
       const json = await run("--json");
       expect(JSON.parse(json.stdout).error).toMatchObject({ remoteCode: "cloud_task_private", findings });
+      for (const result of [first, second]) expect(result.stdout + result.stderr).toContain("Only a person can send it as it is, in Dure.");
+      expect(JSON.parse(json.stdout).error.message.endsWith("Only a person can send it as it is, in Dure.")).toBe(true);
       for (const result of [first, second, json]) expect(result.stdout + result.stderr).not.toContain("lunarbird");
       if (option === "--cloud-if-possible") {
         expect(backend.requests.map(({ operation }) => operation)).toEqual(Array(3).fill("agent_spawn.choose_place"));

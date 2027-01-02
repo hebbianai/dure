@@ -95,3 +95,10 @@ it("explains project_accounts_not_allowed and unreadable refusals by code, never
 	);
 	expect(unreadable.next).not.toContain("Raw backend");
 });
+
+it.each(["home_path", "email", "login", "private_host", "key"])("uses the phone's own words for a refused cloud retry with %s", (kind) => {
+	const error = { code: "cloud_task_private", message: "Raw backend message", disposition: "terminal" } as const;
+	const refusal = (line: number) => newAgentRefusal({ ...error, details: { findings: [{ kind, line }] } }, "Laptop");
+	expect(refusal(2)).toEqual({ next: t(`talk.place.why.${kind}`) });
+	expect(refusal(-1)).toEqual({ next: t("new.cloud.notSent") });
+});

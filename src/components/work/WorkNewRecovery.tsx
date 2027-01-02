@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ProviderInstallGuidance } from "@/components/agents/ProviderInstallCommandRow";
 import { FailureLine } from "@/components/common/FailureLine";
+import { CloudTaskQuestion } from "@/lib/work/startPlace";
 import { Button } from "@/components/ui/button";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
 import { useWorkProviderInstall } from "@/components/work/useWorkProviderInstall";
@@ -30,6 +31,8 @@ export function WorkNewRecovery({
 	state,
 	cause,
 	failure,
+	onAnswer,
+	disabled,
 	onStartOn,
 	onInstalled,
 }: {
@@ -38,6 +41,8 @@ export function WorkNewRecovery({
 	cause: unknown;
 	/** The failed start in words, with its codes for a report. */
 	failure?: { text: string; details: string };
+	onAnswer?(answer: "here" | "cloud"): void;
+	disabled?: boolean;
 	onStartOn?(account: string): void;
 	/** The missing CLI's installer finished, so the start can be sent again. */
 	onInstalled(): void;
@@ -66,7 +71,19 @@ export function WorkNewRecovery({
 	};
 	return (
 		<div className="space-y-2 px-1 text-meta">
-			{failure && !guide ? (
+			{cause instanceof CloudTaskQuestion ? onAnswer && (
+				<div className="space-y-1.5 pb-2">
+					<p role="status" className="[overflow-wrap:anywhere]">{cause.message}</p>
+					<div className="flex flex-wrap gap-2">
+						<Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => onAnswer("here")}>
+							{t("work.cloud.startHere")}
+						</Button>
+						<Button type="button" size="xs" variant="ghost" disabled={disabled} onClick={() => onAnswer("cloud")}>
+							{t("work.cloud.sendAnyway")}
+						</Button>
+					</div>
+				</div>
+			) : failure && !guide ? (
 				<div role="status" className="pb-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
 					<FailureLine text={<QuickDispatchFailureText text={failure.text} />} details={failure.details} />
 					{onStartOn && isDureDomainIdV1(other) && (

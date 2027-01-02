@@ -1,6 +1,6 @@
 export const SCRIPT_TEST_GRAPH_ROOTS = Object.freeze(["scripts", "cli"]);
 export const SCRIPT_TEST_MODULE_SUFFIXES = Object.freeze([".mjs", ".js"]);
-const OPAQUE_RESOURCE_SUFFIXES = Object.freeze([".py", ".sh", ".c"]);
+const OPAQUE_RESOURCE_SUFFIXES = Object.freeze([".py", ".sh", ".c", ".m"]);
 const GRAPH_INPUT_SUFFIXES = Object.freeze([
   ...SCRIPT_TEST_MODULE_SUFFIXES,
   ...OPAQUE_RESOURCE_SUFFIXES,
