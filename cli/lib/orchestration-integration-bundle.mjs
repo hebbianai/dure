@@ -68,6 +68,8 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-transport.mjs",
   "backend-local-reply.mjs",
   "background-work-summary.mjs",
+  "age-text.mjs",
+  "delivery-timeline.mjs",
   "deferred-wake.mjs",
   "contracts/protocol-identity.mjs",
   "contracts/wire-validation.mjs",
