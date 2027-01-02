@@ -338,10 +338,15 @@ async fn quiet_child_defers_an_unreadable_tree_without_delaying_the_result() {
 }
 
 #[tokio::test]
-async fn quiet_child_never_types_a_notice_into_a_terminal_without_an_inbox() {
-    let (_root, state, _, prompts) = fixture_with_delivery(
+async fn quiet_child_reaches_a_plain_terminal_once_per_wait_across_restarts() {
+    let (root, mut state, _, prompts) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed; 2],
-        vec![DeliveryOutcome::Succeed; 2],
+        vec![
+            DRAFT,
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Fail("hmux_write_failed", true),
+            DeliveryOutcome::Succeed,
+        ],
     )
     .await;
     let _repo = register_child_project(&state).await;
@@ -353,7 +358,7 @@ async fn quiet_child_never_types_a_notice_into_a_terminal_without_an_inbox() {
         .await
         .unwrap()
         .unwrap();
-    report_child(&state, &parent, "ready", "waiting", ("none", None), "0");
+    super::super::terminal_inbox_tests::report(&state, &parent, "waiting", ("none", None));
     let child = spawn_registered_child(
         &state,
         json!({"parentAgent":{"agentId":lead.plan.agent_id}}),
@@ -365,11 +370,31 @@ async fn quiet_child_never_types_a_notice_into_a_terminal_without_an_inbox() {
         .await
         .unwrap()
         .unwrap();
-    report_quiet_child(&state, &host, crate::now_ms().unwrap() - 4_000_000);
-    for _ in 0..2 {
+    let since = crate::now_ms().unwrap() - 8_000_000;
+    report_quiet_child(&state, &host, since);
+    quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    assert_eq!(prompts.requests().len(), 1, "the draft held the first try");
+    for (elapsed, attempts) in [(0, 2), (4_000_000, 3)] {
+        report_quiet_child(&state, &host, since + elapsed);
         quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+        assert_eq!(prompts.requests().len(), attempts);
+        assert!(!state.run_links.is_settled(&child.operation_id));
+        state.store.close().await;
+        (state, _) = reopen_fixture_service_state(&state, &root.path().join("domain.sqlite")).await;
+        state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+        quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+        assert_eq!(prompts.requests().len(), attempts, "never repeat a possible write");
     }
-    assert!(prompts.requests().is_empty());
+    let attempts = prompts.requests();
+    let key = |i: usize| &attempts[i].delivery_idempotency_key;
+    assert_eq!(key(0), key(1));
+    assert_ne!(key(1), key(2));
+    assert_eq!(attempts[1].session.terminal_epoch, parent.terminal_epoch);
+    assert!(attempts[1].handoff.contains("fix-12 has had no output"));
+    assert!(attempts[1].handoff.contains(&format!("dure read {}", child.plan.agent_id)));
+    report_child(&state, &host, "ready", "waiting", ("none", None), "1");
+    quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    assert!(prompts.requests()[3].handoff.contains("fix-12 finished a turn"));
 }
 
 #[tokio::test]
