@@ -136,7 +136,7 @@ https://www.dureai.dev/start.md 를 읽고 Dure가 무엇인지, 내 작업 방�
 | Windows | 소스 공개 · 네이티브 데스크톱 검증과 공개 설치 파일은 준비 단계 |
 | Linux · x86_64, arm64 | 공개 베타: AppImage나 Debian 패키지를 [다운로드](https://www.dureai.dev/ko/download/#linux)하면 앱에서 업데이트됩니다. [Linux에 설치](https://docs.dureai.dev/ko/install#linux에-설치) · [제한](https://docs.dureai.dev/ko/install#linux-베타의-제한) |
 | iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone · macOS 앱과 페어링해 사용) |
-| Android · ARM64 | [APK 프리뷰 다운로드](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 이상. 에뮬레이터 검증 완료 · 실제 기기 미검증 |
+| Android · ARM64 | [APK 프리뷰 다운로드](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.2.4/Dure_0.2.4_android_arm64.apk) · Android 7.0 이상, 최신 Android System WebView 필요. 에뮬레이터 검증 완료 · 실제 기기 미검증. 0.1.4의 **기기 초기화**는 아무것도 지우지 않았습니다. 사용한 적이 있다면 페어링한 컴퓨터마다 **설정 → 휴대폰 → 등록된 기기**에서 그 휴대폰을 등록 해제하고, 직접 추가한 서버에서는 그 휴대폰의 키를 지우세요. |
 
 소스 빌드와 검증 범위는 다음 안내를 참고하세요: [플랫폼별 개발 안내](../../CONTRIBUTING.md#platforms).
 

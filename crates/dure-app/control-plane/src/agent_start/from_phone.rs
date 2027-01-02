@@ -53,7 +53,8 @@ pub(crate) async fn follow_choice(state: &ServiceState, body: &mut Value) -> Opt
         if let Some(id) = body.pointer("/executionProfile/reference_id") {
             told["account"] = json!(account_name(state, body, id.as_str()?).await);
         }
-    } else if place["why"]["reason"] == "not_chosen" {
+    } else if place["why"]["reason"] == "not_chosen" || place["why"]["reason"] == "planned" {
+        // The phone repeats a start by itself and keeps what it was told first.
         return None;
     } else if let Some(id) = place.pointer("/why/id") {
         told["account"] = json!(account_name(state, body, id.as_str()?).await);

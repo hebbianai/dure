@@ -171,7 +171,9 @@ fn read_account(
     .map_err(|failure| match failure {
         CommandFailure::Timeout(_) => "antigravity_usage_timeout",
         CommandFailure::OutputLimit => "antigravity_usage_output_too_large",
-        CommandFailure::Spawn | CommandFailure::ProgramNotFound => "antigravity_usage_spawn_failed",
+        CommandFailure::Spawn | CommandFailure::ProgramNotFound | CommandFailure::Blocked => {
+            "antigravity_usage_spawn_failed"
+        }
         _ => "antigravity_usage_read_failed",
     })?;
     if !output.status.success() {

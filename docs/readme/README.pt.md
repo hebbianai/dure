@@ -115,7 +115,7 @@ Claude Code, Codex, OpenCode, Pi e Antigravity têm integrações de chat estrut
 | Windows | Código disponível; validação nativa de desktop e instalador público pendentes. |
 | Linux · x86_64, arm64 | Beta pública: [baixe](https://www.dureai.dev/download/#linux) o pacote AppImage ou Debian, atualizado pelo aplicativo. [Instalar no Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limites](https://docs.dureai.dev/en/install#linux-beta-limits) |
 | iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone; funciona pareado com o app do macOS). |
-| Android · ARM64 | [Baixar APK de prévia](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 ou posterior. Testado em emulador; validação em dispositivos físicos pendente. |
+| Android · ARM64 | [Baixar APK de prévia](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.2.4/Dure_0.2.4_android_arm64.apk) · Android 7.0 ou posterior com o Android System WebView atualizado. Testado em emulador; validação em dispositivos físicos pendente. Na versão 0.1.4, **Reset device** não removia nada: se você o usou, remova esse telefone em **Configurações → Telefone → Dispositivos registrados** em cada computador pareado e apague a chave dele dos servidores que você adicionou à mão. |
 
 Para compilar a partir do código e consultar a cobertura de verificação, veja o [guia de desenvolvimento por plataforma](../../CONTRIBUTING.md#platforms).
 

@@ -121,7 +121,7 @@ fn feed_event_body_includes_turn_only_when_present() {
     assert!(without["notice"].get("turn").is_none());
 
     let mut answer = event("t.1");
-    answer.turn = Some(AnswerTurn {
+    answer.turn = Some(NoticeTurn {
         terminal_epoch: "epoch-1".into(),
         turns: 3,
     });

@@ -1,6 +1,8 @@
 //! Disposable backend and runtime fixtures shared by the service tests.
 
 pub(crate) mod goal_provider_smoke;
+#[cfg(unix)]
+pub(crate) mod held_chat;
 mod launch;
 mod prompt;
 pub(crate) mod rehost;

@@ -265,7 +265,9 @@ fn run(
         // Not a refusal: grok_usage_timeout
         CommandFailure::Timeout(_) => "grok_usage_timeout",
         CommandFailure::OutputLimit => "grok_usage_output_too_large",
-        CommandFailure::Spawn | CommandFailure::ProgramNotFound => "grok_usage_spawn_failed",
+        CommandFailure::Spawn | CommandFailure::ProgramNotFound | CommandFailure::Blocked => {
+            "grok_usage_spawn_failed"
+        }
         _ => "grok_usage_read_failed",
     })
 }

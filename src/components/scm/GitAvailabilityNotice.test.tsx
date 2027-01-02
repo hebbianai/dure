@@ -35,6 +35,12 @@ it("opens the official download page and lets the user explicitly recheck", asyn
 	expect(recheck).toHaveBeenCalledOnce();
 });
 
+it("says that Windows blocks Git, and doesn't offer to install it", () => {
+	render(<GitAvailabilityNotice state={{ status: "blocked" }} recheck={vi.fn()} />);
+	expect(screen.getByText(t("panels.git.availability.blocked"))).toBeTruthy();
+	expect(screen.queryByRole("button", { name: t("panels.git.availability.install") })).toBeNull();
+});
+
 it("keeps a remote failure unknown and explains which host needs attention", () => {
 	render(
 		<GitAvailabilityNotice

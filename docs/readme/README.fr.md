@@ -115,7 +115,7 @@ Claude Code, Codex, OpenCode, Pi et Antigravity disposent d'intégrations de cha
 | Windows | Code disponible ; validation native de bureau et installateur public en attente. |
 | Linux · x86_64, arm64 | Bêta publique : [téléchargez](https://www.dureai.dev/download/#linux) le paquet AppImage ou Debian, mis à jour depuis l’application. [Installer sous Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limites](https://docs.dureai.dev/en/install#linux-beta-limits) |
 | iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone ; se jumelle avec l’app macOS). |
-| Android · ARM64 | [Télécharger l’APK en préversion](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 ou version ultérieure. Testé sur émulateur ; validation sur appareil physique en attente. |
+| Android · ARM64 | [Télécharger l’APK en préversion](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.2.4/Dure_0.2.4_android_arm64.apk) · Android 7.0 ou version ultérieure, avec Android System WebView à jour. Testé sur émulateur ; validation sur appareil physique en attente. Dans la version 0.1.4, **Reset device** ne supprimait rien : si vous l’avez utilisé, retirez ce téléphone dans **Paramètres → Téléphone → Appareils enregistrés** sur chaque ordinateur appairé et supprimez sa clé des serveurs ajoutés à la main. |
 
 Pour compiler les sources et consulter la couverture de vérification, voir le [guide de développement par plateforme](../../CONTRIBUTING.md#platforms).
 

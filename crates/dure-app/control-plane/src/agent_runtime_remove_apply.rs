@@ -70,13 +70,7 @@ async fn apply_with(
         admit_phone(state, &body.agent_id, requested_by).await?;
     }
     let stopped_by = resolve_stop_requester(state, caller.as_ref(), caller_client.as_ref()).await;
-    let (intent, wake) = agent_runtime_close_apply::prepare_close(
-        state,
-        attempt_id,
-        &body,
-        dure_app::AgentRuntimeCloseOwnerV1::AgentRemoval,
-    )
-    .await?;
+    let (intent, wake) = agent_runtime_close_apply::prepare_close(state, attempt_id, &body).await?;
     let plan = match state
         .store
         .agent_runtime_removal(&intent.operation_id)

@@ -25,13 +25,15 @@ const MAX_STUCK_READS: usize = 16;
 pub(super) static READER: LazyLock<CommandReader> = LazyLock::new(CommandReader::new);
 
 /// Reads one process's command line, `None` when it can't be read.
-pub(super) type ReadOne = Arc<dyn Fn(u32, &Unread) -> Option<String> + Send + Sync>;
+pub(super) type ReadOne =
+    Arc<dyn Fn(u32, &Unread) -> Option<(String, Option<crate::DureWait>)> + Send + Sync>;
 
 /// One process's command, as read or as shown without its command line.
 pub(super) struct Read {
     pub(super) pid: u32,
     pub(super) start_time: Option<u64>,
     pub(super) command: String,
+    pub(super) wait: Option<crate::DureWait>,
     /// Shown by name because its read is stuck, not because it can't be read.
     pub(super) stuck: bool,
 }
@@ -102,6 +104,7 @@ impl CommandReader {
                         pid,
                         start_time: unread.start_time,
                         command: unread.shown_without_command_line(),
+                        wait: None,
                         stuck: true,
                     });
                 } else {
@@ -198,9 +201,9 @@ impl CommandReader {
                         lock(&state)
                             .reading
                             .insert(reader, (pid, unread.start_time, Instant::now()));
-                        let command = read_one(pid, &unread).map_or_else(
-                            || unread.shown_without_command_line(),
-                            |command| bounded_process_command(&command),
+                        let (command, wait) = read_one(pid, &unread).map_or_else(
+                            || (unread.shown_without_command_line(), None),
+                            |(command, wait)| (bounded_process_command(&command), wait),
                         );
                         {
                             let mut state = lock(&state);
@@ -213,6 +216,7 @@ impl CommandReader {
                             pid,
                             start_time: unread.start_time,
                             command,
+                            wait,
                             stuck: false,
                         };
                         if batch.progress.send(Progress::Read(read)).is_err() {
