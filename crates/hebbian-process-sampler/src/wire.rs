@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 /// separately. A client then meets a daemon that answers the connect, cannot
 /// decode the frame, and closes — a version mismatch wearing the costume of a
 /// transport hiccup.
-pub(crate) const PROTOCOL_VERSION: u32 = 9;
+pub(crate) const PROTOCOL_VERSION: u32 = 10;
 const REQUEST_MAGIC: &[u8; 4] = b"HPSQ";
 const RESPONSE_MAGIC: &[u8; 4] = b"HPSP";
 /// Sent by the server the moment it accepts, before it reads anything.
@@ -53,7 +53,7 @@ const STATUS_FOREGROUND: u8 = 4;
 const STATUS_TREE_USAGE: u8 = 5;
 const AGENT_PAYLOAD_BYTES: usize = 16;
 const FOREGROUND_PAYLOAD_BYTES: usize = 16;
-const TREE_USAGE_PAYLOAD_BYTES: usize = 12;
+const TREE_USAGE_PAYLOAD_BYTES: usize = 20;
 const MAX_RESPONSE_PAYLOAD_BYTES: usize =
     MAX_COMMAND_TEXT_BYTES * 3 + MAX_PROCESS_RECORDS * 16 + std::mem::size_of::<u64>() + 4;
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -391,6 +391,12 @@ pub(crate) fn encode_response(response: SamplerResponse) -> io::Result<Vec<u8>> 
             let mut payload = vec![0_u8; TREE_USAGE_PAYLOAD_BYTES];
             payload[..4].copy_from_slice(&usage.process_count.to_be_bytes());
             payload[4..12].copy_from_slice(&cpu_nanos.to_be_bytes());
+            payload[12..20].copy_from_slice(
+                &usage
+                    .quiet_key
+                    .map_or(0, std::num::NonZeroU64::get)
+                    .to_be_bytes(),
+            );
             (STATUS_TREE_USAGE, payload)
         }
         SamplerResponse::Snapshot(snapshot) => {
@@ -556,6 +562,9 @@ pub(crate) fn decode_response(
             Ok(SamplerResponse::TreeUsage(ProcessTreeUsage {
                 process_count,
                 cpu_time: Duration::from_nanos(cpu_nanos),
+                quiet_key: std::num::NonZeroU64::new(u64::from_be_bytes(
+                    payload[12..20].try_into().unwrap(),
+                )),
             }))
         }
         STATUS_SNAPSHOT => decode_process_snapshot(payload).map(SamplerResponse::Snapshot),
@@ -729,6 +738,7 @@ mod tests {
         let response = SamplerResponse::TreeUsage(ProcessTreeUsage {
             process_count: 7,
             cpu_time: Duration::from_nanos(12_345_678_901),
+            quiet_key: std::num::NonZeroU64::new(123),
         });
         let encoded = encode_response(response.clone()).unwrap();
         let header: [u8; RESPONSE_HEADER_BYTES] =
@@ -737,6 +747,16 @@ mod tests {
             decode_response(header, &encoded[RESPONSE_HEADER_BYTES..]).unwrap(),
             response,
         );
+
+        let mut waiting = encoded.clone();
+        waiting[RESPONSE_HEADER_BYTES + 12..].fill(0);
+        assert!(matches!(
+            decode_response(header, &waiting[RESPONSE_HEADER_BYTES..]).unwrap(),
+            SamplerResponse::TreeUsage(ProcessTreeUsage {
+                quiet_key: None,
+                ..
+            })
+        ));
 
         // A tree always holds its root; an empty one is a corrupt answer.
         let mut empty = encoded.clone();

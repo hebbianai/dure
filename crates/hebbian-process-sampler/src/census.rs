@@ -1,8 +1,8 @@
 //! The process census: the machine's processes listed in this process into a
 //! table, shared by every caller in this process and cached for the freshness
 //! window. A command line is read only when a request needs it: for an agent,
-//! each level of the tree asked about down to the one that holds it; for a
-//! snapshot, every process.
+//! each level of the tree asked about down to the one that holds it. For
+//! load, only possible wait commands. For a snapshot, every process.
 
 use crate::agents::classify_agent;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -11,7 +11,7 @@ use crate::os::listing;
 use crate::os::process_session_id;
 use crate::os::{process_cpu_time, process_start_time};
 use crate::{
-    AgentProcess, AgentProvider, ForegroundProcess, ProcessRecord, ProcessSnapshot,
+    AgentProcess, AgentProvider, DureWait, ForegroundProcess, ProcessRecord, ProcessSnapshot,
     ProcessTreeUsage,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -93,6 +93,8 @@ enum Needed {
     /// Those that decide the nearest agent in a tree: each level from its root
     /// down to the first that holds an agent.
     NearestAgentOf(u32),
+    /// Only potential CLI launchers below this provider.
+    WaitLaunchersOf(u32),
     All,
 }
 
@@ -256,27 +258,18 @@ impl SharedSamplerState {
 
     pub(crate) fn process_tree_usage(&self, root_pid: u32) -> io::Result<Option<ProcessTreeUsage>> {
         self.refresh(RefreshKind::Cached)?;
-        let members = self
-            .lock()?
-            .table
-            .as_ref()
-            .map_or_else(|| vec![root_pid], |table| table.tree_members(root_pid));
-        // The census gives the shape; each member's counters are read now, so
-        // a process that exited since the census drops out instead of
-        // contributing a stale total. The root comes first.
-        let mut cpu_times = members.into_iter().map(process_cpu_time);
-        let Some(Some(root_cpu_time)) = cpu_times.next() else {
-            return Ok(None);
-        };
-        let mut usage = ProcessTreeUsage {
-            process_count: 1,
-            cpu_time: root_cpu_time,
-        };
-        for cpu_time in cpu_times.flatten() {
-            usage.process_count = usage.process_count.saturating_add(1);
-            usage.cpu_time = usage.cpu_time.saturating_add(cpu_time);
-        }
-        Ok(Some(usage))
+        let members = self.with_command_lines(
+            Needed::WaitLaunchersOf(root_pid),
+            OBSERVATION_SAMPLE_TIMEOUT,
+            |state| {
+                let table = state
+                    .table
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("process table unavailable"))?;
+                Ok(table.load_members(root_pid))
+            },
+        )?;
+        Ok(tree_usage(members, process_cpu_time))
     }
 
     pub(crate) fn process_snapshot(&self) -> io::Result<ProcessSnapshot> {
@@ -417,7 +410,7 @@ impl SharedSamplerState {
             let mut state = self.lock()?;
             if let Some(table) = state.table.as_mut() {
                 for read in read {
-                    table.learn(read.pid, read.start_time, read.command, read.stuck);
+                    table.learn(read);
                 }
             }
         }
@@ -506,6 +499,49 @@ impl SamplerState {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LoadMember {
+    pid: u32,
+    start_time: Option<u64>,
+    waiting: bool,
+}
+
+/// Only live members count. A child that exited since the census takes
+/// neither its CPU nor its wait with it. Keep the root first and sort the
+/// others so that a different listing order never restarts the quiet hour.
+fn tree_usage(
+    mut members: Vec<LoadMember>,
+    cpu: impl Fn(u32) -> Option<Duration>,
+) -> Option<ProcessTreeUsage> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::num::NonZeroU64;
+
+    let (root, rest) = members.split_first_mut()?;
+    let mut cpu_time = cpu(root.pid)?;
+    let mut process_count = 1;
+    let mut waiting = false;
+    let mut key = DefaultHasher::new();
+    (root.pid, root.start_time).hash(&mut key);
+    rest.sort_unstable_by_key(|member| member.pid);
+    for member in rest {
+        if let Some(time) = cpu(member.pid) {
+            process_count += 1;
+            cpu_time = cpu_time.saturating_add(time);
+            (member.pid, member.start_time).hash(&mut key);
+            waiting |= member.waiting;
+        }
+    }
+    Some(ProcessTreeUsage {
+        process_count,
+        cpu_time,
+        quiet_key: if waiting {
+            None
+        } else {
+            NonZeroU64::new(key.finish().max(1))
+        },
+    })
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ProcessTable {
     pub(crate) children: HashMap<u32, Vec<u32>>,
@@ -520,9 +556,16 @@ pub(crate) struct ProcessTable {
     /// Processes shown by name because the read of their command line is
     /// stuck: any of them may be an agent.
     pub(crate) hidden: HashSet<u32>,
-    /// Where each listed process's record is, for its command line.
-    pub(crate) record_of: HashMap<u32, usize>,
+    /// Index and private observations that stay out of process snapshots.
+    pub(crate) record_of: HashMap<u32, Entry>,
     pub(crate) command_bytes: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Entry {
+    index: usize,
+    start_time: Option<u64>,
+    wait: Option<DureWait>,
 }
 
 /// What a listed process's command line is read against later.
@@ -539,7 +582,7 @@ impl Unread {
     /// The command line of `pid` while it is still the process listed. A pid
     /// reused before or during the read starts later, so one check after it
     /// tells.
-    fn read_command_line(&self, pid: u32) -> Option<String> {
+    fn read_command_line(&self, pid: u32) -> Option<(String, Option<DureWait>)> {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         return listing::command_line(pid)
             .filter(|_| self.start_time.is_some() && process_start_time(pid) == self.start_time);
@@ -603,7 +646,14 @@ impl ProcessTable {
                     foreground_process_group: process.foreground_process_group,
                 },
             );
-            table.record_of.insert(process.pid, table.records.len());
+            table.record_of.insert(
+                process.pid,
+                Entry {
+                    index: table.records.len(),
+                    start_time: process.start_time,
+                    wait: None,
+                },
+            );
             table.records.push(ProcessRecord {
                 pid: process.pid,
                 parent_pid: process.parent_pid,
@@ -649,13 +699,30 @@ impl ProcessTable {
                 }
                 Vec::new()
             }
+            Needed::WaitLaunchersOf(root) => self
+                .tree_members(root)
+                .into_iter()
+                .skip(1)
+                .filter_map(|pid| {
+                    let process = self.unread.get(&pid)?;
+                    (!process.zombie && DureWait::possible_launcher(&process.name))
+                        .then(|| (pid, process.clone()))
+                })
+                .collect(),
             Needed::All => self.unread.keys().copied().filter_map(unread).collect(),
         }
     }
 
     /// `command` read for `pid`, kept while `pid` is still the process this
     /// table listed with `start_time`.
-    fn learn(&mut self, pid: u32, start_time: Option<u64>, command: String, stuck: bool) {
+    fn learn(&mut self, read: reader::Read) {
+        let reader::Read {
+            pid,
+            start_time,
+            command,
+            stuck,
+            wait,
+        } = read;
         if self
             .unread
             .get(&pid)
@@ -671,11 +738,11 @@ impl ProcessTable {
             self.agents.insert(pid, provider);
         }
         let command = bounded_process_command(&command);
-        let Some(record) = self
-            .record_of
-            .get(&pid)
-            .and_then(|at| self.records.get_mut(*at))
-        else {
+        let Some(entry) = self.record_of.get_mut(&pid) else {
+            return;
+        };
+        entry.wait = wait;
+        let Some(record) = self.records.get_mut(entry.index) else {
             return;
         };
         if self.command_bytes.saturating_add(command.len()) > MAX_COMMAND_TEXT_BYTES {
@@ -837,6 +904,23 @@ impl ProcessTable {
         members
     }
 
+    fn load_members(&self, root_pid: u32) -> Vec<LoadMember> {
+        self.tree_members(root_pid)
+            .into_iter()
+            .map(|pid| {
+                let entry = self.record_of.get(&pid).copied().unwrap_or_default();
+                LoadMember {
+                    pid,
+                    start_time: entry.start_time,
+                    waiting: pid != root_pid
+                        && entry
+                            .wait
+                            .is_some_and(|wait| wait.waiting(self.children.contains_key(&pid))),
+                }
+            })
+            .collect()
+    }
+
     fn nearest_foreground(&self, root_pid: u32) -> Option<u32> {
         let mut queue = VecDeque::from([root_pid]);
         let mut seen = HashSet::new();
@@ -976,6 +1060,84 @@ mod tests {
 
         assert!(table.records.is_empty());
         assert!(!table.session_ids_incomplete);
+    }
+
+    #[test]
+    fn a_quiet_tree_compares_live_members_and_their_start_times_in_any_order() {
+        let member = |pid, start| LoadMember {
+            pid,
+            start_time: Some(start),
+            waiting: false,
+        };
+        let key = |members| {
+            tree_usage(members, |pid| (pid != 19).then_some(Duration::ZERO))
+                .unwrap()
+                .quiet_key
+        };
+        let root = member(10, 1);
+        let helper = member(11, 2);
+        let command = member(12, 3);
+        let first = key(vec![root, helper, command]);
+        assert!(first.is_some());
+        let exited_wait = LoadMember {
+            waiting: true,
+            ..member(19, 2)
+        };
+        assert_eq!(first, key(vec![root, exited_wait, command, helper]));
+        assert_ne!(first, key(vec![root, helper, member(13, 3)]));
+        assert_ne!(first, key(vec![root, helper, member(12, 4)]));
+    }
+
+    #[test]
+    fn a_queued_turn_explains_silence_until_it_starts_its_command() {
+        let mut table = ProcessTable::default();
+        table.children.insert(10, vec![11, 12]);
+        table.record_of.insert(
+            11,
+            Entry {
+                wait: Some(DureWait::Turn),
+                ..Entry::default()
+            },
+        );
+        let usage = |table: &ProcessTable| {
+            tree_usage(table.load_members(10), |_| Some(Duration::from_secs(1))).unwrap()
+        };
+        let queued = usage(&table);
+        assert_eq!(queued.quiet_key, None);
+        assert_eq!(queued.process_count, 3);
+        assert_eq!(queued.cpu_time, Duration::from_secs(3));
+        table.children.insert(10, vec![11]);
+        table.children.insert(11, vec![13]);
+        let running = usage(&table);
+        assert_eq!(running.process_count, queued.process_count);
+        assert!(running.quiet_key.is_some());
+        table.record_of.get_mut(&11).unwrap().wait = Some(DureWait::Wait);
+        assert_eq!(usage(&table).quiet_key, None);
+    }
+
+    #[test]
+    fn load_samples_only_request_arguments_for_possible_waits_below_the_root() {
+        let mut table = ProcessTable::default();
+        table.children.insert(10, vec![11, 12]);
+        table.children.insert(11, vec![13]);
+        for (pid, name) in [
+            (10, "node"),
+            (11, "sh"),
+            (12, "cat"),
+            (13, "node"),
+            (14, "dure"),
+        ] {
+            table.unread.insert(
+                pid,
+                Unread {
+                    start_time: Some(1),
+                    name: name.into(),
+                    zombie: false,
+                },
+            );
+        }
+        let asked = table.unread(Needed::WaitLaunchersOf(10));
+        assert_eq!(asked.iter().map(|(pid, _)| *pid).collect::<Vec<_>>(), [13]);
     }
 
     #[test]
@@ -1573,7 +1735,7 @@ echo $!"#,
     #[test]
     fn a_command_line_is_kept_only_for_the_process_listed() {
         let mut table = ProcessTable::default();
-        table.record_of.insert(9, 0);
+        table.record_of.insert(9, Entry::default());
         table.records.push(ProcessRecord {
             pid: 9,
             parent_pid: 1,
@@ -1589,10 +1751,17 @@ echo $!"#,
             },
         );
         // A reused pid's command line is not this process's.
-        table.learn(9, Some(200), "/usr/local/bin/claude".into(), false);
+        let read = |start_time| reader::Read {
+            pid: 9,
+            start_time: Some(start_time),
+            command: "/usr/local/bin/claude".into(),
+            stuck: false,
+            wait: None,
+        };
+        table.learn(read(200));
         assert!(table.agents.is_empty());
         assert!(table.unread.contains_key(&9));
-        table.learn(9, Some(100), "/usr/local/bin/claude".into(), false);
+        table.learn(read(100));
         assert_eq!(table.agents.get(&9), Some(&AgentProvider::Claude));
         assert_eq!(table.records[0].command, "/usr/local/bin/claude");
         assert!(table.unread.is_empty());
@@ -1604,7 +1773,13 @@ echo $!"#,
         let long = "x".repeat(MAX_COMMAND_BYTES);
         let fits = MAX_COMMAND_TEXT_BYTES / MAX_COMMAND_BYTES;
         for pid in 1..=u32::try_from(fits + 1).unwrap() {
-            table.record_of.insert(pid, table.records.len());
+            table.record_of.insert(
+                pid,
+                Entry {
+                    index: table.records.len(),
+                    ..Entry::default()
+                },
+            );
             table.records.push(ProcessRecord {
                 pid,
                 parent_pid: 0,
@@ -1619,7 +1794,13 @@ echo $!"#,
                     zombie: false,
                 },
             );
-            table.learn(pid, Some(1), long.clone(), false);
+            table.learn(reader::Read {
+                pid,
+                start_time: Some(1),
+                command: long.clone(),
+                stuck: false,
+                wait: None,
+            });
         }
         assert!(table.records_truncated);
         assert_eq!(table.command_bytes, fits * MAX_COMMAND_BYTES);

@@ -223,6 +223,7 @@ mod tests {
             &current,
             ProcessLoadObservation {
                 load,
+                quiet_key: None,
                 current_until: Instant::now() + Duration::from_secs(60),
             },
         )
@@ -237,6 +238,7 @@ mod tests {
                 &fence(2),
                 ProcessLoadObservation {
                     load,
+                    quiet_key: None,
                     current_until: Instant::now() + Duration::from_secs(60),
                 },
             ),
@@ -248,6 +250,7 @@ mod tests {
             &current,
             ProcessLoadObservation {
                 load,
+                quiet_key: None,
                 current_until: Instant::now(),
             },
         )
@@ -258,6 +261,7 @@ mod tests {
             &current,
             ProcessLoadObservation {
                 load,
+                quiet_key: None,
                 current_until: Instant::now() + Duration::from_secs(60),
             },
         )
