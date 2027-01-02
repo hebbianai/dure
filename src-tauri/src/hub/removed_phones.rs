@@ -264,12 +264,7 @@ impl<'a> RemovedPhones<'a> {
 
     /// Their device ids, the oldest first.
     pub(super) fn ids(&self) -> Vec<String> {
-        let phones = self.all(&self.lock());
-        phones
-            .into_iter()
-            .filter(|p| p.waiting_for_record.is_none())
-            .map(|phone| phone.device_id)
-            .collect()
+        ids_of(self.all(&self.lock()))
     }
 
     pub(super) fn waiting(&self, id: &str) -> Vec<String> {
@@ -429,21 +424,42 @@ impl<'a> RemovedPhones<'a> {
         }
     }
 
-    /// Whether anything is being removed, also what still waits for its record.
-    pub(super) fn any(&self) -> bool {
-        !self.all(&self.lock()).is_empty()
+    /// All of them, also what still waits for its record. Unlike the other
+    /// reads, this one says when it failed.
+    pub(super) fn read(&self) -> Result<Vec<RemovedPhone>, String> {
+        self.try_all(&self.lock())
     }
 
-    /// As [`Self::update`], for each of them.
-    pub(super) fn update_all(&self, mut change: impl FnMut(&mut RemovedPhone)) {
+    /// The removal `device_id`, and the device ids of all. None only where it is
+    /// over: a try that took a failed read for that would end with the keys still
+    /// there.
+    pub(super) fn for_a_try(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<(RemovedPhone, Vec<String>)>, String> {
+        let phones = self.read()?;
+        let phone = phones.iter().find(|one| one.device_id == device_id);
+        Ok(phone.cloned().map(|phone| (phone, ids_of(phones))))
+    }
+
+    /// As [`Self::update`], for each of them. Returns whether they could be read.
+    pub(super) fn update_all(&self, mut change: impl FnMut(&mut RemovedPhone)) -> bool {
         let mut unwritten = self.lock();
-        for before in self.all(&unwritten) {
+        let phones = match self.try_all(&unwritten) {
+            Ok(phones) => phones,
+            Err(error) => {
+                eprintln!("[hub] {error}");
+                return false;
+            }
+        };
+        for before in phones {
             let mut phone = before.clone();
             change(&mut phone);
             if phone != before {
                 self.write(&mut unwritten, phone);
             }
         }
+        true
     }
 
     /// Held for each change, so the two places never tell two stories.
@@ -453,10 +469,14 @@ impl<'a> RemovedPhones<'a> {
     }
 
     fn all(&self, unwritten: &[RemovedPhone]) -> Vec<RemovedPhone> {
-        let written = self.kept().and_then(Kept::read).unwrap_or_else(|error| {
+        self.try_all(unwritten).unwrap_or_else(|error| {
             eprintln!("[hub] {error}");
-            Listed::default()
-        });
+            unwritten.to_vec()
+        })
+    }
+
+    fn try_all(&self, unwritten: &[RemovedPhone]) -> Result<Vec<RemovedPhone>, String> {
+        let written = self.kept().and_then(Kept::read)?;
         let newer = |phone: &RemovedPhone| {
             !unwritten
                 .iter()
@@ -464,7 +484,7 @@ impl<'a> RemovedPhones<'a> {
         };
         let mut phones: Vec<_> = written.phones.into_iter().filter(newer).collect();
         phones.extend_from_slice(unwritten);
-        phones
+        Ok(phones)
     }
 
     fn write(&self, unwritten: &mut Vec<RemovedPhone>, phone: RemovedPhone) {
@@ -485,6 +505,15 @@ impl<'a> RemovedPhones<'a> {
             unwritten.push(phone);
         }
     }
+}
+
+/// The device ids of those that no longer wait for their record.
+fn ids_of(phones: Vec<RemovedPhone>) -> Vec<String> {
+    let phones = phones.into_iter();
+    phones
+        .filter(|phone| phone.waiting_for_record.is_none())
+        .map(|phone| phone.device_id)
+        .collect()
 }
 
 /// Remove `phone` from this computer with `cut`, whose answer this returns.

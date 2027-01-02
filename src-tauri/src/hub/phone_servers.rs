@@ -55,6 +55,37 @@ pub(super) fn is_recorded(list: &Result<Vec<Pairing>, ()>, id: &str, server: &Ro
         })
 }
 
+/// Says which pairings and servers it means to switch the server `host` off for
+/// the phone of the pairing `id`. `now` is where the app's list has it, and Hmux
+/// switches the address it recorded. Where nothing says which they are, more are
+/// meant and not fewer: the removal wins.
+pub(super) fn switched_off<'a>(
+    list: &'a Result<Vec<Pairing>, ()>,
+    id: &str,
+    host: &'a str,
+    now: Option<Route>,
+) -> impl Fn(&str, &Route) -> bool + 'a {
+    let list = list.as_deref().unwrap_or_default();
+    let own = list.iter().find(|p| p.device_id == id);
+    let is_phone = move |p: &Pairing| own.is_none_or(|own| p.fingerprint == own.fingerprint);
+    move |pairing, server| {
+        let address = (&server.host, server.port, &server.user);
+        let recorded = || {
+            let pairings = list.iter().filter(|p| is_phone(p));
+            let mut rows = pairings.flat_map(|p| &p.hosts);
+            rows.any(|Row { host: row, .. }| {
+                row.id == host && (&row.host, row.port, &row.user) == address
+            })
+        };
+        // A pairing that Hmux doesn't name can't be told from this phone's.
+        let of_phone = list.iter().find(|p| p.device_id == pairing);
+        of_phone.is_none_or(is_phone)
+            && (now.as_ref().map_or(list.is_empty(), |now| {
+                (&now.host, now.port, &now.user) == address
+            }) || recorded())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Destination {
@@ -1067,7 +1098,9 @@ pub(crate) fn switch(
         || registry()?.list(None).map_err(|_| ()),
         |on| {
             if !on {
-                return apply(false);
+                let list = list();
+                let is_it = || switched_off(&list, id, host, server());
+                return removed_keys::turn_off(&removed, is_it, || apply(false));
             }
             let recorded = |server: &Route| is_recorded(&list(), id, server);
             removed_keys::turn_on(&removed, id, server, recorded, || apply(true))

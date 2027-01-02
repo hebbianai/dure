@@ -1,6 +1,6 @@
 //! A removal against records that are kept, printed and changed as Hmux does.
 
-use super::super::phone_servers::{is_recorded, Pairing};
+use super::super::phone_servers::{is_recorded, switched_off, Pairing};
 use super::super::removed_phones::tests::{certificate, cut, known, Keys, Servers};
 use super::super::removed_phones::{attempt, remove, stop, Asks, Removal, Tried, Unwritten};
 use super::*;
@@ -12,6 +12,7 @@ use std::sync::Mutex;
 const REMOVED: &str = "removed";
 const IN_USE: &str = "in-use";
 const KEY: &str = "SHA256:phone";
+const FILE: &str = "hub-removed-phones.json";
 
 /// Hmux, its records, and the servers, all of which know the phone by one key.
 pub(crate) struct Hmux {
@@ -27,6 +28,8 @@ pub(crate) struct Hmux {
     asked: Mutex<Vec<String>>,
     /// Turned on once the removed device's own keys were asked for.
     meanwhile: Mutex<Option<&'static str>>,
+    /// How many more steps of a try can't read what is being removed.
+    unreadable: Mutex<u8>,
 }
 
 fn route(server: &str) -> Route {
@@ -80,6 +83,7 @@ impl Hmux {
             no_switch: false,
             asked: Mutex::default(),
             meanwhile: Mutex::default(),
+            unreadable: Mutex::default(),
         }
     }
 
@@ -88,7 +92,18 @@ impl Hmux {
     }
 
     pub(crate) fn take(&self, id: &str, whose: Whose, forget: bool) -> Result<Taken, String> {
+        let mut unreadable = self.unreadable.lock().unwrap();
+        let (file, aside) = (self.home.path().join(FILE), self.home.path().join("aside"));
+        if *unreadable > 0 {
+            std::fs::rename(&file, &aside).unwrap();
+            std::fs::create_dir(&file).unwrap();
+        }
         let taken = take(self, &self.removed(), id, whose, forget);
+        if *unreadable > 0 {
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(&aside, &file).unwrap();
+            *unreadable -= 1;
+        }
         if let Some(server) = self.meanwhile.lock().unwrap().take() {
             self.turn_on(IN_USE, server);
         }
@@ -175,13 +190,17 @@ impl Hmux {
         AccessOutcome::Unreachable
     }
 
-    fn is_recorded(&self, id: &str, server: &Route) -> bool {
+    fn listed(&self) -> Result<Vec<Pairing>, ()> {
         #[derive(Deserialize)]
         struct Report {
             devices: Vec<Pairing>,
         }
         let list: Report = serde_json::from_str(&self.print()).unwrap();
-        is_recorded(&Ok(list.devices), id, server)
+        Ok(list.devices)
+    }
+
+    fn is_recorded(&self, id: &str, server: &Route) -> bool {
+        is_recorded(&self.listed(), id, server)
     }
 
     /// The switch in the app.
@@ -200,14 +219,23 @@ impl Hmux {
         self.turn_on_as(id, server, || self.on(server));
     }
 
+    /// The switch in the app, which has the server at `now`.
+    fn turn_off(&self, id: &str, server: &str, now: Option<Route>) {
+        let list = self.listed();
+        let row = serde_json::from_value(row(server, true, None)).unwrap();
+        let is_it = || switched_off(&list, id, server, now);
+        turn_off(&self.removed(), is_it, || self.off(id, &row)).unwrap();
+    }
+
     /// The app ends after the switch wrote its note, and `sent` says whether the
     /// key went out.
     fn turn_on_and_crash(&self, id: &str, server: &str, sent: bool) {
-        self.removed().note(&TurnedOn {
+        let note = TurnedOn {
             certain: !self.is_recorded(id, &route(server)),
             device_id: id.into(),
             server: route(server),
-        });
+        };
+        self.removed().note(&note, &[REMOVED.to_string()]);
         if sent {
             self.on_unanswered(server);
         }
@@ -370,7 +398,7 @@ async fn a_server_turned_on_since_stays_and_the_unreachable_one_is_asked_until_i
         assert_eq!(hmux(&keys).lets_in(), ["later"]);
         let on_record = hmux(&keys).on_record(IN_USE);
         assert_eq!(on_record, Some(vec!["later".to_string()]));
-        assert!(!hmux(&keys).removed().any());
+        assert!(hmux(&keys).removed().read().unwrap().is_empty());
     }
 }
 
@@ -386,7 +414,7 @@ async fn stop_asks_once_more_and_keeps_the_pairing_with_its_later_server() {
         assert!(hmux(&keys)
             .asked()
             .contains(&format!("off far for {IN_USE}")));
-        assert!(!hmux(&keys).removed().any());
+        assert!(hmux(&keys).removed().read().unwrap().is_empty());
         let left = if back {
             vec!["later"]
         } else {
@@ -433,7 +461,7 @@ async fn a_pairing_recorded_again_after_the_removal_is_left_alone() {
     let keys = restart(keys);
     assert_eq!(ask(&keys).await, Tried::Done);
     assert_eq!(hmux(&keys).lets_in(), ["later"]);
-    assert!(!hmux(&keys).removed().any());
+    assert!(hmux(&keys).removed().read().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -477,7 +505,7 @@ async fn a_server_that_may_have_been_turned_on_before_is_taken_and_named() {
             assert_eq!(says(&keys), (vec![], vec![server.to_string()]));
             press_stop(&keys).await;
             assert_eq!(ask(&keys).await, Tried::Done);
-            assert!(!hmux(&keys).removed().any());
+            assert!(hmux(&keys).removed().read().unwrap().is_empty());
         }
     }
 }
@@ -494,7 +522,7 @@ async fn a_server_that_keeps_its_key_is_not_said_to_have_lost_it() {
     // Stop forgets it, which takes no key either.
     press_stop(&keys).await;
     assert_eq!(hmux(&keys).lets_in(), ["far"]);
-    assert!(!hmux(&keys).removed().any());
+    assert!(hmux(&keys).removed().read().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -519,7 +547,7 @@ async fn a_removal_from_before_this_change_goes_on_as_it_did() {
         "asked": true, "servers": [], "pairings": [IN_USE], "connections": [],
         "left": [{ "name": "far", "failure": "No route to host", "holdsKey": true }]
     }]});
-    let path = hmux(&keys).home.path().join("hub-removed-phones.json");
+    let path = hmux(&keys).home.path().join(FILE);
     std::fs::write(&path, file.to_string()).unwrap();
     let as_before = ["list", "list", "revoke in-use forget=false"];
     assert_eq!(ask(&keys).await, Tried::Later);
@@ -652,6 +680,97 @@ async fn a_removal_that_begins_during_a_switch_takes_that_server_too() {
     assert_eq!(hmux.lets_in(), ["far"]);
 }
 
+/// So did one that the person starts while the switch still asks Hmux what it has
+/// on record.
+#[tokio::test]
+async fn a_removal_that_begins_before_the_note_is_not_noted() {
+    let keys = keys(Hmux::with(
+        &[(REMOVED, &["far"]), (IN_USE, &["far"])],
+        &["far"],
+    ));
+    hmux(&keys).removed().begin(RemovedPhone::code("code"));
+    let hmux = hmux(&keys);
+    let answer: Result<_, ()> = turn_on(
+        &hmux.removed(),
+        IN_USE,
+        || Some(route("later")),
+        |route| {
+            let phone = RemovedPhone::new(REMOVED, Some("Phone".into()), Vec::new());
+            hmux.removed().begin(phone);
+            hmux.is_recorded(IN_USE, route)
+        },
+        || Ok(hmux.on("later")),
+    );
+    answer.unwrap();
+    assert_eq!(hmux.removed().get("code").unwrap().later.len(), 1);
+    assert!(hmux.removed().get(REMOVED).unwrap().later.is_empty());
+    ask(&keys).await;
+    assert_eq!(hmux.lets_in(), ["far"]);
+}
+
+/// The server may be out of reach just then. Its key is the removal's again.
+#[tokio::test]
+async fn a_server_turned_off_without_an_answer_loses_its_key_in_a_later_try() {
+    let moved = Some(Route {
+        host: "moved.example.invalid".into(),
+        ..route("later")
+    });
+    // As it was, at another address in the app's list, and gone from there.
+    for now in [Some(route("later")), moved, None] {
+        let keys = removed_with_one_unreachable().await;
+        hmux(&keys).turn_on(IN_USE, "later");
+        hmux(&keys).turn_on(IN_USE, "other");
+        hmux(&keys).unreachable.lock().unwrap().insert("later");
+        hmux(&keys).turn_off(IN_USE, "later", now);
+        assert_eq!(hmux(&keys).lets_in(), ["far", "later", "other"]);
+        assert_eq!(ask(&keys).await, Tried::Later);
+        assert_eq!(hmux(&keys).lets_in(), ["far", "later", "other"]);
+        hmux(&keys).is_back("later");
+        assert_eq!(ask(&keys).await, Tried::Later);
+        assert_eq!(hmux(&keys).lets_in(), ["far", "other"]);
+        hmux(&keys).is_back("far");
+        assert_eq!(ask(&keys).await, Tried::Done);
+        assert_eq!(hmux(&keys).lets_in(), ["other"]);
+    }
+}
+
+/// Another phone's server at the same address stays noted.
+#[test]
+fn a_switch_is_that_of_its_own_phone() {
+    let hmux = Hmux::with(
+        &[(REMOVED, &["far"]), (IN_USE, &["far"]), ("other", &["far"])],
+        &[],
+    );
+    hmux.records.lock().unwrap()[2]["fingerprint"] = "SHA256:other".into();
+    let list = hmux.listed();
+    let is_it = switched_off(&list, REMOVED, "far", Some(route("far")));
+    assert!(is_it(IN_USE, &route("far")));
+    assert!(!is_it("other", &route("far")));
+    assert!(!is_it(IN_USE, &route("near")));
+    // Nothing tells them apart, and then the removal wins.
+    assert!(switched_off(&Err(()), REMOVED, "far", None)(
+        "other",
+        &route("near")
+    ));
+}
+
+/// A try that can't read what is being removed has not found that it is over.
+#[tokio::test]
+async fn a_failed_read_in_a_try_takes_nothing_for_gone() {
+    for steps in [1, 2] {
+        let keys = keys(Hmux::with(
+            &[(REMOVED, &["near"]), (IN_USE, &["near"])],
+            &[],
+        ));
+        begin(&keys, REMOVED).await;
+        *hmux(&keys).unreadable.lock().unwrap() = steps;
+        assert_eq!(ask(&keys).await, Tried::Later);
+        assert_eq!(ask(&keys).await, Tried::Done);
+        assert!(hmux(&keys).lets_in().is_empty());
+        assert_eq!(hmux(&keys).on_record(REMOVED), None);
+    }
+}
+
 #[tokio::test]
 async fn two_removals_of_one_key_take_what_was_there_and_leave_what_came_after_both() {
     let keys = keys(Hmux::with(
@@ -674,7 +793,7 @@ async fn two_removals_of_one_key_take_what_was_there_and_leave_what_came_after_b
     ask_for(&keys, "second", Asks::TheApp).await;
     ask(&keys).await;
     assert_eq!(hmux(&keys).lets_in(), ["later"]);
-    assert!(!hmux(&keys).removed().any());
+    assert!(hmux(&keys).removed().read().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -691,7 +810,7 @@ async fn removing_the_pairing_in_use_later_takes_its_later_servers_too() {
         ask_for(&keys, first, Asks::TheApp).await;
         ask_for(&keys, second, Asks::TheApp).await;
         assert!(hmux(&keys).lets_in().is_empty());
-        assert!(!hmux(&keys).removed().any());
+        assert!(hmux(&keys).removed().read().unwrap().is_empty());
     }
 }
 
@@ -722,14 +841,15 @@ async fn a_note_counts_for_its_own_route_only() {
     let keys = removed_with_one_unreachable().await;
     hmux(&keys).is_back("far");
     let removed = hmux(&keys).removed();
-    removed.note(&TurnedOn {
+    let note = TurnedOn {
         device_id: IN_USE.into(),
         server: Route {
             ssh_config_alias: Some("through-a-bastion".into()),
             ..route("far")
         },
         certain: true,
-    });
+    };
+    removed.note(&note, &[REMOVED.to_string()]);
     assert_eq!(ask(&keys).await, Tried::Done);
     assert!(hmux(&keys).lets_in().is_empty());
 }

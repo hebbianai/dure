@@ -21,7 +21,8 @@
 //!
 //! [`turn_on`] notes a server before its key is sent. A note counts once Dure
 //! knows that the server was turned on after the removal: no record named the
-//! server when the note was written, or Hmux has answered. Without such a note,
+//! server when the note was written, or Hmux has answered. [`turn_off`] takes it
+//! back before the server is asked. Without such a note,
 //! and where a server has no switch of its own, the removal takes the key and
 //! names the server ([`RemovedPhone::taken`]).
 //!
@@ -307,7 +308,7 @@ pub(super) fn take(
     let mut taken = Taken::default();
     // Read here and not by who asks: a server may be turned on until this has
     // its turn.
-    let Some(removal) = removed.get(device_id) else {
+    let Some((removal, removing)) = removed.for_a_try(device_id)? else {
         return Ok(taken);
     };
     let ids = match whose {
@@ -321,7 +322,7 @@ pub(super) fn take(
     let listed = pairings_listed(&listing, &ids)?;
     let mut look = Look {
         records: records_of(&listing)?,
-        removing: removed.ids(),
+        removing,
         removal,
     };
     for id in listed {
@@ -525,7 +526,10 @@ pub(super) fn turn_on<E>(
     names: impl FnOnce(&Route) -> bool,
     send: impl FnOnce() -> Result<AccessOutcome, E>,
 ) -> Result<AccessOutcome, E> {
-    let Some(route) = removed.any().then(&server).flatten() else {
+    // Before anything else is asked: what begins from here on comes after this.
+    let under_way = removed.read().unwrap_or_default();
+    let under_way: Vec<String> = under_way.into_iter().map(|one| one.device_id).collect();
+    let Some(route) = (!under_way.is_empty()).then(&server).flatten() else {
         return send();
     };
     let note = TurnedOn {
@@ -533,7 +537,7 @@ pub(super) fn turn_on<E>(
         device_id: device_id.to_string(),
         server: route,
     };
-    let new = removed.note(&note);
+    let new = removed.note(&note, &under_way);
     let answer = send();
     match answer {
         Ok(
@@ -554,6 +558,33 @@ pub(super) fn turn_on<E>(
     answer
 }
 
+/// Turn a server off with `send`. It is the removals' again before the switch is
+/// asked, which may not reach the server: a later try has to take the key then.
+/// `is_it` says whether a pairing and a server are those that are switched.
+pub(super) fn turn_off<E, I: Fn(&str, &Route) -> bool>(
+    removed: &RemovedPhones<'_>,
+    is_it: impl FnOnce() -> I,
+    send: impl FnOnce() -> Result<AccessOutcome, E>,
+) -> Result<AccessOutcome, E> {
+    let no_note = |phones: Vec<RemovedPhone>| phones.iter().all(|phone| phone.later.is_empty());
+    if removed.read().is_ok_and(no_note) {
+        return send();
+    }
+    let is_it = is_it();
+    let withdraw = || {
+        removed.update_all(|phone| {
+            let notes = &mut phone.later;
+            notes.retain(|one| !is_it(&one.device_id, &one.server));
+        })
+    };
+    let withdrawn = withdraw();
+    let answer = send();
+    if !withdrawn {
+        withdraw();
+    }
+    answer
+}
+
 impl TurnedOn {
     fn is_of(&self, other: &Self) -> bool {
         self.device_id == other.device_id && self.server == other.server
@@ -561,18 +592,22 @@ impl TurnedOn {
 }
 
 impl RemovedPhones<'_> {
-    /// Adds `note` to each removal, and returns those that had none such.
-    fn note(&self, note: &TurnedOn) -> Vec<String> {
+    /// Adds `note` to the removals `under_way`, and returns those that had none
+    /// such.
+    fn note(&self, note: &TurnedOn, under_way: &[String]) -> Vec<String> {
         let mut new = Vec::new();
-        self.update_all(
-            |phone| match phone.later.iter_mut().find(|one| one.is_of(note)) {
+        self.update_all(|phone| {
+            if !under_way.contains(&phone.device_id) {
+                return;
+            }
+            match phone.later.iter_mut().find(|one| one.is_of(note)) {
                 Some(before) => before.certain |= note.certain,
                 None => {
                     phone.later.push(note.clone());
                     new.push(phone.device_id.clone());
                 }
-            },
-        );
+            }
+        });
         new
     }
 
