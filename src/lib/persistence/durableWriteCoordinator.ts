@@ -219,21 +219,34 @@ function sameOrder(left: readonly string[], right: readonly string[]): boolean {
 	);
 }
 
-function mergeOrder(
+function orderChanged(
+	baseOrder: readonly string[],
+	candidateOrder: readonly string[],
+): boolean {
+	const baseIds = new Set(baseOrder);
+	const baseSurviving = baseOrder.filter((id) => candidateOrder.includes(id));
+	const candidateBase = candidateOrder.filter((id) => baseIds.has(id));
+	if (!sameOrder(candidateBase, baseSurviving)) return true;
+	// A new entry inserted ahead of a surviving base entry is an explicit
+	// placement rather than a plain append at the end.
+	let seenNew = false;
+	for (const id of candidateOrder) {
+		if (!baseIds.has(id)) seenNew = true;
+		else if (seenNew) return true;
+	}
+	return false;
+}
+
+export function mergeDurableOrder(
 	baseOrder: readonly string[],
 	localOrder: readonly string[],
 	remoteOrder: readonly string[],
 ): string[] {
-	const baseIds = new Set(baseOrder);
-	const baseInLocal = baseOrder.filter((id) => localOrder.includes(id));
-	const baseInRemote = baseOrder.filter((id) => remoteOrder.includes(id));
-	const localBaseOrder = localOrder.filter((id) => baseIds.has(id));
-	const remoteBaseOrder = remoteOrder.filter((id) => baseIds.has(id));
-	const localReordered = !sameOrder(localBaseOrder, baseInLocal);
-	const remoteReordered = !sameOrder(remoteBaseOrder, baseInRemote);
+	const localChanged = orderChanged(baseOrder, localOrder);
+	const remoteChanged = orderChanged(baseOrder, remoteOrder);
 	let order: string[];
-	if (localReordered && !remoteReordered) order = [...localOrder];
-	else if (remoteReordered && !localReordered) order = [...remoteOrder];
+	if (localChanged && !remoteChanged) order = [...localOrder];
+	else if (remoteChanged && !localChanged) order = [...remoteOrder];
 	else {
 		const selected = convergeDurableCas(baseOrder, localOrder, remoteOrder);
 		order = Array.isArray(selected) ? [...selected] : [...remoteOrder];
@@ -270,7 +283,7 @@ export function convergeDurableIdEntities<T extends { id: string }>(
 	const localOrder = local.map((entity) => entity.id as string);
 	const remoteOrder = remote.map((entity) => entity.id as string);
 	const baseOrder = base.map((entity) => entity.id as string);
-	const order = mergeOrder(baseOrder, localOrder, remoteOrder);
+	const order = mergeDurableOrder(baseOrder, localOrder, remoteOrder);
 	return order.flatMap((id) => {
 		const baseEntity = baseById.get(id);
 		const localEntity = localById.get(id);
@@ -339,7 +352,7 @@ export function convergeDurableOrderedStrings(
 	if (!valid(base) || !valid(localValue) || !valid(remoteValue)) {
 		return remoteValue;
 	}
-	const order = mergeOrder(base, localValue, remoteValue);
+	const order = mergeDurableOrder(base, localValue, remoteValue);
 	return order.filter((id) => {
 		const selected = convergeDurableCas(
 			base.includes(id) ? id : DURABLE_FIELD_MISSING,

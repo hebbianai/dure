@@ -66,4 +66,28 @@ describe("shortcut definitions", () => {
 			expect(switchDesktopKeys(outside), String(outside)).toBeUndefined();
 		}
 	});
+
+	it("registers Move pinned agent up/down in Global without default conflicts (#5685)", () => {
+		const global = shortcutGroups().find(
+			(group) => group.group === "settings.shortcuts.group.global",
+		);
+		expect(global?.items.map((item) => item.id)).toEqual(
+			expect.arrayContaining(["move-pinned-up", "move-pinned-down"]),
+		);
+		expect(shortcutChord("move-pinned-up", {})).toEqual({
+			mod: false,
+			shift: false,
+			alt: true,
+			key: "arrowup",
+		});
+		expect(shortcutChord("move-pinned-down", {})).toEqual({
+			mod: false,
+			shift: false,
+			alt: true,
+			key: "arrowdown",
+		});
+		const conflicts = conflictingShortcutIds(resolveShortcuts({}));
+		expect(conflicts.has("move-pinned-up")).toBe(false);
+		expect(conflicts.has("move-pinned-down")).toBe(false);
+	});
 });

@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareChevronRight, SquareTerminal, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareChevronRight, SquareTerminal, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import {
@@ -26,6 +26,8 @@ import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
 import { agentSourcePaneOwnerId } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
+import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
+import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
 import { showErrorToast } from "@/lib/toast";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
 import { partyAgentId } from "@/lib/work/conversationList";
@@ -47,6 +49,8 @@ const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 	removeStart: Trash2,
 	pin: Pin,
 	unpin: PinOff,
+	movePinUp: ArrowUp,
+	movePinDown: ArrowDown,
 	copySessionId: Copy,
 	copyAgentId: Copy,
 	openBeside: Columns2,
@@ -101,6 +105,13 @@ function AgentTitle({ row, agent, name, ...actions }: { row: WorkRow; agent: Age
 	);
 }
 
+export interface WorkRowPinMove {
+	readonly up: boolean;
+	readonly down: boolean;
+	moveUp(): void;
+	moveDown(): void;
+}
+
 type WorkRowMenuPlace =
 	| ({
 			title: string;
@@ -113,6 +124,8 @@ type WorkRowMenuPlace =
 			shortId(id: string): string;
 			/** The row's Start or Resume, while its agent isn't running. */
 			resume?: { run(): void; label: string };
+			/** Reorder actions while the row stands in the Pinned group. */
+			pinMove?: WorkRowPinMove;
 	  };
 
 type WorkRowMenuProps = { row: WorkRow; children: ReactNode } & WorkRowMenuPlace;
@@ -156,6 +169,8 @@ function WorkRowMenuBody({
 	const select = useWorkConversationStore((state) => state.select);
 	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
 	const failedStart = useFailedStart(row);
+	const moveUpHint = formatShortcutLabels(useShortcutKeys("move-pinned-up"));
+	const moveDownHint = formatShortcutLabels(useShortcutKeys("move-pinned-down"));
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
 		resume: () => {
 			if (!dropdown) place.resume?.run();
@@ -171,6 +186,12 @@ function WorkRowMenuBody({
 		},
 		pin: () => setWorkRowPinned(row, true),
 		unpin: () => setWorkRowPinned(row, false),
+		movePinUp: () => {
+			if (!dropdown) place.pinMove?.moveUp();
+		},
+		movePinDown: () => {
+			if (!dropdown) place.pinMove?.moveDown();
+		},
 		copySessionId: () => {
 			if (sessionId) void copyTextToClipboard(sessionId);
 		},
@@ -202,6 +223,7 @@ function WorkRowMenuBody({
 		hasSessionId: Boolean(sessionId),
 		hasAgentId: Boolean(agentId),
 		pinned: row.agent?.pinned !== undefined,
+		pinMove: dropdown ? undefined : place.pinMove,
 		notificationsMuted: notifications.muted,
 		hasWindow: !!agent && !!agentSessionWindowTarget(agent),
 		unread: row.direct && (row.direct.unread > 0 || markedUnread),
@@ -213,11 +235,22 @@ function WorkRowMenuBody({
 	const draw = (entry: WorkRowMenuEntry) => {
 		const { action, label, disabled } = entry;
 		const Icon = ICONS[action];
+		const shortcut =
+			action === "movePinUp"
+				? moveUpHint
+				: action === "movePinDown"
+					? moveDownHint
+					: "";
 		return (
 			<Fragment key={action}>
 				{parted(entry) && <ContextMenuSeparator />}
 				<Item onSelect={run[action]} disabled={disabled} variant={action === "delete" || action === "removeStart" ? "destructive" : "default"}>
 					<Icon /> {label}
+					{shortcut && (
+						<span aria-hidden="true" className="ml-auto pl-4 text-meta text-muted-foreground">
+							{shortcut}
+						</span>
+					)}
 				</Item>
 			</Fragment>
 		);
