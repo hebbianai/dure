@@ -208,19 +208,21 @@ pub async fn mobile_pairing_supports_host_ids(app: tauri::AppHandle) -> Result<b
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneAccess {
-    device_id: String,
-    hosts: Vec<ServerAccess>,
+    pub(crate) device_id: String,
+    pub(crate) hosts: Vec<ServerAccess>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct ServerAccess {
-    id: String,
+pub(crate) struct ServerAccess {
+    pub(crate) id: String,
     installed: bool,
     unconfirmed: bool,
     unmanaged: bool,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(crate) grant: Option<crate::hub::phone_servers::GrantStatus>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccessOutcome {
     Added,
@@ -232,38 +234,74 @@ pub enum AccessOutcome {
     IdentityChanged,
     DestinationChanged,
     NotSent,
+    Removing,
+    KeyPending,
+    KeyConflict,
 }
 
-fn access_command(app: &tauri::AppHandle, verb: &str) -> Result<Command, String> {
-    let (binary, supported) = pairing_cli(app)?;
+pub(crate) const ACCESS_FAILED: &str = "hmux_pairing_access_failed";
+
+fn access_command(app: &tauri::AppHandle, verb: &str) -> Result<(Command, bool), String> {
+    let (binary, supported) = pairing_cli(app).map_err(|error| {
+        if error.contains("hmux_independent_install_pairing_capability_unavailable")
+            || error == "hmux_pairing_update_required"
+        {
+            "hmux_pairing_update_required"
+        } else {
+            ACCESS_FAILED
+        }
+    })?;
     if !supported.access {
         return Err("hmux_pairing_update_required".into());
     }
     let mut command = Command::new(binary);
     command
         .args(["pair", verb, "--json", "--inventory"])
-        .arg(channel_inventory()?);
-    Ok(command)
+        .arg(channel_inventory().map_err(|_| ACCESS_FAILED)?);
+    Ok((command, supported.record))
 }
 
 pub(crate) fn access_report<T: serde::de::DeserializeOwned>(
     command: &mut Command,
 ) -> Result<T, String> {
-    let output = command.output().map_err(|error| error.to_string())?;
+    let output = command.output().map_err(|_| ACCESS_FAILED)?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        return Err(ACCESS_FAILED.into());
     }
-    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+    serde_json::from_slice(&output.stdout).map_err(|_| ACCESS_FAILED.into())
+}
+
+#[derive(Deserialize)]
+struct AccessReport {
+    devices: Vec<PhoneAccess>,
+    #[serde(flatten)]
+    inventory: crate::hub::phone_servers::InventoryReport,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessList {
+    devices: Vec<PhoneAccess>,
+    server_keys: bool,
 }
 
 /// Reads the projection only. No SSH probes or public keys go to the WebView.
-#[tauri::command(async)]
-pub fn mobile_pairing_access(app: tauri::AppHandle) -> Result<Vec<PhoneAccess>, String> {
-    #[derive(Deserialize)]
-    struct Report {
-        devices: Vec<PhoneAccess>,
-    }
-    access_report::<Report>(&mut access_command(&app, "access")?).map(|report| report.devices)
+#[tauri::command]
+pub async fn mobile_pairing_access(app: tauri::AppHandle) -> Result<AccessList, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mut command, record) = access_command(&app, "access")?;
+        let AccessReport {
+            mut devices,
+            inventory,
+        } = access_report(&mut command)?;
+        let server_keys = record && inventory.for_settings(&app, &mut devices);
+        Ok(AccessList {
+            devices,
+            server_keys,
+        })
+    })
+    .await
+    .map_err(|_| ACCESS_FAILED)?
 }
 
 pub(crate) const ACCESS_CHANGED: &str = "mobile-pairing-access-changed";
@@ -277,21 +315,22 @@ pub async fn mobile_pairing_set_access(
 ) -> Result<AccessOutcome, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = one_removal_at_a_time();
-        if !crate::hub::phone_servers::may_switch(&app, &device_id, enabled) {
-            return Err("The phone is being removed".into());
+        let result = crate::hub::phone_servers::switch(&app, &device_id, enabled, |on| {
+            let (command, _) = access_command(&app, "set-access")?;
+            set_access(command, &device_id, &host_id, on)
+        });
+        if !matches!(
+            result,
+            Ok(AccessOutcome::Removing | AccessOutcome::KeyPending | AccessOutcome::KeyConflict)
+        ) {
+            crate::hub::phone_servers::switched(&app, &device_id, &host_id);
         }
-        let command = access_command(&app, "set-access")?;
-        let result = set_access(command, &device_id, &host_id, enabled);
-        if !crate::hub::phone_servers::may_switch(&app, &device_id, enabled) {
-            return Err("The phone is being removed".into());
-        }
-        crate::hub::phone_servers::switched(&app, &device_id, &host_id);
         // Another window might show another pairing of this key.
         let _ = app.emit(ACCESS_CHANGED, ());
         result
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|_| ACCESS_FAILED)?
 }
 
 pub(crate) fn set_access(
@@ -1011,6 +1050,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn access_errors_keep_command_output_out_of_the_webview() {
+        for script in [
+            "echo private-detail >&2; exit 1",
+            "echo '\"private-detail\"'",
+        ] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let error = access_report::<bool>(&mut command).unwrap_err();
+            assert!(!error.contains("private-detail"));
+        }
+    }
+
+    #[test]
+    fn access_for_settings_drops_inventory_and_untrusted_key_fields() {
+        use serde_json::json;
+        let report: AccessReport = serde_json::from_value(json!({
+            "inventory": [{"id":"one","name":"demo","host":"demo.example.com","port":22,"user":"demo",
+                "destinationSha256":"redacted"}],
+            "devices":[{"deviceId":"phone","publicKey":"private-detail","hosts":[
+                {"id":"one","installed":false,"unmanaged":false,"unconfirmed":false,
+                 "grant":"private-detail","authorized_keys_entry":"private-detail"}
+            ]}]
+        })).unwrap();
+        let list = AccessList {
+            devices: report.devices,
+            server_keys: true,
+        };
+        assert_eq!(
+            serde_json::to_value(list).unwrap(),
+            json!({
+                "serverKeys":true, "devices":[{"deviceId":"phone","hosts":[
+                    {"id":"one","installed":false,"unmanaged":false,"unconfirmed":false}
+                ]}]
+            })
+        );
+    }
+
+    #[test]
     fn switch_outcomes_reach_the_webview_with_their_wire_spelling() {
         for name in [
             "added",
@@ -1022,6 +1099,9 @@ mod tests {
             "identityChanged",
             "destinationChanged",
             "notSent",
+            "removing",
+            "keyPending",
+            "keyConflict",
         ] {
             let outcome: AccessOutcome = serde_json::from_value(serde_json::json!(name)).unwrap();
             assert_eq!(serde_json::to_value(outcome).unwrap(), name);
@@ -1312,14 +1392,14 @@ mod tests {
     }
 
     #[test]
-    fn current_pairing_commands_keep_the_cli_reason() {
+    fn only_internal_pairing_reads_keep_the_cli_reason() {
         let directory = tempfile::tempdir().unwrap();
         let hmux = directory.path().join("hmux");
         let script = "#!/bin/sh\necho 'Could not read the inventory' >&2\nexit 1\n";
         crate::fixture_executable::write_fixture_executable(&hmux, script);
         assert_eq!(
             access_report::<serde_json::Value>(&mut Command::new(&hmux)).unwrap_err(),
-            "Could not read the inventory"
+            "hmux_pairing_access_failed"
         );
         assert_eq!(
             listed_pairings(&hmux).unwrap_err(),

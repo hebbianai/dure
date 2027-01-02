@@ -222,13 +222,6 @@ pub async fn hub_device_revoke(
     answer
 }
 
-/// A failed removal keeps a pairing around for retry. A window still
-/// showing that phone must not grant it access again.
-pub(crate) fn phone_removal_pending(app: &tauri::AppHandle, device_id: &str) -> bool {
-    let state = app.state::<HubState>();
-    removed_phones(app, &state).get(device_id).is_some()
-}
-
 /// The phones and codes that are still being removed. Off the main thread: it
 /// waits while a change to them is written.
 #[tauri::command(async)]
@@ -330,6 +323,7 @@ pub(super) fn gave_up(app: &tauri::AppHandle, device_id: &str, removed: Option<C
     let state = app.state::<HubState>();
     let phones = removed_phones(app, &state);
     if let Some(cut) = removed {
+        state.servers.cancel(Some(device_id));
         phones.is_cut(device_id, cut);
         tauri::async_runtime::spawn(go_on_removing(app.clone(), device_id.to_string()));
     } else if let Err(error) = phones.drop(device_id) {
@@ -427,11 +421,10 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
         Ok(left) => {
             for (device_id, wait) in left {
                 let state = app.state::<HubState>();
-                if state.servers.enabled()
-                    && phones::open_codes(app)
-                        .and_then(|c| c.has_invite(&device_id))
-                        .ok()
-                        != Some(Some(false))
+                if phones::open_codes(app)
+                    .and_then(|c| c.has_invite(&device_id))
+                    .ok()
+                    != Some(Some(false))
                 {
                     state.servers.recovering(&device_id, true);
                 }
@@ -470,7 +463,6 @@ fn stop_invite_after_withdrawal(outcome: &Result<Withdrawal, String>) -> bool {
 }
 
 async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdrawal, String> {
-    app.state::<HubState>().servers.cancel(Some(device_id));
     // The timer and the closing window can overlap. Read before asking the
     // hub, while the other withdrawal cannot yet have settled this answer.
     let invited = phones::open_codes(app)
@@ -481,15 +473,18 @@ async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdr
         .inside(move |route| async move {
             phones::withdraw_code(&phones::AppHubs(&asked), route, &id).await
         })
-        .await?;
+        .await;
+    app.state::<HubState>()
+        .servers
+        .withdrawal(device_id, &outcome);
+    let outcome = outcome?;
     let left = {
         let state = app.state::<HubState>();
         state.servers.recovering(device_id, false);
         super::phone_servers::changed(app);
         // If this process dies while the invitation is installing, its
         // successor must still wait INVITED_FOR before asking for a key.
-        if state.servers.enabled()
-            && outcome == Withdrawal::Redeemed
+        if outcome == Withdrawal::Redeemed
             && app
                 .state::<crate::mobile_pairing::PairingProcess>()
                 .runs_for(device_id)

@@ -35,6 +35,8 @@ fn pairing(id: &str, key: &str, hosts: &[&str]) -> Pairing {
     Pairing {
         device_id: id.into(),
         fingerprint: key.into(),
+        paired_at_unix_ms: 1,
+        original_id: None,
         hosts: hosts
             .iter()
             .map(|id| Row {
@@ -63,6 +65,11 @@ struct State {
     no_answer: bool,
     remove_at: Option<&'static str>,
     reads: usize,
+    inventories: usize,
+    release: bool,
+    active: usize,
+    peak: usize,
+    workers: HashSet<std::thread::ThreadId>,
 }
 
 struct Fake {
@@ -70,6 +77,7 @@ struct Fake {
     memory: Unwritten,
     state: Mutex<State>,
     old: AtomicBool,
+    progress: std::sync::Condvar,
 }
 
 impl Fake {
@@ -79,6 +87,7 @@ impl Fake {
             home: tempfile::tempdir().unwrap(),
             memory: Unwritten::default(),
             old: AtomicBool::new(false),
+            progress: std::sync::Condvar::new(),
             state: Mutex::new(State {
                 phones: vec![phone],
                 ..State::default()
@@ -173,6 +182,7 @@ impl Hub for Fake {
 
 impl Hmux for Fake {
     fn inventory(&self) -> Result<Option<Vec<Destination>>, ()> {
+        self.state().inventories += 1;
         if self.old.load(Ordering::Relaxed) {
             return Ok(None);
         }
@@ -254,6 +264,25 @@ impl Hmux for Fake {
         let mut s = self.state();
         assert!(!s.invitations.contains(&id.to_owned()));
         s.grants.push(host.into());
+        if host == "paused" {
+            self.progress.notify_all();
+            while !s.release {
+                s = self.progress.wait(s).unwrap();
+            }
+        }
+        if host.starts_with("batch-") {
+            s.workers.insert(std::thread::current().id());
+            s.active += 1;
+            s.peak = s.peak.max(s.active);
+            self.progress.notify_all();
+            // Make the first wave overlap. One connection stays open until
+            // even the last server has had a turn.
+            let needed = if host == "batch-00" { 20 } else { 8 };
+            while s.grants.len() < needed {
+                s = self.progress.wait(s).unwrap();
+            }
+            s.active -= 1;
+        }
         if s.fail_at == Some("grant") && id == PHONE {
             return Err(());
         }
@@ -275,25 +304,23 @@ impl Hmux for Fake {
 }
 
 #[test]
-fn disabled_or_old_hmux_does_no_work() {
-    for enabled in [false, true] {
-        let f = Fake::new();
-        f.old.store(enabled, Ordering::Relaxed);
-        let work = Work::new(enabled);
-        assert!(!work.reserve(&f, PHONE, &[], Instant::now() + Duration::from_secs(1)));
-        assert!(work
-            .run(&f, &f, &f.codes(), &f.removed(), Instant::now)
-            .is_ok());
-        let s = f.state();
-        assert!(s.attempts.is_empty() && s.asks.is_empty() && s.published.is_empty());
-    }
+fn old_hmux_does_no_work() {
+    let f = Fake::new();
+    f.old.store(true, Ordering::Relaxed);
+    let work = Work::default();
+    assert!(!work.reserve(&f, PHONE, &[], Instant::now() + Duration::from_secs(1)));
+    assert!(work
+        .run(&f, &f, &f.codes(), &f.removed(), Instant::now)
+        .is_ok());
+    let s = f.state();
+    assert!(s.attempts.is_empty() && s.asks.is_empty() && s.published.is_empty());
 }
 
 #[test]
 fn a_redemption_uses_the_choice_once_with_or_without_an_invitation() {
     for invited in [true, false] {
         let f = Fake::new();
-        let work = Work::new(true);
+        let work = Work::default();
         if invited {
             f.state().invitations.push(PHONE.into())
         }
@@ -310,7 +337,7 @@ fn a_redemption_uses_the_choice_once_with_or_without_an_invitation() {
 #[test]
 fn another_invitations_key_waits_for_its_server_without_cutting_the_phone() {
     let f = Fake::new();
-    let work = Work::new(true);
+    let work = Work::default();
     f.wrong_key();
     f.code(&work);
     f.turn(&work);
@@ -349,7 +376,7 @@ fn restart_after_each_record_step_retires_only_the_displaced_key() {
             f.end(PHONE);
             f.codes().recording(PHONE, false).unwrap();
         }
-        f.turn(&Work::new(true));
+        f.turn(&Work::default());
         let s = f.state();
         assert!(s.invitations.is_empty());
         assert!(s
@@ -376,12 +403,12 @@ fn losing_the_answer_fences_removal_even_after_restart_and_a_late_move() {
     let f = Fake::new();
     f.wrong_key();
     f.state().no_answer = true;
-    f.turn(&Work::new(true));
+    f.turn(&Work::default());
     let first = f.removed().waiting(PHONE)[0].clone();
     assert!(f.state().reads >= 2);
     assert!(f.removed().ids().is_empty());
     assert!(f.inviting(PHONE));
-    let restarted = Work::new(true);
+    let restarted = Work::default();
     f.turn(&restarted);
     assert_eq!(f.removed().waiting(PHONE).len(), 2);
     assert!(f.removed().ids().is_empty() && f.state().removals.is_empty());
@@ -402,7 +429,7 @@ fn a_phone_removed_before_the_next_try_leaves_no_displaced_key_behind() {
         let f = Fake::new();
         f.wrong_key();
         f.state().no_answer = true;
-        f.turn(&Work::new(true));
+        f.turn(&Work::default());
         let aside = f.removed().waiting(PHONE)[0].clone();
         if moved {
             f.late(&aside);
@@ -414,7 +441,7 @@ fn a_phone_removed_before_the_next_try_leaves_no_displaced_key_behind() {
             s.rows.retain(|r| r.device_id != PHONE);
             assert_eq!(s.rows.len(), usize::from(moved));
         }
-        f.turn(&Work::new(true));
+        f.turn(&Work::default());
         assert!(f.removed().waiting(PHONE).is_empty());
         assert_eq!(f.removed().ids(), std::slice::from_ref(&aside));
         assert_eq!(f.state().removals, [aside]);
@@ -433,7 +460,7 @@ fn only_explicit_redemption_can_displace_a_key_or_use_a_choice() {
     ] {
         for conflict in [false, true] {
             let f = Fake::new();
-            let work = Work::new(true);
+            let work = Work::default();
             f.state().phones[0].servers =
                 serde_json::from_value::<ServerKeyFacts>(source.clone()).unwrap();
             if conflict {
@@ -457,7 +484,7 @@ fn only_explicit_redemption_can_displace_a_key_or_use_a_choice() {
 fn changed_destinations_expiration_and_withdrawal_are_final() {
     for cancel in ["changed", "expired", "withdrawn", "replaced"] {
         let f = Fake::new();
-        let work = Work::new(true);
+        let work = Work::default();
         f.code(&work);
         match cancel {
             "changed" => f.state().changed = true,
@@ -481,7 +508,7 @@ fn changed_destinations_expiration_and_withdrawal_are_final() {
 #[test]
 fn both_pairings_see_the_whole_key_then_the_survivor_is_rebuilt() {
     let f = Fake::new();
-    let work = Work::new(true);
+    let work = Work::default();
     f.code(&work);
     f.turn(&work);
     f.state()
@@ -507,7 +534,7 @@ fn both_pairings_see_the_whole_key_then_the_survivor_is_rebuilt() {
 #[test]
 fn off_then_on_publishes_both_changes() {
     let f = Fake::new();
-    let work = Work::new(true);
+    let work = Work::default();
     f.code(&work);
     f.turn(&work);
     let switch = || {
@@ -537,7 +564,7 @@ fn off_then_on_publishes_both_changes() {
 #[test]
 fn an_incomplete_invitation_bad_row_or_failed_read_never_replaces_a_list() {
     let f = Fake::new();
-    let work = Work::new(true);
+    let work = Work::default();
     f.state().phones[0].server_key = None;
     f.state().rows.push(pairing(PHONE, "other", &["build"]));
     f.state().invitations.push(PHONE.into());
@@ -571,7 +598,7 @@ fn an_incomplete_invitation_bad_row_or_failed_read_never_replaces_a_list() {
 #[test]
 fn a_finished_failure_is_listed_and_a_pending_server_is_not() {
     let f = Fake::new();
-    let work = Work::new(true);
+    let work = Work::default();
     assert!(work.reserve(
         &f,
         PHONE,
@@ -607,7 +634,7 @@ fn a_finished_failure_is_listed_and_a_pending_server_is_not() {
 fn a_removed_phone_rejects_late_record_and_grant_results() {
     for at in ["record", "grant"] {
         let f = Fake::new();
-        let work = Work::new(true);
+        let work = Work::default();
         f.code(&work);
         f.state().remove_at = Some(at);
         f.turn(&work);
@@ -623,13 +650,13 @@ fn a_late_empty_row_is_cleaned_up_but_a_terminal_pairing_is_left_alone() {
     f.state().phones.clear();
     f.codes().recording(PHONE, true).unwrap();
     // The late process may still be queued when the first restart reads.
-    f.turn(&Work::new(true));
+    f.turn(&Work::default());
     assert!(f.state().removals.is_empty());
     f.state().rows = vec![
         pairing(PHONE, "phone-key", &[]),
         pairing("terminal", "other", &[]),
     ];
-    f.turn(&Work::new(true));
+    f.turn(&Work::default());
     assert_eq!(f.state().removals, [PHONE]);
     assert_eq!(f.removed().ids(), [PHONE]);
 }
@@ -664,7 +691,7 @@ fn asking_requires_a_redeemed_capable_phone_and_a_complete_negative_answer() {
             }
             s.incomplete = why == "unreadable";
         }
-        f.turn(&Work::new(true));
+        f.turn(&Work::default());
         assert_eq!(!f.state().asks.is_empty(), why == "eligible", "{why}");
     }
 }
@@ -672,7 +699,7 @@ fn asking_requires_a_redeemed_capable_phone_and_a_complete_negative_answer() {
 #[test]
 fn one_incomplete_invitation_does_not_consume_another_phones_code() {
     let f = Fake::new();
-    let work = Work::new(true);
+    let work = Work::default();
     let mut other = phone("other", json!({}));
     other.server_key = None;
     f.state().phones.insert(0, other);
@@ -690,7 +717,7 @@ fn one_incomplete_invitation_does_not_consume_another_phones_code() {
 #[test]
 fn a_failed_record_does_not_block_the_next_phone() {
     let f = Fake::new();
-    let work = Work::new(true);
+    let work = Work::default();
     f.state().no_answer = true;
     f.state()
         .phones
@@ -718,7 +745,7 @@ fn a_failed_record_does_not_block_the_next_phone() {
 #[test]
 fn repeated_looks_after_a_failed_record_keep_just_one_waiting_id() {
     let f = Fake::new();
-    let work = Work::new(true);
+    let work = Work::default();
     f.code(&work);
     f.state().no_answer = true;
     let start = Instant::now();
@@ -757,7 +784,7 @@ fn repeated_looks_after_a_failed_record_keep_just_one_waiting_id() {
 #[test]
 fn a_new_key_ends_the_wait_after_a_failed_ask() {
     let f = Fake::new();
-    let work = Work::new(true);
+    let work = Work::default();
     let now = Instant::now();
     {
         let mut state = f.state();
@@ -804,7 +831,7 @@ fn older_access_reports_are_silent_but_bad_digests_are_errors() {
 fn a_failed_ask_grant_reread_or_publish_leaves_other_phones_a_turn() {
     for failure in ["ask", "grant", "list", "publish"] {
         let f = Fake::new();
-        let work = Work::new(true);
+        let work = Work::default();
         if failure == "grant" {
             f.code(&work);
         }
@@ -833,4 +860,330 @@ fn a_failed_ask_grant_reread_or_publish_leaves_other_phones_a_turn() {
             "{failure}"
         );
     }
+}
+
+#[test]
+fn switches_only_guard_grants_and_undo_one_overtaken_by_removal() {
+    let f = Fake::new();
+    let work = Work::default();
+    let removed = f.removed();
+    let switch = |id: &str, on| {
+        work.switch(
+            id,
+            on,
+            &removed,
+            || f.phones(),
+            |enabled| {
+                Ok(if enabled {
+                    AccessOutcome::Added
+                } else {
+                    AccessOutcome::Removed
+                })
+            },
+        )
+        .unwrap()
+    };
+    for id in ["host", "terminal"] {
+        assert!(matches!(switch(id, false), AccessOutcome::Removed));
+        assert!(matches!(switch(id, true), AccessOutcome::Added));
+    }
+    assert!(matches!(switch(PHONE, true), AccessOutcome::KeyPending));
+    f.turn(&work);
+    assert!(matches!(switch(PHONE, true), AccessOutcome::Added));
+    f.state().phones[0].servers.refused = true;
+    assert!(matches!(switch(PHONE, true), AccessOutcome::KeyConflict));
+    assert!(matches!(switch(PHONE, false), AccessOutcome::Removed));
+    f.state().phones[0].servers.refused = false;
+    work.results().conflicts.insert(PHONE.into());
+    assert!(matches!(switch(PHONE, true), AccessOutcome::KeyConflict));
+    work.results().conflicts.clear();
+    f.state().phones[0].server_key = None; // Recorded by invitation.
+    assert!(matches!(switch(PHONE, true), AccessOutcome::Added));
+
+    assert!(work
+        .switch(
+            "unknown",
+            true,
+            &removed,
+            || Err(()),
+            |_| panic!("must not grant")
+        )
+        .is_err());
+    assert!(matches!(
+        work.switch(
+            "unknown",
+            false,
+            &removed,
+            || panic!("must not read"),
+            |_| Ok(AccessOutcome::Removed)
+        ),
+        Ok(AccessOutcome::Removed)
+    ));
+
+    let mut installed = false;
+    let result = work.switch(
+        PHONE,
+        true,
+        &removed,
+        || f.phones(),
+        |on| {
+            installed = on;
+            if on {
+                removed.begin(RemovedPhone::code(PHONE));
+            }
+            Ok(if on {
+                AccessOutcome::Added
+            } else {
+                AccessOutcome::Removed
+            })
+        },
+    );
+    assert!(matches!(result, Ok(AccessOutcome::Removing)));
+    assert!(!installed);
+    assert!(matches!(switch(PHONE, true), AccessOutcome::Removing));
+    assert!(matches!(switch(PHONE, false), AccessOutcome::Removed));
+    assert!(matches!(
+        work.switch(
+            PHONE,
+            false,
+            &removed,
+            || Err(()),
+            |on| {
+                assert!(!on);
+                Ok(AccessOutcome::Removed)
+            }
+        ),
+        Ok(AccessOutcome::Removed)
+    ));
+}
+
+#[test]
+fn removal_also_undoes_a_grant_whose_receipt_was_lost() {
+    let f = Fake::new();
+    let work = Work::default();
+    f.turn(&work);
+    let removed = f.removed();
+    let mut installed = false;
+    let answer = work.switch(
+        PHONE,
+        true,
+        &removed,
+        || f.phones(),
+        |on| {
+            installed = on;
+            if on {
+                removed.begin(RemovedPhone::code(PHONE));
+                Ok(AccessOutcome::Unreachable)
+            } else {
+                Ok(AccessOutcome::Removed)
+            }
+        },
+    );
+    assert!(matches!(answer, Ok(AccessOutcome::Removing)));
+    assert!(!installed);
+}
+
+#[test]
+fn done_after_redemption_or_a_lost_reply_keeps_the_choice_once() {
+    use dure_phone_hub::pairing_codes::Withdrawal::*;
+    for answer in [Ok(Redeemed), Err(String::new()), Ok(Withdrawn), Ok(Gone)] {
+        let f = Fake::new();
+        let work = Work::default();
+        f.code(&work);
+        work.withdrawal(PHONE, &answer);
+        f.turn(&work);
+        f.turn(&work);
+        if matches!(answer, Ok(Redeemed) | Err(_)) {
+            assert_eq!(f.state().grants, ["build"]);
+        } else {
+            assert!(f.state().grants.is_empty());
+        }
+    }
+    let f = Fake::new();
+    let work = Work::default();
+    f.code(&work);
+    f.removed().begin(RemovedPhone::code(PHONE));
+    f.turn(&work);
+    assert!(work.choice().is_none());
+    assert!(f.state().grants.is_empty());
+}
+
+#[test]
+fn legacy_unpinned_rows_do_not_hide_the_newest_installed_address() {
+    for reverse in [false, true] {
+        let f = Fake::new();
+        let mut first = pairing(PHONE, "phone-key", &["legacy", "build", "other"]);
+        first.hosts[0].host.host_key_fingerprint = None;
+        let mut latest = pairing("earlier-id", "phone-key", &["build"]);
+        latest.paired_at_unix_ms = 2;
+        latest.hosts[0].host.host = "new.example.com".into();
+        let mut off = pairing("last", "phone-key", &["build"]);
+        off.paired_at_unix_ms = 3;
+        off.hosts[0].host = server("build", false);
+        off.hosts[0].failed = true;
+        let mut rows = vec![first, latest.clone(), off];
+        if reverse {
+            rows.reverse();
+        }
+        f.state().rows = rows;
+        f.turn(&Work::default());
+        assert_eq!(
+            f.state().published[0].1,
+            [latest.hosts[0].host.clone(), server("other", true)]
+        );
+    }
+}
+
+#[test]
+fn waiting_does_not_start_hmux_but_a_new_phone_or_change_does() {
+    let f = Fake::new();
+    let work = Work::default();
+    f.state().no_answer = true;
+    let start = Instant::now();
+    let look = |seconds| {
+        let now = start + Duration::from_secs(seconds);
+        assert!(work.run(&f, &f, &f.codes(), &f.removed(), || now).is_err());
+    };
+    for at in [0, 1, 6, 21, 81] {
+        look(at);
+    }
+    let counts = || {
+        let s = f.state();
+        (s.inventories, s.reads, s.attempts.len())
+    };
+    let before = counts();
+    for at in 82..280 {
+        work.look_again();
+        look(at);
+    }
+    assert_eq!(counts(), before);
+    f.state()
+        .phones
+        .push(phone("second", json!({"source":"later"})));
+    look(280);
+    assert_eq!(f.state().rows[0].device_id, "second");
+    assert_eq!(counts().2, before.2 + 1);
+    look(281); // The second phone's own list has changed.
+    let after = counts();
+    for at in 282..380 {
+        look(at);
+    }
+    assert_eq!(counts(), after);
+    work.changed();
+    look(380);
+    assert_eq!(counts().2, after.2 + 1);
+}
+
+#[test]
+fn twenty_grants_share_eight_slots_without_waiting_for_the_slowest() {
+    let f = Fake::new();
+    let work = Work::default();
+    f.turn(&work);
+    let phone = f.phones().unwrap().remove(0);
+    let servers = (0..20)
+        .map(|i| (format!("batch-{i:02}"), "a".repeat(64)))
+        .collect();
+    Turn {
+        hub: &f,
+        hmux: &f,
+        work: &work,
+        codes: &f.codes(),
+        removed: &f.removed(),
+    }
+    .grant(&phone, servers, &[])
+    .unwrap();
+    let s = f.state();
+    assert_eq!(s.grants.len(), 20);
+    assert_eq!(s.grants.iter().collect::<HashSet<_>>().len(), 20);
+    assert_eq!(s.peak, 8);
+    assert_eq!(s.workers.len(), 8);
+}
+
+#[test]
+fn timestamp_ties_follow_the_original_pairing_even_after_a_move() {
+    let mut first = pairing(PHONE, "phone-key", &["build"]);
+    first.hosts[0].host.host = "first.example.com".into();
+    let moved: Pairing = serde_json::from_value(json!({
+        "device_id":"aside_1", "fingerprint":"phone-key", "paired_at_unix_ms":1,
+        "authorized_keys_entry":"entry hmux-pairing:z",
+        "hosts":[{"this_laptop":false,"pending":false,"failed":false,
+            "id":"build","name":"build","host":"second.example.com","port":22,"user":"user",
+            "installed":true,"host_key_fingerprint":format!("SHA256:{}", "A".repeat(43))}]
+    }))
+    .unwrap();
+    let f = Fake::new();
+    f.state().rows = vec![moved, first];
+    f.turn(&Work::default());
+    assert_eq!(f.state().published[0].1[0].host, "second.example.com");
+}
+
+#[test]
+fn settings_sees_a_grant_while_ssh_waits_and_clears_it_on_success() {
+    let f = Fake::new();
+    let work = Work::default();
+    f.turn(&work);
+    let phone = f.phones().unwrap().remove(0);
+    let digest = "a".repeat(64);
+    let status = || serde_json::to_value(work.grant_status(PHONE, "paused", &digest)).unwrap();
+    let during = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            Turn {
+                hub: &f,
+                hmux: &f,
+                work: &work,
+                codes: &f.codes(),
+                removed: &f.removed(),
+            }
+            .grant(
+                &phone,
+                BTreeMap::from([("paused".into(), digest.clone())]),
+                &[],
+            )
+            .unwrap();
+        });
+        let mut state = f.state();
+        while state.grants.is_empty() {
+            state = f.progress.wait(state).unwrap();
+        }
+        let during = status();
+        state.release = true;
+        f.progress.notify_all();
+        during
+    });
+    assert_eq!(during, "adding");
+    assert!(status().is_null());
+}
+
+#[test]
+fn a_failed_grant_reaches_only_its_own_switch_and_destination() {
+    let f = Fake::new();
+    let work = Work::default();
+    assert!(work.reserve(
+        &f,
+        PHONE,
+        &["build".into(), "down".into()],
+        Instant::now() + Duration::from_secs(300)
+    ));
+    f.turn(&work);
+    let status =
+        |phone, host, digest| serde_json::to_value(work.grant_status(phone, host, digest)).unwrap();
+    let digest = "a".repeat(64);
+    assert_eq!(status(PHONE, "down", &digest), "notSent");
+    assert!(status(PHONE, "build", &digest).is_null());
+    assert!(status("other", "down", &digest).is_null());
+    assert!(status(PHONE, "down", &"b".repeat(64)).is_null());
+}
+
+#[test]
+fn the_device_list_for_settings_omits_even_the_public_key_and_direct_hosts() {
+    let f = Fake::new();
+    let mut phones = f.phones().unwrap();
+    phones[0].direct_hosts = Some(vec![server("build", true)]);
+    let listed = super::super::phone_answers::DrawnPhones::new(f.home.path()).listed(phones);
+    let value = serde_json::to_value(listed).unwrap();
+    assert_eq!(value[0]["servers"]["source"], "redemption");
+    assert!(value[0].get("server_key").is_none());
+    assert!(value[0].get("direct_hosts").is_none());
+    let text = value.to_string();
+    assert!(!text.contains(KEY) && !text.contains("example.invalid") && !text.contains("SHA256:"));
 }

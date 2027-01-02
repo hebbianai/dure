@@ -148,6 +148,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "phone-access": {
+    page: "scripts/qa/phone-access.fixture.html",
+    viewport: { width: 720, height: 900 },
+    scenes: ["en", "ko"],
+    about: "Settings → Phone, waiting for a key, earlier pairings, conflicts and per-server access",
+  },
   "pane-restart": {
     page: "scripts/qa/one-interface.fixture.html",
     viewport: { width: 920, height: 800 },
