@@ -36,6 +36,8 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_runtime.stake.inspect.v1"
             | "agent_runtime.turn_model.list"
             | "agent_runtime.final_response.read"
+            | "agent_scope.get"
+            | "agent_scope.history"
             | "agent_spawn.child_result_policy.get"
             | "agent_spawn.queue.get"
             | "agent_spawn.queue.limit.get"
@@ -87,6 +89,8 @@ mod tests {
             "agent_runtime.stake.inspect.v1",
             "agent_runtime.turn_model.list",
             "agent_runtime.final_response.read",
+            "agent_scope.get",
+            "agent_scope.history",
             "agent_spawn.child_result_policy.get",
             "agent_spawn.queue.get",
             "agent_spawn.queue.limit.get",
@@ -115,6 +119,7 @@ mod tests {
             "agent_runtime.transition",
             "provider_credential_profile.register",
             "agent_runtime.inbox_wake_policy.put",
+            "agent_scope.put",
             "agent_spawn.child_result_policy.put",
             "agent_spawn.queue.enqueue",
             "agent_spawn.queue.limit.set",

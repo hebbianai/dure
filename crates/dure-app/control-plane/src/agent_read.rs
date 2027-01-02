@@ -213,6 +213,16 @@ pub(crate) async fn raise(
     state: &ServiceState,
     mark: &AgentReadMarkV1,
 ) -> Result<AgentReadMarkWriteV1, RaiseRefusal> {
+    raise_for(state, mark, None).await
+}
+
+/// Like [`raise`], naming `acting_phone` when a paired phone raised the mark
+/// so it is excluded from background wakes while other phones still wake (#5689).
+pub(crate) async fn raise_for(
+    state: &ServiceState,
+    mark: &AgentReadMarkV1,
+    acting_phone: Option<&str>,
+) -> Result<AgentReadMarkWriteV1, RaiseRefusal> {
     mark.validate().map_err(|_| RaiseRefusal::Invalid)?;
     if state
         .store
@@ -240,6 +250,14 @@ pub(crate) async fn raise(
         })?;
     if written.changed {
         state.agent_read_changes.announce(&written.mark.agent_id);
+    }
+    if let Some(wakes) = state.phone_hub.wakes() {
+        wakes.observe_agent_read(
+            written.mark.agent_id.as_str(),
+            &written.mark.terminal_epoch,
+            written.mark.read_through,
+            acting_phone,
+        );
     }
     Ok(written)
 }

@@ -25,6 +25,7 @@ mod agent_runtime_at_rest;
 mod agent_runtime_close;
 mod agent_runtime_rehost;
 mod agent_runtime_transition;
+mod agent_scope;
 mod agent_spawn;
 mod agent_start_queue;
 mod agent_timeline;
@@ -138,6 +139,7 @@ pub use agent_runtime_at_rest::*;
 pub use agent_runtime_close::*;
 pub use agent_runtime_rehost::*;
 pub use agent_runtime_transition::*;
+pub use agent_scope::*;
 pub use agent_spawn::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AgentSpawnAuthorityV1, AgentSpawnBranchModeV1,
     AgentSpawnCommittedWorkspaceV1, AgentSpawnContractErrorV1, AgentSpawnConversationForkV1,

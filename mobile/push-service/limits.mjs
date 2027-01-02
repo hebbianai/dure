@@ -116,5 +116,14 @@ export function createLimits({ now = Date.now } = {}) {
      * A computer's own backend admits 6 at once, then one a minute.
      */
     hubMessages: createBuckets({ capacity: 10, refillMs: MINUTE, now }),
+    /**
+     * Silent background wakes (#5689), apart from alerts and messages so they
+     * never spend user-visible budgets: per token 3 an hour and 24 a day, and
+     * per proven binding and computer 2 an hour (one every 30 minutes, matching
+     * the computer's own 30-minute spacing).
+     */
+    tokenReconcilesHour: per(3, HOUR),
+    tokenReconcilesDay: per(24, DAY),
+    hubReconciles: per(2, HOUR),
   };
 }

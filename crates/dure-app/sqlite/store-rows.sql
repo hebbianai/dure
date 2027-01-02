@@ -558,5 +558,11 @@ INSERT INTO resource_precedence (resource, holder, precedence, note, updated_at_
 VALUES ('staging-db', 'release-bot', 100, 'release priority', 1700000000000);
 
 -- step 134 -> 135
+INSERT INTO agent_scope_revisions (agent_id, revision, record_json)
+VALUES ('agents.agent_id', 1, '{"schemaVersion":1,"agentId":"agents.agent_id","revision":1,"objective":"Own area triage","mayDecide":["Split work into slices"],"mustNotDo":["Merge without green checks"],"ownerQuotes":[{"text":"You own triage for this area","context":"owner chat","recordedAtMs":1699999980000}],"changeNote":"Initial scope","createdAtMs":1699999980000,"updatedAtMs":1699999980000}');
+INSERT INTO agent_scope_mutations (agent_id, idempotency_key, request_json, revision)
+VALUES ('agents.agent_id', 'agent_scope_mutations.idempotency_key', '{"schemaVersion":1,"agentId":"agents.agent_id","expectedRevision":0,"idempotencyKey":"agent_scope_mutations.idempotency_key","objective":"Own area triage","mayDecide":["Split work into slices"],"mustNotDo":["Merge without green checks"],"ownerQuotes":[{"text":"You own triage for this area","context":"owner chat"}],"changeNote":"Initial scope"}', 1);
+
+-- step 135 -> 136
 INSERT INTO commitments (commitment_id, owner, owner_agent_id, counterpart, counterpart_kind, counterpart_agent_id, text, due_at_ms, status, note, idempotency_key, created_at_ms, updated_at_ms, closed_at_ms, woken_for_due_at_ms, woken_at_ms, wake_outcome, last_compaction_stop_ms)
-VALUES ('owe-0123456789', 'scout', 'agent-1', 'lead', 'agent', 'agent-2', 'Report release checks', 1700003600000, 'done', 'Sent after CI queue', 'owe-idem-135', 1699999980000, 1700000040000, 1700003660000, 1700003600000, 1700003601000, 'sent', 1700000100000);
+VALUES ('owe-0123456789', 'scout', 'agent-1', 'lead', 'agent', 'agent-2', 'Report release checks', 1700003600000, 'done', 'Sent after CI queue', 'owe-idem-136', 1699999980000, 1700000040000, 1700003660000, 1700003600000, 1700003601000, 'sent', 1700000100000);

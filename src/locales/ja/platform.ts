@@ -1,6 +1,13 @@
 export const platform: Record<string, string> = {
 	"platform.updater.installed": "Dure {version} はインストール済みです",
 	"platform.updater.reminder": "Dure {version} を利用できます",
+	"platform.whatsNew.title": "変更点",
+	"platform.whatsNew.since": "{version} より後",
+	"platform.whatsNew.more": "ほか {count} 件",
+	"platform.whatsNew.onlyInternalSince": "{version} より後は内部の変更のみです。",
+	"platform.whatsNew.onlyInternal": "{version} は内部の変更のみです。",
+	"platform.whatsNew.area.commandLine": "コマンドライン",
+	"platform.whatsNew.area.elsewhere": "その他",
 	"platform.updater.versionReady": "Dure {version} を利用できます。",
 	"platform.externalOpen.failed": "リンクを開けませんでした: {error}",
 	"platform.updater.updateAvailable": "アップデートがあります",

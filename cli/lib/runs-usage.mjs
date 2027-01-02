@@ -15,7 +15,7 @@ export const RUNS_ACTIONS = Object.freeze(["list", "show", "open", "resume", "sw
   "keep-awake", "follow-pr", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]);
 /** The actions run-review.mjs reads, with the options each takes besides --backend and --json. */
 const REVIEW_OPTIONS = Object.freeze({ review: ["reader"], answer: [] });
-const EVERY_ACTION = Object.freeze([...RUNS_ACTIONS, ...Object.keys(REVIEW_OPTIONS), "parent", "queue"]);
+const EVERY_ACTION = Object.freeze([...RUNS_ACTIONS, ...Object.keys(REVIEW_OPTIONS), "parent", "queue", "scope"]);
 
 /** How long --when-idle waits by default, and at most, in seconds. */
 export const WHEN_IDLE_MAX_SECONDS = 86_400;
@@ -100,6 +100,15 @@ function parentProblem(given, values, words) {
 function queueProblem(given, values) {
   const other = values.rest === undefined && Object.keys(values).find((option) => given(option) && !QUEUE_OPTIONS.has(option));
   return other ? `dure runs queue takes no --${other}: only --first (with up), --backend and --json.` : undefined;
+}
+
+/** What is wrong with `dure runs scope` when another action's option precedes `scope`. */
+function scopeProblem(given, values) {
+  const other = values.rest === undefined && Object.keys(values).find((option) => given(option) && option !== "backend" && option !== "json");
+  if (other === "expected-revision" || other === "idempotency-key") {
+    return `Put --${other} after dure runs scope set.`;
+  }
+  return other ? `dure runs scope takes no --${other}.` : undefined;
 }
 
 /** What is wrong with `dure runs review` or `answer`: an option of another
@@ -196,6 +205,7 @@ export function runsUsage(values, words, switchValues = {}) {
   const known = EVERY_ACTION.includes(action);
   const problem = first([
     () => action === undefined && `dure runs needs an action: ${EVERY_ACTION.join(", ")}.`,
+    () => action === "scope" && (scopeProblem(given, values) ?? "This dure runs scope can't be read."),
     () => stayProblem(given, read, action),
     () => given("conversation") && (conversationProblem(given, read, words) ?? "This dure runs resume --conversation can't be read."),
     () => !known && `dure runs has no ${action}. ${Object.hasOwn(ELSEWHERE, action) ? ELSEWHERE[action] : `Its actions: ${EVERY_ACTION.join(", ")}.`}`,

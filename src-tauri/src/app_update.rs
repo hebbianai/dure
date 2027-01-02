@@ -27,6 +27,9 @@ pub(crate) struct AppUpdateOffer {
     current_version: String,
     version: String,
     body: Option<String>,
+    /// What changed in this release and the ones before it, as the feed lists
+    /// it (#5714). The window reads and checks it.
+    whats_new: Option<serde_json::Value>,
 }
 
 /// How far a download is, as the window's `AppUpdateDownloadEvent`.
@@ -204,8 +207,14 @@ pub(crate) async fn app_update_check(
         current_version: update.current_version.clone(),
         version: update.version.clone(),
         body: update.body.clone(),
+        whats_new: whats_new(&update),
         rid: webview.resources_table().add(AppUpdate::new(update)),
     }))
+}
+
+/// The feed's `whats_new`, which the updater plugin doesn't know.
+fn whats_new(update: &Update) -> Option<serde_json::Value> {
+    update.raw_json.get("whats_new").cloned()
 }
 
 /// The release on `feed` that is newer than this app, if there is one.
@@ -339,6 +348,34 @@ mod tests {
         let app = app();
         let root = serve(vec![("/stable/latest.json", manifest("0.0.1"))]);
         assert_eq!(offered(&app, &root, "stable/latest.json", false), Ok(None));
+    }
+
+    #[test]
+    fn what_a_release_brings_comes_from_its_feed() {
+        let app = app();
+        let listed = r#"[{"version":"9.0.0","pr":1,"area":"work","text":"A change"}]"#;
+        let root = serve(vec![
+            (
+                "/beta/latest.json",
+                manifest("9.0.0").replacen('{', &format!(r#"{{"whats_new":{listed},"#), 1),
+            ),
+            ("/stable/latest.json", manifest("8.0.0")),
+        ]);
+        let read = |feed: &str, beta| {
+            let builder = app.handle().updater_builder().no_proxy();
+            let update = tauri::async_runtime::block_on(newer_release(
+                builder,
+                root.join(feed).unwrap(),
+                beta,
+            ));
+            whats_new(&update.unwrap().unwrap())
+        };
+        assert_eq!(
+            read("beta/latest.json", true),
+            Some(serde_json::from_str(listed).unwrap())
+        );
+        // A feed from before #5714, or a release without the list.
+        assert_eq!(read("stable/latest.json", false), None);
     }
 
     /// A cancelled download ends at once: the server's connection closes, and

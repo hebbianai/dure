@@ -151,3 +151,56 @@ fn a_v2_event_id_that_is_no_identifier_goes_as_its_digest() {
     }
     assert_ne!(sent("host session", true), sent("host  session", true));
 }
+
+#[test]
+fn a_reconcile_wake_is_signed_as_v2_with_kind_and_event_id_only() {
+    use ring::signature::{ECDSA_P256_SHA256_ASN1, KeyPair as _, UnparsedPublicKey};
+    let root = tempfile::tempdir().unwrap();
+    let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+    let sub = subscription();
+    let grant = TestPhoneKey::default().grant(&certificate.fingerprint(), &sub, 1, 1, 2);
+    let v2 = V2 {
+        audience: "https://push.dureai.dev/",
+        grant: &grant,
+    };
+    let signed = sign_reconcile(&certificate, &sub, "reconcile.abcdef0123456789", 7, v2).unwrap();
+    let decoded = message(&signed);
+    assert_eq!(
+        keys(&decoded),
+        [
+            "audience",
+            "event",
+            "grant",
+            "issuedAt",
+            "operation",
+            "subscription",
+            "version"
+        ]
+    );
+    assert_eq!(decoded["version"], 2);
+    assert_eq!(decoded["operation"], "send");
+    assert_eq!(
+        decoded["event"],
+        serde_json::json!({ "kind": "reconcile", "eventId": "reconcile.abcdef0123456789" })
+    );
+    let rng = ring::rand::SystemRandom::new();
+    let pair = ring::signature::EcdsaKeyPair::from_pkcs8(
+        &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+        &certificate.private_key_der,
+        &rng,
+    )
+    .unwrap();
+    let public = UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, pair.public_key().as_ref());
+    let raw_message = STANDARD.decode(&signed.message).unwrap();
+    let raw_sig = STANDARD.decode(&signed.signature).unwrap();
+    assert!(
+        public
+            .verify(&[V2_CONTEXT, raw_message.as_slice()].concat(), &raw_sig)
+            .is_ok()
+    );
+    assert!(
+        public
+            .verify(&[V1_CONTEXT, raw_message.as_slice()].concat(), &raw_sig)
+            .is_err()
+    );
+}
