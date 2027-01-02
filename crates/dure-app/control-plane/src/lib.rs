@@ -5307,8 +5307,8 @@ fn agent_conversation_disposition(
     use agent_conversation_api::AgentConversationApiErrorV1;
 
     match error {
-        AgentConversationApiErrorV1::PrivateMessage(_)
-        | AgentConversationApiErrorV1::RequestInvalid
+        AgentConversationApiErrorV1::PrivateMessage(refusal) => refusal.disposition,
+        AgentConversationApiErrorV1::RequestInvalid
         | AgentConversationApiErrorV1::WorkspaceUnavailable
         | AgentConversationApiErrorV1::NotFound
         | AgentConversationApiErrorV1::SteerUnsupported
