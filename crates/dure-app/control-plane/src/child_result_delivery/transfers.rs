@@ -118,6 +118,11 @@ async fn deliver(
             Some(_) => input_id,
             None => episode_ids(&part.run, original, &part.marker).input_id,
         };
+        // A crash can leave the transfer pending after Chat took it.
+        // The next attempt might already name a different parent.
+        if part.marker.starts_with(QUIET) && chat_received_quiet_notice(state, &input_id).await? {
+            return Ok(());
+        }
         let message = InboxMessage {
             ids: InboxMessageIds {
                 interaction_id: format!("{}.{generation}", part.outcome_id),

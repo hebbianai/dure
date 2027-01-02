@@ -919,12 +919,13 @@ fn tree_wait(
 ) -> Option<bool> {
     let below = descendants(table, provider);
     for one in &below {
-        // An unrelated tool can run as another user. Its arguments need
-        // not be readable to rule out a CLI wait.
-        if !matches!(
-            program_of(&one.command).as_str(),
-            "node" | "node.exe" | "dure" | "dure.exe" | "dure.mjs"
-        ) {
+        // A listing joins arguments with spaces, even inside a path.
+        // Only read exact arguments for possible launchers. Unrelated
+        // tools can run under other users and be unreadable.
+        if !one.command.split_whitespace().any(|word| {
+            let name = file_name(word.trim_matches(['(', ')', '[', ']']));
+            is_node(name) || is_cli(name)
+        }) {
             continue;
         }
         let args = argv(one.pid)?;
@@ -935,15 +936,30 @@ fn tree_wait(
     Some(false)
 }
 
+fn file_name(path: &str) -> &str {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+}
+
+fn is_node(name: &str) -> bool {
+    matches!(name, "node" | "node.exe")
+}
+
+fn is_cli(name: &str) -> bool {
+    matches!(
+        name,
+        "dure" | "dure.mjs" | "dure.exe" | "hebbian-ade" | "hebbian-ide"
+    )
+}
+
 fn is_dure_wait(argv: &[String], has_command: impl FnOnce() -> bool) -> bool {
-    fn name(path: &str) -> Option<&str> {
-        std::path::Path::new(path).file_name()?.to_str()
-    }
     let cli = match argv {
-        [node, args @ ..] if matches!(name(node), Some("node" | "node.exe")) => args,
+        [node, args @ ..] if is_node(file_name(node)) => args,
         args => args,
     };
-    matches!(cli, [program, command, ..] if matches!(name(program), Some("dure" | "dure.mjs" | "dure.exe"))
+    matches!(cli, [program, command, ..] if is_cli(file_name(program))
         && (command == "wait" || (command == "turn" && !has_command())))
 }
 
@@ -1070,6 +1086,26 @@ mod tests {
         assert!(!waiting(&["sh", "-c", "dure wait worker"]));
         assert!(!waiting(&["node", "build.mjs", "dure", "wait"]));
         assert!(waiting(&["dure", "turn", "build"]));
+    }
+
+    #[test]
+    fn quiet_child_waits_with_spaces_in_the_launcher_and_legacy_cli_names() {
+        for bin in ["dure.mjs", "hebbian-ade", "hebbian-ide"] {
+            let args = vec![
+                "/opt/Node Tools/bin/node".into(),
+                format!("/a path/{bin}"),
+                "wait".into(),
+            ];
+            let table = [row(11, PROVIDER, 1, &args.join(" "))];
+            assert_eq!(
+                tree_wait(&table, PROVIDER, |_| Some(args.clone())),
+                Some(true)
+            );
+        }
+        for unreadable in ["(node)", "[dure]"] {
+            let table = [row(11, PROVIDER, 1, unreadable)];
+            assert_eq!(tree_wait(&table, PROVIDER, |_| None), None);
+        }
     }
 
     #[test]

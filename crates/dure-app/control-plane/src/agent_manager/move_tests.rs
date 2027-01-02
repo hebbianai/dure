@@ -323,7 +323,7 @@ async fn quiet_child_waits_for_a_durable_inbox_during_a_transfer() {
         vec![DeliveryOutcome::Succeed; 2],
     )
     .await;
-    prepare_exact_session_run(&state).await;
+    let (context, _) = prepare_exact_session_run(&state).await;
     let terminal = manage_coordinator(&state).await;
     let busy = BusyLead::start(&state, &["worker", "plain"]).await;
     let worker = &busy.runs[0].plan.agent_id;
@@ -351,6 +351,24 @@ async fn quiet_child_waits_for_a_durable_inbox_during_a_transfer() {
         .unwrap();
     quiet_pass(&state, &mut deliveries).await;
     assert_eq!(busy.provider.steered().len(), 1);
+    // Chat took the transfer, but the backend stopped before clearing it.
+    let pending = sqlx::query(
+        "UPDATE child_result_terminal_deliveries SET waiting=1 WHERE operation_id=?1 AND waiting=0",
+    )
+    .bind(busy.runs[0].operation_id.as_str())
+    .execute(&sql(&state).await)
+    .await
+    .unwrap();
+    assert_eq!(pending.rows_affected(), 1);
+    change(&state, worker, json!({"agentId":terminal}), Value::Null)
+        .await
+        .unwrap();
+    quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    assert!(
+        messages(&state, &context, "after-quiet-chat")
+            .await
+            .is_empty()
+    );
     assert!(
         state
             .store
