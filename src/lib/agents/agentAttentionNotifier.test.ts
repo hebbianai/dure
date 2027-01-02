@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   attentionState: { episodes: {} } as Record<string, unknown>,
@@ -107,6 +107,17 @@ function mountedPane(panelId: string, component = "agent", params: Record<string
   const panel = { id: panelId, params, api: { component, getParameters: () => params, isActive: true, isVisible: true } };
   return { panels: [panel], getPanel: (id: string) => id === panelId ? panel : undefined };
 }
+
+const stops: Array<() => void> = [];
+function installNotifier(): () => void {
+  const stop = installAgentAttentionNotifier();
+  stops.push(stop);
+  return stop;
+}
+
+afterEach(() => {
+  while (stops.length > 0) stops.pop()?.();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -416,7 +427,7 @@ describe("episodeNotificationBody", () => {
       wait: { kind: "resume" },
     };
     mocks.storeState.structuredAgentRuntimeTiers = { local: { "agent-a": reading } };
-    installAgentAttentionNotifier();
+    installNotifier();
     const eventId = "hmux:interaction-a:timeline-1:error:wait:resume:message-1";
     subscription?.({
       episodes: { "agent-a": 1 },
@@ -517,7 +528,7 @@ describe("desktop notification policy", () => {
       subscription = callback;
       return () => undefined;
     });
-    installAgentAttentionNotifier();
+    installNotifier();
     subscription?.(
       {
         episodes: { "agent-a": 1 },
@@ -544,7 +555,7 @@ describe("desktop notification policy", () => {
     });
     if (result === "unavailable") mocks.ownsLimit.mockRejectedValueOnce(new Error("offline"));
     else mocks.ownsLimit.mockResolvedValueOnce(result === "limit");
-    installAgentAttentionNotifier();
+    installNotifier();
     const eventId = "hmux:agent-a:session:timeline:attention:failure";
     subscription?.({
       episodes: { "agent-a": 1 },
@@ -577,7 +588,7 @@ describe("desktop notification policy", () => {
       "session-a": { inputReason: "terminal_dialog" },
     };
     mocks.ownsLimit.mockResolvedValueOnce(result === "limit");
-    installAgentAttentionNotifier();
+    installNotifier();
     const eventId = "hmux:session-a:terminal-a:attention:dialog-1";
     subscription?.({
       episodes: { "agent-a": 1 },
@@ -600,7 +611,7 @@ describe("desktop notification policy", () => {
       return () => undefined;
     });
     mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Claude", projectId: "project-a" }];
-    installAgentAttentionNotifier();
+    installNotifier();
     const eventId = "hmux:session-a:terminal-a:attention:question-1";
     subscription?.({
       episodes: { "agent-a": 1 },
@@ -639,7 +650,7 @@ describe("desktop notification policy", () => {
         inputReason: "terminal_dialog",
       },
     };
-    installAgentAttentionNotifier();
+    installNotifier();
 
     // 1. Claude limit dialog without a known reset (displayState "input",
     // confirmed via ownsLimit): desktop alert says "Limit reached", not
@@ -703,7 +714,7 @@ describe("desktop notification policy", () => {
     mocks.storeState.sessionAgentRuntimeState = {
       "session-a": { inputReason: "terminal_dialog" },
     };
-    installAgentAttentionNotifier();
+    installNotifier();
     subscription?.({
       episodes: { "agent-a": 1 },
       episodeKinds: { "agent-a": "input" },
@@ -722,7 +733,7 @@ describe("desktop notification policy", () => {
       subscription = callback;
       return () => undefined;
     });
-    installAgentAttentionNotifier();
+    installNotifier();
 
     const episodes = { "agent-a": 1 };
     const state: EpisodeState = {
