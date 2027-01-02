@@ -9,6 +9,7 @@ import {
 	countStarterFallbackLines,
 	evaluateUpdateSessionCheck,
 	findSessionRow,
+	formatSessionCheckFailureLine,
 	parseJsonOutput,
 } from "./lib/macos-release-session-eval.mjs";
 
@@ -133,6 +134,8 @@ describe("evaluateUpdateSessionCheck", () => {
 		input.isProcessAlive = () => false;
 		const result = evaluateUpdateSessionCheck(input);
 		expect(result.ok).toBe(false);
+		expect(result.categories).toEqual(["old-agent-lost"]);
+		expect(result.failureLine).toMatch(/^session check failed \[old-agent-lost\]: /);
 		expect(result.failures.join("\n")).toContain("Host PID changed from 1001 to 1099");
 		expect(result.failures.join("\n")).toContain("host_instance_id changed");
 		expect(result.failures.join("\n")).toContain("no longer alive");
@@ -145,9 +148,24 @@ describe("evaluateUpdateSessionCheck", () => {
 		input.diagnostics.runtimeIdentity.sessions[2].launchMode = "direct";
 		const result = evaluateUpdateSessionCheck(input);
 		expect(result.ok).toBe(false);
+		expect(result.categories).toEqual(["without-starter"]);
+		expect(result.failureLine).toMatch(/^session check failed \[without-starter\]: /);
 		expect(result.failures.join("\n")).toContain("new terminal hostLaunchMode is missing");
 		expect(result.failures.join("\n")).toContain("new Chat hostLaunchMode is direct");
 		expect(result.failures.join("\n")).toContain("new Chat Host PID 3003 diagnostics launchMode is direct");
+	});
+
+	test("formats combined and single-line failure categories clearly", () => {
+		const both = passingInput();
+		both.isProcessAlive = () => false;
+		both.diagnostics.runtimeIdentity.backend.launchMode = "direct";
+		const result = evaluateUpdateSessionCheck(both);
+		expect(result.categories).toEqual(["old-agent-lost", "without-starter"]);
+		expect(result.failureLine).toMatch(/^session check failed \[old-agent-lost, without-starter\]: /);
+		expect(result.failureLine).not.toContain("\n");
+		expect(formatSessionCheckFailureLine(["test-setup"], "line1\nline2")).toBe(
+			"session check failed [test-setup]: line1 line2",
+		);
 	});
 
 	test("fails if backend is not under starter, shared-executable UUID mismatches, or macos_local_network.v1 is missing on shared layout", () => {
@@ -252,5 +270,16 @@ describe("fallback log readers and prepare phase", () => {
 		expect(claudeJson.projects[fs.realpathSync(path.join(root, "project"))]).toEqual({
 			hasTrustDialogAccepted: true,
 		});
+	});
+
+	test("CLI setup errors end stderr with a single classified [test-setup] line", () => {
+		const run = spawnSync(
+			process.execPath,
+			[scriptPath, "--phase", "before", "--root", path.join(mkTemp(), "nonexistent")],
+			{ encoding: "utf8" },
+		);
+		expect(run.status).toBe(1);
+		const lastLine = run.stderr.trim().split(/\r?\n/u).at(-1);
+		expect(lastLine).toMatch(/^session check failed \[test-setup\]: /);
 	});
 });

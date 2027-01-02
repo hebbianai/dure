@@ -116,6 +116,22 @@ function defaultIsProcessAlive(pid) {
 	}
 }
 
+/**
+ * Formats the final single-line failure summary printed by
+ * `macos-release-session-check.mjs` so release watchers can immediately tell
+ * an old agent lost, a launch without the starter, and a test-setup hiccup
+ * apart from the last line of `launch.log`.
+ */
+export function formatSessionCheckFailureLine(categories, detail) {
+	const unique = [...new Set(categories.filter(Boolean))];
+	const tag = unique.length > 0 ? unique.join(", ") : "test-setup";
+	const singleLine = String(detail ?? "")
+		.replace(/\s+/gu, " ")
+		.trim()
+		.slice(0, 300);
+	return `session check failed [${tag}]: ${singleLine || "see session-check.json"}`;
+}
+
 /** Pure evaluation of all post-update session-starter and survival checks. */
 export function evaluateUpdateSessionCheck({
 	before,
@@ -130,7 +146,8 @@ export function evaluateUpdateSessionCheck({
 	backendFallbacks,
 	isProcessAlive = defaultIsProcessAlive,
 }) {
-	const failures = [];
+	const entries = [];
+	const recordFailure = (category, message) => entries.push({ category, message });
 	const beforeRow = findSessionRow(sessions, before);
 	const afterTerminalRow = findSessionRow(sessions, afterTerminal);
 	const afterChatRow = findSessionRow(sessions, afterChat);
@@ -141,46 +158,59 @@ export function evaluateUpdateSessionCheck({
 	const beforeCurrentInstanceId = beforeRow?.host_instance_id ?? null;
 	const beforeAlive = before?.hostPid ? isProcessAlive(before.hostPid) : false;
 	if (!beforeRow) {
-		failures.push(
+		recordFailure(
+			"old-agent-lost",
 			`pre-update agent ${before?.sessionId ?? before?.agentId ?? "unknown"} is missing from sessions.list after update`,
 		);
 	} else {
 		if (beforeRow.health !== "healthy") {
-			failures.push(`pre-update agent health is ${beforeRow.health}, expected healthy`);
+			recordFailure("old-agent-lost", `pre-update agent health is ${beforeRow.health}, expected healthy`);
 		}
 		if (beforeCurrentPid !== before.hostPid) {
-			failures.push(`pre-update agent Host PID changed from ${before.hostPid} to ${beforeCurrentPid}`);
+			recordFailure(
+				"old-agent-lost",
+				`pre-update agent Host PID changed from ${before.hostPid} to ${beforeCurrentPid}`,
+			);
 		}
 		if (before.hostInstanceId && beforeCurrentInstanceId !== before.hostInstanceId) {
-			failures.push(
+			recordFailure(
+				"old-agent-lost",
 				`pre-update agent host_instance_id changed from ${before.hostInstanceId} to ${beforeCurrentInstanceId}`,
 			);
 		}
 	}
 	if (!beforeAlive) {
-		failures.push(`pre-update agent Host PID ${before?.hostPid} is no longer alive after update`);
+		recordFailure("old-agent-lost", `pre-update agent Host PID ${before?.hostPid} is no longer alive after update`);
 	}
 
 	// 2. Backend runs under the verified session starter (and matches shared-executable UUID).
 	const backendLaunchMode = diagnostics?.runtimeIdentity?.backend?.launchMode ?? null;
 	if (backendLaunchMode !== "launchd_starter") {
-		failures.push(`diagnostics backend launchMode is ${backendLaunchMode ?? "missing"}, expected launchd_starter`);
+		recordFailure(
+			"without-starter",
+			`diagnostics backend launchMode is ${backendLaunchMode ?? "missing"}, expected launchd_starter`,
+		);
 	}
 	const expectedUuid = normalizeUuid(appUuid);
 	const observedStarterUuid = normalizeUuid(localNetworkStatus?.starterBuild);
 	if (localNetworkStatus === null) {
 		if (appUsesSharedLibrary) {
-			failures.push("macos_local_network.v1 capability/status is missing on a shared-executable release");
+			recordFailure(
+				"without-starter",
+				"macos_local_network.v1 capability/status is missing on a shared-executable release",
+			);
 		}
 	} else {
 		if (localNetworkStatus?.underStarter !== true) {
-			failures.push(
+			recordFailure(
+				"without-starter",
 				`macos_local_network.status underStarter is ${String(localNetworkStatus?.underStarter)}, expected true`,
 			);
 		}
 		if (appUsesSharedLibrary) {
 			if (!expectedUuid || observedStarterUuid !== expectedUuid) {
-				failures.push(
+				recordFailure(
+					"without-starter",
 					`macos_local_network.status starterBuild (${observedStarterUuid ?? "missing"}) does not match Dure.app UUID (${expectedUuid ?? "missing"})`,
 				);
 			}
@@ -194,25 +224,32 @@ export function evaluateUpdateSessionCheck({
 		: [];
 	const checkNewSession = (label, row, target) => {
 		if (!row) {
-			failures.push(`${label} (${target?.agentId ?? target?.sessionId ?? "unknown"}) is missing from sessions.list`);
+			recordFailure(
+				"test-setup",
+				`${label} (${target?.agentId ?? target?.sessionId ?? "unknown"}) is missing from sessions.list`,
+			);
 			return { hostPid: null, hostLaunchMode: null, diagnosticsLaunchMode: null };
 		}
 		const hostPid = positivePid(row?.host_process?.process_id);
 		const hostLaunchMode = row?.hostLaunchMode ?? null;
 		if (row.health !== "healthy") {
-			failures.push(`${label} health is ${row.health}, expected healthy`);
+			recordFailure("test-setup", `${label} health is ${row.health}, expected healthy`);
 		}
 		if (hostLaunchMode !== "launchd_starter") {
-			failures.push(`${label} hostLaunchMode is ${hostLaunchMode ?? "missing"}, expected launchd_starter`);
+			recordFailure(
+				"without-starter",
+				`${label} hostLaunchMode is ${hostLaunchMode ?? "missing"}, expected launchd_starter`,
+			);
 		}
 		if (!hostPid) {
-			failures.push(`${label} has no positive host_process.process_id`);
+			recordFailure("test-setup", `${label} has no positive host_process.process_id`);
 			return { hostPid: null, hostLaunchMode, diagnosticsLaunchMode: null };
 		}
 		const diagEntry = diagnosticSessions.find((entry) => entry?.processId === hostPid);
 		const diagnosticsLaunchMode = diagEntry?.launchMode ?? null;
 		if (diagnosticsLaunchMode !== "launchd_starter") {
-			failures.push(
+			recordFailure(
+				"without-starter",
 				`${label} Host PID ${hostPid} diagnostics launchMode is ${diagnosticsLaunchMode ?? "missing"}, expected launchd_starter`,
 			);
 		}
@@ -226,7 +263,10 @@ export function evaluateUpdateSessionCheck({
 		chatObserved.hostPid &&
 		terminalObserved.hostPid === chatObserved.hostPid
 	) {
-		failures.push(`new terminal and new Chat unexpectedly share Host PID ${terminalObserved.hostPid}`);
+		recordFailure(
+			"test-setup",
+			`new terminal and new Chat unexpectedly share Host PID ${terminalObserved.hostPid}`,
+		);
 	}
 
 	// 4. Zero NEW Hmux and backend starter fallbacks after the update (baseline
@@ -239,18 +279,27 @@ export function evaluateUpdateSessionCheck({
 	const newHmuxFallbacks = Math.max(0, totalHmuxFallbacks - baselineHmux);
 	const newBackendFallbacks = Math.max(0, totalBackendFallbacks - baselineBackend);
 	if (newHmuxFallbacks !== 0) {
-		failures.push(
+		recordFailure(
+			"without-starter",
 			`expected 0 new Hmux starter fallbacks after update, found ${newHmuxFallbacks} (total ${totalHmuxFallbacks}, before ${baselineHmux})`,
 		);
 	}
 	if (newBackendFallbacks !== 0) {
-		failures.push(
+		recordFailure(
+			"without-starter",
 			`expected 0 new backend ran_without_starter events after update, found ${newBackendFallbacks} (total ${totalBackendFallbacks}, before ${baselineBackend})`,
 		);
 	}
 
+	const failures = entries.map((entry) => entry.message);
+	const categories = [...new Set(entries.map((entry) => entry.category))];
+	const failureLine =
+		entries.length > 0 ? formatSessionCheckFailureLine(categories, failures.join("; ")) : null;
+
 	return {
-		ok: failures.length === 0,
+		ok: entries.length === 0,
+		categories,
+		failureLine,
 		failures,
 		summary: {
 			beforeAgent: {

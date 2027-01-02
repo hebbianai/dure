@@ -37,6 +37,7 @@ import {
 	countStarterFallbackLines,
 	evaluateUpdateSessionCheck,
 	findSessionRow,
+	formatSessionCheckFailureLine,
 	parseJsonOutput,
 	positivePid,
 } from "./lib/macos-release-session-eval.mjs";
@@ -54,6 +55,14 @@ const RECOVERING_ATTEMPTS = 30;
 const RECOVERING_RETRY_MS = 3_000;
 const COMMAND_TIMEOUT_MS = 180_000;
 const BEFORE_RECORD_FILE = "before-session.json";
+
+class ClassifiedFailure extends Error {
+	constructor(categories, detail, details = "") {
+		super(details ? `${details}\n${formatSessionCheckFailureLine(categories, detail)}` : formatSessionCheckFailureLine(categories, detail));
+		this.categories = categories;
+		this.summaryLine = formatSessionCheckFailureLine(categories, detail);
+	}
+}
 const PROJECT_ID = "qa";
 
 function rootPaths(rootDir) {
@@ -568,7 +577,24 @@ async function phaseAfter(rootDir, appDir, evidenceDir) {
 			{ label: "before-terminal", target: before },
 			{ label: "after-terminal", target: afterTerminal },
 			{ label: "after-chat", target: afterChat },
-		]);
+		]).catch((error) => {
+			// If the pre-update agent is already dead or missing while polling,
+			// classify this as old-agent-lost rather than a test-setup timeout.
+			let alive = false;
+			try {
+				process.kill(before.hostPid, 0);
+				alive = true;
+			} catch (killErr) {
+				alive = killErr?.code === "EPERM";
+			}
+			if (!alive) {
+				throw new ClassifiedFailure(
+					["old-agent-lost"],
+					`pre-update agent Host PID ${before.hostPid} exited during update (${error instanceof Error ? error.message : String(error)})`,
+				);
+			}
+			throw error;
+		});
 		sessions = observed.sessions;
 
 		if (observed.capabilities.includes("macos_local_network.v1")) {
@@ -619,7 +645,11 @@ async function phaseAfter(rootDir, appDir, evidenceDir) {
 		});
 
 		if (!evaluation.ok) {
-			throw new Error(`post-update session check failed:\n- ${evaluation.failures.join("\n- ")}`);
+			throw new ClassifiedFailure(
+				evaluation.categories,
+				evaluation.failures.join("; "),
+				`post-update session check failed:\n- ${evaluation.failures.join("\n- ")}`,
+			);
 		}
 
 		const s = evaluation.summary;
@@ -684,7 +714,14 @@ const isEntrypoint =
 	process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isEntrypoint) {
 	main().catch((error) => {
-		console.error(error instanceof Error ? error.message : String(error));
+		if (error instanceof ClassifiedFailure) {
+			console.error(error.message);
+		} else {
+			const text = error instanceof Error ? error.message : String(error);
+			const firstLine = text.split(/\r?\n/u)[0] ?? text;
+			if (text.includes("\n")) console.error(text);
+			console.error(formatSessionCheckFailureLine(["test-setup"], firstLine));
+		}
 		process.exitCode = 1;
 	});
 }
