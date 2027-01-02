@@ -55,7 +55,7 @@ function WhatsNewGroup({ area, entries }: { area: WhatsNewArea; entries: readonl
 					type="button"
 					size="xs"
 					variant="ghost"
-					className="mt-1 -ml-2 font-normal text-muted-foreground"
+					className="mt-1 -ml-[9px] font-normal text-muted-foreground"
 					onClick={() => setAll(true)}
 				>
 					{t("platform.whatsNew.more", { count: entries.length - FEW })}
@@ -76,13 +76,13 @@ export function WhatsNewList({ version }: { version: string }) {
 		: t("platform.whatsNew.onlyInternal", { version });
 	return (
 		<div className="text-sm text-foreground">
-			<p className="text-xs text-muted-foreground">
+			<p className={cn("text-xs text-muted-foreground", entries.length === 0 && "pb-3")}>
 				{entries.length === 0 ? empty : since ? t("platform.whatsNew.since", { version: since }) : `Dure ${version}`}
 			</p>
 			{entries.length > 0 && (
 				// Inset, so that the scrolling edge cuts no focus ring, and faded over
 				// its end, which shows that the list goes on.
-				<div className="-mx-2 mt-3 -mb-3 flex max-h-[min(28rem,60vh)] flex-col gap-4 overflow-y-auto px-2 pt-0.5 pb-5 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_20px),transparent)]">
+				<div className="-mx-2 mt-3 flex max-h-[min(28rem,60vh)] flex-col gap-4 overflow-y-auto px-2 pt-0.5 pb-5 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_20px),transparent)]">
 					{whatsNewByArea(entries).map((group) => (
 						<WhatsNewGroup key={group.area} {...group} />
 					))}
@@ -106,7 +106,7 @@ export function WhatsNewPopoverContent({ version }: { version: string }) {
 				onOpenAutoFocus={keepPointerOpenFocusOnSurface}
 				className={cn(
 					MENU_GLASS_FILL_CLASS,
-					"z-[110] w-[min(24rem,calc(100vw-2.5rem))] origin-(--radix-popover-content-transform-origin) rounded-lg p-4 shadow-menu inset-ring-1 inset-ring-glass-menu-hairline outline-none duration-150 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none motion-reduce:transform-none motion-reduce:duration-0",
+					"z-[110] w-[min(24rem,calc(100vw-2.5rem))] origin-(--radix-popover-content-transform-origin) rounded-lg px-4 pt-4 pb-1 shadow-menu inset-ring-1 inset-ring-glass-menu-hairline outline-none duration-150 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none motion-reduce:transform-none motion-reduce:duration-0",
 				)}
 			>
 				<WhatsNewList version={version} />
