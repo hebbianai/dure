@@ -155,13 +155,15 @@ function programStatus(value, lifecycle) {
   };
 }
 
-function compaction(state, since) {
-  return state.lifecycle === "running" && Number.isSafeInteger(since) && since > 0
-    ? { compactingSinceMs: since } : {};
+function turnTimes(state, compactingSinceMs, quietSinceMs) {
+  if (state.lifecycle !== "running") return {};
+  if (Number.isSafeInteger(compactingSinceMs) && compactingSinceMs > 0) return { compactingSinceMs };
+  return state.activity === "working" && state.attention === "none" && !state.background_work &&
+    Number.isSafeInteger(quietSinceMs) && quietSinceMs > 0 ? { quietSinceMs } : {};
 }
 
 // Project the Host's observation; terminal output and client state never infer it.
-function agentRuntimeState(value, generation, outputSequence) {
+function agentRuntimeState(value, generation, outputSequence, live) {
   if (
     !record(value) ||
     value.terminal_epoch !== generation.terminalEpoch ||
@@ -186,7 +188,7 @@ function agentRuntimeState(value, generation, outputSequence) {
     attention: value.attention,
     attentionId: value.attention_id,
     source: value.source,
-    ...compaction(value, value.compacting_since_unix_ms),
+    ...turnTimes(value, value.compacting_since_unix_ms, live ? value.quiet_since_unix_ms : undefined),
     turnCompletedCount: value.turn_completed_count,
     // Why the Host itself says a person is needed, where no provider reported it.
     ...(INPUT_REASONS.has(value.input_reason) ? { inputReason: value.input_reason } : {}),
@@ -294,7 +296,7 @@ function chatRuntime(value) {
     limitModels: failed && boundedString(value.limitModels) ? value.limitModels : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
-    ...compaction(value, value.compactingSinceMs),
+    ...turnTimes(value, value.compactingSinceMs),
     ...chatBackgroundWork(value),
     ...chatQueuedInputs(value),
   };
@@ -616,7 +618,7 @@ export function projectSessionObservation(value, generation, observedAtMs) {
     ? workingDirectory(value.workingDirectory, generation, value.output_seq)
     : null;
   const runtimeState = exactGeneration
-    ? agentRuntimeState(value.agentRuntimeState, generation, value.output_seq)
+    ? agentRuntimeState(value.agentRuntimeState, generation, value.output_seq, value.health === "healthy")
     : null;
   // Only a live generation can be idle now; an exited one carries no age.
   const idleMs = value.health === "healthy"

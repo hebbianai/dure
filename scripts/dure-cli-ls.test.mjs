@@ -237,6 +237,21 @@ describe("dure ls canonical session projection", () => {
     expect(row.runtime.agentRuntimeState).toMatchObject({ activity, compactingSinceMs: 1700000000000 });
   });
 
+  it("shows a quiet hour without changing the activity of a running turn", () => {
+    const root = temporaryRoot();
+    const since = Date.now() - 83 * 60_000;
+    const hmux = installHmuxStub(root, [hmuxSession(1, {
+      agentRuntimeState: {
+        terminal_epoch: "terminal-1", revision: "3", observed_through_output_seq: "11",
+        lifecycle: "running", activity: "working", attention: "none", source: "provider_event",
+        quiet_since_unix_ms: since, turn_completed_count: "0", attention_id: null,
+      },
+    })], { capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"] });
+    expect(runSessionCli(root, hmux, ["ls"]).stdout).toContain("no output for 1h 23m");
+    const [row] = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout).sessions;
+    expect(row.runtime.agentRuntimeState).toMatchObject({ activity: "working", quietSinceMs: since });
+  });
+
   it("shows a ready prompt with background work in flight", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [
@@ -251,7 +266,7 @@ describe("dure ls canonical session projection", () => {
           attention_id: null,
           source: "provider_event",
           turn_completed_count: "0",
-          background_work: true,
+          background_work: true, quiet_since_unix_ms: 1700000000000,
         },
       }),
     ], {
@@ -266,6 +281,7 @@ describe("dure ls canonical session projection", () => {
     const state = JSON.parse(json.stdout).sessions[0].runtime.agentRuntimeState;
     expect(state.activity).toBe("working");
     expect(state.backgroundWork).toBe(true);
+    expect(state.quietSinceMs).toBeUndefined();
   });
 
   it("shows how many messages unsent input holds and for how long", () => {
