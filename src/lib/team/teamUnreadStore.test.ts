@@ -76,12 +76,19 @@ describe("publishTeamUnread", () => {
 			}] },
 			{ read: "conversations", replace: true },
 		);
-		const { store } = storeHolding({ workspaces: new Map([["studio", held]]), read: true });
+		const pair = withAnswer(held, { answer: "people", people: [
+			{ kind: "person", role: "owner", id: "mina", name: "Mina", handle: "mina" },
+			{ kind: "person", role: "member", id: "ray", name: "Ray", handle: "ray" },
+		] }, { read: "people" });
+		const { store } = storeHolding({ workspaces: new Map([["studio", pair]]), read: true });
 		const stop = publishTeamUnread(store);
 		try {
 			expect(useTeamUnread.getState()).toMatchObject({ channels: 1, agents: 0 });
-			await rememberAgentChannel({ organization: "studio", conversation: "room", agentName: "design", agentId: "a" });
-			expect(useTeamUnread.getState()).toMatchObject({ channels: 0, agents: 2, unreadFrom: ["a"] });
+			const link = { organization: "studio", conversation: "room", agentName: "design", agentId: "a" };
+			await rememberAgentChannel(link);
+			expect(useTeamUnread.getState()).toMatchObject({ channels: 0, agents: 1, unreadFrom: ["a"] });
+			await rememberAgentChannel({ ...link, through: 2 });
+			expect(useTeamUnread.getState()).toEqual({ channels: 0, agents: 0, unreadFrom: [] });
 			forgetAgentChannel("studio");
 			expect(useTeamUnread.getState()).toEqual({ channels: 1, agents: 0, unreadFrom: [] });
 		} finally {

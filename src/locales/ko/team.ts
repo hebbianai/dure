@@ -338,7 +338,7 @@ export const team: Record<string, string> = {
 	"team.flows.inviteAgent.checking": "비공개 채널을 확인하고 있습니다…",
 	"team.flows.inviteAgent.active": "{name}님이 {agent}에게 질문할 수 있습니다",
 	"team.flows.inviteAgent.stop": "{name}님의 접근 끝내기",
-	"team.flows.inviteAgent.withdraw": "접근 권한 해제",
+	"team.flows.inviteAgent.withdraw": "접근 끝내기",
 	"team.flows.create.title": "워크스페이스 만들기",
 	"team.flows.create.description": "팀원과 채널과 다이렉트 메시지로 대화합니다. 각자 자기 Dure 앱에서 참여합니다.",
 	"team.flows.create.name": "워크스페이스 이름",

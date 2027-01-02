@@ -28,7 +28,7 @@ export function questionPair(
 	return { guest, ready: { key, owner, guest, lastSeq: listed.conversation.lastSeq, unread: listed.unread } };
 }
 
-export type QuestionPair = NonNullable<NonNullable<ReturnType<typeof questionPair>>["ready"]>;
+export type QuestionPair = Extract<ReturnType<typeof questionPair>, { ready: object }>["ready"];
 
 type Reader = Pick<TeamClient, "query">;
 export interface IncomingQuestion {
@@ -36,10 +36,11 @@ export interface IncomingQuestion {
 	root: TeamMessage;
 }
 
-async function readFrom(client: Reader, channel: AgentChannel, after: number, limit: number) {
-	const page = await client.query(channel.organization, {
-		read: "messages", conversation: channel.conversation, range: { after }, limit,
-	});
+async function readFrom(client: Reader, channel: AgentChannel, after: number, limit: number, root?: number) {
+	const range = { conversation: channel.conversation, range: { after }, limit };
+	const page = await client.query(channel.organization, root === undefined
+		? { read: "messages", ...range }
+		: { read: "thread", root, ...range });
 	if ("refused" in page || page.answer !== "messages" || page.checked?.memoryBroken ||
 		page.checked?.membershipConflict || page.checked?.placeConflicts?.length) return;
 	return page;
@@ -160,11 +161,8 @@ export async function readPostedAnswer(
 	const root = question.threadRoot ?? question.seq;
 	let after = question.seq;
 	for (;;) {
-		const page = await client.query(channel.organization, {
-			read: "thread", conversation: channel.conversation, root, range: { after }, limit: 50,
-		});
-		if ("refused" in page || page.answer !== "messages" || page.checked?.memoryBroken ||
-			page.checked?.membershipConflict || page.checked?.placeConflicts?.length) return;
+		const page = await readFrom(client, channel, after, 50, root);
+		if (!page) return;
 		const match = page.messages.find((message) => message.shownAs === "signed" && message.author === owner &&
 			message.clientId === clientId && message.threadRoot === root && message.conversation === channel.conversation);
 		if (match) return match;

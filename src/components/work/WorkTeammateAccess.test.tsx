@@ -63,7 +63,8 @@ it("withdraws the channel link while an unrelated invite waits and stops followi
 
 it("offers the existing waiting dialog and directly refuses a pending join", async () => {
 	const { cancel, refuse, remove } = setup([link], [join]);
-	fireEvent.click(screen.getByRole("button", { name: t("team.flows.waiting.title", { name: "Index" }) }));
+	expect(screen.getByText(t("team.flows.waiting.title", { name: "Index" }))).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: `${t("team.flows.waiting.admit")}…` }));
 	expect(useTeamFlowsView.getState().dialog).toEqual({ kind: "waiting", organization: "team" });
 	useTeamFlowsView.getState().close();
 	await act(async () => fireEvent.click(stop()));

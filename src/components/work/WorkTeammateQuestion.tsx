@@ -40,7 +40,7 @@ export function WorkTeammateQuestion({
 	const draft = reviewing ? edited ?? visibleTeammateText(words) : own;
 	const source = reviewing ? t("work.teammate.source", { agent }) : undefined;
 	const outgoing = source ? `${source}\n${draft}` : draft;
-	const warning = outgoing && answerWarning(outgoing);
+	const warning = draft && answerWarning(draft);
 	const reply = t("work.teammate.reply", { name });
 	return (
 		<section
@@ -52,7 +52,7 @@ export function WorkTeammateQuestion({
 			{follows && <p className="m-0 whitespace-pre-wrap border-s-2 ps-2 text-muted-foreground">
 				{t("work.teammate.follows", { text: visibleTeammateText(follows) })}
 			</p>}
-			{!asked && <span className="font-medium">{t("work.teammate.message", { agent })}</span>}
+			{!asked && <span className="text-muted-foreground">{t("work.teammate.message", { agent })}</span>}
 			<TeamMessageContent body={asked ? teammateQuote(teammate, question) : prompt} literalQuote mentions={[]} viewer="" />
 			{draft !== undefined && (
 				<div className="grid min-w-0 gap-1">

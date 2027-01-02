@@ -12,8 +12,11 @@ import {
 } from "@/lib/ipc/notifications";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { resolveNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
-import { agentChannel } from "@/lib/team/agentChannels";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { openTeamConversation } from "@/lib/team/openTeamConversation";
+import { liveDirectAgentId } from "@/lib/team/recentConversations";
+import { conversationKey } from "@/lib/team/teamModel";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { agentKey } from "@/lib/work/conversationList";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
@@ -59,15 +62,17 @@ async function openPane(
 	return true;
 }
 
-/** A linked question is answered in the local agent's Work conversation.
- * Re-read the link at the click so a removed link opens Channels as usual. */
+/** Follow the same pending channel as the Work row. Without a current
+ * pair or a live local conversation, keep the original Channels target. */
 async function openConversation(
 	target: NotificationConversationTarget,
 	window: CurrentWindow,
 ): Promise<boolean> {
-	const link = agentChannel(target.organization);
-	if (link?.conversation === target.conversation) {
-		await openWorkRow({ key: agentKey(LOCAL_BACKEND_PROFILE, link.agentId) });
+	const key = conversationKey(target.organization, target.conversation);
+	const agentId = useTeamUnread.getState().teammateQuestions?.get(key);
+	if (agentId && directConversations().getState().rows.some((row) =>
+		row.source.profile === LOCAL_BACKEND_PROFILE && liveDirectAgentId(row) === agentId)) {
+		await openWorkRow({ key: agentKey(LOCAL_BACKEND_PROFILE, agentId) });
 		return true;
 	}
 	await bringWindowForward(window);

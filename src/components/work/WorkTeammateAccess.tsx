@@ -9,7 +9,7 @@ import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 import { teammateName } from "@/lib/work/teammateText";
 
-export function WorkTeammateAccess({ channel, guest, children }: {
+export function WorkTeammateAccess({ channel, guest, resume, children }: {
 	channel: AgentChannel | PendingAgentChannel;
 	guest?: { principal: string; displayName: string };
 	resume?: boolean;
@@ -56,13 +56,14 @@ export function WorkTeammateAccess({ channel, guest, children }: {
 	return (
 		<div className="grid min-w-0 gap-2 border-b px-4 py-2 text-xs leading-[18px] wrap-anywhere">
 			<div className="flex min-w-0 items-center gap-2 text-muted-foreground">
-				{!waiting && <span className="min-w-0 flex-1">
-					{guest && name && children ? t("team.flows.inviteAgent.active", { name, agent }) : workspace?.name}
-				</span>}
+				<span className="min-w-0 flex-1">
+					{waiting ? t("team.flows.waiting.title", { name: agent })
+						: guest && name && children ? t("team.flows.inviteAgent.active", { name, agent }) : workspace?.name}
+				</span>
 				{waiting && (
 					<Button type="button" variant="outline" size="xs" disabled={busy}
 						onClick={() => useTeamFlowsView.getState().open({ kind: "waiting", organization })}>
-						{t("team.flows.waiting.title", { name: agent })}
+						{t("team.flows.waiting.admit")}…
 					</Button>
 				)}
 				<Button type="button" variant="ghost" size="xs" wrap disabled={busy} className="ms-auto font-normal"

@@ -44,7 +44,7 @@ it("leaves the answer with the owner for review and sends their edit with its so
 	expect(field).toHaveProperty("value", "password=example");
 	const source = t("work.teammate.source", { agent: "Pine" });
 	expect(screen.getByText(source)).toBeTruthy();
-	expect(screen.getByRole("status").textContent).toBe(t("work.teammate.credential", { line: 2 }));
+	expect(screen.getByRole("status").textContent).toBe(t("work.teammate.credential", { line: 1 }));
 	fireEvent.change(field, { target: { value: "See notes.txt\u200b" } });
 	expect(screen.queryByRole("status")).toBeNull();
 	await letItStand();

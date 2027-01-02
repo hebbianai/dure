@@ -22,7 +22,7 @@ import {
 	withReadMark,
 	type WorkspaceState,
 } from "@/lib/team/client/workspaceState";
-import type { TeamListedConversation, TeamMessage } from "@/lib/team/teamModel";
+import { conversationKey, type TeamListedConversation, type TeamMessage } from "@/lib/team/teamModel";
 import { needYouOnly, sameTeamUnread, teamUnreadCount } from "@/lib/team/teamUnread";
 
 const message = (
@@ -122,8 +122,9 @@ function alertsOf(before: WorkspaceState, watched: TeamWatched, nowMs = 0) {
 }
 
 describe("a teammate's question for a local agent", () => {
+	const link = { agentId: "local-agent", agentName: "design", organization: "studio", conversation: "design" };
 	beforeEach(async () => {
-		await rememberAgentChannel({ agentId: "local-agent", agentName: "design", organization: "studio", conversation: "design" });
+		await rememberAgentChannel(link);
 	});
 	afterEach(() => forgetAgentChannel("studio"));
 
@@ -131,10 +132,16 @@ describe("a teammate's question for a local agent", () => {
 		...design,
 		conversation: { ...design.conversation, visibility: "private" as const },
 	};
+	const mina = { kind: "person", id: "mina", role: "owner", name: "Mina", handle: "mina" } as const;
+	const ray = { kind: "person", id: "ray", role: "member", name: "Ray", handle: "ray" } as const;
 	const owner = (channel: Listed = privateChannel) => withAnswer(
-		emptyWorkspace({ id: "studio", principal: "mina", founded: true, manages: true }),
-		{ answer: "conversations", items: [channel] },
-		{ read: "conversations", replace: true },
+		withAnswer(
+			emptyWorkspace({ id: "studio", principal: "mina", founded: true, manages: true }),
+			{ answer: "conversations", items: [channel] },
+			{ read: "conversations", replace: true },
+		),
+		{ answer: "people", people: [mina, ray] },
+		{ read: "people" },
 	);
 	const count = (state: WorkspaceState) => teamUnreadCount({
 		read: true, workspaces: new Map([[state.workspace.id, state]]),
@@ -152,17 +159,37 @@ describe("a teammate's question for a local agent", () => {
 		expect(caughtUpAlerts([question, followUp], 4, after, 0)).toEqual(alerts);
 		const unread = count(after);
 		expect(unread).toEqual({
-			channels: 0, agents: 2, unreadFrom: ["local-agent"], teammateQuestions: new Map([["local-agent", 2]]),
+			channels: 0, agents: 1, unreadFrom: ["local-agent"],
+			teammateQuestions: new Map([[conversationKey("studio", "design"), "local-agent"]]),
 		});
 		expect(needYouOnly(["local-agent"], unread)).toBe(0);
 		expect(sameTeamUnread(unread, { ...unread, teammateQuestions: undefined })).toBe(false);
-		expect(count(withReadMark(after, "design", 6))).toEqual({ channels: 0, agents: 0, unreadFrom: [] });
+	});
+
+	it("keeps one Work mark for a second question across an owner reply and a read in Channels", async () => {
+		const replied = applyWatched(owner(), batch([
+			{ event: "posted", message: question },
+			{ event: "posted", message: message("design", 6) },
+			{ event: "posted", message: message("design", 7, { threadRoot: 5, author: "mina" }) },
+		]));
+		await rememberAgentChannel({ ...link, through: 5 });
+		const answeredFirst = withReadMark(replied, "design", 5);
+		expect(answeredFirst.listed.get("design")?.unread).toBe(2);
+		expect(count(answeredFirst)).toMatchObject({ agents: 1, channels: 0, unreadFrom: ["local-agent"] });
+		const opened = withReadMark(answeredFirst, "design", 7);
+		expect(opened.listed.get("design")?.unread).toBe(0);
+		expect(count(opened)).toEqual(count(answeredFirst));
+		expect(catchUpPlan(opened, new Map(), 0).reads).toEqual([]);
+		await rememberAgentChannel({ ...link, through: 7 });
+		expect(count(opened)).toEqual({ channels: 0, agents: 0, unreadFrom: [] });
+		expect(count(answeredFirst)).toEqual(count(opened));
 	});
 
 	it("respects mentions-only and muted channels, and never alerts the owner's own message", () => {
 		const mentions = owner({ ...privateChannel, notifications: { level: "mentions" } });
 		expect(alertsOf(mentions, asked)).toMatchObject([{ reason: "mention" }]);
 		expect(count(applyWatched(mentions, asked)).agents).toBe(1);
+		expect(count(applyWatched(mentions, batch([{ event: "posted", message: question }]))).agents).toBe(0);
 		const muted = owner({ ...privateChannel, notifications: { level: "all", mutedUntilMs: 5 } });
 		expect(alertsOf(muted, asked)).toEqual([]);
 		expect(count(applyWatched(muted, asked)).agents).toBe(0);
@@ -180,6 +207,20 @@ describe("a teammate's question for a local agent", () => {
 		]) {
 			expect(alertsOf(unrelated, batch([{ event: "posted", message: question }]))).toEqual([]);
 			expect(count(applyWatched(unrelated, asked)).agents).toBe(0);
+		}
+	});
+
+	it("falls back to ordinary channel mentions if the pair no longer holds", () => {
+		const before = owner();
+		for (const changed of [
+			withAnswer(before, { answer: "people", people: [mina, { ...ray, gone: true }] }, { read: "people" }),
+			withAnswer(before, { answer: "people", people: [mina, ray, { ...ray, id: "other" }] }, { read: "people" }),
+			{ ...before, members: new Map([["design", ["mina"]]]) },
+			{ ...before, members: new Map([["design", ["mina", "ray", "other"]]]) },
+			{ ...before, membershipConflict: true },
+		]) {
+			expect(alertsOf(changed, asked)).toMatchObject([{ reason: "mention", thread: 5 }]);
+			expect(count(applyWatched(changed, asked))).toEqual({ agents: 0, channels: 1, unreadFrom: [] });
 		}
 	});
 });

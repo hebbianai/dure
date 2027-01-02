@@ -37,8 +37,8 @@ export interface TeamUnread {
 	channels: number;
 	/** In Work: personal messages and questions for the person's agents. */
 	agents: number;
-	/** Of those, unread questions from teammates by local agent id. */
-	teammateQuestions?: ReadonlyMap<string, number>;
+	/** Channels awaiting review and the local agent where each opens. */
+	teammateQuestions?: ReadonlyMap<ConversationKey, string>;
 	/** Agent ids for the needs-person count. The team store names local
 	 * agents only. Work matches senders to app agents by backend first. */
 	unreadFrom: readonly string[];
@@ -52,28 +52,31 @@ export interface TeamUnread {
 	personal?: ReadonlyMap<ConversationKey, PersonalUnread>;
 }
 
-/** What every joined workspace holds for the person, each message counted
- * once. */
+/** What every joined workspace holds for the person. A linked channel's
+ * read mark is independent of what the owner has answered or dismissed.
+ * Its sequence includes the owner's replies, so it can signal a wait but
+ * cannot tell how many questions there are. */
 export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnread {
 	let channels = 0;
 	let agents = 0;
 	const unreadFrom = new Set<string>();
 	const personal = new Map<ConversationKey, PersonalUnread>();
-	const teammateQuestions = new Map<string, number>();
+	const teammateQuestions = new Map<ConversationKey, string>();
 	for (const held of state.workspaces.values()) {
 		const { workspace, listed: conversations, people } = held;
 		const link = linkedQuestionChannel(held);
 		for (const listed of conversations.values()) {
 			if (workspace.personal === true && listed.conversation.kind !== "dm") continue;
-			const forAgent = link?.conversation === listed.conversation.id ? link.agentId : undefined;
-			const unread = unreadForPerson(listed, nowMs, forAgent !== undefined);
-			if (unread === 0) continue;
-			if (forAgent !== undefined) {
-				agents += unread;
-				unreadFrom.add(forAgent);
-				teammateQuestions.set(forAgent, (teammateQuestions.get(forAgent) ?? 0) + unread);
+			const unread = unreadForPerson(listed, nowMs);
+			if (link?.conversation === listed.conversation.id) {
+				if (listed.conversation.lastSeq > (link.through ?? 0) &&
+					(alertsByChoice("direct", listed.notifications, nowMs) || unread > 0)) {
+					unreadFrom.add(link.agentId);
+					teammateQuestions.set(conversationKey(workspace.id, link.conversation), link.agentId);
+				}
 				continue;
 			}
+			if (unread === 0) continue;
 			if (workspace.personal !== true) {
 				channels += unread;
 				continue;
@@ -93,7 +96,7 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 		}
 	}
 	return {
-		channels, agents, unreadFrom: [...unreadFrom].sort(),
+		channels, agents: agents + new Set(teammateQuestions.values()).size, unreadFrom: [...unreadFrom].sort(),
 		...(personal.size && { personal }),
 		...(teammateQuestions.size && { teammateQuestions }),
 	};
@@ -102,8 +105,8 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 /** Whether two counts say the same, for whoever keeps the older object. */
 export function sameTeamUnread(one: TeamUnread, other: TeamUnread): boolean {
 	if (one.teammateQuestions?.size !== other.teammateQuestions?.size) return false;
-	for (const [id, count] of one.teammateQuestions ?? []) {
-		if (count !== other.teammateQuestions?.get(id)) return false;
+	for (const [key, agentId] of one.teammateQuestions ?? []) {
+		if (agentId !== other.teammateQuestions?.get(key)) return false;
 	}
 	if (one.personal?.size !== other.personal?.size) return false;
 	for (const [key, entry] of one.personal ?? []) {

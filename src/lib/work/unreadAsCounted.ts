@@ -3,12 +3,13 @@
 // while no window is seen.
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import type { TeamUnread } from "@/lib/team/teamUnread";
 import { agentKey, partyAgentId } from "@/lib/work/conversationList";
 
 /** The link names an agent on this computer. A server can have one of
  * the same id, with a different row and no such link. */
-export function teammateQuestionsByRow(counts: ReadonlyMap<string, number> | undefined) {
-	return counts && new Map([...counts].map(([id, count]) => [agentKey(LOCAL_BACKEND_PROFILE, id), count]));
+export function teammateQuestionsByRow(channels: TeamUnread["teammateQuestions"]) {
+	return channels && new Map([...channels.values()].map((id) => [agentKey(LOCAL_BACKEND_PROFILE, id), 1]));
 }
 
 /** The person's conversations with the agents on this computer, unread as

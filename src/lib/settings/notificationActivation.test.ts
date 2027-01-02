@@ -34,8 +34,8 @@ const openTeamConversation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/team/openTeamConversation", () => ({ openTeamConversation }));
 const openWorkRow = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/work/openWorkRow", () => ({ openWorkRow }));
-const agentChannel = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/team/agentChannels", () => ({ agentChannel }));
+const directs = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => ({ getState: directs }) }));
 const openWorkConversation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/work/openWorkConversation", () => ({ openWorkConversation }));
 const openWaitingAgent = vi.hoisted(() => vi.fn((_agentId: string) => false));
@@ -51,6 +51,8 @@ import {
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { conversationKey } from "@/lib/team/teamModel";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useStore } from "@/store";
 
 const windowPermissions = new Set(
@@ -187,16 +189,31 @@ describe("focusNotificationActivation", () => {
 		expect(navigateToPanel).not.toHaveBeenCalled();
 	});
 
-	it("opens a linked thread in the local Work row, then falls back to Channels once unlinked", async () => {
+	it("opens just a current pair's thread with a live local Work agent, otherwise keeps the Channels thread", async () => {
 		const target = { kind: "conversation" as const, organization: "studio", conversation: "design", seq: 5, thread: 2 };
 		openTeamConversation.mockReset();
-		agentChannel.mockReturnValueOnce({ agentId: "helper", organization: "studio", conversation: "design" });
-		await focusNotificationActivation({ activationId: "team:2", target });
-		expect(agentChannel).toHaveBeenCalledWith("studio");
-		expect(openWorkRow).toHaveBeenCalledExactlyOnceWith({ key: "local\nhelper" });
-		expect(openTeamConversation).not.toHaveBeenCalled();
-		await focusNotificationActivation({ activationId: "team:3", target });
-		expect(openTeamConversation).toHaveBeenCalledExactlyOnceWith(target);
+		openWorkRow.mockReset();
+		const direct = (profile: string, here: boolean) => ({
+			kind: "dm", source: { profile }, with: [{ kind: "agent", agentId: "helper", here }],
+		});
+		const active = { rows: [direct("local", true)] };
+		useTeamUnread.setState({ teammateQuestions: new Map([[conversationKey("studio", "design"), "helper"]]) });
+		try {
+			directs.mockReturnValue(active);
+			await focusNotificationActivation({ activationId: "team:2", target });
+			expect(openWorkRow).toHaveBeenCalledExactlyOnceWith({ key: "local\nhelper" });
+			expect(openTeamConversation).not.toHaveBeenCalled();
+			directs.mockReturnValue({ rows: [direct("local", false), direct("server", true)] });
+			await focusNotificationActivation({ activationId: "team:3", target });
+			expect(openTeamConversation).toHaveBeenCalledExactlyOnceWith(target);
+			directs.mockReturnValue(active);
+			useTeamUnread.setState({ teammateQuestions: undefined });
+			await focusNotificationActivation({ activationId: "team:4", target });
+			expect(openTeamConversation).toHaveBeenNthCalledWith(2, target);
+			expect(openWorkRow).toHaveBeenCalledOnce();
+		} finally {
+			useTeamUnread.setState(useTeamUnread.getInitialState(), true);
+		}
 	});
 
 	describe("an agent's message kept in its Work conversation (#3105)", () => {

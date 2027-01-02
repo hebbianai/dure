@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { conversationKey } from "@/lib/team/teamModel";
 import { rowQuestions, workConversationList } from "@/lib/work/conversationList";
 import { teammateQuestionsByRow, unreadAsCounted } from "@/lib/work/unreadAsCounted";
 import { noChoices, rowChoices } from "@/lib/work/workSections";
@@ -57,10 +58,10 @@ describe("unreadAsCounted", () => {
 	it("surfaces a teammate's questions on the local row only, leaving the agent's own questions alone", () => {
 		const local = direct("lead");
 		const remote = direct("lead", { profile: "server" });
-		const questions = teammateQuestionsByRow(new Map([["lead", 2]]));
+		const questions = teammateQuestionsByRow(new Map([[conversationKey("workspace", "room"), "lead"]]));
 		const list = workConversationList([], [remote, local], undefined, undefined, undefined, undefined, questions);
 		expect(list.rows.map((row) => [row.key, row.waits, rowQuestions(row)])).toEqual([
-			["local\nlead", true, 2], ["server\nlead", false, 0],
+			["local\nlead", true, 1], ["server\nlead", false, 0],
 		]);
 		expect(rowChoices(list.rows[0], noChoices).canHide).toBe(false);
 		expect(local.asking).toBeUndefined();

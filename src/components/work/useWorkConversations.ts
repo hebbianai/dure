@@ -14,6 +14,7 @@ import {
 } from "@/lib/agents/chat/conversationPresentationState";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import type { TeamUnread } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
 import {
@@ -59,7 +60,7 @@ let baseCache:
 			starts: unknown;
 			waits: unknown;
 			unlistedWaits: ReadonlySet<string>;
-			teammateQuestions?: ReadonlyMap<string, number>;
+			teammateQuestions?: TeamUnread["teammateQuestions"];
 			result: WorkBaseList;
 	  }
 	| undefined;
