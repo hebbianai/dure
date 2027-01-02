@@ -4,6 +4,7 @@ use super::open_codes::OpenCodes;
 use super::removed_phones::{RemovedPhone, RemovedPhones};
 use crate::mobile_pairing::AccessOutcome;
 use dure_hub_protocol::catalog::DirectHost;
+use dure_hub_protocol::server_key::ServerKey;
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::identity::ServerKeySource;
 use serde::Deserialize;
@@ -19,7 +20,7 @@ trait Hub: Sync {
 }
 
 trait Hmux: Sync {
-    fn inventory(&self) -> Result<Vec<Destination>, ()>;
+    fn inventory(&self) -> Result<Option<Vec<Destination>>, ()>;
     fn list(&self) -> Result<Vec<Pairing>, ()>;
     fn inviting(&self, id: &str) -> bool;
     fn end(&self, id: &str);
@@ -35,7 +36,35 @@ struct Destination {
     host: String,
     port: u16,
     user: String,
+    #[serde(default)]
     destination_sha256: String,
+}
+
+#[derive(Deserialize)]
+struct InventoryReport {
+    inventory: Option<Vec<Destination>>,
+}
+
+impl InventoryReport {
+    fn supported(self) -> Result<Option<Vec<Destination>>, ()> {
+        let Some(hosts) = self.inventory else {
+            return Ok(None);
+        };
+        for host in &hosts {
+            let digest = &host.destination_sha256;
+            if digest.is_empty() {
+                return Ok(None);
+            }
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(());
+            }
+        }
+        Ok(Some(hosts))
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -74,8 +103,17 @@ struct Choice {
     servers: BTreeMap<String, String>,
 }
 
+struct Retry {
+    key: Option<ServerKey>,
+    source: Option<ServerKeySource>,
+    at: Instant,
+    step: usize,
+}
+
 #[derive(Default)]
 struct Results {
+    retries: BTreeMap<String, Retry>,
+    retry_now: bool,
     // A later key may conflict with a key the invitation already registered.
     conflicts: HashSet<String>,
     confirmed: BTreeMap<String, String>,
@@ -125,12 +163,26 @@ impl Work {
         }
     }
 
+    // Reading the list in Settings is just another look. It must not
+    // shorten the wait for a phone whose last attempt failed.
+    pub(super) fn look_again(&self) {
+        if self.enabled {
+            self.wake.notify_one();
+        }
+    }
+
+    fn changed(&self) {
+        // A wake during a blocking record still takes effect on the next turn.
+        self.results().retry_now = true;
+        self.look_again();
+    }
+
     fn reserve(&self, hmux: &impl Hmux, id: &str, ids: &[String], until: Instant) -> bool {
         self.cancel(None);
         if !self.enabled {
             return false;
         }
-        let Ok(inventory) = hmux.inventory() else {
+        let Ok(Some(inventory)) = hmux.inventory() else {
             return false;
         };
         let mut servers = BTreeMap::new();
@@ -149,7 +201,7 @@ impl Work {
             until,
             servers,
         });
-        self.wake.notify_one();
+        self.changed();
         true
     }
 
@@ -173,12 +225,15 @@ impl Work {
         hmux: &impl Hmux,
         codes: &OpenCodes,
         removed: &RemovedPhones<'_>,
+        now: impl Fn() -> Instant,
     ) -> Result<(), ()> {
         if !self.enabled {
             return Ok(());
         }
         let phones = hub.phones()?;
-        let inventory = hmux.inventory()?;
+        let Some(inventory) = hmux.inventory()? else {
+            return Ok(());
+        };
         // Check the invitation before reading. If it finishes between the
         // two looks the watcher will wake us with a fresh, complete record.
         let inviting: HashSet<_> = phones
@@ -186,8 +241,18 @@ impl Work {
             .filter(|p| p.server_key.is_none() && hmux.inviting(&p.device_id))
             .map(|p| p.device_id.as_str())
             .collect();
-        let mut list = hmux.list()?;
+        let list = hmux.list()?;
         let mut results = self.results();
+        if std::mem::take(&mut results.retry_now) {
+            results.retries.clear();
+        }
+        results.retries.retain(|id, retry| {
+            phones.iter().any(|phone| {
+                &phone.device_id == id
+                    && phone.server_key == retry.key
+                    && phone.servers.source == retry.source
+            })
+        });
         results
             .confirmed
             .retain(|id, _| phones.iter().any(|p| &p.device_id == id));
@@ -198,20 +263,24 @@ impl Work {
             .failures
             .retain(|(id, _), _| phones.iter().any(|p| &p.device_id == id));
         drop(results);
-        for id in codes.recordings().map_err(|_| ())? {
-            if !phones.iter().any(|p| p.device_id == id) {
-                // Only the exact orphan this app could have created. Never
-                // sweep other records just because the hub doesn't know them.
-                if list.iter().any(|r| r.device_id == id && r.hosts.is_empty()) {
-                    removed.begin(RemovedPhone::code(&id));
-                    hub.remove(&id);
-                    if removed.is_written(&id) {
-                        codes.recording(&id, false).map_err(|_| ())?;
+        let mut outcome = Ok(());
+        match codes.recordings() {
+            Ok(ids) => {
+                for id in ids {
+                    // Absence is not a receipt. Only clear an empty row
+                    // this app could have created, even after a restart.
+                    if !phones.iter().any(|p| p.device_id == id)
+                        && list.iter().any(|r| r.device_id == id && r.hosts.is_empty())
+                    {
+                        removed.begin(RemovedPhone::code(&id));
+                        hub.remove(&id);
+                        if !removed.is_written(&id) || codes.recording(&id, false).is_err() {
+                            outcome = Err(());
+                        }
                     }
                 }
-                // Absence is not a receipt. The child can still be waiting
-                // for the lease even after a restart.
             }
+            Err(_) => outcome = Err(()),
         }
         let turn = Turn {
             hub,
@@ -220,61 +289,37 @@ impl Work {
             codes,
             work: self,
         };
-        let mut published = Ok(());
+        let mut list = Some(list);
         for phone in &phones {
             let id = &phone.device_id;
-            if !turn.live(phone) {
-                self.cancel(Some(id));
+            let attempt = self.results().retries.get(id).map(|r| (r.at, r.step));
+            if attempt.is_some_and(|(at, _)| now() < at) {
+                // Keep the failure active until an actual retry succeeds.
+                outcome = Err(());
                 continue;
             }
-            let existing = list.iter().find(|r| &r.device_id == id);
-            let redemption = phone.servers.source == Some(ServerKeySource::Redemption);
-            if !redemption {
-                self.cancel(Some(id));
-            }
-            if phone.server_key.is_none() {
-                if inviting.contains(id.as_str()) {
-                    continue;
-                }
-                if phone.redeemed.is_some() && codes.has_invite(id).map_err(|_| ())?.is_some() {
-                    codes.remove(id).map_err(|_| ())?;
-                }
-                let ask = phone.redeemed.is_some()
-                    && phone.servers.sends_server_key == Some(true)
-                    && existing.is_none();
-                if ask != phone.servers.needs_server_key && turn.live(phone) {
-                    hub.ask(id, ask)?;
-                }
+            let result = turn.phone(phone, inviting.contains(id.as_str()), &inventory, &mut list);
+            if result.is_err() {
+                // A write may have succeeded even if its reply was lost.
+                // The next phone must start from a complete, fresh list.
+                list = None;
+                outcome = Err(());
+                let step = attempt.map_or(0, |(_, step)| step.saturating_add(1));
+                let wait = [1, 5, 15, 60].get(step).copied().unwrap_or(300);
+                self.results().retries.insert(
+                    id.clone(),
+                    Retry {
+                        key: phone.server_key.clone(),
+                        source: phone.servers.source,
+                        at: now() + Duration::from_secs(wait),
+                        step,
+                    },
+                );
             } else {
-                let confirmed = existing
-                    .is_some_and(|r| self.results().confirmed.get(id) == Some(&r.fingerprint))
-                    && removed.waiting(id).is_empty();
-                if !confirmed {
-                    if !turn.record(phone, redemption)? {
-                        continue;
-                    }
-                    list = hmux.list()?;
-                    let row = list.iter().find(|r| &r.device_id == id).ok_or(())?;
-                    self.results()
-                        .confirmed
-                        .insert(id.clone(), row.fingerprint.clone());
-                }
-                if !turn.live(phone) {
-                    self.cancel(Some(id));
-                    continue;
-                }
-                if redemption {
-                    let servers = self.take(id);
-                    if !servers.is_empty() {
-                        turn.grant(phone, servers, &inventory)?;
-                        list = hmux.list()?;
-                    }
-                }
+                self.results().retries.remove(id);
             }
-            // An incomplete invitation must not delay a different phone.
-            published = published.and(turn.publish(phone, &list, &HashSet::new()));
         }
-        published
+        outcome
     }
 }
 
@@ -287,6 +332,70 @@ struct Turn<'a, H, M> {
 }
 
 impl<H: Hub, M: Hmux> Turn<'_, H, M> {
+    fn phone(
+        &self,
+        phone: &PairedDevice,
+        inviting: bool,
+        inventory: &[Destination],
+        snapshot: &mut Option<Vec<Pairing>>,
+    ) -> Result<(), ()> {
+        let id = &phone.device_id;
+        if !self.live(phone) {
+            self.work.cancel(Some(id));
+            return Ok(());
+        }
+        let list = match snapshot {
+            Some(rows) => rows,
+            None => snapshot.insert(self.hmux.list()?),
+        };
+        let existing = list.iter().find(|r| &r.device_id == id);
+        let redemption = phone.servers.source == Some(ServerKeySource::Redemption);
+        if !redemption {
+            self.work.cancel(Some(id));
+        }
+        if phone.server_key.is_none() {
+            if inviting {
+                return Ok(());
+            }
+            if phone.redeemed.is_some() && self.codes.has_invite(id).map_err(|_| ())?.is_some() {
+                self.codes.remove(id).map_err(|_| ())?;
+            }
+            let ask = phone.redeemed.is_some()
+                && phone.servers.sends_server_key == Some(true)
+                && existing.is_none();
+            if ask != phone.servers.needs_server_key && self.live(phone) {
+                self.hub.ask(id, ask)?;
+            }
+        } else {
+            let confirmed = existing
+                .is_some_and(|r| self.work.results().confirmed.get(id) == Some(&r.fingerprint))
+                && self.removed.waiting(id).is_empty();
+            if !confirmed {
+                if !self.record(phone, redemption)? {
+                    return Ok(());
+                }
+                *list = self.hmux.list()?;
+                let row = list.iter().find(|r| &r.device_id == id).ok_or(())?;
+                self.work
+                    .results()
+                    .confirmed
+                    .insert(id.clone(), row.fingerprint.clone());
+            }
+            if !self.live(phone) {
+                self.work.cancel(Some(id));
+                return Ok(());
+            }
+            if redemption {
+                let servers = self.work.take(id);
+                if !servers.is_empty() {
+                    self.grant(phone, servers, inventory)?;
+                    *list = self.hmux.list()?;
+                }
+            }
+        }
+        self.publish(phone, list, &HashSet::new())
+    }
+
     fn live(&self, phone: &PairedDevice) -> bool {
         self.hub.phones().is_ok_and(|phones| {
             phones.iter().any(|p| {
@@ -365,11 +474,15 @@ impl<H: Hub, M: Hmux> Turn<'_, H, M> {
                 });
             }
             drop(tx);
+            let mut outcome = Ok(());
             for (host, digest, result) in rx {
                 if !self.live(phone) {
                     return Ok(());
                 }
                 pending.remove(&host);
+                if result.is_err() {
+                    outcome = Err(());
+                }
                 if matches!(
                     result,
                     Ok(AccessOutcome::NotSent
@@ -397,7 +510,7 @@ impl<H: Hub, M: Hmux> Turn<'_, H, M> {
                 }
                 self.publish(phone, &self.hmux.list()?, &pending)?;
             }
-            Ok(())
+            outcome
         })
     }
 
@@ -408,6 +521,7 @@ impl<H: Hub, M: Hmux> Turn<'_, H, M> {
             .find(|p| p.device_id == id)
             .ok_or(())?
             .fingerprint;
+        let mut outcome = Ok(());
         for phone in self.hub.phones()? {
             let device = &phone.device_id;
             if list
@@ -417,10 +531,10 @@ impl<H: Hub, M: Hmux> Turn<'_, H, M> {
                 && (phone.server_key.is_none()
                     || self.work.results().confirmed.get(device) == Some(key))
             {
-                self.publish(&phone, &list, &HashSet::new())?;
+                outcome = outcome.and(self.publish(&phone, &list, &HashSet::new()));
             }
         }
-        Ok(())
+        outcome
     }
 
     fn publish(
@@ -512,6 +626,24 @@ impl<H: Hub, M: Hmux> Turn<'_, H, M> {
     }
 }
 
+#[derive(Default)]
+struct Watch {
+    previous: Option<Vec<PairedDevice>>,
+    failing: bool,
+}
+
+impl Watch {
+    fn report(&mut self, result: Result<(), ()>) -> bool {
+        let failed = result.is_err();
+        if failed {
+            self.previous = None;
+        }
+        let first = failed && !self.failing;
+        self.failing = failed;
+        first
+    }
+}
+
 // The activation change belongs here. Tests inject the same decision into Work.
 fn gives_server_keys() -> bool {
     false
@@ -567,16 +699,16 @@ struct Cli<'a> {
     inventory: std::path::PathBuf,
 }
 impl<'a> Cli<'a> {
-    fn new(app: &'a tauri::AppHandle) -> Result<Self, ()> {
+    fn new(app: &'a tauri::AppHandle) -> Result<Option<Self>, ()> {
         let (binary, capabilities) = mobile_pairing::pairing_cli(app).map_err(|_| ())?;
         if !capabilities.record || !capabilities.access {
-            return Err(());
+            return Ok(None);
         }
-        Ok(Self {
+        Ok(Some(Self {
             app,
             binary,
             inventory: mobile_pairing::channel_inventory().map_err(|_| ())?,
-        })
+        }))
     }
     fn changed(&self) {
         let _ = self.app.emit(mobile_pairing::ACCESS_CHANGED, ());
@@ -584,26 +716,14 @@ impl<'a> Cli<'a> {
 }
 
 impl Hmux for Cli<'_> {
-    fn inventory(&self) -> Result<Vec<Destination>, ()> {
-        #[derive(Deserialize)]
-        struct Report {
-            inventory: Vec<Destination>,
-        }
+    fn inventory(&self) -> Result<Option<Vec<Destination>>, ()> {
         let mut command = std::process::Command::new(&self.binary);
         command
             .args(["pair", "access", "--json", "--inventory"])
             .arg(&self.inventory);
-        let report: Report = mobile_pairing::access_report(&mut command).map_err(|_| ())?;
-        if report.inventory.iter().any(|h| {
-            h.destination_sha256.len() != 64
-                || !h
-                    .destination_sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) {
-            return Err(());
-        }
-        Ok(report.inventory)
+        mobile_pairing::access_report::<InventoryReport>(&mut command)
+            .map_err(|_| ())?
+            .supported()
     }
     fn list(&self) -> Result<Vec<Pairing>, ()> {
         #[derive(Deserialize)]
@@ -672,7 +792,10 @@ pub(super) async fn reserve(
 ) -> bool {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<HubState>();
-        Cli::new(&app).is_ok_and(|cli| state.servers.reserve(&cli, &id, &ids, until))
+        Cli::new(&app)
+            .ok()
+            .flatten()
+            .is_some_and(|cli| state.servers.reserve(&cli, &id, &ids, until))
     })
     .await
     .unwrap_or(false)
@@ -681,23 +804,8 @@ pub(super) async fn reserve(
 pub(crate) fn changed(app: &tauri::AppHandle) {
     let state = app.state::<HubState>();
     if state.servers.enabled {
-        state.servers.wake.notify_one();
+        state.servers.changed();
     }
-}
-
-/// The target itself is taken back separately. An unrelated terminal
-/// invitation, or an ID waiting for record, is not a sibling phone.
-pub(super) fn only_hub_pairings(
-    app: &tauri::AppHandle,
-    ids: &mut Vec<String>,
-) -> Result<(), String> {
-    if !ids.is_empty() && app.state::<HubState>().servers.enabled {
-        let phones = registry()
-            .and_then(|r| r.list(None).map_err(|_| ()))
-            .map_err(|_| "Could not identify the phone's pairings".to_owned())?;
-        ids.retain(|id| phones.iter().any(|p| &p.device_id == id));
-    }
-    Ok(())
 }
 
 pub(crate) fn may_switch(app: &tauri::AppHandle, id: &str, on: bool) -> bool {
@@ -735,7 +843,7 @@ pub(crate) fn switched(app: &tauri::AppHandle, id: &str, host: &str) {
         .remove(&(id.into(), host.into()));
     if refresh(app, id).is_err() {
         eprintln!("[hub] Could not confirm the server list after switching access");
-        state.servers.wake.notify_one();
+        state.servers.changed();
     }
 }
 
@@ -745,15 +853,22 @@ fn refresh(app: &tauri::AppHandle, id: &str) -> Result<(), ()> {
         return Err(());
     }
     let backend = super::backend_hub::BackendHub::local(app).map_err(|_| ())?;
-    if !tauri::async_runtime::block_on(backend.status()).is_ok_and(|s| s.takes_server_keys()) {
-        return Err(());
+    if !tauri::async_runtime::block_on(backend.status())
+        .map_err(|_| ())?
+        .takes_server_keys()
+    {
+        return Ok(());
     }
     let hub = Local {
         app,
         registry: registry()?,
     };
-    let hmux = Cli::new(app)?;
-    hmux.inventory()?;
+    let Some(hmux) = Cli::new(app)? else {
+        return Ok(());
+    };
+    if hmux.inventory()?.is_none() {
+        return Ok(());
+    }
     let removed = commands::removed_phones(app, &state);
     let codes = super::phones::open_codes(app).map_err(|_| ())?;
     let turn = Turn {
@@ -791,30 +906,12 @@ pub(super) async fn watch(app: tauri::AppHandle) {
     if !work.enabled {
         return;
     }
-    let mut previous = None;
+    let mut watch = Watch::default();
     let mut forced = true;
     loop {
-        if state.host.current().route == dure_phone_hub::app_host::Route::Backend {
-            let snapshot =
-                tauri::async_runtime::spawn_blocking(|| registry()?.list(None).map_err(|_| ()))
-                    .await;
-            if let Ok(Ok(phones)) = snapshot {
-                if forced || previous.as_ref() != Some(&phones) {
-                    previous = None;
-                    if let Ok(backend) = super::backend_hub::BackendHub::local(&app) {
-                        if backend.status().await.is_ok_and(|s| s.takes_server_keys()) {
-                            let handle = app.clone();
-                            let result =
-                                tauri::async_runtime::spawn_blocking(move || sync(&handle)).await;
-                            if matches!(result, Ok(Ok(()))) {
-                                previous = Some(phones);
-                            } else {
-                                eprintln!("[hub] Could not confirm the complete phone server list");
-                            }
-                        }
-                    }
-                }
-            }
+        let result = watch.look(&app, forced).await;
+        if watch.report(result) {
+            eprintln!("[hub] Could not confirm the complete phone server list");
         }
         let open = {
             let mut choice = work.choice();
@@ -823,10 +920,45 @@ pub(super) async fn watch(app: tauri::AppHandle) {
             }
             choice.is_some()
         };
-        let wait = Duration::from_secs(if open { 1 } else { 15 });
+        let poll = Duration::from_secs(if open { 1 } else { 15 });
+        let now = Instant::now();
+        let wait = work
+            .results()
+            .retries
+            .values()
+            .filter_map(|retry| retry.at.checked_duration_since(now))
+            .fold(poll, Duration::min);
         forced = tokio::time::timeout(wait, work.wake.notified())
             .await
             .is_ok();
+    }
+}
+
+impl Watch {
+    async fn look(&mut self, app: &tauri::AppHandle, forced: bool) -> Result<(), ()> {
+        if app.state::<HubState>().host.current().route != dure_phone_hub::app_host::Route::Backend
+        {
+            self.previous = None;
+            return Ok(());
+        }
+        let phones =
+            tauri::async_runtime::spawn_blocking(|| registry()?.list(None).map_err(|_| ()))
+                .await
+                .map_err(|_| ())??;
+        if !forced && self.previous.as_ref() == Some(&phones) {
+            return Ok(());
+        }
+        let backend = super::backend_hub::BackendHub::local(app).map_err(|_| ())?;
+        if !backend.status().await.map_err(|_| ())?.takes_server_keys() {
+            self.previous = None;
+            return Ok(());
+        }
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || sync(&handle))
+            .await
+            .map_err(|_| ())??;
+        self.previous = Some(phones);
+        Ok(())
     }
 }
 
@@ -842,7 +974,12 @@ fn sync(app: &tauri::AppHandle) -> Result<(), ()> {
         app,
         registry: registry()?,
     };
-    state.servers.run(&hub, &Cli::new(app)?, &codes, &removed)
+    let Some(hmux) = Cli::new(app)? else {
+        return Ok(());
+    };
+    state
+        .servers
+        .run(&hub, &hmux, &codes, &removed, Instant::now)
 }
 
 #[cfg(test)]

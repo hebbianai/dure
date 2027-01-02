@@ -59,6 +59,7 @@ struct State {
     asks: Vec<bool>,
     changed: bool,
     incomplete: bool,
+    fail_at: Option<&'static str>,
     no_answer: bool,
     remove_at: Option<&'static str>,
     reads: usize,
@@ -94,7 +95,8 @@ impl Fake {
         RemovedPhones::new(Ok(self.home.path().to_owned()), &self.memory)
     }
     fn turn(&self, work: &Work) {
-        let _ = work.run(self, self, &self.codes(), &self.removed());
+        work.changed();
+        let _ = work.run(self, self, &self.codes(), &self.removed(), Instant::now);
     }
     fn code(&self, work: &Work) {
         assert!(work.reserve(
@@ -138,6 +140,9 @@ impl Hub for Fake {
     }
     fn ask(&self, id: &str, ask: bool) -> Result<(), ()> {
         let mut s = self.state();
+        if s.fail_at == Some("ask") && id == PHONE {
+            return Err(());
+        }
         s.phones
             .iter_mut()
             .find(|p| p.device_id == id)
@@ -149,6 +154,9 @@ impl Hub for Fake {
     }
     fn publish(&self, id: &str, hosts: &[DirectHost]) -> Result<(), ()> {
         let mut s = self.state();
+        if s.fail_at == Some("publish") && id == PHONE {
+            return Err(());
+        }
         s.phones
             .iter_mut()
             .find(|p| p.device_id == id)
@@ -164,26 +172,28 @@ impl Hub for Fake {
 }
 
 impl Hmux for Fake {
-    fn inventory(&self) -> Result<Vec<Destination>, ()> {
+    fn inventory(&self) -> Result<Option<Vec<Destination>>, ()> {
         if self.old.load(Ordering::Relaxed) {
-            return Err(());
+            return Ok(None);
         }
-        Ok(["build", "down"]
-            .iter()
-            .map(|id| Destination {
-                id: (*id).into(),
-                name: (*id).into(),
-                host: "example.invalid".into(),
-                port: 22,
-                user: "user".into(),
-                destination_sha256: if self.state().changed { "b" } else { "a" }.repeat(64),
-            })
-            .collect())
+        Ok(Some(
+            ["build", "down"]
+                .iter()
+                .map(|id| Destination {
+                    id: (*id).into(),
+                    name: (*id).into(),
+                    host: "example.invalid".into(),
+                    port: 22,
+                    user: "user".into(),
+                    destination_sha256: if self.state().changed { "b" } else { "a" }.repeat(64),
+                })
+                .collect(),
+        ))
     }
     fn list(&self) -> Result<Vec<Pairing>, ()> {
         let mut s = self.state();
         s.reads += 1;
-        if s.incomplete {
+        if s.incomplete || (s.fail_at == Some("list") && s.reads == 2) {
             Err(())
         } else {
             Ok(s.rows.clone())
@@ -212,7 +222,7 @@ impl Hmux for Fake {
         assert!(phone.server_key.as_ref().unwrap().as_str() == KEY);
         let mut s = self.state();
         s.attempts.push(aside.map(str::to_string));
-        if s.no_answer {
+        if s.no_answer && id == PHONE {
             return Err(());
         }
         if s.remove_at == Some("record") {
@@ -245,6 +255,9 @@ impl Hmux for Fake {
         let mut s = self.state();
         assert!(!s.invitations.contains(&id.to_owned()));
         s.grants.push(host.into());
+        if s.fail_at == Some("grant") && id == PHONE {
+            return Err(());
+        }
         if s.remove_at == Some("grant") {
             s.phones.clear()
         }
@@ -269,7 +282,10 @@ fn disabled_or_old_hmux_does_no_work() {
         f.old.store(enabled, Ordering::Relaxed);
         let work = Work::new(enabled);
         assert!(!work.reserve(&f, PHONE, &[], Instant::now() + Duration::from_secs(1)));
-        f.turn(&work);
+        assert!(
+            work.run(&f, &f, &f.codes(), &f.removed(), Instant::now)
+                .is_ok()
+        );
         let s = f.state();
         assert!(s.attempts.is_empty() && s.asks.is_empty() && s.published.is_empty());
     }
@@ -649,4 +665,153 @@ fn one_incomplete_invitation_does_not_consume_another_phones_code() {
     let s = f.state();
     assert_eq!(s.grants, ["build"]);
     assert_eq!(s.published, [(PHONE.into(), vec![server("build", true)])]);
+}
+
+#[test]
+fn a_failed_record_does_not_block_the_next_phone() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    f.state().no_answer = true;
+    f.state()
+        .phones
+        .push(phone("second", json!({"source":"redemption"})));
+    assert!(work.reserve(
+        &f,
+        "second",
+        &["build".into()],
+        Instant::now() + Duration::from_secs(300)
+    ));
+
+    assert!(
+        work.run(&f, &f, &f.codes(), &f.removed(), Instant::now)
+            .is_err()
+    );
+    let s = f.state();
+    assert_eq!(s.attempts.len(), 2);
+    assert_eq!(s.rows.len(), 1);
+    assert_eq!(s.rows[0].device_id, "second");
+    assert_eq!(
+        s.published,
+        [("second".into(), vec![server("build", true)])]
+    );
+}
+
+#[test]
+fn repeated_looks_after_a_failed_record_keep_just_one_waiting_id() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    f.code(&work);
+    f.state().no_answer = true;
+    let start = Instant::now();
+    let look = |millis| {
+        let now = start + Duration::from_millis(millis);
+        assert!(work.run(&f, &f, &f.codes(), &f.removed(), || now).is_err());
+    };
+    for i in 0..12 {
+        work.look_again();
+        look(i * 80);
+    }
+    assert_eq!(f.removed().waiting(PHONE).len(), 1);
+    assert_eq!(f.state().attempts.len(), 1);
+    for (i, at) in [1_000, 6_000, 21_000, 81_000, 381_000, 681_000]
+        .into_iter()
+        .enumerate()
+    {
+        look(at - 1);
+        assert_eq!(f.state().attempts.len(), i + 1);
+        look(at);
+        assert_eq!(f.state().attempts.len(), i + 2);
+    }
+
+    work.changed();
+    look(681_001);
+    assert_eq!(f.state().attempts.len(), 8);
+
+    let ids = f
+        .removed()
+        .waiting(PHONE)
+        .into_iter()
+        .collect::<HashSet<_>>();
+    assert_eq!(ids.len(), 8);
+}
+
+#[test]
+fn a_new_key_ends_the_wait_after_a_failed_ask() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    let now = Instant::now();
+    {
+        let mut state = f.state();
+        state.fail_at = Some("ask");
+        state.phones[0].server_key = None;
+        state.phones[0].servers = ServerKeyFacts {
+            sends_server_key: Some(true),
+            ..Default::default()
+        };
+    }
+    let look = || work.run(&f, &f, &f.codes(), &f.removed(), || now);
+    assert!(look().is_err());
+    f.state().phones[0] = phone(PHONE, json!({"source":"later"}));
+    assert!(look().is_ok());
+    assert_eq!(f.state().attempts, [None]);
+}
+
+#[test]
+fn a_lasting_failure_is_reported_once_until_recovery() {
+    let mut watch = Watch::default();
+    assert!(watch.report(Err(())));
+    assert!(!watch.report(Err(())));
+    assert!(!watch.report(Ok(())));
+    assert!(watch.report(Err(())));
+}
+
+#[test]
+fn older_access_reports_are_silent_but_bad_digests_are_errors() {
+    for inventory in [
+        json!({}),
+        json!({"inventory":[{"id":"a","name":"one","host":"host","port":22,"user":"test"}]}),
+    ] {
+        let report: InventoryReport = serde_json::from_value(inventory).unwrap();
+        assert!(report.supported().unwrap().is_none());
+    }
+    let report: InventoryReport = serde_json::from_value(json!({"inventory":[
+        {"id":"a","name":"one","host":"host","port":22,"user":"test","destinationSha256":"bad"}
+    ]}))
+    .unwrap();
+    assert!(report.supported().is_err());
+}
+
+#[test]
+fn a_failed_ask_grant_reread_or_publish_leaves_other_phones_a_turn() {
+    for failure in ["ask", "grant", "list", "publish"] {
+        let f = Fake::new();
+        let work = Work::new(true);
+        if failure == "grant" {
+            f.code(&work);
+        }
+        {
+            let mut s = f.state();
+            s.fail_at = Some(failure);
+            if failure == "ask" {
+                s.phones[0].server_key = None;
+                s.phones[0].servers = ServerKeyFacts {
+                    sends_server_key: Some(true),
+                    ..Default::default()
+                };
+            }
+            s.phones.push(phone("second", json!({"source":"later"})));
+        }
+
+        assert!(
+            work.run(&f, &f, &f.codes(), &f.removed(), Instant::now)
+                .is_err(),
+            "{failure}"
+        );
+        let s = f.state();
+        assert!(s.rows.iter().any(|r| r.device_id == "second"), "{failure}");
+        assert!(
+            s.published.iter().any(|(id, _)| id == "second"),
+            "{failure}"
+        );
+    }
 }

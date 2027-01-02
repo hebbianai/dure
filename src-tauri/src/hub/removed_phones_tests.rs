@@ -1,12 +1,12 @@
 //! Removing a phone: at a hub with its own device list, which a phone reaches
 //! through a relay and over TLS, with scripted servers.
 
-use super::super::backend_hub::script::{status, ScriptedBackend};
+use super::super::backend_hub::script::{ScriptedBackend, status};
 use super::super::backend_hub::{BackendHub, BackendHubError, PhoneHubRequests};
 use super::super::host_hub::HostHub;
 use super::super::phones::PhoneHost;
 use super::*;
-use dure_hub_protocol::catalog::{HubCatalog, HUB_CATALOG_VERSION};
+use dure_hub_protocol::catalog::{HUB_CATALOG_VERSION, HubCatalog};
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::identity::{self, DeviceToken};
@@ -14,7 +14,7 @@ use dure_phone_hub::listener::server_config;
 use dure_phone_hub::relay_dial::{self, RelayLink};
 use dure_phone_hub::server::CatalogSource;
 use dure_phone_hub::test_phone;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::Write as _;
 use std::sync::Arc;
 
@@ -136,6 +136,7 @@ impl Drop for RelayedHub {
 struct Keys {
     /// The pairings Hmux lists for the phone, each with when it was made.
     pairings: Vec<(&'static str, u64)>,
+    listing: Option<Value>,
     /// Why Hmux can't list them.
     unlisted: Option<&'static str>,
     /// This computer has no SSH invitation, as on Windows.
@@ -181,7 +182,14 @@ impl SshInvites for &Keys {
     async fn start(&self, _: &str, _: &str, _: Vec<String>) -> Result<String, String> {
         unimplemented!("a removal starts no invite")
     }
-    async fn pairings(&self, _: &str, removed_at_ms: u64) -> Result<Vec<String>, String> {
+    async fn pairings(&self, device: &str, removed_at_ms: u64) -> Result<Vec<String>, String> {
+        if let Some(listing) = &self.listing {
+            return crate::mobile_pairing::phone_pairings_from(
+                &listing.to_string(),
+                device,
+                removed_at_ms,
+            );
+        }
         if let Some(why) = self.unlisted {
             return Err(why.into());
         }
@@ -760,6 +768,60 @@ async fn keys_that_can_t_be_looked_for_are_not_taken_for_gone() {
 }
 
 #[tokio::test]
+async fn removal_includes_a_terminal_pairing_missing_from_the_hub() {
+    let keys = Keys {
+        recording: true,
+        relay_only: true,
+        listing: Some(json!({"devices": [
+            {"device_id":"phone-1","fingerprint":"same","paired_at_unix_ms":2},
+            {"device_id":"terminal","fingerprint":"same","paired_at_unix_ms":1},
+            {"device_id":"another","fingerprint":"different","paired_at_unix_ms":1}
+        ]})),
+        ..Keys::default()
+    };
+    let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+    let removed = RemovedPhones::new(in_home(&home), &unwritten);
+    remove(&removed, lost(vec![]), cut()).await.unwrap();
+    let tried = attempt(
+        &Servers::with(&keys),
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        certificate(),
+    )
+    .await;
+
+    assert_eq!(tried, Tried::Done);
+    assert_eq!(
+        keys.asked(),
+        ["invite phone-1 forget=false", "terminal forget=false"]
+    );
+    assert!(removed.ids().is_empty());
+}
+
+#[tokio::test]
+async fn a_sibling_removal_does_not_get_ahead_of_a_waiting_record() {
+    let keys = Keys {
+        recording: true,
+        pairings: vec![("waiting", 1), ("ready", 1)],
+        ..Keys::default()
+    };
+    let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+    let removed = RemovedPhones::new(in_home(&home), &unwritten);
+    removed.wait_for_record("another", "waiting").unwrap();
+    let mut phone = lost(vec![]);
+    removed.begin(phone.clone());
+    take_keys(&&keys, &removed, &mut phone).await;
+    assert_eq!(
+        keys.asked(),
+        ["invite phone-1 forget=false", "ready forget=false"]
+    );
+    assert_eq!(removed.waiting("another"), ["waiting"]);
+    assert_eq!(removed.answered("another", None).unwrap(), ["waiting"]);
+}
+
+#[tokio::test]
 async fn relay_only_removal_and_unused_codes_still_take_recorded_keys() {
     let keys = Keys {
         relay_only: true,
@@ -825,7 +887,15 @@ async fn waiting_ids_cannot_be_cut_or_retried_until_record_answers() {
     assert_eq!(keys.asked(), ["invite new forget=false"]);
     assert_eq!(removed.ids(), ["new"]);
     assert_eq!(
-        attempt(&servers, &removed, "new", Asks::TheApp, cut(), certificate()).await,
+        attempt(
+            &servers,
+            &removed,
+            "new",
+            Asks::TheApp,
+            cut(),
+            certificate()
+        )
+        .await,
         Tried::Done
     );
     assert_eq!(keys.asked(), ["invite new forget=false"]);

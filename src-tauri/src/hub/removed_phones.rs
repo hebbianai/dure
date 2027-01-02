@@ -31,7 +31,7 @@
 
 use super::kept::Kept;
 use super::open_codes::INVITED_FOR;
-use super::phones::{leave_servers, AskedServer, Cut, Hubs, SshInvites, SERVERS_LEFT_WITHIN};
+use super::phones::{AskedServer, Cut, Hubs, SERVERS_LEFT_WITHIN, SshInvites, leave_servers};
 use crate::mobile_pairing::PairingRevokeFailure;
 use dure_phone_hub::pairing_codes::Withdrawal;
 use serde::{Deserialize, Serialize};
@@ -631,7 +631,16 @@ async fn take_keys(
     if phone.pairings.is_none() {
         match invites.pairings(&device_id, phone.removed_at_ms).await {
             Ok(mut pairings) => {
-                pairings.retain(|id| *id != device_id);
+                // Hmux knows all pairings of the key, including terminal
+                // pairings. Only a pending set-aside must wait for its own
+                // removal, which record releases when it answers.
+                let removals = removed.all(&removed.lock());
+                pairings.retain(|id| {
+                    *id != device_id
+                        && !removals
+                            .iter()
+                            .any(|p| p.device_id == *id && p.waiting_for_record.is_some())
+                });
                 // Before its own goes, whose record says which phone it is.
                 removed.update(&device_id, |before| {
                     before.pairings = Some(pairings.clone());

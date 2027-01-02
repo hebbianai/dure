@@ -135,7 +135,7 @@ pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace
         Ok(status) => status,
         // A backend without a phone hub has nothing of it.
         Err(super::backend_hub::BackendHubError::Unsupported) => {
-            return Ok(Some(HubTeamSpace::default()))
+            return Ok(Some(HubTeamSpace::default()));
         }
         Err(_) => return Ok(None),
     };
@@ -187,7 +187,7 @@ pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<ListedPhone>, Stri
         .inside(move |route| async move { phones::devices(&phones::AppHubs(&asked), route).await })
         .await?;
     let state = app.state::<HubState>();
-    super::phone_servers::changed(&app);
+    state.servers.look_again();
     for device in &mut devices {
         device.servers.refused |= state.servers.conflict(&device.device_id);
     }
@@ -634,8 +634,8 @@ mod tests {
     #[tokio::test]
     async fn the_local_hubs_features_decide_the_shape_before_the_only_relay() {
         use crate::hub::backend_hub::{
-            script::{status, ScriptedBackend},
             BackendHub,
+            script::{ScriptedBackend, status},
         };
         let notice: HubRelayedNotice = serde_json::from_value(serde_json::json!({
             "server": "Build box", "notice": "n.7", "key": "agent-there",
@@ -669,8 +669,8 @@ mod tests {
     #[tokio::test]
     async fn a_relayed_limits_facts_go_only_to_a_hub_that_takes_them() {
         use crate::hub::backend_hub::{
-            script::{status, ScriptedBackend},
             BackendHub,
+            script::{ScriptedBackend, status},
         };
         use dure_hub_protocol::notice::{LIMIT_COUNT_FEATURE, LIMIT_FACTS_FEATURE};
         let limit = |count: u16| {

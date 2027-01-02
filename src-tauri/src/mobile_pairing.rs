@@ -29,7 +29,7 @@
 //! `eprintln!`이나 `log`로 흘리는 곳이 없다.
 
 #[cfg(unix)]
-use nix::ifaddrs::{getifaddrs, InterfaceAddress};
+use nix::ifaddrs::{InterfaceAddress, getifaddrs};
 #[cfg(unix)]
 use nix::net::if_::InterfaceFlags;
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,8 @@ pub struct PairingStarted {
 #[derive(Clone, Debug, Serialize)]
 pub struct PairingFinished {
     pub ok: bool,
-    /// CLI diagnostics may include SSH destinations or account details.
+    /// CLI가 마지막으로 남긴 사람이 읽을 문장. 우리가 다시 쓰지 않는다 —
+    /// 어느 서버가 왜 실패했는지는 CLI만 알고 있다.
     pub detail: String,
 }
 
@@ -143,13 +144,19 @@ impl PairingProcess {
     /// Whether the pairing started for `device_id` still runs: it may be giving
     /// its phone a key.
     pub(crate) fn runs_for(&self, device_id: &str) -> bool {
-        let guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = self
+            .running
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let running = guard.as_ref();
         running.is_some_and(|running| running.device_id.as_deref() == Some(device_id))
     }
 
     fn stop_if(&self, which: impl FnOnce(&Running) -> bool) -> bool {
-        let mut guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
+        let mut guard = self
+            .running
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if !guard.as_ref().is_some_and(which) {
             return false;
         }
@@ -248,13 +255,11 @@ fn access_command(app: &tauri::AppHandle, verb: &str) -> Result<Command, String>
 pub(crate) fn access_report<T: serde::de::DeserializeOwned>(
     command: &mut Command,
 ) -> Result<T, String> {
-    // Hmux diagnostics may include the destination or account.
-    let failed = || "Could not read the server access result".to_string();
-    let output = command.output().map_err(|_| failed())?;
+    let output = command.output().map_err(|error| error.to_string())?;
     if !output.status.success() {
-        return Err(failed());
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-    serde_json::from_slice(&output.stdout).map_err(|_| failed())
+    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
 }
 
 /// Reads the projection only. No SSH probes or public keys go to the WebView.
@@ -278,13 +283,13 @@ pub async fn mobile_pairing_set_access(
 ) -> Result<AccessOutcome, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = one_removal_at_a_time();
-        let command = access_command(&app, "set-access")?;
         if !crate::hub::phone_servers::may_switch(&app, &device_id, enabled) {
-            return Err("The phone is unavailable".into());
+            return Err("The phone is being removed".into());
         }
+        let command = access_command(&app, "set-access")?;
         let result = set_access(command, &device_id, &host_id, enabled);
         if !crate::hub::phone_servers::may_switch(&app, &device_id, enabled) {
-            return Err("The phone is unavailable".into());
+            return Err("The phone is being removed".into());
         }
         crate::hub::phone_servers::switched(&app, &device_id, &host_id);
         // Another window might show another pairing of this key.
@@ -566,7 +571,7 @@ pub async fn mobile_pairing_start(
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
 
     let mut child = command
         .spawn()
@@ -606,9 +611,20 @@ pub async fn mobile_pairing_start(
         .map_err(|_| {
             let _ = child.kill();
             let _ = child.wait();
-            "hmux pair did not produce a QR code".to_string()
+            let mut stderr = String::new();
+            if let Some(mut pipe) = child.stderr.take() {
+                use std::io::Read as _;
+                let _ = pipe.read_to_string(&mut stderr);
+            }
+            let detail = stderr.trim();
+            if detail.is_empty() {
+                "hmux pair did not produce a QR code".to_string()
+            } else {
+                format!("hmux pair did not produce a QR code: {detail}")
+            }
         })?;
 
+    let stderr = child.stderr.take();
     *app.state::<PairingProcess>()
         .running
         .lock()
@@ -627,13 +643,18 @@ pub async fn mobile_pairing_start(
         let Some(status) = wait_for_child(&watcher.state::<PairingProcess>().running) else {
             return;
         };
+        let mut detail = String::new();
+        if let Some(mut pipe) = stderr {
+            use std::io::Read as _;
+            let _ = pipe.read_to_string(&mut detail);
+        }
         crate::hub::phone_servers::changed(&watcher);
         let _ = watcher.emit(ACCESS_CHANGED, ());
         let _ = watcher.emit(
             "mobile-pairing-finished",
             PairingFinished {
                 ok: status.success(),
-                detail: String::new(),
+                detail: detail.trim().to_string(),
             },
         );
     });
@@ -698,7 +719,21 @@ pub(crate) fn ssh_pairings_of_phone(
 ) -> Result<Vec<String>, String> {
     let _guard = one_removal_at_a_time();
     let listing = listed_pairings(&resolve_hmux(app)?)?;
-    ssh_pairings_of_device(&listing, device_id, KeysOf::ThePhone { until_ms: removed_at_ms })
+    phone_pairings_from(&listing, device_id, removed_at_ms)
+}
+
+pub(crate) fn phone_pairings_from(
+    listing: &str,
+    device_id: &str,
+    removed_at_ms: u64,
+) -> Result<Vec<String>, String> {
+    ssh_pairings_of_device(
+        listing,
+        device_id,
+        KeysOf::ThePhone {
+            until_ms: removed_at_ms,
+        },
+    )
 }
 
 /// Remove the keys of `pairings` from each server that got them. One that Hmux
@@ -842,14 +877,7 @@ fn remove_each(
         let failures = pairing_revoke_failures(&String::from_utf8_lossy(&revoked.stdout))?;
         // Hmux says so too when a server keeps a key, and keeps its record.
         let explained = !forget_unreachable && failures.iter().any(|row| !row.connection_only);
-        for mut failure in failures {
-            // The SSH diagnostic can quote the account, address or key path.
-            failure.failure = if failure.connection_only {
-                "Hmux could not check this connection"
-            } else {
-                "Hmux could not confirm removal of the server key"
-            }
-            .into();
+        for failure in failures {
             if !all_failures.iter().any(|known| {
                 known.name == failure.name && known.connection_only == failure.connection_only
             }) {
@@ -872,9 +900,13 @@ pub(crate) fn listed_pairings(binary: &std::path::Path) -> Result<String, String
     let listing = list_pairings(binary)
         .map_err(|error| format!("Could not read the paired device list: {error}"))?;
     if !listing.status.success() {
-        return Err("Could not read the paired device list".into());
+        return Err(format!(
+            "Could not read the paired device list: {}",
+            String::from_utf8_lossy(&listing.stderr).trim()
+        ));
     }
-    String::from_utf8(listing.stdout).map_err(|_| "Could not read the paired device list".into())
+    String::from_utf8(listing.stdout)
+        .map_err(|error| format!("Could not read the paired device list: {error}"))
 }
 
 /// `hmux pair list --json`. Only the ids are read here, so the servers' keys
@@ -1014,7 +1046,7 @@ mod tests {
     /// correction level and encoding.
     #[test]
     fn the_hub_pairing_offer_stays_small_enough_to_scan_comfortably() {
-        use dure_phone_hub::pairing::{encode, HubOffer, OfferGrant};
+        use dure_phone_hub::pairing::{HubOffer, OfferGrant, encode};
         let offer = HubOffer {
             endpoint: "192.168.0.7:47823".into(),
             fingerprint: format!("SHA256:{}", "A".repeat(43)),
@@ -1065,12 +1097,15 @@ mod tests {
             .unwrap();
         let file = temporary.path().to_owned();
         let args: Vec<_> = command.get_args().collect();
-        assert!(args
-            .windows(2)
-            .any(|pair| pair[0] == "--inventory" && pair[1] == file));
-        assert!(!args
-            .iter()
-            .any(|arg| arg.to_string_lossy().starts_with("--host-ids")));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--inventory" && pair[1] == file)
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.to_string_lossy().starts_with("--host-ids"))
+        );
         assert_ne!(file, real);
         assert_eq!(std::fs::read(&file).unwrap(), br#"{"sshHosts":[]}"#);
         #[cfg(unix)]
@@ -1088,13 +1123,16 @@ mod tests {
         let mut asked = request(true);
         asked.ssh_host_ids.push("lab".into());
         let inventory = std::path::Path::new("active-channel/agents.json");
-        assert!(prepare_pairing(&mut command, &asked, true, inventory)
-            .unwrap()
-            .is_none());
+        assert!(
+            prepare_pairing(&mut command, &asked, true, inventory)
+                .unwrap()
+                .is_none()
+        );
         let args: Vec<_> = command.get_args().collect();
-        assert!(args
-            .windows(2)
-            .any(|pair| pair[0] == "--inventory" && pair[1] == inventory));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--inventory" && pair[1] == inventory)
+        );
         assert!(command.get_args().any(|arg| arg == "--host-ids=lab"));
     }
 
@@ -1129,9 +1167,11 @@ mod tests {
         let inventory = std::path::Path::new("/tmp/inventory");
         prepare_pairing(&mut command, &request(true), true, inventory).unwrap();
         let arguments: Vec<_> = command.get_args().collect();
-        assert!(arguments
-            .windows(2)
-            .any(|pair| pair[0] == "--inventory" && pair[1] == inventory));
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair[0] == "--inventory" && pair[1] == inventory)
+        );
         assert!(command.get_args().any(|arg| arg == "--remote-only"));
 
         let mut empty = Command::new("hmux");
@@ -1222,6 +1262,7 @@ mod tests {
         let left = remove_each(&pairings, false, revoke).unwrap();
         let names: Vec<_> = left.iter().map(|failure| failure.name.as_str()).collect();
         assert_eq!(names, ["build box", "other box"]);
+        assert!(left.iter().all(|row| row.failure == "Offline"));
         assert_eq!(*asked.borrow(), pairings);
         assert!(remove_each(&pairings, false, |_| Ok(answer(&[], 1))).is_err());
     }
@@ -1290,6 +1331,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn current_pairing_commands_keep_the_cli_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let hmux = directory.path().join("hmux");
+        let script = "#!/bin/sh\necho 'Could not read the inventory' >&2\nexit 1\n";
+        crate::fixture_executable::write_fixture_executable(&hmux, script);
+        assert_eq!(
+            access_report::<serde_json::Value>(&mut Command::new(&hmux)).unwrap_err(),
+            "Could not read the inventory"
+        );
+        assert_eq!(
+            listed_pairings(&hmux).unwrap_err(),
+            "Could not read the paired device list: Could not read the inventory"
+        );
+    }
+
     /// An hmux from before `--no-key-check` refuses it the way clap does.
     #[cfg(unix)]
     #[test]
@@ -1314,16 +1371,31 @@ mod tests {
         let listing = r#"{"devices": [{ "device_id": "device_2f9c81aa" }]}"#;
 
         assert!(
-            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone { until_ms: 30 })
-                .unwrap()
-                .is_empty()
+            ssh_pairings_of_device(
+                listing,
+                "device_00000000",
+                KeysOf::ThePhone { until_ms: 30 }
+            )
+            .unwrap()
+            .is_empty()
         );
         assert!(
-            ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa", KeysOf::ThePhone { until_ms: 30 })
-                .unwrap()
-                .is_empty()
+            ssh_pairings_of_device(
+                r#"{"devices": []}"#,
+                "device_2f9c81aa",
+                KeysOf::ThePhone { until_ms: 30 }
+            )
+            .unwrap()
+            .is_empty()
         );
-        assert!(ssh_pairings_of_device("사람이 읽는 문장", "device_2f9c81aa", KeysOf::ThePhone { until_ms: 30 }).is_err());
+        assert!(
+            ssh_pairings_of_device(
+                "사람이 읽는 문장",
+                "device_2f9c81aa",
+                KeysOf::ThePhone { until_ms: 30 }
+            )
+            .is_err()
+        );
     }
 
     /// 지문을 아직 적지 않던 판의 기록은 자기 자신하고만 묶인다. 빈 값끼리
