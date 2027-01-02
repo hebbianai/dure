@@ -590,7 +590,7 @@ pub(crate) async fn wake_reporting(
     if let Some(dure_app::AgentRuntimeDeferredTargetV1::Requested { operation_id, .. }) =
         &current.deferred_target
         && operation_id != &wake_operation_id
-        && let Some(holder) = held_wake::session(state, &current).await
+        && let Some(holder) = held_wake::holder(state, &current).await
     {
         return Err(held_wake::refusal(&holder));
     }
@@ -603,14 +603,13 @@ pub(crate) async fn wake_reporting(
     .await?;
     if let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(transition) = authorization {
         state.agent_runtime_recovery_wake.notify_one();
-        match drive_locked(state, transition, Some(AgentStartCauseV1::Request)).await {
+        match drive_locked(state, transition.clone(), Some(AgentStartCauseV1::Request)).await {
             Ok(outcome) => {
                 drive_outcome(outcome)?;
             }
             Err(code) => {
                 if code == hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE
-                    && let Some(session) =
-                        held_wake::session_for_operation(state, &body.operation_id)
+                    && let Some(session) = held_wake::holder(state, &transition).await
                 {
                     return Err(held_wake::refusal(&session));
                 }

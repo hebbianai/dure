@@ -1882,7 +1882,15 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		},
 	);
 
-	it("names the session holding the conversation instead of offering another Resume", () => {
+	it.each([
+		["en", "Release notes is using this conversation. This agent continues once Release notes stops."],
+		["ko", "에이전트 Release notes에서 이 대화를 사용하고 있습니다. 해당 에이전트가 멈추면 이 에이전트가 이어서 시작합니다."],
+	] as const)("opens the Agent holding the conversation and keeps its session ID in details (%s)", async (lang, title) => {
+		const language = currentLang();
+		onTestFinished(() => setLang(language));
+		await ensureLangLoaded(lang);
+		setLang(lang);
+		const openHolder = vi.fn();
 		render(
 			<ChatComposer
 				session={exitedSession('{"code":143,"signal":null}')}
@@ -1892,13 +1900,19 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 					cause: null,
 					steps: [],
 					conversationHolderSessionId: "session-held",
+					conversationHolder: { agentId: "agent-2", name: "Release notes" },
+					openHolder,
+					details: "session: session-held\noperation: wake-1",
 				})}
 			/>,
 		);
-		expect(screen.getByText(
-			t("agents.chat.runtimeRepair.heldWake", { session: "session-held" }),
-		)).toBeTruthy();
+		expect(screen.getByText(title)).toBeTruthy();
+		expect(screen.queryByText(/session-held/)).toBeNull();
 		expect(screen.queryByRole("button", { name: t("agents.chat.resumeSession") })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("work.recoveryRisk.openAgent", { name: "Release notes" }) }));
+		expect(openHolder).toHaveBeenCalledExactlyOnceWith("agent-2");
+		fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
+		expect(screen.getByText(/session-held/)).toBeTruthy();
 	});
 
 	it("names the change in words, offers its Resume in place of the exit's, keeps codes behind details, and says queued messages wait for the session", () => {

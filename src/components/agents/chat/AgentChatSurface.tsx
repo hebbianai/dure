@@ -63,6 +63,7 @@ export function AgentChatSurface({
 			onReady={onReady}
 			shimmer={!replacing}
 			recovery={recovery}
+			runtimeRepair={runtimeRepair}
 			offersModelPicker={launchSelection !== undefined}
 			composerClosed={
 				disabled ||

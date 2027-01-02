@@ -142,16 +142,37 @@ function dormantFixture() {
 }
 
 describe("durable Run commands", () => {
-  it("names the session blocking a requested Chat wake in a resume preview", async () => {
+  it.each(["resume", "show", "switch-account"])("names the Agent blocking a requested Chat wake in runs %s", async (action) => {
     const f = dormantFixture();
     Object.assign(f.asleep, { targetInteractionProfile: "structured_protocol",
-      deferredTarget: { state: "requested" }, conversationHolderSessionId: "session-held" });
-    const report = await collectRunsCommand(f);
-    expect(report).toMatchObject({ ok: false, error: { code: "hmux_managed_conversation_writer_conflict" } });
-    expect(formatRunsCommand(report)).toContain("Session session-held");
-    expect(formatRunsCommand(report)).not.toContain("goes on by itself");
+      deferredTarget: { state: "requested" }, conversationHolderSessionId: "session-held",
+      conversationHolder: { agentId: "agent-2", name: "Reviewer" } });
+    const loadRegistry = () => ({ state: "available", agents: [{ id: "agent-2", name: "Reviewer" }] });
+    const args = [action, f.entry.name, ...(action === "switch-account" ? ["--account", "work"] : [])];
+    const report = await collectRunsCommand({ ...f, loadRegistry, opts: parseRunsOptions(args) });
+    const conflict = { code: "hmux_managed_conversation_writer_conflict" };
+    expect(report).toMatchObject(action === "show" ? { ok: true, resumeRefusal: conflict } : { ok: false, error: conflict });
+    expect(formatRunsCommand(report)).toContain("Reviewer is using this conversation. This agent continues once Reviewer stops.");
+    expect(formatRunsCommand(report)).toContain("dure stop Reviewer --backend local");
+    expect(formatRunsCommand(report)).not.toMatch(/session-held|goes on by itself|Recover:|Switch account:/);
     expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect"]);
     expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it.each(["source ID", "duplicate name", "missing registry"])("uses the exact holder ID for a %s in a requested Chat wake", async (cause) => {
+    const f = dormantFixture();
+    const name = cause === "source ID" ? f.entry.agentId : "Reviewer";
+    const holder = { agentId: "agent-2", name };
+    const agents = [{ id: f.entry.agentId, name: f.entry.name }, { id: holder.agentId, name }];
+    if (cause === "duplicate name") agents.push({ id: "agent-3", name });
+    Object.assign(f.asleep, { targetInteractionProfile: "structured_protocol", deferredTarget: { state: "requested" },
+      conversationHolderSessionId: "session-held", conversationHolder: holder });
+    const loadRegistry = cause === "missing registry" ? undefined : () => ({ state: "available", agents });
+    const report = await collectRunsCommand({ ...f, loadRegistry });
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`${name} is using this conversation.`);
+    expect(text).toContain("dure stop agent-2 --backend local");
+    expect(text).not.toContain(`dure stop ${f.entry.name}`);
   });
 
   it("previews a stopped deferred source using the existing wake fence without mutation", async () => {
@@ -5689,6 +5710,21 @@ describe("Closed Agents", () => {
     const resume = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });
     expect(resume).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
     expect(resume.error.message).toContain(`--project ${f.entry.projectId} --worktree '/repo/.worktrees/it'\\''s-worker'`);
+  });
+
+  it("reports a past continuation separately from a live writer and still previews a manual restart", async () => {
+    const f = closedFixture();
+    const continuedIn = { agentId: "agent-2", name: "Later Agent" };
+    Object.assign(f.closed, { closedBy: "runtime_stop", continuedIn });
+    const show = await collectRunsCommand(f);
+    expect(show).toMatchObject({ ok: true, continuedIn });
+    expect(show).not.toHaveProperty("supersededBy");
+    const text = formatRunsCommand(show);
+    expect(text).toContain("This conversation continued in Later Agent");
+    expect(text).toContain("dure runs open agent-2");
+    expect(text).not.toMatch(/now runs|superseded|Recover:|Switch account:/);
+    const resume = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });
+    expect(resume).toMatchObject({ ok: true, recovery: { state: "preview", continuation: { kind: "runtime_restart" } } });
   });
 
   it("still restarts a close the runtime stop owns", async () => {

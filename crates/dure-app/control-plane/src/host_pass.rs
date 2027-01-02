@@ -1007,6 +1007,20 @@ pub(crate) struct ConversationAgent {
     name: String,
 }
 
+impl ConversationAgent {
+    pub(crate) async fn named(state: &ServiceState, agent_id: AgentIdV1) -> Option<Self> {
+        let name = match crate::agent_name::called_now(&state.store, &agent_id)
+            .await
+            .ok()?
+        {
+            Some(name) => name,
+            None => state.store.agent(&agent_id).await.ok()??.display_name,
+        };
+        let name = crate::account_usage::by_agent::agent_name(agent_id.as_str(), &name).to_owned();
+        Some(Self { agent_id, name })
+    }
+}
+
 /// A superseded run needs two positive observations: its exact Host is
 /// gone and another Agent runs the same provider conversation now. Neither
 /// a later binding nor an unreachable Host establishes either fact.

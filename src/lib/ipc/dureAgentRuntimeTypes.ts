@@ -11,6 +11,7 @@ import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGen
 import type { DureBackendIdentity } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { AgentProjectMovePlan } from "../../../cli/lib/contracts/agent-project-move.mjs";
+import type { ConversationAgent } from "../../../cli/lib/contracts/conversation-writer-reasons.mjs";
 import type {
 	PendingNativeRehost,
 	ProviderPermissionMode,
@@ -195,6 +196,7 @@ export type DureAgentRuntimeInspectResultV1 =
 			/** Whether an explicit successor may restart this source in place.
 			 * Omitted by rolling legacy backends. */
 			closedBy?: "runtime_stop" | "agent_removal";
+			continuedIn?: ConversationAgent;
 			/** The conversation the stopped source retained, if it started one. */
 			providerConversationRef?: string;
 			/** Present on current backends. Their absence identifies a rolling
@@ -210,6 +212,7 @@ export type DureAgentRuntimeInspectResultV1 =
 						state: "transitioning";
 						stage: AgentRuntimeTransitionStageV1;
 						conversationHolderSessionId?: string;
+						conversationHolder?: ConversationAgent;
 				  }
 				| { state: "dormant"; stage: "source_stopped"; restingSinceMs?: number; providerConversationRef?: string }
 			))

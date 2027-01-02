@@ -529,6 +529,35 @@ export class AgentChatSubmissionController {
 		return fresh;
 	}
 
+	/** Return the original, even if this window already took it out for
+	 * editing. The queue only carries a preview. Reading never cancels it. */
+	async readQueuedMessage(clientMessageId: string): Promise<string> {
+		const { routeAuthority } = this.requireConversationAuthority();
+		const edit = this.pendingEdit(clientMessageId);
+		if (edit) {
+			if (!submissionBelongsToRoute(edit, routeAuthority))
+				throw new Error("agent_chat_queue_edit_backend_changed");
+			return edit.request.input;
+		}
+		return (await this.queuedIntent(clientMessageId, routeAuthority)).input;
+	}
+
+	private pendingEdit(clientMessageId: string) {
+		return this.pendingSubmissions.find(
+			(input) => input.kind === "edit" && input.request.clientMessageId === clientMessageId,
+		);
+	}
+
+	private async queuedIntent(clientMessageId: string, routeAuthority: DureBackendRouteAuthorityV1) {
+		const observed = await this.client.inspectInput(
+			{ schemaVersion: 1, interactionSessionId: this.interactionSessionId, clientMessageId },
+			routeAuthority,
+		);
+		if (observed?.kind !== "queued")
+			throw new Error("agent_chat_queue_edit_input_unavailable");
+		return observed.intent;
+	}
+
 	async dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,
@@ -548,11 +577,7 @@ export class AgentChatSubmissionController {
 			// saw; one that changed since is read again instead.
 			...(notice ? { noticeRevision: notice.revision } : {}),
 		};
-		let edit = this.pendingSubmissions.find(
-			(input) =>
-				input.kind === "edit" &&
-				input.request.clientMessageId === clientMessageId,
-		);
+		let edit = this.pendingEdit(clientMessageId);
 		if (this.snapshot.sending)
 			throw new Error("agent_chat_turn_already_pending");
 		this.update({ sending: true, actionError: undefined });
@@ -562,17 +587,11 @@ export class AgentChatSubmissionController {
 			// A lost cancellation reply leaves the original edit here. On retry,
 			// inspection may already show the turn. Check the cancel receipt below.
 			if (restore && !edit) {
-				const observed = await this.client.inspectInput(
-					input,
-					routeAuthority,
-				);
-				if (observed?.kind !== "queued")
-					throw new Error("agent_chat_queue_edit_input_unavailable");
 				edit = {
 					agentId: this.agentId,
 					kind: "edit",
 					routeAuthority,
-					request: observed.intent,
+					request: await this.queuedIntent(clientMessageId, routeAuthority),
 				};
 				// Persist the original before cancellation can remove it from the queue.
 				await this.submissionStore.put(edit);

@@ -12,6 +12,7 @@ import {
 	ownLoginFailure,
 	preparationCheck,
 } from "../../../cli/lib/contracts/agent-login-failures.mjs";
+import { type ConversationAgent, isConversationAgent } from "../../../cli/lib/contracts/conversation-writer-reasons.mjs";
 
 /** Which runtime change did not start the Agent, from the backend's intent
  * for it. `restart` restarted it as it was, as a Resume does. */
@@ -52,23 +53,33 @@ export interface AgentRuntimeRepair {
 	readonly from?: string | null;
 }
 
-/** A wake waiting for the writer keeps retrying. It shares the notice with
- * parked changes, but only a parked change can authorize Resume. */
-export type AgentRuntimeNotice =
-	| AgentRuntimeRepair
-	| {
-			readonly operationId: string;
-			readonly routeAuthority: DureBackendRouteAuthorityV1;
-			readonly conversationHolderSessionId: string;
-			readonly change?: never;
-			readonly from?: never;
-	  };
+/** A held wake keeps retrying. A conversation deliberately continued in
+ * another Agent ended this wake. Neither can authorize Resume. */
+type ConversationNotice = {
+	readonly operationId: string;
+	readonly routeAuthority: DureBackendRouteAuthorityV1;
+	readonly change?: never;
+	readonly from?: never;
+} & (
+	| { readonly conversationHolderSessionId: string; readonly conversationHolder?: ConversationAgent }
+	| { readonly continuedIn: ConversationAgent }
+);
+
+export type AgentRuntimeNotice = AgentRuntimeRepair | ConversationNotice;
+
+/** Where this conversation can be opened, if the backend named an Agent. */
+export function conversationAgent(notice: AgentRuntimeNotice | undefined) {
+	if (!notice || "failureKind" in notice) return undefined;
+	return "continuedIn" in notice ? notice.continuedIn : notice.conversationHolder;
+}
 
 /** What a Chat surface shows of a parked change, as plain JSON a large
  * window can mirror: the change and why it did not start, the ways on, the
  * last Resume, and the technical details a person may copy. */
 export interface AgentRuntimeRepairPresentationV1 {
 	readonly conversationHolderSessionId?: string;
+	readonly conversationHolder?: ConversationAgent;
+	readonly continuedIn?: ConversationAgent;
 	readonly change: AgentRuntimeRepairChange | null;
 	readonly cause: AgentRuntimeRepairCause | null;
 	/** The check of the account's folder behind a `sign_in` cause, when the
@@ -265,7 +276,7 @@ export function agentRuntimeFailureCause(
  * as it was. */
 export function agentRuntimeRepairSteps(
 	repair: Pick<AgentRuntimeRepair, "failureKind" | "change" | "check">
-		| { conversationHolderSessionId: string },
+		| ConversationNotice,
 	{
 		signedIn,
 		canSignIn,
@@ -278,7 +289,7 @@ export function agentRuntimeRepairSteps(
 		resumeFailure?: AgentRuntimeRepairResumeFailure;
 	},
 ): AgentRuntimeRepairStep[] {
-	if ("conversationHolderSessionId" in repair) return [];
+	if (!("failureKind" in repair)) return [];
 	const signInLasts = resumeFailure
 		? repairCause(repair, resumeFailure) === "sign_in"
 		: agentRuntimeFailureCause(repair.failureKind) === "sign_in" &&
@@ -309,6 +320,7 @@ export function presentAgentRuntimeRepair(
 		resuming,
 		resumeFailure,
 		accountName,
+		holderName,
 	}: {
 		steps: readonly AgentRuntimeRepairStep[];
 		resuming: boolean;
@@ -316,11 +328,24 @@ export function presentAgentRuntimeRepair(
 		/** Names an account by its credential reference, `null` for the
 		 * provider's own login; without it, no account is named. */
 		accountName?: (account: string | null) => string;
+		holderName?: string;
 	},
 ): AgentRuntimeRepairPresentationV1 {
-	if ("conversationHolderSessionId" in repair) {
+	if (!("failureKind" in repair)) {
+		const named = ({ agentId, name }: ConversationAgent) => {
+			const visible = { agentId, name: holderName };
+			return isConversationAgent(visible) ? visible : { agentId, name };
+		};
+		const session = "conversationHolderSessionId" in repair
+			? repair.conversationHolderSessionId
+			: undefined;
 		return {
-			conversationHolderSessionId: repair.conversationHolderSessionId,
+			...("continuedIn" in repair
+				? { continuedIn: named(repair.continuedIn) }
+				: {
+						conversationHolderSessionId: session,
+						...(repair.conversationHolder && { conversationHolder: named(repair.conversationHolder) }),
+					}),
 			change: null,
 			cause: null,
 			check: null,
@@ -330,7 +355,7 @@ export function presentAgentRuntimeRepair(
 			resuming: false,
 			resumeFailed: false,
 			resumeReason: null,
-			details: `session: ${repair.conversationHolderSessionId}\noperation: ${repair.operationId}`,
+			details: `${session ? `session: ${session}\n` : ""}operation: ${repair.operationId}`,
 		};
 	}
 	const named = (account: string | null | undefined) =>
@@ -390,12 +415,16 @@ export function sameAgentRuntimeRepair(
 		!sameDureBackendRouteAuthority(left.routeAuthority, right.routeAuthority)
 	)
 		return false;
-	if ("conversationHolderSessionId" in left)
-		return (
-			"conversationHolderSessionId" in right &&
-			left.conversationHolderSessionId === right.conversationHolderSessionId
-		);
-	if ("conversationHolderSessionId" in right) return false;
+	if (!("failureKind" in left)) {
+		if ("failureKind" in right) return false;
+		const a = conversationAgent(left);
+		const b = conversationAgent(right);
+		if (a?.agentId !== b?.agentId || a?.name !== b?.name) return false;
+		if ("continuedIn" in left) return "continuedIn" in right;
+		return "conversationHolderSessionId" in right &&
+			left.conversationHolderSessionId === right.conversationHolderSessionId;
+	}
+	if (!("failureKind" in right)) return false;
 	return (
 		left.failureKind === right.failureKind &&
 		left.providerCode === right.providerCode &&

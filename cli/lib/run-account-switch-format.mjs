@@ -175,7 +175,7 @@ export function formatRunAccountSwitch(report, reference) {
     ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...leftWorkLines(report.leftWork, report.agreedProcesses),
     ...(report.restMade ? ["What else waited for the Agent was made as the command stopped waiting, since its session was idle."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
-      namedMessage(report.error.message ?? "Account switch failed", reference)] : []),
+      namedMessage(report.error, reference, "Account switch failed")] : []),
     ...(report.runningAgentId ? [`Open: ${runCommandLine({ selector: report.runningAgentId,
       backendId: reference.backendId }, "open")} --space <space-id>`] : []),
     ...(NEXT_STEPS[report.state]?.(report, reference, account) ?? []),

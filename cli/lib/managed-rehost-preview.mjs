@@ -20,7 +20,6 @@ import { collectManagedRehostStatus, observeManagedRehostSource } from "./manage
 import {
   agentConversationResumeArgs,
   agentRuntimeChatBinding,
-  agentRuntimeHeldWake,
   agentRuntimeLaunchSource,
   agentRuntimeRepairTarget,
   agentRuntimeRestartableClosedSource,
@@ -147,7 +146,7 @@ function notEnded(state, agentId) {
 
 /** Why a recovery is refused for an Agent whose runtime, as `observation`
  * shows it, offers no source to restart, such as a runtime change under way. */
-export const nativeSourceUnavailable = (observation) => agentRuntimeHeldWake(observation) ?? {
+export const nativeSourceUnavailable = ({ result: observation, heldWake }) => heldWake ?? {
   code: "rehost_native_source_unavailable",
   message: `This observation does not provide a native source. ${agentRuntimeSourceUnavailableReason(observation)}`,
 };
@@ -176,7 +175,7 @@ function permissionRestart({ agentId, observation, permissionOverride, backendId
     return { ok: false, error: { code: "rehost_native_source_unavailable",
       message: "Only an Agent that runs or was stopped can restart with another permission mode. Nothing was restarted. " +
         (resting ? `This one rests. Wake it with ${dureCommandLine(["runs", "resume", agentId, "--confirm-restart", "--backend", backendId])}, then run this command again.`
-          : agentRuntimeSourceUnavailableReason(observation)) } };
+          : agentRuntimeSourceUnavailableReason(observation, backendId)) } };
   }
   const target = permissionTarget({ agentId, permissionOverride, launchSelection: source.launchSelection, backendId });
   if (!target) return undefined;
@@ -326,7 +325,7 @@ export async function collectManagedRehostPreview({
   if (observation.state !== "stable" || selected?.interactionProfile !== "native_cli" ||
       binding?.runtimeKindId !== "runtime.hmux" || binding.agentId !== agentId ||
       ![binding.sessionId, source.runtimeWorkspaceId].every((id) => typeof id === "string" && id.length > 0)) {
-    return failure(nativeSourceUnavailable(observation), { agentId, observation });
+    return failure(nativeSourceUnavailable(report), { agentId, observation });
   }
   if (backend.profile.transport.kind !== "local") {
     return failure({ code: "rehost_preview_local_only",

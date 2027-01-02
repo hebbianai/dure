@@ -219,6 +219,8 @@ interface AgentChatSessionActions {
 	 * `itemId`'s is the open question: `message` asks the agent for them,
 	 * none is Not now. */
 	answerCloudQuestion(itemId: string, message?: string): Promise<void>;
+	/** Full input for copying without changing the queue. */
+	readQueuedMessage?(clientMessageId: string): Promise<string>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

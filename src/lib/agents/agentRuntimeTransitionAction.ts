@@ -741,14 +741,20 @@ function beginRepairObservation(agentId: string) {
 	const newest = () => repairObservations.get(agentId) === sequence;
 	return (observation: DureAgentRuntimeInspectResultV1 | undefined) => {
 		if (!newest()) return;
+		if (observation?.state === "closed" && observation.continuedIn) {
+			const { operationId, routeAuthority, continuedIn } = observation;
+			recordAgentRuntimeRepair(agentId, { operationId, routeAuthority, continuedIn });
+			return;
+		}
 		if (
 			observation?.state === "transitioning" &&
 			observation.conversationHolderSessionId
 		) {
-			const { operationId, routeAuthority, conversationHolderSessionId } =
+			const { operationId, routeAuthority, conversationHolderSessionId, conversationHolder } =
 				observation;
 			recordAgentRuntimeRepair(agentId, {
 				operationId, routeAuthority, conversationHolderSessionId,
+				...(conversationHolder && { conversationHolder }),
 			});
 			return;
 		}

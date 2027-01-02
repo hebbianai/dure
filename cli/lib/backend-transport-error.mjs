@@ -249,7 +249,7 @@ export function refusalReasonDetails(details) {
 export function remoteRefusalDetails(profile, error, readProviderRefusal) {
   const { disposition, throughProfileId, queueId } = error.details ?? {};
   const provider = providerFailure(error);
-  const held = heldWake(error.details?.conversationHolderSessionId);
+  const held = heldWake(error.details, profile?.id);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
     : error.code === "project_accounts_not_allowed" && /^[^\p{C}]+ is kept for [^\p{C}]+\.$/u.test(error.message)
@@ -273,6 +273,7 @@ export function remoteRefusalDetails(profile, error, readProviderRefusal) {
     ...integrationRefusalDetails(error.details),
     ...environmentRecipeRefusalDetails(error.details),
     ...(remoteMessage ? { remoteMessage } : {}),
+    ...(held?.holder && held.code === error.code ? { conversationHolderSessionId: held.sessionId, conversationHolder: held.holder } : {}),
     // Who else can sign in to a Windows computer whose folder was refused.
     ...(error.code === "backend_project_root_writable_by_others" && error.details?.otherAccount &&
       safeShortLabel(error.details.otherAccount) ? { otherAccount: error.details.otherAccount } : {}),
