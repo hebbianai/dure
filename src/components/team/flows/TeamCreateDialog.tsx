@@ -117,7 +117,11 @@ function CreateForm({
 	const ready = name.trim() !== "" && displayName.trim() !== "" && !long;
 	const create = () => {
 		if (!ready || blocked !== undefined) return;
-		const named = { name: workspace, displayName: displayName.trim() };
+		const named = {
+			name: workspace,
+			displayName: displayName.trim(),
+			...(forAgent && { agentQuestions: true as const }),
+		};
 		const draft = {
 			...named,
 			clientId: createClientId(sent.current, named, () => crypto.randomUUID()),

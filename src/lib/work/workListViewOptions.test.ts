@@ -259,6 +259,23 @@ describe("workListViewOptions", () => {
 			byName.groupedBand?.groups[0]?.rows.map((row) => row.label),
 		).toEqual(["Alpha", "Zebra"]);
 
+		// Pinned rows always keep the user's pin order even when sorting by name (#5685).
+		const pinnedRows = [
+			makeAgentRow("zeta", { project: "web", label: "Zebra", pinned: 0 }),
+			makeAgentRow("alpha", { project: "web", label: "Alpha", pinned: 1 }),
+		];
+		const pinnedByName = projectWorkListView({
+			list: { rows: pinnedRows, every: pinnedRows },
+			choices: noChoices,
+			view: { ...DEFAULT_WORK_LIST_VIEW_OPTIONS, sortBy: "name" },
+			projectOf,
+			nameOf,
+		});
+		expect(pinnedByName.pinnedGroup?.rows.map((row) => row.label)).toEqual([
+			"Zebra",
+			"Alpha",
+		]);
+
 		const workingOnly = projectWorkListView({
 			list: { rows, every: rows },
 			choices: noChoices,

@@ -42,7 +42,7 @@ export function lostAnswer(journal, lost) {
   if (!cloudContactLost(lost?.item?.body)?.followed) return undefined;
   const at = Array.isArray(journal) ? journal.indexOf(lost) : -1;
   if (at < 0) return undefined;
-  const id = `cloud-answer-${lost.item.itemId}`;
+  let id = `cloud-answer-${lost.item.itemId}`;
   let asked = false;
   let turn = null;
   let became;
@@ -64,8 +64,17 @@ export function lostAnswer(journal, lost) {
       became = undefined;
     } else if (body.type === "lifecycle") {
       if (body.state === "turn_completed") became = "arrived";
-      else if (body.state === "turn_failed" || body.state === "turn_canceled" || cloudContactLost(body))
-        became = "missed";
+      else if (body.state === "turn_failed" || body.state === "turn_canceled") became = "missed";
+      else if (body.state === "session_exited") {
+        const next = cloudContactLost(body);
+        if (next?.followed) {
+          // A restart cut off the question. Its replacement answers the original turn too.
+          id = `cloud-answer-${item.itemId}`;
+          asked = false;
+          turn = null;
+          became = undefined;
+        } else if (next) became = "missed";
+      }
     }
   }
   return became;

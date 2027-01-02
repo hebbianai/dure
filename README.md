@@ -136,7 +136,7 @@ Read https://www.dureai.dev/start.md and tell me what Dure is and whether it wou
 | Windows | Source available; native desktop validation and public installer pending. |
 | Linux · x86_64, arm64 | Public beta: [download](https://www.dureai.dev/download/#linux) the AppImage or Debian package, updated from the app. [Install on Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limits](https://docs.dureai.dev/en/install#linux-beta-limits) |
 | iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone; pairs with the macOS app). |
-| Android · ARM64 | [Download APK preview](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0+. Emulator-tested; physical-device validation pending. |
+| Android · ARM64 | [Download APK preview](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.2.4/Dure_0.2.4_android_arm64.apk) · Android 7.0+ with an up-to-date Android System WebView. Emulator-tested; physical-device validation pending. **Reset device** removed nothing in 0.1.4: if you used it, remove that phone under **Settings → Phone → Registered devices** on each paired computer, and delete its key from servers you added by hand. |
 
 For source builds and verification details, see the [platform development guide](CONTRIBUTING.md#platforms).
 

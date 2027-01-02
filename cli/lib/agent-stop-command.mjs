@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { onOtherBackend, parseAgentEndOptions, stopCallerFields } from "./agent-remove-command.mjs";
+import { onOtherBackend, parseAgentEndOptions, stopCallerFields, unsentChat } from "./agent-remove-command.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, matchingAgents, placedOnHostOnly }
@@ -227,7 +227,9 @@ async function keepAgent({ backend, requestBackend, base, refuse, named, on, age
     const errorOnStop = await stopAndKeepAgent({ backend, requestBackend, environment, identify }, id);
     if (errorOnStop) return refuse(errorOnStop, named);
     const refused = await cloudResumeRefusal({ run: agent, backend, requestBackend }, observation, { stopping: true });
-    return { ...base, ok: true, kept: true, ...named, next: { ...(!refused && { resume: [...resume, "--confirm-restart"] }),
+    const chat = observation.targetInteractionProfile === "structured_protocol" && observation.deferredTarget?.state === "requested"
+      ? await unsentChat({ backend, requestBackend }, id, observation) : undefined;
+    return { ...base, ok: true, kept: true, ...named, ...(chat && { unsent: { queued: chat.queued, draft: false } }), next: { ...(!refused && { resume: [...resume, "--confirm-restart"] }),
       remove: ["remove", id, ...on(backend.profile.id), "--yes"] } };
   } catch (failure) {
     return refuse(failureOf(failure, backend), named);
@@ -241,7 +243,11 @@ export function formatAgentStopReport(report, name) {
   }
   const label = report.agent?.name ?? name;
   const command = (words) => dureCommandLine(words);
+  const queued = report.unsent?.queued;
+  const waiting = queued === null ? ["Could not check how many messages are waiting."] :
+    queued > 0 ? [`${queued} ${queued === 1 ? "message is" : "messages are"} waiting for the Chat to run again.`] : [];
   return [`${label} stopped. The Agent is kept, with its manager, children, goal and unread messages.`,
+    ...waiting,
     report.next.resume ? `Start it again: ${command(report.next.resume)}` : CLOUD_NOT_RESUMABLE,
     `Remove it: ${command(report.next.remove)}`].join("\n");
 }

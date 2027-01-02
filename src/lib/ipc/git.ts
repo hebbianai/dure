@@ -44,12 +44,14 @@ export const gitStatus = (path: string) =>
 export type RepositoryStatus =
 	| { status: "repository" }
 	| { status: "not_repository" }
+	/** Windows refuses to run Git. */
+	| { status: "blocked" }
 	| { status: "unknown"; detail: string };
 
 /** Local-only observation; callers must never send an SSH path here. */
 export async function localRepositoryStatus(path: string): Promise<RepositoryStatus> {
 	const value = await invoke<RepositoryStatus>("local_repository_status", { path });
-	if (value?.status === "repository" || value?.status === "not_repository") return value;
+	if (value?.status === "repository" || value?.status === "not_repository" || value?.status === "blocked") return value;
 	if (value?.status === "unknown" && typeof value.detail === "string") return value;
 	throw new Error("Invalid repository status response");
 }
@@ -57,6 +59,8 @@ export async function localRepositoryStatus(path: string): Promise<RepositorySta
 export type GitAvailability =
   | { status: "available" }
   | { status: "missing" }
+  /** Windows refuses to run it. */
+  | { status: "blocked" }
   | { status: "unknown"; detail: string };
 
 /** Check the execution host, independently of whether a folder is a repository. */
@@ -64,7 +68,7 @@ export async function gitAvailability(host: SshHostConfig | null): Promise<GitAv
   const result = await invoke<GitAvailability>("git_availability", {
     opts: host ? hostToOpts(host) : null,
   });
-  if (result?.status === "available" || result?.status === "missing") return result;
+  if (result?.status === "available" || result?.status === "missing" || result?.status === "blocked") return result;
   if (result?.status === "unknown" && typeof result.detail === "string") return result;
   throw new Error("Invalid Git availability response");
 }

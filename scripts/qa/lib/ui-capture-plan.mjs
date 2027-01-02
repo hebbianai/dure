@@ -567,6 +567,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "menu-few-ko", "settings-ko", "settings-local-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
   },
+  "whats-new": {
+    page: "scripts/qa/whats-new.fixture.html",
+    viewport: { width: 760, height: 620 },
+    viewportForScene: (scene) =>
+      scene.startsWith("narrow") ? { width: 400, height: 620 } : /^(line|internal)/.test(scene) ? { width: 760, height: 320 } : undefined,
+    scenes: ["line", "three", "long", "all", "narrow", "narrow-line", "internal", "settings"].flatMap((scene) => [scene, `${scene}-ko`]),
+    about: "After an update: the line that says what is installed, the list it opens over three versions, over many with and without each group's rest, in a narrow window and with only internal changes, and the same list in Settings → App updates",
+  },
   "sign-in-expiry-notice": {
     page: "scripts/qa/sign-in-expiry-notice.fixture.html",
     viewport: { width: 460, height: 360 },
@@ -811,6 +819,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 780, height: 920 },
     scenes: ["full-en", "full-ko", "partial-prior-en", "partial-prior-ko", "older-host-en", "older-host-ko"],
     about: "Settings › Stats and usage › Usage by agent with own/fork/unknown split, model and login detail, incomplete prior span, and older-host fallback in English and Korean",
+  },
+  "work-pinned-reorder": {
+    page: "scripts/qa/work-pinned-reorder.fixture.html",
+    viewport: { width: 304, height: 500 },
+    viewportForScene: (scene) =>
+      scene === "menu" ? { width: 520, height: 560 } : undefined,
+    scenes: ["drag-reorder", "drag-pin", "menu"],
+    about: "Work Pinned group during drag reorder, dragging an unpinned row into Pinned, and Move up / Move down in the row menu (#5685)",
   },
 });
 

@@ -102,11 +102,23 @@ pub(crate) fn table_state(pid: u32) -> io::Result<Option<crate::os::ProcessState
 /// What `ps -o command=` shows for one of the person's live processes: its
 /// arguments joined by spaces. `None` for a process this user can't read, one
 /// without arguments, or one that exited.
-pub(crate) fn command_line(pid: u32) -> Option<String> {
+pub(crate) fn command_line(pid: u32) -> Option<(String, Option<crate::DureWait>)> {
     #[cfg(windows)]
-    return imp::command_line(pid);
+    return imp::command_line(pid).map(|command| (command, None));
     #[cfg(unix)]
-    imp::command_line(&crate::os::process_argument_bytes(pid)?)
+    {
+        let bytes = crate::os::process_argument_bytes(pid)?;
+        let command = imp::command_line(&bytes)?;
+        // Use the same bounded read for both observations. Never parse a
+        // joined display line as argv, even if it contains a CLI example.
+        let wait = if command.contains("wait") || command.contains("turn") {
+            crate::os::arguments_from_bytes(&bytes)
+                .and_then(|args| crate::DureWait::from_argv(&args))
+        } else {
+            None
+        };
+        Some((command, wait))
+    }
 }
 
 #[cfg(windows)]

@@ -115,7 +115,7 @@ Claude Code、Codex、OpenCode、Pi、Antigravity は、インストールされ
 | Windows | ソース公開済み。ネイティブデスクトップの検証と公開インストーラーは準備中です。 |
 | Linux · x86_64, arm64 | 公開ベータ版: AppImage または Debian パッケージを[ダウンロード](https://www.dureai.dev/download/#linux)すると、アプリから更新できます。[Linux にインストールする](https://docs.dureai.dev/jp/install#linux-にインストールする) · [制限](https://docs.dureai.dev/jp/install#linux-ベータ版の制限) |
 | iOS | [App Store](https://apps.apple.com/app/id6813029287)（iPhone。macOS アプリとペアリングして使います）。 |
-| Android · ARM64 | [プレビュー版 APK をダウンロード](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 以降。エミュレーターで検証済み。実機検証は未実施です。 |
+| Android · ARM64 | [プレビュー版 APK をダウンロード](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.2.4/Dure_0.2.4_android_arm64.apk) · Android 7.0 以降（最新の Android System WebView が必要）。エミュレーターで検証済み。実機検証は未実施です。0.1.4 の **Reset device** では何も削除されませんでした。使ったことがある場合は、ペアリングした各コンピューターの**設定 → スマートフォン → 登録済みの端末**でそのスマートフォンの登録を解除し、手動で追加したサーバーからはその鍵を削除してください。 |
 
 ソースからのビルドと検証範囲は[プラットフォーム別の開発ガイド](../../CONTRIBUTING.md#platforms)をご覧ください。
 

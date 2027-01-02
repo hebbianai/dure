@@ -14,13 +14,12 @@ import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { PANEL_REPLACES_CONVERSATION } from "@/components/team/TeamSidePanel";
 import { TeamThreadPanel } from "@/components/team/TeamThreadPanel";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
-import { useChannelsSelection } from "@/components/team/useChannelsSelection";
+import { useChannelMenuControls, useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { Button } from "@/components/ui/button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { t } from "@/lib/i18n";
-import { organizationControls } from "@/lib/team/grantedControls";
 import { membersShown } from "@/lib/team/memberTree";
 import { nameInWords, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
@@ -246,7 +245,7 @@ export function TeamChannelsMain() {
 
 function ChannelsMainContent() {
 	const { organization, selected, setCreatingChannel } = useChannelsSelection();
-	const may = organizationControls(organization?.granted ?? []);
+	const may = useChannelMenuControls(organization);
 	if (!selected) {
 		return (
 			<PaneEmptyState

@@ -341,6 +341,37 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(presentation()?.pinOrder).toBeUndefined();
 	});
 
+	it("publishes updated pinOrder to the phone when pinned agents are reordered (#5685)", () => {
+		const second = managedAgentFixture({
+			id: "agent-2",
+			name: "second",
+			provider: "claude",
+			projectId: project.id,
+			worktreePath: "/repo/.worktrees/second",
+			branch: "agent/second",
+			runtimeBinding: managedBindingFixture({ sessionId: "hmux-2" }),
+		});
+		useStore.setState({ agents: [agent, second] });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const pinOrderOf = (sessionId: string) => lastSent(send).placements[sessionId]?.presentation?.pinOrder;
+
+		act(() => {
+			useStore.getState().setAgentPinned("local", agent.id, true);
+			useStore.getState().setAgentPinned("local", second.id, true);
+		});
+		expect([pinOrderOf("hmux-1"), pinOrderOf("hmux-2")]).toEqual([0, 1]);
+
+		act(() => {
+			useStore.getState().placeAgentPin("local", second.id, {
+				profile: "local",
+				agentId: agent.id,
+				position: "before",
+			});
+		});
+		expect([pinOrderOf("hmux-1"), pinOrderOf("hmux-2")]).toEqual([1, 0]);
+	});
+
 	it("shows an agent's pane pinned by the agent's pin, not by a pin of the pane", () => {
 		mocks.spaces = [{
 			key: "agent:agent-1", kind: "agent", desktopId: "work", projectName: "Dure",

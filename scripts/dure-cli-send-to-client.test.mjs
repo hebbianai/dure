@@ -318,7 +318,12 @@ describe("dure send --to-client", () => {
       backend: hostBackend });
     expect(c.loadRegistry).not.toHaveBeenCalled();
     expect(c.send).not.toHaveBeenCalled();
-    expect(JSON.parse(output.mock.calls[0][0])).toEqual({ schemaVersion: 1, kind: "dure.send.to_client", agent: "claude-1", receipt });
+    expect(JSON.parse(output.mock.calls[0][0])).toEqual({
+      schemaVersion: 1, kind: "dure.send.to_client", agent: "claude-1", receipt,
+      timeline: { stage: "queued", queuedAtMs: null, deliveredAtMs: null,
+        wake: { state: "unavailable", atMs: null, reasonCode: "remote_outbox_boundary" },
+        wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null },
+    });
     // Plain-word multi-word recipient names pass through runSendCommand unchanged.
     const multi = collaborators();
     await runSendCommand(["--to-client", "dure lead", "status", "check"], multi);

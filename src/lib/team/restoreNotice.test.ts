@@ -60,6 +60,11 @@ describe("the restore notice", () => {
 		).toBe(true);
 	});
 
+	it("can offer removal without offering an invitation in a restored question workspace", () => {
+		const shown = shownRestore(restored, true, [], false);
+		expect(shown?.lines.map((line) => line.action?.kind)).toEqual(["remove", undefined, undefined]);
+	});
+
 	it("tells someone who is no owner that an owner can make the changes again, only where one could", () => {
 		expect(tellsAnOwnerCan(restored, false)).toBe(true);
 		expect(tellsAnOwnerCan(restored, true)).toBe(false);

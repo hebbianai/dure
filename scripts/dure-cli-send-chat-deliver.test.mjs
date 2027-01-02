@@ -67,7 +67,7 @@ describe("chat input to a backend that delivers it", () => {
       ...chatInputIds("key-1").direct, input: "hello", requestedAtMs: 7 });
     expect(asked).not.toHaveProperty("inputOrigin");
     expect(input).toEqual({ agentId: "agent-chat", sessionId: "claude-chat-conversation", enter: true, byteLength: 6,
-      receipt: { kind: "structured_chat", delivery, inputId: `${asked.body.clientMessageId}${suffix}` } });
+      sentAtMs: 7, receipt: { kind: "structured_chat", delivery, inputId: `${asked.body.clientMessageId}${suffix}` } });
     // Where the input goes is not this client's to read.
     expect(f.operations()).not.toContain("agent_conversation.read");
     expect(checking).not.toHaveBeenCalled();

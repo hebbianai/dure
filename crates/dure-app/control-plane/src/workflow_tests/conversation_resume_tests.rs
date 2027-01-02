@@ -4,6 +4,8 @@
 //! provider's resume launch and the Hmux create as its single writer, and that
 //! a conversation another session holds is refused without touching it.
 
+#[cfg(unix)]
+mod claude_wake;
 mod conversation_fork;
 
 use super::project_move_tests::link_directory;

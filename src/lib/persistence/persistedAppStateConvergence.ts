@@ -9,8 +9,9 @@ import {
 	type DurableFieldPolicies,
 	type DurableFieldValue,
 	type DurableStateConvergence,
+	mergeDurableOrder,
 } from "@/lib/persistence/durableWriteCoordinator";
-import { agentPinKey, pinnedAgents } from "@/lib/agents/agentPin";
+import { agentPinKey, pinnedAgentKeys, pinnedAgents, withAgentPinsOrdered } from "@/lib/agents/agentPin";
 import { keepChosenDefaultProvider, keepSeenHints } from "@/lib/persistence/persistedUiPrefsConvergence";
 import type { PersistedAppState } from "@/lib/persistence/persistedAppState";
 import {
@@ -790,7 +791,16 @@ function convergeProtectedPanePins(
 			}
 		}
 	}
-	return pins;
+	// Preserve agent-pin ordering across multi-window writes without letting
+	// pane-pin edits interfere with agent-pin order (#5685).
+	return withAgentPinsOrdered(
+		pins,
+		mergeDurableOrder(
+			pinnedAgentKeys(base?.pinnedPanes ?? {}),
+			pinnedAgentKeys(local.pinnedPanes),
+			pinnedAgentKeys(remote.pinnedPanes),
+		),
+	);
 }
 
 type IndependentPersistedAppState = Omit<

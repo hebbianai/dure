@@ -202,7 +202,7 @@ fn a_single_altered_character_in_the_pin_is_enough_to_stop_it() {
 
 /// What a fake computer does with a phone's `NoticeV1`.
 enum NoticeServe {
-    Answer(dure_hub_protocol::notice::HubNoticeAnswer),
+    Answer(Box<dure_hub_protocol::notice::HubNoticeAnswer>),
     /// A computer that predates notices: it greets the phone, reads the
     /// request as one it does not know and closes.
     AckThenClose,
@@ -302,7 +302,7 @@ fn a_phone_reads_a_notice_by_its_exact_id() {
         ),
         HubNoticeAnswer::gone(),
     ] {
-        let (hub, served) = start_notice_hub(NoticeServe::Answer(answer.clone()), None);
+        let (hub, served) = start_notice_hub(NoticeServe::Answer(Box::new(answer.clone())), None);
         let read = ask(&hub, std::time::Duration::from_secs(10)).expect("answer");
         assert!(read == answer);
         assert_eq!(served.join().unwrap().as_deref(), Some("n.7f3a"));

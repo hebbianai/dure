@@ -1170,7 +1170,7 @@ export async function collectAgentSpawnQuery({
   providerId, workLevel,
   agentName,
   agentNameSupplied = false,
-  worktree,
+  worktree, baseCommitSha,
   permissionOverride, handOff,
   model,
   effort,
@@ -1269,7 +1269,7 @@ export async function collectAgentSpawnQuery({
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, { deadlineMs: effectiveDeadlineMs, ...unsupported.details });
   const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
   const body = starts
-    ? startRequest(request, { prompt, implicitProject, accountChoice: choice, unattended, required,
+    ? startRequest(request, { prompt, implicitProject, accountChoice: choice, unattended, baseCommitSha, required,
         name: agentNameSupplied ? agentName : undefined, prepareOnly: action === "preview" })
     : action === "status"
       ? { schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION, ...(operationId !== undefined ? { operationId } : { idempotencyKey }) }

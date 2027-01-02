@@ -3131,6 +3131,8 @@ const HELP = `dure — command-line control for Dure agents
 
 Usage:
 ${formatGroupRows(SESSIONS_COMMANDS)}
+  dure status [--backend ID] [--alive] [--json]
+                                       One-line status across all backends and what each agent waits for
   dure read <agent-or-session> [-f | --json] [-n N]
                                        Read screen (-f follow, -n visible lines)
                                        --workspace ID --deadline-ms N (default 2500, max 10000)
@@ -3636,6 +3638,19 @@ async function main() {
       loadRegistry: loadRegistryOptional, hmuxCommand, channel: APP_CHANNEL,
     });
   }
+  if (cmd === "status" || (cmd === "help" && rest[0] === "status")) {
+    const [{ runStatusCommand }, { sessionQueryCollector }] = await Promise.all([
+      import("./lib/status-command.mjs"), import("./lib/session-query-collector.mjs")]);
+    const interruption = captureInterruption();
+    try {
+      process.exitCode = await runStatusCommand(cmd === "help" ? ["--help"] : rest, {
+        createCollector: ({ alive, localBackend }) => sessionQueryCollector({ alive, localBackend, clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }),
+        resolveBackend: (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
+        resolveLocalBackend: recordedLocalBackend, loadRegistry: loadClientProjection, hmuxCommand, signal: interruption.signal,
+      });
+    } finally { interruption.dispose(); }
+    return;
+  }
   if (cmd === "wait" || (cmd === "help" && rest[0] === "wait")) {
     const { runWaitCommand } = await import("./lib/wait-command.mjs");
     const { loadSessionClientProjection } = await import("./lib/client-registry.mjs");
@@ -3687,18 +3702,10 @@ async function main() {
       send: sendText, sendExactSession, targetBackend: listedAgentBackend, findSuccessor: findAgentSessionSuccessor, fail,
     });
   }
-  if ((cmd === "help" && rest[0] === "logs") ||
-      (cmd === "logs" && rest.some((arg) => arg === "--help" || arg === "-h"))) {
-    process.stdout.write(`${LOGS_HELP}\n`);
-    return;
-  }
-  if ((cmd === "help" && rest[0] === "diagnostics") ||
-      (cmd === "diagnostics" && rest.some((arg) => arg === "--help" || arg === "-h"))) {
-    process.stdout.write(`${DIAGNOSTICS_HELP}\n`);
-    return;
-  }
-  if (cmd === "help" && rest[0] === "whoami") {
-    process.stdout.write(WHOAMI_HELP + "\n");
+  const standaloneHelp = { logs: LOGS_HELP, diagnostics: DIAGNOSTICS_HELP, whoami: WHOAMI_HELP };
+  if (cmd === "help" && Object.hasOwn(standaloneHelp, rest[0])) { process.stdout.write(`${standaloneHelp[rest[0]]}\n`); return; }
+  if ((cmd === "logs" || cmd === "diagnostics") && rest.some((arg) => arg === "--help" || arg === "-h")) {
+    process.stdout.write(`${standaloneHelp[cmd]}\n`);
     return;
   }
   if (cmd === "help" && rest[0]) {
@@ -3856,21 +3863,12 @@ async function main() {
     process.stdout.write("{}\n");
     return;
   }
-  if (cmd === "read") {
-    await cmdRead(opts.rest[0], opts);
-    return;
-  }
-  if (cmd === "transcript") {
-    await cmdTranscript(opts.rest[0], opts);
-    return;
-  }
+  if (cmd === "read") return await cmdRead(opts.rest[0], opts);
+  if (cmd === "transcript") return await cmdTranscript(opts.rest[0], opts);
   if (cmd === "attach") return await cmdAttach(opts);
   if (cmd === "tui") return await cmdTui(opts);
   if (cmd === "whoami" || cmd === "name") return await runWhoamiCommand(opts, { loadRegistry, fail });
-  if (cmd === "logs") {
-    const reg = loadRegistry();
-    return await cmdLogs(reg, await resolveLogsAgent(reg, opts.rest[0]), opts.lines || 2000);
-  }
+  if (cmd === "logs") { const reg = loadRegistry(); return await cmdLogs(reg, await resolveLogsAgent(reg, opts.rest[0]), opts.lines || 2000); }
   fail(`Unknown command: ${cmd}\n\n${HELP}`);
 }
 

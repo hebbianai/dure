@@ -5,6 +5,7 @@ import { SidebarHairline } from "@/components/sidebar/SidebarItems";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
+import { useDragEdgeScroll } from "@/components/work/useDragEdgeScroll";
 import { useWorkConversations, type WorkRow } from "@/components/work/useWorkConversations";
 import { useWorkFound } from "@/components/work/useWorkFound";
 import { useWorkListProjection } from "@/components/work/useWorkListProjection";
@@ -12,7 +13,10 @@ import { useWorkStarts } from "@/components/work/useWorkStarts";
 import { MemoWorkConversationRow } from "@/components/work/WorkConversationRow";
 import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { WorkListBand } from "@/components/work/WorkListBand";
-import { WorkListGroup } from "@/components/work/WorkListGroup";
+import {
+	WorkListGroup,
+	type WorkPinnedRowRender,
+} from "@/components/work/WorkListGroup";
 import { WorkAppRequests } from "@/components/work/WorkAppRequests";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkMessageMatches } from "@/components/work/WorkMessageMatches";
@@ -28,7 +32,12 @@ import { showErrorToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workShortIds } from "@/lib/work/workIdentity";
-import { changeWorkRow, clearWorkReminder } from "@/lib/work/workListActions";
+import {
+	changeWorkRow,
+	clearWorkReminder,
+	pinWorkRow,
+	placeWorkRowPin,
+} from "@/lib/work/workListActions";
 import {
 	hasActiveWorkListFilter,
 	type WorkProjectedGroup,
@@ -57,6 +66,14 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const appsOpen = useWorkConversationStore((state) => state.appRequests.length > 0);
 	const query = useWorkConversationStore((state) => state.query);
 	const all = useWorkConversationStore((state) => state.all);
+	const dragged = useWorkConversationStore((state) => state.dragged);
+	const scrollViewportRef = useRef<HTMLDivElement>(null);
+	const pinnedScrollRefreshRef = useRef<((clientY: number) => void) | null>(
+		null,
+	);
+	useDragEdgeScroll(scrollViewportRef, (clientY) =>
+		pinnedScrollRefreshRef.current?.(clientY),
+	);
 	const queueByProfile = useWorkStartQueueStore((state) => state.byProfile);
 	const selectedQueueKey = useWorkStartQueueStore((state) => state.selectedKey);
 	const queueCollapsed = useWorkStartQueueStore((state) => state.collapsed);
@@ -164,9 +181,16 @@ export function WorkConversationList({ className }: { className?: string }) {
 		!isFilteredEmpty &&
 		!hasQueueBandContent;
 
-	// A row dropped on a group: into a section, or out of one on its own
-	// project's group. Connection/Pinned/Recents groups ignore drops.
+	// A row dropped on a group: into a section, out of one on its own
+	// project's group, or onto a folded Pinned group to pin it. Connection and
+	// Recents groups ignore drops; unfolded Pinned uses row-level placement.
 	const dropOn = (group: WorkProjectedGroup<WorkRow>) => (key: string) => {
+		if (group.kind === "pinned") {
+			const row = list.every.find((each) => each.key === key);
+			return row?.agent && row.agent.pinned === undefined
+				? () => pinWorkRow(row, true)
+				: undefined;
+		}
 		if (
 			group.kind !== "section" &&
 			group.kind !== "project" &&
@@ -184,6 +208,17 @@ export function WorkConversationList({ className }: { className?: string }) {
 			: undefined;
 	};
 
+	const pinnedReorder = useMemo(
+		() => ({
+			rowByKey: (key: string) => list.every.find((each) => each.key === key),
+			onPlace: placeWorkRowPin,
+			registerScrollRefresh: (refresh: ((clientY: number) => void) | null) => {
+				pinnedScrollRefreshRef.current = refresh;
+			},
+		}),
+		[list.every],
+	);
+
 	const rowClassName = view.showPreviews
 		? "[content-visibility:auto] [contain-intrinsic-size:auto_46px]"
 		: "[content-visibility:auto] [contain-intrinsic-size:auto_28px]";
@@ -193,8 +228,33 @@ export function WorkConversationList({ className }: { className?: string }) {
 		under = false,
 		headedPinned = false,
 		indented = false,
+		pinRow?: WorkPinnedRowRender,
 	) => (
-		<li key={row.key} className={rowClassName}>
+		<li
+			key={row.key}
+			data-work-row-key={row.key}
+			data-dragging={dragged === row.key || undefined}
+			className={cn(
+				// Pinned rows omit content-visibility so real row heights are measured
+				// during drag and the edge drop line is never clipped by paint containment.
+				pinRow ? "relative" : rowClassName,
+				dragged === row.key && "opacity-45",
+			)}
+		>
+			{pinRow?.dropLine && (
+				<div
+					aria-hidden="true"
+					data-slot="work-pin-drop-line"
+					data-drop-position={pinRow.dropLine}
+					className={cn(
+						"pointer-events-none absolute inset-x-1.5 z-10 flex items-center",
+						pinRow.dropLine === "before" ? "-top-[3px]" : "-bottom-[3px]",
+					)}
+				>
+					<span className="size-1.5 shrink-0 rounded-full bg-primary" />
+					<span className="h-0.5 flex-1 rounded-full bg-primary" />
+				</div>
+			)}
 			<MemoWorkConversationRow
 				row={row}
 				menu={menu}
@@ -205,6 +265,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 				indented={indented}
 				compact={!view.showPreviews}
 				pinMark={!headedPinned}
+				pinMove={pinRow?.pinMove}
 				markedUnread={rowChoices(row, list.choices).markedUnread}
 				selected={!newOpen && !appsOpen && !selectedQueueKey && row.key === list.selected?.key}
 				onSelectRow={handleSelectRow}
@@ -223,10 +284,11 @@ export function WorkConversationList({ className }: { className?: string }) {
 			folded={headed && list.choices.folded[group.key] !== undefined}
 			all={all}
 			showAll={showAll}
-			renderRow={(row, under, indented) =>
-				renderRow(row, under, headed && group.pinned === true, indented)
+			renderRow={(row, under, indented, pinRow) =>
+				renderRow(row, under, headed && group.pinned === true, indented, pinRow)
 			}
 			dropOf={dropOn(group)}
+			pinnedReorder={group.kind === "pinned" ? pinnedReorder : undefined}
 			onRemoveSection={group.removable ? removeCustomSection : undefined}
 		/>
 	);
@@ -305,6 +367,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 			) : (
 				<SidebarScrollArea
 					edgeFade
+					viewportRef={scrollViewportRef}
 					className="min-h-0 flex-1"
 					viewportClassName="pt-1.5 pb-3"
 				>

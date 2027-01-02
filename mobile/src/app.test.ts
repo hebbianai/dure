@@ -738,6 +738,8 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "sync_push_notifications":
         return Promise.resolve({ supported: pushSupported,
           outcomes: [{ id: "hub-1", computer: "Laptop", error: pushFailure, code: pushCode }] });
+      case "push_reconcile_delivered_alerts":
+        return Promise.resolve();
       case "plugin:notification|is_permission_granted":
         return Promise.resolve(
           notificationPermission === "granted"

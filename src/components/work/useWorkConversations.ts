@@ -29,6 +29,7 @@ import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { teammateQuestionsByRow } from "@/lib/work/unreadAsCounted";
 import { unlistedChatWaits, waitingStarts } from "@/lib/work/workNeedsPerson";
 import { workListAgents } from "@/lib/work/workListAgents";
+import { pinWorkRow } from "@/lib/work/workListActions";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { organizeWorkRows, repositoryProject } from "@/lib/work/workSections";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -224,7 +225,7 @@ export { workRowKeyOf };
 
 /** Work and the agent's pane share the pin on its backend. */
 export function setWorkRowPinned(row: WorkRow, pinned: boolean): void {
-	if (row.agent) useStore.getState().setAgentPinned(row.agent.profile, row.agent.id, pinned);
+	pinWorkRow(row, pinned);
 }
 
 /** What a row calls its agent: the app's title for it, else the name its

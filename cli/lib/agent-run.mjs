@@ -460,6 +460,7 @@ async function startAgentRun({
   const unattended = nobodyThere && newAgent &&
     backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_UNATTENDED_CAPABILITY) === true;
   const fixedAccount = !appSelected || noRecovery;
+  const place = placeChoice && await import("./run-place.mjs");
   const spawn = (selectedPreference, action = "preview", prepared) => collectAgentSpawnQuery({
     action,
     previewWait,
@@ -473,7 +474,7 @@ async function startAgentRun({
     providerId: prepared?.providerId ?? providerId,
     agentName,
     agentNameSupplied,
-    worktree,
+    worktree, baseCommitSha: place?.worktreeBase(placeChoice),
     permissionOverride: automatic ? permissionOverride ?? "require_approvals" : permissionOverride,
     handOff,
     model: prepared?.model ?? model,
@@ -608,7 +609,6 @@ async function startAgentRun({
         : `Results can't reach you automatically, so follow the worker with \`${follow}\`.`;
     hostWarnings.push({ code: "run_parent_unreachable", cause: missingRoute, message });
   }
-  const place = placeChoice && await import("./run-place.mjs");
   if (accountNotice && (!checkLead || gemini) && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
   if (place && !automatic) hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: place.placeLine(placeChoice, previewReport) });
   const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({

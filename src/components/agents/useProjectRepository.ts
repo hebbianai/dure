@@ -36,7 +36,7 @@ export function useProjectRepository(project: Project | null, enabled = true) {
 				const value = await localRepositoryStatus(project.path);
 				if (disposed) return;
 				if (
-					value.status !== "unknown" &&
+					(value.status === "repository" || value.status === "not_repository") &&
 					project.isRepo !== (value.status === "repository")
 				) {
 					await useStore

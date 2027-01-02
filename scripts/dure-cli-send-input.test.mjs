@@ -103,6 +103,9 @@ describe("scriptable dure send input", () => {
     expect(JSON.parse(result.stdout)).toEqual({ apiVersion: "dure.send/v1", ok: true,
       target: { agentId: "agent-1", sessionId: "interaction-1" },
       receipt: { kind: "structured_chat", delivery: "drafted" },
+      timeline: { stage: "drafted", queuedAtMs: null,
+        wake: { state: "untracked", atMs: null, reasonCode: "draft_not_submitted" },
+        wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null },
     });
     expect(result.stdout).not.toContain(text);
   });
@@ -205,6 +208,9 @@ describe("scriptable dure send input", () => {
       target: { agentId: "agent-1", sessionId: "session-1", workspaceId: "workspace-1" },
       receipt: { terminalEpoch: "epoch-1", text: { recordId: "41", state: "written_to_pty" },
         submit: { recordId: "41", state: "written_to_pty" }, atomic: true, draftGuarded: true },
+      timeline: { stage: "untracked", queuedAtMs: null,
+        wake: { state: "untracked", atMs: null, reasonCode: null },
+        wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null },
     });
     expect(result.stdout).not.toContain("literal");
   });
