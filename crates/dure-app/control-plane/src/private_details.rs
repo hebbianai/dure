@@ -23,6 +23,7 @@ use crate::ServiceState;
 
 /// Maximum passes for convergence when redacting text (matches `dure_team::redact`).
 const MAX_REDACT_PASSES: usize = 4;
+const MIN_NAME: usize = 6;
 
 /// Built-in private-detail facts read from this backend's environment and store.
 #[derive(Default)]
@@ -37,7 +38,7 @@ impl Facts {
         if !id.is_empty() {
             self.logins.insert(id.to_owned());
         }
-        if name.chars().count() >= 6
+        if name.chars().count() >= MIN_NAME
             && !name.eq_ignore_ascii_case(provider)
             && !name.eq_ignore_ascii_case(dure_app::provider_display_name(provider))
         {
@@ -129,7 +130,7 @@ pub(crate) fn named_spans(line: &str, name: &str, mut found: impl FnMut(usize, u
     }
 }
 
-fn path_end(c: char) -> bool {
+pub(crate) fn path_end(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
@@ -153,41 +154,159 @@ fn path_end(c: char) -> bool {
         )
 }
 
+// What a relative path can go through. Chinese or Japanese text can stand
+// directly before a path, and so can a written-out line end.
+fn folder(name: &str) -> bool {
+    matches!(name, "." | ".." | "~")
+        || name.ends_with(|c| word(c) && c < '\u{250}')
+            && name.contains(char::is_alphanumeric)
+            && !["\\n", "\\r", "\\t"].iter().any(|end| name.ends_with(end))
+}
+
+// A home folder begins a path. Inside one, `home` and `Users` are ordinary folder names.
+// What isn't plainly such a folder leaves the home folder found.
+fn inside_path(before: &str) -> bool {
+    let token = before
+        .rsplit(|c| (c != ':' && path_end(c)) || c == '=')
+        .next()
+        .unwrap_or_default();
+    let mut parent = token.rsplit(':').next().unwrap_or_default();
+    if !folder(parent.rsplit('/').next().unwrap_or_default())
+        && !(parent.ends_with('*') && parent.contains('/'))
+    {
+        return false;
+    }
+    if let Some((scheme, _)) = token.rsplit_once("://") {
+        return scheme.ends_with("http") || scheme.ends_with("https");
+    }
+    // An option, a variable, a diff's sign or text directly before the path: -I/Users/…, $ROOT/home/…
+    let first = parent.split('/').next().unwrap_or_default();
+    if first.starts_with(['-', '$', '+']) || !folder(first) {
+        let rest = &parent[first.len()..];
+        if rest.is_empty() && !first.starts_with('+') {
+            return false;
+        }
+        parent = rest;
+    }
+    // Windows names its Linux systems and other computers after two slashes.
+    if parent.starts_with("//") {
+        return false;
+    }
+    let root = parent.strip_prefix('/').unwrap_or(parent).split('/').next();
+    let port = parent != token
+        && root.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    // A drive in Git Bash and Cygwin: /c/Users/…, /cygdrive/c/Users/…
+    let drive = parent
+        .strip_prefix("/cygdrive/")
+        .or(parent.strip_prefix('/'))
+        .is_some_and(|d| d.len() == 1 && d.bytes().all(|b| b.is_ascii_alphabetic()));
+    // Where systems, mounts and containers keep home folders.
+    let mounted = parent.starts_with('/')
+        && matches!(
+            root,
+            Some("mnt" | "Volumes" | "host" | "rootfs" | "media" | "net" | "nfs" | "srv" | "data")
+        );
+    !port
+        && !drive
+        && !mounted
+        && !matches!(parent, "/var" | "/usr" | "/export" | "/System/Volumes/Data")
+}
+
+// How much of `rest` is this computer's own home. Git Bash, Cygwin and WSL write its drive in their own way.
+fn own_home(rest: &str, home: &str) -> Option<usize> {
+    let whole = |len: usize| {
+        let tail = rest.get(len..)?;
+        (tail.is_empty()
+            || tail.starts_with(['/', '\\', '.'])
+            || tail.starts_with(path_end)
+            || tail.starts_with(hangul))
+        .then_some(len)
+    };
+    if home.len() < 2 {
+        return None;
+    }
+    if rest.starts_with(home) {
+        return whole(home.len());
+    }
+    let (drive, path) = home.split_once(':').filter(|(drive, _)| drive.len() == 1)?;
+    [("", ":"), ("/", ""), ("/cygdrive/", ""), ("/mnt/", "")]
+        .iter()
+        .find_map(|(before, after)| {
+            let tail = rest.strip_prefix(before)?;
+            if !tail.get(..1)?.eq_ignore_ascii_case(drive) {
+                return None;
+            }
+            let said = tail[1..].strip_prefix(after)?.get(..path.len())?;
+            let same = said.bytes().zip(path.bytes()).all(|(a, b)| {
+                a.eq_ignore_ascii_case(&b) || matches!((a, b), (b'/' | b'\\', b'/' | b'\\'))
+            });
+            same.then(|| whole(before.len() + 1 + after.len() + path.len()))
+                .flatten()
+        })
+}
+
+// Only known settings pages or an explicitly named settings route can stand for an unknown home.
+fn home_route(before: &str, value: &str, after: &str) -> bool {
+    match value {
+        "/home/settings/profile" | "/home/settings/account" | "/home/settings/security" => true,
+        "/home/settings" => {
+            let separator = |c: char| !word(c);
+            before
+                .trim_end_matches(separator)
+                .rsplit(separator)
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("route"))
+                || after
+                    .trim_start_matches(separator)
+                    .split(separator)
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("route"))
+        }
+        _ => false,
+    }
+}
+
 /// Byte spans of home folder paths in `line`.
 pub(crate) fn home_spans(line: &str, home: Option<&str>, mut found: impl FnMut(usize, usize)) {
+    let mut drive_slash = None;
+    let mut end = 0;
     for (at, c) in line.char_indices() {
-        let rest = &line[at..];
-        let drive = c.is_ascii_alphabetic() && rest.as_bytes().get(1) == Some(&b':');
-        if !drive && c != '/' && !home.is_some_and(|h| h.starts_with(c)) {
+        if at < end {
             continue;
         }
-        let own = home.filter(|h| {
-            h.len() > 1
-                && rest.strip_prefix(*h).is_some_and(|tail| {
-                    tail.is_empty()
-                        || tail.starts_with(['/', '\\', '.'])
-                        || tail.starts_with(path_end)
-                        || tail.starts_with(hangul)
-                })
-        });
+        let rest = &line[at..];
+        let before = &line[..at];
+        // "path:/Users/…" names no drive.
+        let drive = c.is_ascii_alphabetic()
+            && rest.as_bytes().get(1) == Some(&b':')
+            && (rest.as_bytes().get(2) == Some(&b'\\') || !before.ends_with(word));
+        let own = home.and_then(|h| own_home(rest, h));
+        if !drive && !rest.starts_with("/Users/") && !rest.starts_with("/home/") && own.is_none() {
+            continue;
+        }
         let prefix = if drive
             && rest.get(2..9).is_some_and(|s| {
                 s.eq_ignore_ascii_case("\\Users\\") || s.eq_ignore_ascii_case("/Users/")
             }) {
+            drive_slash = Some(at + 2);
             9
-        } else if rest.starts_with("/Users/") && !line[..at].ends_with(':') {
+        } else if rest.starts_with("/Users/") && drive_slash != Some(at) {
             7
         } else if rest.starts_with("/home/") {
             6
-        } else if let Some(h) = own {
-            h.len()
+        } else if let Some(len) = own {
+            len
         } else {
             continue;
         };
+        let boundary = before.is_empty() || before.ends_with(path_end) || before.ends_with('=');
+        if own.is_none() && !drive && inside_path(before) {
+            continue;
+        }
         let tail = &rest[prefix..];
         // A known home can contain spaces. So can an account folder on Windows.
-        let from = if let Some(h) = own {
-            h.len()
+        let from = if let Some(len) = own {
+            len
         } else if drive
             && let Some(slash) = tail.find(['\\', '/'])
             && tail[..slash].chars().all(|c| c == ' ' || !path_end(c))
@@ -210,9 +329,10 @@ pub(crate) fn home_spans(line: &str, home: Option<&str>, mut found: impl FnMut(u
             .split(['/', '\\'])
             .next()
             .unwrap_or_default();
-        if own.is_none_or(|h| h.len() != prefix)
+        if own.is_none()
             // "/Users/…", "/home/*" and "/Users/$USER" name nobody.
-            && (!user.contains(char::is_alphanumeric)
+            && ((boundary && home_route(before, value, &rest[value.len()..]))
+                || !user.contains(char::is_alphanumeric)
                 || user.starts_with(['$', '%'])
                 || matches!(
                     user.to_ascii_lowercase().as_str(),
@@ -221,8 +341,26 @@ pub(crate) fn home_spans(line: &str, home: Option<&str>, mut found: impl FnMut(u
         {
             continue;
         }
-        found(at, at + value.len());
+        end = at + value.len();
+        found(at, end);
     }
+}
+
+fn version(domain: &str) -> bool {
+    let version = domain.strip_prefix(['v', 'V']).unwrap_or(domain);
+    // Keep domains such as v2.3.4-studio.net even when the first labels look like a release.
+    if version
+        .rsplit_once('.')
+        .is_some_and(|(_, last)| last.len() > 1 && last.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        return false;
+    }
+    let core = version.split_once('-').map_or(version, |(core, _)| core);
+    matches!(core.matches('.').count(), 1 | 2)
+        && core.split('.').enumerate().all(|(at, part)| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                || at > 0 && part.eq_ignore_ascii_case("x")
+        })
 }
 
 /// Byte spans of personal email addresses in `line`.
@@ -242,6 +380,10 @@ pub(crate) fn email_spans(line: &str, mut found: impl FnMut(usize, usize)) {
         if local.is_empty()
             || !domain.contains('.')
             || domain.split('.').any(str::is_empty)
+            || version(domain)
+            || before
+                .strip_suffix("ssh://git")
+                .is_some_and(|s| !s.ends_with(word))
             || (local == "git" && after[domain.len()..].starts_with(':'))
         {
             continue;
@@ -313,7 +455,15 @@ fn token_runs<'a>(
 
 /// Byte spans of private host names and private/Tailscale IP addresses in `line`.
 pub(crate) fn host_spans(line: &str, host: Option<&str>, mut found: impl FnMut(usize, usize)) {
-    if let Some(name) = host.filter(|s| !s.is_ascii()) {
+    let short = host
+        .and_then(|h| h.split_once('.'))
+        .map(|(name, _)| name)
+        .filter(|name| name.chars().count() >= MIN_NAME);
+    for name in [host, short]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_ascii())
+    {
         named_spans(line, name, &mut found);
     }
     for (start, end) in token_runs(line, |c| c.is_ascii_hexdigit() || matches!(c, ':' | '.')) {
@@ -334,14 +484,23 @@ pub(crate) fn host_spans(line: &str, host: Option<&str>, mut found: impl FnMut(u
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("localhost") {
             continue;
         }
+        let span_start = start + lead;
+        if trimmed.parse().is_ok_and(private_ip) {
+            found(span_start, span_start + trimmed.len());
+            continue;
+        }
+        // A file name such as .env.local, but not the domain *.garden.internal.
+        let before = &line[..start];
+        if field.starts_with('.') && !before.ends_with('*') {
+            continue;
+        }
         let lower = trimmed.to_ascii_lowercase();
-        if trimmed.parse().is_ok_and(private_ip)
-            || host.is_some_and(|h| h.eq_ignore_ascii_case(trimmed))
+        if host.is_some_and(|h| h.eq_ignore_ascii_case(trimmed))
+            || short.is_some_and(|h| h.eq_ignore_ascii_case(trimmed))
             || [".local", ".internal", ".lan", ".ts.net"]
                 .iter()
                 .any(|d| lower.ends_with(d))
         {
-            let span_start = start + lead;
             found(span_start, span_start + trimmed.len());
         }
     }

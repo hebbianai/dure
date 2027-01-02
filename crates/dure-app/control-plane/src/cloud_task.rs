@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::io::AsyncWriteExt as _;
 
-use crate::private_details::{Facts, email_spans, home_spans, host_spans, named_spans};
+use crate::private_details::{Facts, email_spans, home_spans, host_spans, named_spans, path_end};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) use dure_backend_client::CLOUD_TASK_PRIVATE_CAPABILITY as CAPABILITY;
@@ -113,16 +113,44 @@ fn candidates<'a>(
     out
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Search<'a> {
+    Contents(&'a str),
+    Path(&'a str),
+}
+
+// A committed path exempts only the occurrence in that path. An absolute home is never a tree entry.
+fn searches<'a>(text: &'a str, kind: Kind, value: &'a str) -> impl Iterator<Item = Search<'a>> {
+    let path = (kind != Kind::HomePath).then(|| {
+        let at = value.as_ptr() as usize - text.as_ptr() as usize;
+        let end = at + value.len();
+        let boundary = |c| path_end(c) || c == '=';
+        let before = text[..at].rsplit(boundary).next().unwrap_or_default();
+        let after = text[end..]
+            .split(boundary)
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        &text[at - before.len()..end + after.len()]
+    });
+    // One tree entry is read at once. Searching all contents can take the time that is left.
+    path.map(Search::Path)
+        .into_iter()
+        .chain(std::iter::once(Search::Contents(value)))
+}
+
 fn findings(
     text: &str,
     facts: &Facts,
     profile: Option<&ProjectRedactionProfileV1>,
-    published: &HashSet<&str>,
+    published: &HashSet<Search<'_>>,
 ) -> Vec<Finding> {
     candidates(text, facts, profile)
         .into_iter()
         .filter_map(|(finding, value)| {
-            (!value.is_some_and(|v| published.contains(v))).then_some(finding)
+            let known = value
+                .is_some_and(|v| searches(text, finding.kind, v).any(|s| published.contains(&s)));
+            (!known).then_some(finding)
         })
         .take(MAX)
         .collect()
@@ -134,30 +162,40 @@ fn git(root: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
     command
         .current_dir(root)
-        .args([
-            "--no-lazy-fetch",
-            "--no-replace-objects",
-            "-c",
-            "core.fsmonitor=false",
-        ])
+        .args(["--no-replace-objects", "-c", "core.fsmonitor=false"])
         .env_clear()
         .envs(
             hebbian_bounded_process::person_launch::environment()
                 .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")),
         )
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // Git before 2.45 doesn't know that variable: no way to a server is left to it.
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     command
 }
 
-async fn contains(root: &Path, commit: &str, value: &str) -> bool {
-    let Ok(mut child) = git(root)
-        .args(["grep", "--no-textconv", "-q", "-F", "-f", "-", commit, "--"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-    else {
+async fn contains(root: &Path, commit: &str, search: Search<'_>) -> bool {
+    let mut command = git(root);
+    let query;
+    let value = match search {
+        Search::Contents(value) => {
+            command.args(["grep", "--no-textconv", "-q", "-F", "-f", "-", commit, "--"]);
+            value
+        }
+        Search::Path(path) => {
+            // Resolve one tree entry on stdin. A range or a second revision could also exit zero.
+            if path.starts_with('/') || path.contains("..") || path.contains(['\0', '\n', '\r']) {
+                return false;
+            }
+            command.args(["rev-list", "--quiet", "--no-walk", "--stdin"]);
+            query = format!("{commit}:{path}\n");
+            &query
+        }
+    };
+    let Ok(mut child) = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn() else {
         return false;
     };
     let Some(mut input) = child.stdin.take() else {
@@ -202,28 +240,30 @@ async fn against_repository(
         let mut checked = HashSet::new();
         let mut commit = None;
         let mut remaining = MAX;
-        for (_, value) in candidates(text, facts, profile) {
+        'candidate: for (finding, value) in candidates(text, facts, profile) {
             if remaining == 0 || tokio::time::Instant::now() >= deadline {
                 break;
             }
             if let Some(value) = value {
-                if checked.insert(value) {
-                    if commit.is_none() {
-                        commit = tokio::time::timeout_at(deadline, base(root, provider))
-                            .await
-                            .ok()
-                            .flatten();
-                    }
-                    let Some(commit) = &commit else { break };
-                    if tokio::time::timeout_at(deadline, contains(root, commit, value))
+                if commit.is_none() {
+                    commit = tokio::time::timeout_at(deadline, base(root, provider))
                         .await
-                        .unwrap_or(false)
-                    {
-                        published.insert(value);
-                    }
+                        .ok()
+                        .flatten();
                 }
-                if published.contains(value) {
-                    continue;
+                let Some(commit) = &commit else { break };
+                for search in searches(text, finding.kind, value) {
+                    if checked.insert(search)
+                        && tokio::time::Instant::now() < deadline
+                        && tokio::time::timeout_at(deadline, contains(root, commit, search))
+                            .await
+                            .unwrap_or(false)
+                    {
+                        published.insert(search);
+                    }
+                    if published.contains(&search) {
+                        continue 'candidate;
+                    }
                 }
             }
             remaining -= 1;
