@@ -20,6 +20,10 @@
 
 import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { limitNoticeMessage } from "@/lib/agents/accountLimitNotice";
+import {
+	holdAgentAlertWithdrawal,
+	type TrackedAgentAlert,
+} from "@/lib/agents/agentAlertWithdrawal";
 import { agentBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { agentNotificationTitle, notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
@@ -271,6 +275,46 @@ function serverNoticeSender(profileId: string): string {
 	return `server:${profileId}`;
 }
 
+/** The withdrawal descriptor for a backend notice whose matter can settle on
+ *  any device, or undefined when the notice has no authoritative read/wait
+ *  identity (e.g. a command notice, a multi-agent limit group, or an older
+ *  backend's answer notice without a turn count). */
+export function trackedNoticeAlert(
+	profiles: ReadonlySet<string>,
+	agentId: string | null,
+	notice: DureAgentNoticeV1,
+): TrackedAgentAlert | undefined {
+	const eventId = `notify:${notice.id}`;
+	if (notice.kept?.seq !== undefined) {
+		return {
+			kind: notice.summaryCount !== undefined && notice.summaryCount > 1 ? "summary" : "kept",
+			eventId,
+			profiles,
+			organization: notice.kept.organization,
+			conversation: notice.kept.conversation,
+			seq: notice.kept.seq,
+		};
+	}
+	if (notice.turn && agentId !== null) {
+		return {
+			kind: "answer",
+			eventId,
+			agentId,
+			terminalEpoch: notice.turn.terminalEpoch,
+			turns: notice.turn.turns,
+		};
+	}
+	if (notice.limit?.count === 1 && agentId !== null) {
+		return {
+			kind: "limit",
+			eventId,
+			agentId,
+			waiting: (notice.limit.waiting ?? 0) > 0,
+		};
+	}
+	return undefined;
+}
+
 /** Shows one notice of the backend `profileId`, tells that backend what the
  * desktop did with it under the subscriber its feed named, and hands a
  * server's notice to this computer's phones meanwhile.
@@ -328,13 +372,22 @@ export async function showBackendNotice(
 			: count === 1
 				? t("notifications.agentMessage.summaryOne")
 				: t("notifications.agentMessage.summaryMany", { count }));
+	const keptPlace = notice.kept
+		? {
+				organization: notice.kept.organization,
+				conversation: notice.kept.conversation,
+				...(notice.kept.thread === undefined ? {} : { thread: notice.kept.thread }),
+			}
+		: undefined;
+	const track = trackedNoticeAlert(profiles, agentId, notice);
 	const desktop = await dependencies
 		.notify(workTitle ? null : agentId, "message", body, {
 			...(workTitle ? { workTitle } : {}),
 			eventId: `notify:${notice.id}`,
 			...(server === null ? {} : { server: server.name }),
-			...(notice.kept ? { kept: notice.kept } : {}),
+			...(keptPlace ? { kept: keptPlace } : {}),
 			...(answer ? { inPane: true } : {}),
+			...(track ? { track } : {}),
 		})
 		.then((receipt) => receipt.desktop)
 		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));
@@ -361,6 +414,7 @@ export function installAgentNoticeFeed(
 	) => Promise<void> = showBackendNotice,
 	followViews: () => () => void = followWindowChatViews,
 ): () => void {
+	const releaseWithdrawal = holdAgentAlertWithdrawal();
 	const stopViews = followViews();
 	const work = directConversations();
 	const stopFeed = installBackendProfileFeedWatch<DureAgentNoticeEventV1>({
@@ -385,5 +439,6 @@ export function installAgentNoticeFeed(
 	return () => {
 		stopFeed();
 		stopViews();
+		releaseWithdrawal();
 	};
 }

@@ -32,24 +32,19 @@ export function releaseEntitlementMode({ profileConfigured, switchValue = "" }) 
 			`release_entitlement_switch_invalid: DURE_RELEASE_ENTITLEMENTS is ${JSON.stringify(switchValue)}; use on, off or leave it unset`,
 		);
 	}
-	if (!SWITCH.get(switchValue)) {
+	if (!SWITCH.get(switchValue) || !profileConfigured) {
+		const reason = !SWITCH.get(switchValue)
+			? "DURE_RELEASE_ENTITLEMENTS is off"
+			: "APPLE_PROVISIONING_PROFILE is not set in the macos-release environment";
 		return {
 			entitled: false,
-			summary:
-				"Signed without the keychain entitlement: the repository variable DURE_RELEASE_ENTITLEMENTS is off.",
-		};
-	}
-	if (!profileConfigured) {
-		return {
-			entitled: false,
-			summary:
-				"Signed without the keychain entitlement, as before #1441: APPLE_PROVISIONING_PROFILE is not set in the macos-release environment.",
+			summary: `Signed without the keychain entitlement because ${reason}. Team keys and seals use the login keychain. Protected team records stay inaccessible until the entitlement returns.`,
 		};
 	}
 	return {
 		entitled: true,
 		summary:
-			"The main executable is signed with the keychain entitlement under the Developer ID provisioning profile (#1441).",
+			"The main executable is signed with the keychain entitlement under the Developer ID provisioning profile (#1441). Team keys and seals use the data-protection keychain.",
 	};
 }
 
