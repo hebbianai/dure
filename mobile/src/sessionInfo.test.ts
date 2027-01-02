@@ -60,6 +60,41 @@ const byId = (facts: readonly SessionInfoFact[]) =>
   Object.fromEntries(facts.map((fact) => [fact.id, fact.value]));
 
 describe("sessionInfoFacts", () => {
+  describe("a computer that granted no row for its build server", () => {
+    /** An older pairing with the same ID, and a row that this computer did grant. */
+    const named = (asked: Partial<HubSessions>) => {
+      const listed = { ...laptop([hubSession("through", { box_id: "build", box_label: "build" })]), ...asked };
+      const old: ServerRow = {
+        id: "build", paired: true, label: "Old production", display_label: "Old production", host: "example", port: 22,
+        username: "dev", host_key_fingerprint: "", attach_key_confinement: "", has_list_key: false, has_attach_key: true,
+      };
+      const home = createHomeListing(() => ({
+        hubs: [], hubSessions: { [listed.hubId]: listed }, hubLayouts: {}, hubErrors: {},
+        servers: [old, { ...old, id: "other", label: "Other", display_label: "Other", granted_by: [listed.hubId] }],
+        reports: [], serverListings: {},
+      }), () => {});
+      try {
+        return home.current().hubs[0];
+      } finally {
+        home.dispose();
+      }
+    };
+
+    it("asks for a key with the computer's own word", () => {
+      const ask = { host_id: "build", host_label: "build", name: "example", key_type: "ssh", fingerprint: "", since: "", plain: false, asked_by: null };
+      expect(named({ keyAsks: [ask] }).keyAsks).toEqual([ask]);
+    });
+
+    it("asks about a folder with the computer's own word", () => {
+      const question = { operation_id: "op", agent_name: "Dev", provider_id: "p", folder: "/project", server: { id: "build", name: "build" } };
+      expect(named({ folderQuestions: [question] }).folderQuestions).toEqual([question]);
+    });
+
+    it("names its agents' server with the computer's own word", () => {
+      expect(named({}).sessions[0].box_label).toBe("build");
+    });
+  });
+
   it("names the same build server through its computer and a cached direct listing", () => {
     const listed = {
       ...laptop([hubSession("through", { box_id: "build", box_label: "build" })]),

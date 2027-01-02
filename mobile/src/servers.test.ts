@@ -10,6 +10,7 @@ import {
   entryToDraft,
   formatEndpoint,
   serverForBox,
+  serverToAsk,
   serverLabelEdit,
   sortServers,
 } from "./servers";
@@ -253,12 +254,13 @@ it("resolves either computer's box to the right SSH row and never borrows anothe
   expect(serverForBox(rows, "studio", "second")).toBeUndefined();
 });
 
-it("resolves a box to a pairing with no computer on record only where no row is the computer's own", () => {
+it("asks a pairing with no computer on record only where no row is the computer's own, and never names the box by it", () => {
   const unrecorded = entry({ id: "build", paired: true });
   const own = entry({ id: "second", computer_id: "build", paired: true, granted_by: ["laptop"] });
-  expect(serverForBox([unrecorded, own], "laptop", "build")).toBe(own);
-  expect(serverForBox([unrecorded, own], "studio", "build")).toBe(unrecorded);
-  expect(serverForBox([entry({ id: "build", paired: false })], "studio", "build")).toBeUndefined();
+  expect(serverToAsk([unrecorded, own], "laptop", "build")).toBe(own);
+  expect(serverToAsk([unrecorded, own], "studio", "build")).toBe(unrecorded);
+  expect(serverToAsk([entry({ id: "build", paired: false })], "studio", "build")).toBeUndefined();
+  expect(serverForBox([unrecorded, own], "studio", "build")).toBeUndefined();
 });
 
 describe("serverLabelEdit and host detail form label intent (#2690)", () => {

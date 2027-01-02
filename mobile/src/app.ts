@@ -75,7 +75,7 @@ import {
   type ServerDraft,
   confinementNote,
   draftToEntry,
-  entryToDraft, serverForBox, serverLabelEdit, serverName,
+  entryToDraft, serverLabelEdit, serverName, serverToAsk,
   formatEndpoint,
   sortServers,
 } from "./servers";
@@ -3807,7 +3807,7 @@ export function startApp(root: HTMLElement): () => void {
           const hubId = hubKnowing(latest) ??
             (source.kind === "hub" && latest.some(({ hub, unique }) => hub.hubId === source.id && unique) ? source.id : undefined);
           // Status and file diffs must use this computer's grant for the SSH fallback.
-          const serverId = source.kind === "ssh" ? source.id : serverForBox(state.servers, source.id, source.boxId)?.id;
+          const serverId = source.kind === "ssh" ? source.id : serverToAsk(state.servers, source.id, source.boxId)?.id;
           const ask = serverId && { serverId, workspaceId: session.workspace_id, label: source.label };
           const screen: Extract<Screen, { kind: "source-control" }> = {
             kind: "source-control",

@@ -90,7 +90,7 @@ export function footComputers(computers: readonly SheetComputer[]): {
 
 /** An SSH host is down when its own check failed, or the census asked it and it listed nothing. The census
  * never asks one a paired computer lists: that one answers through the computer. */
-export function hostDown(state: Pick<ComputersState, "hostChecks" | "reports">, id: string): boolean {
+function hostDown(state: Pick<ComputersState, "hostChecks" | "reports">, id: string): boolean {
   const check = state.hostChecks[id];
   const report = state.reports?.find((candidate) => candidate.server_id === id);
   return check ? !check.reachable : report !== undefined && report.outcome.state !== "listed";
