@@ -355,7 +355,7 @@ export function DeviceList({
 				{devices.map((device) => {
 					const report = typeof listing === "object" ? listing : undefined;
 					const records = report?.devices.find((phone) => phone.deviceId === device.device_id)?.hosts;
-					const line = deviceAccessLine(device, !!records, report?.serverKeys ?? undefined);
+					const line = deviceAccessLine(device, !!records, report?.serverKeys === undefined ? false : report.serverKeys);
 					return (
 						<li key={device.device_id} className="border-b border-border px-4 py-3.5 last:border-b-0">
 							<div className="flex items-center gap-3">

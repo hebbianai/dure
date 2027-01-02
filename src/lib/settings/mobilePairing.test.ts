@@ -330,9 +330,9 @@ describe("deviceAccessLine", () => {
 
 	it("gives a redeemed phone no advice while the backend doesn't answer", () => {
 		for (const phone of [opened, waiting, { ...opened, servers: { refused: true } }]) {
-			expect(deviceAccessLine(phone, false, undefined)).toBeUndefined();
+			expect(deviceAccessLine(phone, false, null)).toBeUndefined();
 		}
-		expect(deviceAccessLine(earlier, false, undefined)).toBe("settings.mobile.access.noKey");
+		expect(deviceAccessLine(earlier, false, null)).toBe("settings.mobile.access.noKey");
 	});
 
 	it("keeps the old advice without local recording support", () => {
