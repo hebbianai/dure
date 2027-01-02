@@ -1,9 +1,9 @@
 /**
- * The first-run screen and the three pairing screens — Figma `dure-UI`
+ * The startup and pairing screens — Figma `dure-UI`
  * 2863:76314 / 2863:76554 / 2865:76794 / 2865:77049.
  *
  * Extracted from `app.ts` rather than added to it: `app.ts` is already past
- * 1500 lines, and these four screens have a sharper reason to live apart.
+ * 1500 lines, and these screens have a sharper reason to live apart.
  * They are pure DOM — no camera, no IPC — so from here jsdom can render and
  * inspect them directly. Inside `app.ts` a test would have to stand up every
  * Tauri command just to look at one screen.
@@ -74,6 +74,27 @@ export interface FirstRunActions {
   paste: () => void;
 }
 
+function startupPage(className: string): HTMLElement {
+  const host = element("div", `pair-screen ${className}`);
+  const bar = element("header", "pair-bar first-run__bar");
+  bar.append(dureWordmark());
+  host.append(bar);
+  return host;
+}
+
+/** With no saved rows to show, retry is the only way forward. */
+export function renderReadFailed(message: string, busy: boolean, retry: () => void): HTMLElement {
+  const host = startupPage("read-failed");
+  const center = element("div", "first-run__center");
+  const reason = element("p", "read-failed__message", message);
+  reason.setAttribute("role", "alert");
+  const button = solidButton(t("chat.retry"), "read-failed__retry", retry);
+  button.disabled = busy;
+  center.append(reason, button);
+  host.append(center);
+  return host;
+}
+
 /**
  * What someone sees before anything is paired. Figma 2863:76314.
  *
@@ -82,10 +103,7 @@ export interface FirstRunActions {
  * placeholder cards — comes back through this file.
  */
 export function renderFirstRun(actions: FirstRunActions): HTMLElement {
-  const host = element("div", "pair-screen first-run");
-  const bar = element("header", "pair-bar first-run__bar");
-  bar.append(dureWordmark());
-  host.append(bar);
+  const host = startupPage("first-run");
 
   const center = element("div", "first-run__center");
   center.append(element("h2", "first-run__title", t("데스크톱을 연결하세요")));
