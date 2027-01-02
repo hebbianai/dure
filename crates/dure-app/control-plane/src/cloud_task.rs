@@ -14,10 +14,11 @@ use tokio::io::AsyncWriteExt as _;
 
 use crate::{BackendDispatchError, ServiceState};
 
-pub(crate) const CAPABILITY: &str = "agent_spawn.cloud_task_private.v1";
+pub(crate) use dure_backend_client::CLOUD_TASK_PRIVATE_CAPABILITY as CAPABILITY;
 pub(crate) const CODE: &str = "cloud_task_private";
 const LIMIT: Duration = Duration::from_secs(6);
 const MAX: usize = 20;
+const MIN_NAME: usize = 6;
 /// How long a start may take from the question about its place to its launch.
 const CLEAN_FOR: Duration = Duration::from_secs(120);
 
@@ -49,7 +50,7 @@ impl Facts {
         if !id.is_empty() {
             self.logins.insert(id.to_owned());
         }
-        if name.chars().count() >= 6
+        if name.chars().count() >= MIN_NAME
             && !name.eq_ignore_ascii_case(provider)
             && !name.eq_ignore_ascii_case(dure_app::provider_display_name(provider))
         {
@@ -164,40 +165,158 @@ fn path_end(c: char) -> bool {
         )
 }
 
+// What a relative path can go through. Chinese or Japanese text can stand
+// directly before a path, and so can a written-out line end.
+fn folder(name: &str) -> bool {
+    matches!(name, "." | ".." | "~")
+        || name.ends_with(|c| word(c) && c < '\u{250}')
+            && name.contains(char::is_alphanumeric)
+            && !["\\n", "\\r", "\\t"].iter().any(|end| name.ends_with(end))
+}
+
+// A home folder begins a path. Inside one, `home` and `Users` are ordinary folder names.
+// What isn't plainly such a folder leaves the home folder found.
+fn inside_path(before: &str) -> bool {
+    let token = before
+        .rsplit(|c| (c != ':' && path_end(c)) || c == '=')
+        .next()
+        .unwrap_or_default();
+    let mut parent = token.rsplit(':').next().unwrap_or_default();
+    if !folder(parent.rsplit('/').next().unwrap_or_default())
+        && !(parent.ends_with('*') && parent.contains('/'))
+    {
+        return false;
+    }
+    if let Some((scheme, _)) = token.rsplit_once("://") {
+        return scheme.ends_with("http") || scheme.ends_with("https");
+    }
+    // An option, a variable, a diff's sign or text directly before the path: -I/Users/…, $ROOT/home/…
+    let first = parent.split('/').next().unwrap_or_default();
+    if first.starts_with(['-', '$', '+']) || !folder(first) {
+        let rest = &parent[first.len()..];
+        if rest.is_empty() && !first.starts_with('+') {
+            return false;
+        }
+        parent = rest;
+    }
+    // Windows names its Linux systems and other computers after two slashes.
+    if parent.starts_with("//") {
+        return false;
+    }
+    let root = parent.strip_prefix('/').unwrap_or(parent).split('/').next();
+    let port = parent != token
+        && root.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    // A drive in Git Bash and Cygwin: /c/Users/…, /cygdrive/c/Users/…
+    let drive = parent
+        .strip_prefix("/cygdrive/")
+        .or(parent.strip_prefix('/'))
+        .is_some_and(|d| d.len() == 1 && d.bytes().all(|b| b.is_ascii_alphabetic()));
+    // Where systems, mounts and containers keep home folders.
+    let mounted = parent.starts_with('/')
+        && matches!(
+            root,
+            Some("mnt" | "Volumes" | "host" | "rootfs" | "media" | "net" | "nfs" | "srv" | "data")
+        );
+    !port
+        && !drive
+        && !mounted
+        && !matches!(parent, "/var" | "/usr" | "/export" | "/System/Volumes/Data")
+}
+
+// How much of `rest` is this computer's own home. Git Bash, Cygwin and WSL write its drive in their own way.
+fn own_home(rest: &str, home: &str) -> Option<usize> {
+    let whole = |len: usize| {
+        let tail = rest.get(len..)?;
+        (tail.is_empty()
+            || tail.starts_with(['/', '\\', '.'])
+            || tail.starts_with(path_end)
+            || tail.starts_with(hangul))
+        .then_some(len)
+    };
+    if home.len() < 2 {
+        return None;
+    }
+    if rest.starts_with(home) {
+        return whole(home.len());
+    }
+    let (drive, path) = home.split_once(':').filter(|(drive, _)| drive.len() == 1)?;
+    [("", ":"), ("/", ""), ("/cygdrive/", ""), ("/mnt/", "")]
+        .iter()
+        .find_map(|(before, after)| {
+            let tail = rest.strip_prefix(before)?;
+            if !tail.get(..1)?.eq_ignore_ascii_case(drive) {
+                return None;
+            }
+            let said = tail[1..].strip_prefix(after)?.get(..path.len())?;
+            let same = said.bytes().zip(path.bytes()).all(|(a, b)| {
+                a.eq_ignore_ascii_case(&b) || matches!((a, b), (b'/' | b'\\', b'/' | b'\\'))
+            });
+            same.then(|| whole(before.len() + 1 + after.len() + path.len()))
+                .flatten()
+        })
+}
+
+// Only known settings pages or an explicitly named settings route can stand for an unknown home.
+fn home_route(before: &str, value: &str, after: &str) -> bool {
+    match value {
+        "/home/settings/profile" | "/home/settings/account" | "/home/settings/security" => true,
+        "/home/settings" => {
+            let separator = |c: char| !word(c);
+            before
+                .trim_end_matches(separator)
+                .rsplit(separator)
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("route"))
+                || after
+                    .trim_start_matches(separator)
+                    .split(separator)
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("route"))
+        }
+        _ => false,
+    }
+}
+
 fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) {
+    let mut drive_slash = None;
+    let mut end = 0;
     for (at, c) in line.char_indices() {
-        let rest = &line[at..];
-        let drive = c.is_ascii_alphabetic() && rest.as_bytes().get(1) == Some(&b':');
-        if !drive && c != '/' && !home.is_some_and(|h| h.starts_with(c)) {
+        if at < end {
             continue;
         }
-        let own = home.filter(|h| {
-            h.len() > 1
-                && rest.strip_prefix(*h).is_some_and(|tail| {
-                    tail.is_empty()
-                        || tail.starts_with(['/', '\\', '.'])
-                        || tail.starts_with(path_end)
-                        || tail.starts_with(hangul)
-                })
-        });
+        let rest = &line[at..];
+        let before = &line[..at];
+        // "path:/Users/…" names no drive.
+        let drive = c.is_ascii_alphabetic()
+            && rest.as_bytes().get(1) == Some(&b':')
+            && (rest.as_bytes().get(2) == Some(&b'\\') || !before.ends_with(word));
+        let own = home.and_then(|h| own_home(rest, h));
+        if !drive && !rest.starts_with("/Users/") && !rest.starts_with("/home/") && own.is_none() {
+            continue;
+        }
         let prefix = if drive
             && rest.get(2..9).is_some_and(|s| {
                 s.eq_ignore_ascii_case("\\Users\\") || s.eq_ignore_ascii_case("/Users/")
             }) {
+            drive_slash = Some(at + 2);
             9
-        } else if rest.starts_with("/Users/") && !line[..at].ends_with(':') {
+        } else if rest.starts_with("/Users/") && drive_slash != Some(at) {
             7
         } else if rest.starts_with("/home/") {
             6
-        } else if let Some(h) = own {
-            h.len()
+        } else if let Some(len) = own {
+            len
         } else {
             continue;
         };
+        let boundary = before.is_empty() || before.ends_with(path_end) || before.ends_with('=');
+        if own.is_none() && !drive && inside_path(before) {
+            continue;
+        }
         let tail = &rest[prefix..];
         // A known home can contain spaces. So can an account folder on Windows.
-        let from = if let Some(h) = own {
-            h.len()
+        let from = if let Some(len) = own {
+            len
         } else if drive
             && let Some(slash) = tail.find(['\\', '/'])
             && tail[..slash].chars().all(|c| c == ' ' || !path_end(c))
@@ -220,9 +339,10 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
             .split(['/', '\\'])
             .next()
             .unwrap_or_default();
-        if own.is_none_or(|h| h.len() != prefix)
+        if own.is_none()
             // "/Users/…", "/home/*" and "/Users/$USER" name nobody.
-            && (!user.contains(char::is_alphanumeric)
+            && ((boundary && home_route(before, value, &rest[value.len()..]))
+                || !user.contains(char::is_alphanumeric)
                 || user.starts_with(['$', '%'])
                 || matches!(
                     user.to_ascii_lowercase().as_str(),
@@ -231,8 +351,26 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
         {
             continue;
         }
+        end = at + value.len();
         found(value);
     }
+}
+
+fn version(domain: &str) -> bool {
+    let version = domain.strip_prefix(['v', 'V']).unwrap_or(domain);
+    // Keep domains such as v2.3.4-studio.net even when the first labels look like a release.
+    if version
+        .rsplit_once('.')
+        .is_some_and(|(_, last)| last.len() > 1 && last.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        return false;
+    }
+    let core = version.split_once('-').map_or(version, |(core, _)| core);
+    matches!(core.matches('.').count(), 1 | 2)
+        && core.split('.').enumerate().all(|(at, part)| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                || at > 0 && part.eq_ignore_ascii_case("x")
+        })
 }
 
 fn emails<'a>(line: &'a str, mut found: impl FnMut(&'a str)) {
@@ -251,6 +389,10 @@ fn emails<'a>(line: &'a str, mut found: impl FnMut(&'a str)) {
         if local.is_empty()
             || !domain.contains('.')
             || domain.split('.').any(str::is_empty)
+            || version(domain)
+            || before
+                .strip_suffix("ssh://git")
+                .is_some_and(|s| !s.ends_with(word))
             || (local == "git" && after[domain.len()..].starts_with(':'))
         {
             continue;
@@ -293,7 +435,15 @@ fn private_ip(ip: IpAddr) -> bool {
 }
 
 fn hosts<'a>(line: &'a str, host: Option<&str>, mut found: impl FnMut(&'a str)) {
-    if let Some(name) = host.filter(|s| !s.is_ascii()) {
+    let short = host
+        .and_then(|h| h.split_once('.'))
+        .map(|(name, _)| name)
+        .filter(|name| name.chars().count() >= MIN_NAME);
+    for name in [host, short]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_ascii())
+    {
         named(line, name, &mut found);
     }
     for field in line.split(|c: char| !c.is_ascii_hexdigit() && !matches!(c, ':' | '.')) {
@@ -309,9 +459,18 @@ fn hosts<'a>(line: &'a str, host: Option<&str>, mut found: impl FnMut(&'a str)) 
         if addr.is_empty() || addr.eq_ignore_ascii_case("localhost") {
             continue;
         }
+        if addr.parse().is_ok_and(private_ip) {
+            found(addr);
+            continue;
+        }
+        // A file name such as .env.local, but not the domain *.garden.internal.
+        let before = &line[..field.as_ptr() as usize - line.as_ptr() as usize];
+        if field.starts_with('.') && !before.ends_with('*') {
+            continue;
+        }
         let lower = addr.to_ascii_lowercase();
-        if addr.parse().is_ok_and(private_ip)
-            || host.is_some_and(|h| h.eq_ignore_ascii_case(addr))
+        if host.is_some_and(|h| h.eq_ignore_ascii_case(addr))
+            || short.is_some_and(|h| h.eq_ignore_ascii_case(addr))
             || [".local", ".internal", ".lan", ".ts.net"]
                 .iter()
                 .any(|d| lower.ends_with(d))
@@ -355,11 +514,39 @@ fn candidates<'a>(text: &'a str, facts: &Facts) -> Vec<(Finding, Option<&'a str>
     out
 }
 
-fn findings(text: &str, facts: &Facts, published: &HashSet<&str>) -> Vec<Finding> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Search<'a> {
+    Contents(&'a str),
+    Path(&'a str),
+}
+
+// A committed path exempts only the occurrence in that path. An absolute home is never a tree entry.
+fn searches<'a>(text: &'a str, kind: Kind, value: &'a str) -> impl Iterator<Item = Search<'a>> {
+    let path = (kind != Kind::HomePath).then(|| {
+        let at = value.as_ptr() as usize - text.as_ptr() as usize;
+        let end = at + value.len();
+        let boundary = |c| path_end(c) || c == '=';
+        let before = text[..at].rsplit(boundary).next().unwrap_or_default();
+        let after = text[end..]
+            .split(boundary)
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        &text[at - before.len()..end + after.len()]
+    });
+    // One tree entry is read at once. Searching all contents can take the time that is left.
+    path.map(Search::Path)
+        .into_iter()
+        .chain(std::iter::once(Search::Contents(value)))
+}
+
+fn findings(text: &str, facts: &Facts, published: &HashSet<Search<'_>>) -> Vec<Finding> {
     candidates(text, facts)
         .into_iter()
         .filter_map(|(finding, value)| {
-            (!value.is_some_and(|v| published.contains(v))).then_some(finding)
+            let known = value
+                .is_some_and(|v| searches(text, finding.kind, v).any(|s| published.contains(&s)));
+            (!known).then_some(finding)
         })
         .take(MAX)
         .collect()
@@ -371,30 +558,40 @@ fn git(root: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
     command
         .current_dir(root)
-        .args([
-            "--no-lazy-fetch",
-            "--no-replace-objects",
-            "-c",
-            "core.fsmonitor=false",
-        ])
+        .args(["--no-replace-objects", "-c", "core.fsmonitor=false"])
         .env_clear()
         .envs(
             hebbian_bounded_process::person_launch::environment()
                 .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")),
         )
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // Git before 2.45 doesn't know that variable: no way to a server is left to it.
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     command
 }
 
-async fn contains(root: &Path, commit: &str, value: &str) -> bool {
-    let Ok(mut child) = git(root)
-        .args(["grep", "--no-textconv", "-q", "-F", "-f", "-", commit, "--"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-    else {
+async fn contains(root: &Path, commit: &str, search: Search<'_>) -> bool {
+    let mut command = git(root);
+    let query;
+    let value = match search {
+        Search::Contents(value) => {
+            command.args(["grep", "--no-textconv", "-q", "-F", "-f", "-", commit, "--"]);
+            value
+        }
+        Search::Path(path) => {
+            // Resolve one tree entry on stdin. A range or a second revision could also exit zero.
+            if path.starts_with('/') || path.contains("..") || path.contains(['\0', '\n', '\r']) {
+                return false;
+            }
+            command.args(["rev-list", "--quiet", "--no-walk", "--stdin"]);
+            query = format!("{commit}:{path}\n");
+            &query
+        }
+    };
+    let Ok(mut child) = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn() else {
         return false;
     };
     let Some(mut input) = child.stdin.take() else {
@@ -438,28 +635,30 @@ async fn against_repository(
         let mut checked = HashSet::new();
         let mut commit = None;
         let mut remaining = MAX;
-        for (_, value) in candidates(text, facts) {
+        'candidate: for (finding, value) in candidates(text, facts) {
             if remaining == 0 || tokio::time::Instant::now() >= deadline {
                 break;
             }
             if let Some(value) = value {
-                if checked.insert(value) {
-                    if commit.is_none() {
-                        commit = tokio::time::timeout_at(deadline, base(root, provider))
-                            .await
-                            .ok()
-                            .flatten();
-                    }
-                    let Some(commit) = &commit else { break };
-                    if tokio::time::timeout_at(deadline, contains(root, commit, value))
+                if commit.is_none() {
+                    commit = tokio::time::timeout_at(deadline, base(root, provider))
                         .await
-                        .unwrap_or(false)
-                    {
-                        published.insert(value);
-                    }
+                        .ok()
+                        .flatten();
                 }
-                if published.contains(value) {
-                    continue;
+                let Some(commit) = &commit else { break };
+                for search in searches(text, finding.kind, value) {
+                    if checked.insert(search)
+                        && tokio::time::Instant::now() < deadline
+                        && tokio::time::timeout_at(deadline, contains(root, commit, search))
+                            .await
+                            .unwrap_or(false)
+                    {
+                        published.insert(search);
+                    }
+                    if published.contains(&search) {
+                        continue 'candidate;
+                    }
                 }
             }
             remaining -= 1;
@@ -486,7 +685,9 @@ pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchEr
         _ => "the cloud",
     };
     let mut message = format!("This task wasn't sent to {cloud}.");
-    for (i, finding) in findings.iter().enumerate() {
+    // The transport accepts a message of at most 512 bytes. The clients
+    // have all the locations in the structured details.
+    for (i, finding) in findings.iter().take(3).enumerate() {
         let what = match finding.kind {
             Kind::HomePath => "a home folder path",
             Kind::Email => "an email address",
@@ -501,19 +702,23 @@ pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchEr
             format!(", line {line} {what}")
         });
     }
+    if findings.len() > 3 {
+        message.push_str(&format!(", and {} more", findings.len() - 3));
+    }
     message.push_str(". Change the text or start here on this computer.");
     BackendDispatchError::terminal(CODE)
         .with_message(&message)
         .with_details(json!({"findings":findings}))
 }
 
-/// Passed only within one start, never read from a request or a journal.
-/// Authorization has already matched the actual prompt to this plan's digest.
+/// Applies to one start. Only an explicit confirmation can survive a folder
+/// question. A clean check never becomes the person's consent.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Checked {
     digest: dure_app::AgentSpawnPromptDigestV1,
     provider: String,
     project: String,
+    confirmed: bool,
 }
 
 impl Checked {
@@ -526,10 +731,40 @@ impl Checked {
             digest,
             provider: provider.to_owned(),
             project: project.projection().id.clone(),
+            confirmed: false,
         }
     }
 
-    pub(crate) fn covers(self, request: &dure_app::AgentSpawnPreviewRequestV1) -> bool {
+    pub(crate) fn confirmation(&self) -> Option<dure_app::AgentSpawnPromptDigestV1> {
+        self.confirmed.then(|| self.digest.clone())
+    }
+
+    /// The operation identifies the immutable plan. Apply still authorizes
+    /// the actual text and checks that the saved digest covers that plan.
+    pub(crate) fn after_wait(
+        state: &ServiceState,
+        receipt: &dure_app::AgentSpawnJournalReceiptV1,
+    ) -> Option<Self> {
+        let request = &receipt.plan.request;
+        if !matches!(
+            request.worktree,
+            dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
+        ) {
+            return None;
+        }
+        let folder = state
+            .folder_questions
+            .folders
+            .of(&state.home, &receipt.operation_id)?;
+        Some(Self {
+            digest: folder.confirmed_prompt_digest?,
+            provider: request.provider_id.as_str().to_owned(),
+            project: request.project_id.as_str().to_owned(),
+            confirmed: true,
+        })
+    }
+
+    pub(crate) fn covers(&self, request: &dure_app::AgentSpawnPreviewRequestV1) -> bool {
         request.prompt_digest.as_ref() == Some(&self.digest)
             && request.provider_id.as_str() == self.provider
             && request.project_id.as_str() == self.project
@@ -611,7 +846,10 @@ pub(crate) async fn before_note(
             return Err(refusal(provider, &found));
         }
     }
-    Ok(checked)
+    Ok(Checked {
+        confirmed,
+        ..checked
+    })
 }
 
 pub(crate) async fn discard(

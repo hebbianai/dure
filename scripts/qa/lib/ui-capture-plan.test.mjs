@@ -45,6 +45,13 @@ describe("ui:capture arguments", () => {
     for (const scene of ["en", "ko"]) expect(views).toContainEqual({ scene, theme: "dark" });
   });
 
+  it("shows one and five findings and the longest translations in narrow New", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-new"]);
+    for (const scene of ["cloud-one", "cloud-five", ...["en", "es", "fr", "ja", "ko", "pt", "zh"].map((lang) => `cloud-five-narrow-${lang}`)]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("shows a refused cloud start in Work New in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-new"]);
     for (const scene of ["cloud-refused", "cloud-refused-long-ko"]) {

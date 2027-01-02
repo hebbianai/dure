@@ -4,6 +4,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { appUpdateCheckSnapshot, subscribeAppUpdateChecks } from "@/lib/platform/updater";
 import { type AppUpdateReminder, planAppReminder } from "@/lib/updates/appUpdateReminder";
 import { keepOpenLine, readOpenLine, whenLineShown } from "@/lib/updates/updateLine";
+import { type InstalledLine, useInstalledLineComes } from "@/lib/updates/useInstalledUpdate";
 import { appReleaseMessageKey, performUpdateNoticeAction, type UpdateNoticeSnapshot } from "@/lib/updates/updateNotice";
 import { useStore } from "@/store";
 
@@ -14,7 +15,15 @@ function usedDure({ projects, agents, sshHosts, uiPrefs }: ReturnType<typeof use
 	return !!uiPrefs.onboardingDismissed || [projects, agents, sshHosts].some((list) => list.length > 0);
 }
 
-export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapshot, held: boolean) {
+/** "Dure {version} is ready", at most once a day. What the running version
+ * brought comes first: this line waits until that one was on screen, for its
+ * first minutes, and while its list is open. */
+export function useAppUpdateReminder(
+	main: boolean,
+	updates: UpdateNoticeSnapshot,
+	installed: InstalledLine,
+	covered: boolean,
+) {
 	const version = useBackendCompatibilityStore((s) => main && s.compatibility?.backend?.packageVersion);
 	const saved = useStore((s) => s.uiPrefs.appUpdateReminder);
 	const [open, setOpen] = useState(() => main ? readOpenLine(OPEN) : null);
@@ -29,9 +38,10 @@ export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapsho
 	const release = notice?.appRelease;
 	const waiting = notice && notice.phase !== "running" && !notice.primaryAction.disabled;
 	const now = Date.now();
-	const plan = version ? planAppReminder(saved, version, waiting ? release?.version : undefined, now, usedBefore) : null;
+	const plan = version ? planAppReminder(saved, version, waiting ? release?.version : undefined, now, performance.now() - installed.saidAt, usedBefore) : null;
 	const continuing = open === version && saved?.version === version && saved.shownAt !== undefined;
 	const record = plan?.record;
+	const held = useInstalledLineComes(record?.unsaid) || installed.listOpen || covered;
 
 	function remember(value: string | null) {
 		setOpen(value);

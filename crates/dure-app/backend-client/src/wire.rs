@@ -188,10 +188,11 @@ pub fn declared_input_origin(
     })
 }
 
+pub const CLOUD_TASK_PRIVATE_CAPABILITY: &str = "agent_spawn.cloud_task_private.v1";
 pub const WORK_LEVEL_CAPABILITY: &str = "agent_spawn.work_level.v1";
 
-/// A work level narrows a provider choice, so every capability required
-/// by the outer operation remains necessary as well.
+/// A work level and a confirmed task each require their own capability,
+/// in addition to the provider or account choice.
 pub fn launch_choice_capabilities(
     operation: &str,
     body: &Value,
@@ -203,6 +204,8 @@ pub fn launch_choice_capabilities(
     [
         launch_choice_capability(operation, body),
         by_level.then_some(WORK_LEVEL_CAPABILITY),
+        (operation == "agent_spawn.start" && body.get("confirmedPromptDigest").is_some())
+            .then_some(CLOUD_TASK_PRIVATE_CAPABILITY),
     ]
     .into_iter()
     .flatten()
@@ -480,6 +483,22 @@ mod tests {
     use super::*;
     use crate::test_support::{response_for, ssh_selected};
     use crate::{PERSISTENT_CAPABILITY, ProfileEndpoint, read_bounded_line};
+
+    #[test]
+    fn confirming_a_cloud_task_requires_the_check_even_with_an_account_choice() {
+        let start = "agent_spawn.start";
+        let mut body = json!({"worktree":{"kind":"cloud"},"accountChoice":"fixed"});
+        let needs = |body: &Value| launch_choice_capabilities(start, body).collect::<Vec<_>>();
+        assert_eq!(needs(&body), ["agent_spawn.account_choice.v2"]);
+        body["confirmedPromptDigest"] = json!("digest");
+        assert_eq!(
+            needs(&body),
+            [
+                "agent_spawn.account_choice.v2",
+                "agent_spawn.cloud_task_private.v1"
+            ]
+        );
+    }
 
     #[test]
     fn work_levels_require_both_choices_while_preparing_and_neither_when_applying() {

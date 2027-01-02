@@ -355,27 +355,30 @@ async fn parent_client(
 /// `entry_id`, which names the outcome: one already left isn't left again.
 /// While that computer isn't linked nothing reads for it, so the result is
 /// left out and the child's next outcome is left once it is. `Err` when as
-/// many entries wait as may: the caller tries again.
+/// many entries wait as may: the caller tries again. A quiet report uses
+/// its own retry clock so a full outbox never holds up a later result.
 pub(crate) async fn leave_child_result(
     state: &ServiceState,
     entry_id: &str,
     parent: &AgentSpawnParentClientV1,
     sender: &ClientOutboxSenderV1,
     content: &ClientOutboxContentV1,
-) -> Result<(), BackendDispatchError> {
+) -> Result<bool, BackendDispatchError> {
     let left = state
         .store
         .client_outbox_put_child_result(entry_id, &random_id()?, parent, sender, content, clock()?)
         .await
         .map_err(|error| WIRE.store_error(error))?;
     match left {
-        Ok(_) => {
+        Ok(true) => {
             // The computer's read waiting for its first entry looks again.
             state.client_outbox.changes.notify_waiters();
-            Ok(())
+            Ok(true)
         }
-        Err(full @ ClientOutboxSendRefusalV1::Full(_)) => Err(refused(full)),
-        Err(_) => Ok(()),
+        Err(full @ ClientOutboxSendRefusalV1::Full(_)) if !content.is_quiet_report() => {
+            Err(refused(full))
+        }
+        Ok(false) | Err(_) => Ok(false),
     }
 }
 

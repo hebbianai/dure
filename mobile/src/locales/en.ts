@@ -146,6 +146,7 @@ export const en: Record<string, string> = {
   "new.cloud.refused": "{cloud} refused the task.",
   "new.cloud.unanswered": "{cloud} gave no answer, so Dure doesn't know whether it has the task. Check there before you start it again.",
   "new.cloud.unknown": "Dure doesn't know whether {cloud} has the task. Check there before you start it again.",
+  "new.cloud.notSent": "This task wasn't sent to the cloud.",
   "new.cloud.sentAgain": "The task was sent to the cloud again meanwhile, so nothing was started here. Check there first.",
   "new.cloud.newNote": "New note",
   "new.permission.providerRules": "Provider rules",

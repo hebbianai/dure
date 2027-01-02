@@ -65,7 +65,7 @@ async function render() {
 	(whatsNewEntries as WhatsNewEntry[]).push(...entries);
 	useStore.getState().setUiPrefs({
 		onboardingDismissed: true,
-		appUpdateReminder: { version, since, firstSeenAt: Date.now(), unsaid: true },
+		appUpdateReminder: { version, since, unsaid: true },
 	});
 	usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start: "up" } });
 	useBackendCompatibilityStore.setState({
