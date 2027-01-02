@@ -209,7 +209,7 @@ pub(super) fn serve(
                     )
                 });
             let framed = changes.map_or_else(|| whole_catalog(catalog), Ok);
-            if write_frame(&mut tls, framed, "session_list")
+            if try_write_frame(&mut tls, framed, "session_list")
                 && let Some(wakes) = hub.alert_wakes
             {
                 wakes.phone_read_catalog(&device.device_id);
@@ -1086,7 +1086,11 @@ pub(super) fn serve(
 /// A frame that cannot be encoded is reported, with the code `what` for it: the phone reads the closed
 /// connection as a refusal, and without the line neither side says why.
 /// A failed write needs no line, since the phone that would read it is gone.
-fn write_frame(
+fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: &'static str) {
+    let _ = try_write_frame(out, framed, what);
+}
+
+fn try_write_frame(
     out: &mut impl Write,
     framed: Result<Vec<u8>, FrameError>,
     what: &'static str,
