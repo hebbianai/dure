@@ -6,9 +6,20 @@ const backend = vi.hoisted(() => ({
 	status: vi.fn(),
 	preview: vi.fn(),
 	apply: vi.fn(),
+	inspect: vi.fn(),
+	remove: vi.fn(),
+	readQueue: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureAgentStop", () => ({
 	createDureAgentStopClient: () => backend,
+}));
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureAgentRuntime")>()),
+	createDureAgentRuntimeClient: () => backend,
+}));
+vi.mock("@/lib/ipc/dureAgentConversation", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureAgentConversation")>()),
+	createDureAgentConversationClient: () => backend,
 }));
 
 import {
@@ -87,6 +98,51 @@ beforeEach(() => {
 });
 
 describe("CLI canonical Agent cleanup", () => {
+	it.each([true, false])(
+		"previews only counts, then removes the selected Chat on its own route (Run=%s)",
+		async (hasRun) => {
+			const interactionSessionId = "chat-worker";
+			const holder = agentFixture({ id: "holder", name: "holder", sessionId: "holder-session" });
+			useStore.setState({
+				agents: [holder, {
+					...agent,
+					canonicalSpawn: hasRun ? agent.canonicalSpawn : undefined,
+					interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId },
+				}],
+			});
+			backend.inspect.mockResolvedValue({
+				state: "transitioning", conversationHolderSessionId: holder.sessionId, routeAuthority: authority,
+			});
+			backend.readQueue.mockResolvedValue({
+				interactionSessionId, inputs: [{ sequence: 1, preview: "private text" }], nextAfter: null,
+			});
+			const deps = runtime();
+			const params = { name: agent.id, confirm: true };
+			const preview = await handleCliHmuxStop(params, "read", deps, "hmux.stop.preview");
+			expect(preview).toMatchObject({ ok: true, unsent: { queued: 1, draft: false } });
+			expect(JSON.stringify(preview)).not.toContain("private text");
+			expect(JSON.stringify(preview)).not.toContain("keepWorktree");
+			expect(backend.status).not.toHaveBeenCalled();
+			const expected = preview && "preview" in preview ? preview.preview : undefined;
+			backend.readQueue.mockRejectedValueOnce(new Error("unreadable"));
+			expect(await handleCliHmuxStop({ ...params, expected }, "changed", deps))
+				.toMatchObject({ ok: false, error: { code: "pane_changed" } });
+			expect(backend.apply).not.toHaveBeenCalled();
+			expect(backend.remove).not.toHaveBeenCalled();
+			const removed = await handleCliHmuxStop({ ...params, expected }, "remove", deps);
+			expect(removed).toMatchObject({ ok: true, unsent: { queued: 1, draft: false } });
+			if (hasRun) {
+				expect(backend.apply).toHaveBeenCalledWith(receipt("planned"), authority);
+				expect(backend.remove).not.toHaveBeenCalled();
+			} else {
+				expect(backend.remove).toHaveBeenCalledWith(agent.id, authority);
+				expect(backend.apply).not.toHaveBeenCalled();
+				expect(removed).toMatchObject({ removed: { agentIds: [agent.id] } });
+			}
+			expect(useStore.getState().agents).toEqual([holder]);
+		},
+	);
+
 	it("only removes the exact Agent on the selected backend in a batch", async () => {
 		const deps = runtime();
 		for (const params of [

@@ -1,3 +1,4 @@
+import { worktreeHasConversationHolder } from "@/lib/agents/agentRemovalChat";
 import type { AgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
 import { agentHostReferenceIds } from "@/lib/agents/agentHostReferences";
 import {
@@ -243,8 +244,10 @@ async function assertPreparedRemovalScope(
     latest.agents,
     latest.projects,
   );
+	const held = await worktreeHasConversationHolder(state.plans.slice(state.stopIndex));
 	const afterInspection = useStore.getState();
 	if (
+		held ||
 		!sameObservedTargets(afterInspection) ||
 		!sameAgentWorktreeScopeCandidates(removal, latest, afterInspection)
 	) {

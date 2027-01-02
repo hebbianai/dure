@@ -20,6 +20,11 @@ import { InsetPanel } from "@/components/ui/inset-panel";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import {
+	type AgentRemovalChat,
+	agentRemovalChatWarning,
+	readAgentRemovalChat,
+} from "@/lib/agents/agentRemovalChat";
 import { retainedNewAgentFolder, sameAgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
 import {
 	agentRemovalRegistrationIdentity,
@@ -90,11 +95,40 @@ function removalSteps(preview: AgentRemovalPreview): RemovalStep[] {
 function removalConfirmation(agent: Agent) {
   const state = useStore.getState();
   return {
-    agent,
+    agents: [agent],
     worktree: agent.canonicalSpawn ? null : planAgentWorktreeRemoval(
       agent, state.projects.find((project) => project.id === agent.projectId),
     ),
   };
+}
+
+function useRemovalChats(agents: readonly Agent[]) {
+	const [read, setRead] = useState<{
+		agents: readonly Agent[];
+		chats: (AgentRemovalChat | undefined)[];
+	}>();
+	const hasChats = agents.some((candidate) => candidate.interactionProfile);
+	useEffect(() => {
+		if (!hasChats) return;
+		let cancelled = false;
+		Promise.all(agents.map(readAgentRemovalChat)).then((chats) => {
+			if (!cancelled) setRead({ agents, chats });
+		});
+		return () => { cancelled = true; };
+	}, [agents, hasChats]);
+	const chats = read?.agents === agents ? read.chats : undefined;
+	const held = useStore((state) => agents.some(({ id }) => {
+		const notice = state.agentRuntimeRepair[id];
+		return notice && "conversationHolderSessionId" in notice;
+	}));
+	return {
+		reading: hasChats && !chats,
+		keepWorktree: held || chats?.some((chat) => chat?.keepWorktree),
+		warnings: chats?.flatMap((chat, index) => {
+			const text = chat && agentRemovalChatWarning(chat);
+			return text ? [{ agent: agents[index], text }] : [];
+		}),
+	};
 }
 
 export function KillAgentDialog({
@@ -109,7 +143,12 @@ export function KillAgentDialog({
   const [confirmation, setConfirmation] = useState(() =>
     removalConfirmation(agent),
   );
-  const { agent: confirmedAgent, worktree } = confirmation;
+	const [confirmationPreview, setConfirmationPreview] =
+		useState<AgentRemovalPreview | null>(null);
+	const [confirmedAgent] = confirmation.agents;
+	const affected = confirmationPreview?.agents ?? confirmation.agents;
+	const { reading, keepWorktree, warnings } = useRemovalChats(affected);
+	const worktree = reading || keepWorktree ? null : confirmation.worktree;
   const expectedIdentity = agentRemovalRegistrationIdentity(confirmedAgent);
   const keptFolder = retainedNewAgentFolder(confirmedAgent.worktreePath, Boolean(worktree));
 	const initialRemovalPreview: AgentRemovalPreview | null = worktree
@@ -124,8 +163,6 @@ export function KillAgentDialog({
   const [completed, setCompleted] = useState(false);
   const [steps, setSteps] = useState<RemovalStep[]>([]);
   const [error, setError] = useState<string | null>(null);
-	const [confirmationPreview, setConfirmationPreview] =
-		useState<AgentRemovalPreview | null>(null);
   const operationRef = useRef<PreparedAgentRemoval | null>(null);
 	const displayedRemovalPreview = confirmationPreview ?? initialRemovalPreview;
   // 미커밋 변경 수 — null: 조회 중, "unknown": 확인 불가(원격·오류)
@@ -158,13 +195,14 @@ export function KillAgentDialog({
     setError(null);
     try {
       let operation = operationRef.current;
+			if (keepWorktree && operation?.preview.worktree && !steps.length) operation = null;
       if (!operation) {
         operation = await prepareAgentRemoval(agent.id, {
 					deleteWorktree: Boolean(worktree) && deleteWorktree,
 					expectedIdentity,
         });
         operationRef.current = operation;
-				if (deleteWorktree) {
+				if (worktree && deleteWorktree) {
 					const confirmedScope = displayedRemovalPreview;
 					setConfirmationPreview(operation.preview);
 					if (
@@ -173,7 +211,7 @@ export function KillAgentDialog({
 					) {
 						setError(t("agents.remove.confirmationUpdated"));
 						return;
-      }
+					}
 				}
 			}
 			if (steps.length === 0) setSteps(removalSteps(operation.preview));
@@ -248,6 +286,12 @@ export function KillAgentDialog({
               name: agentDisplayName(confirmedAgent),
             })}
           </DialogDescription>
+					{!completed && warnings?.map(({ agent: candidate, text }) => (
+						<p key={candidate.id} role="alert" className="text-sm text-destructive">
+							{affected.length > 1 && <strong className="block">{agentDisplayName(candidate)}</strong>}
+							{text}
+						</p>
+					))}
         </DialogHeader>
         {keptFolder && <p className="text-xs break-all text-muted-foreground">{t("agents.remove.keptFolder", { path: keptFolder })}</p>}
         {worktree && (
@@ -408,6 +452,7 @@ export function KillAgentDialog({
             confirmLabel={t("common.remove")}
             busyLabel={t("common.removing")}
             busy={busy}
+						disabled={reading}
             variant="destructive"
             onConfirm={confirm}
           />

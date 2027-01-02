@@ -9,13 +9,16 @@
 
 import type { HubAgentRemoveRefusal } from "@/lib/hub/agentRemoveWire";
 import type { WorkListChoices } from "@/lib/work/workSections";
-import { type RowRoute, type SessionSource, sessionOrigin, type UnifiedRow } from "./allSessions";
+import { currentRowKey, type ListingInput, type RowRoute, type SessionSource, sessionOrigin, type UnifiedRow, type UnifiedSource } from "./allSessions";
 import type { AgentRemoveOutcome } from "./agentRemoveWire";
 import { sendAgentRemoval } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import iconTrash from "./assets/icon-trash.svg";
 import { renderConfirmDialog } from "./confirmDialog";
 import { t } from "./i18n";
+import { ipc } from "./ipc";
+import { agentDraft, type ReplyKey } from "./personalKept";
+import { agentPlace } from "./personalPlaces";
 import type { RowMenuItem } from "./sessionRowMenu";
 
 export type RemovableAgent = {
@@ -23,11 +26,22 @@ export type RemovableAgent = {
   readonly agentId: string;
   readonly title: string;
 } & (
-  | { readonly sessionId: string; readonly source: SessionSource; readonly startFailedAtMs?: never }
-  | { readonly sessionId?: never; readonly source?: never; readonly startFailedAtMs: number; readonly hideOnRemove?: WorkListChoices["hidden"] }
+  | { readonly sessionId: string; readonly source: SessionSource; readonly chat?: { boxId: string; place: string }; readonly startFailedAtMs?: never }
+  | { readonly sessionId?: never; readonly source?: never; readonly chat?: never; readonly startFailedAtMs: number; readonly hideOnRemove?: WorkListChoices["hidden"] }
 );
 
-export type RemoveConfirmState = RemovableAgent & { readonly busy?: boolean };
+interface Unsent {
+  readonly draft: boolean;
+  /** null when the computer couldn't tell us. */
+  readonly queued: number | null;
+}
+
+export type RemoveConfirmState = RemovableAgent & {
+  readonly busy?: boolean;
+  /** Undefined while reading a Chat, null when it has nothing to lose. */
+  readonly unsent?: Unsent | null;
+  readonly openChat?: () => void;
+};
 
 /**
  * The agent removal target for one session row, from the first reachable
@@ -42,7 +56,10 @@ export function removableAgentOf(
     const { presentation } = session;
     const agentId = presentation?.agentId;
     if (presentation?.removable === true && agentId) {
-      return { hubId: hub.hubId, agentId, sessionId: session.session_id, source: sessionOrigin(row.source), title: row.title };
+      return {
+        hubId: hub.hubId, agentId, sessionId: session.session_id, source: sessionOrigin(row.source), title: row.title,
+        ...(session.agent_chat && { chat: { boxId: session.box_id, place: agentPlace(row.source) } }),
+      };
     }
   }
   return undefined;
@@ -66,14 +83,69 @@ export function removeAgentMenuItem(
   };
 }
 
+/** Whether Remove should close the session beside the list. */
+export function removingOpenAgent(
+  listing: ListingInput, target: RemovableAgent | undefined, screen: { source: SessionSource; session: { session_id: string } },
+): boolean {
+  return !!target?.source && currentRowKey(listing, screen.source, screen.session.session_id) ===
+    currentRowKey(listing, target.source, target.sessionId);
+}
+
+export function createRemovalPrompt(port: {
+  current(): RemoveConfirmState | undefined;
+  show(target: RemoveConfirmState): void;
+  hasDraft(key?: ReplyKey): boolean;
+  rows(): readonly UnifiedRow[];
+  open(source: UnifiedSource): void;
+}) {
+  return async (target: RemovableAgent, rowKey?: string) => {
+    port.show(target);
+    if (!target.chat) return;
+    // Read the smallest page without marking Chat seen. Every page has the queue.
+    let queued: number | null = null;
+    try {
+      const result = await ipc.hubAgentChatTimeline(target.hubId, { boxId: target.chat.boxId, agentId: target.sessionId }, undefined, 1);
+      if (result.outcome === "timeline") queued = result.timeline?.queued?.length ?? null;
+    } catch {
+      // A computer that didn't answer may still have unsent messages.
+    }
+    if (port.current() !== target) return;
+    // This phone's draft belongs to the account, whichever computer we asked.
+    const key = { hubId: target.chat.place, agentId: target.sessionId };
+    const saved = agentDraft(key).read();
+    const draft = port.hasDraft(key) || !!saved?.text.trim() || !!saved?.replies?.length;
+    const unsent = draft || queued !== 0 ? { queued, draft } : null;
+    const openChat = () => {
+      // Never discard a different Chat's open draft in order to copy this one.
+      if (!rowKey || (port.hasDraft() && !port.hasDraft(key))) return;
+      const source = port.rows().find((row) => row.key === rowKey)?.source;
+      if (source?.kind === "hub" && source.session.agent_chat) port.open(source);
+    };
+    port.show({ ...target, unsent, openChat });
+  };
+}
+
+function unsentWarning({ queued, draft }: Unsent): string {
+  // The hub truncates previews at MAX_AGENT_CHAT_QUEUED.
+  const messages = queued === null ? t("agentRemove.confirm.unknown")
+    : queued === 1 ? t("agentRemove.confirm.one")
+    : t("agentRemove.confirm.many", { n: queued === 32 ? "32+" : queued });
+  const items = queued === 0 ? t("agentRemove.confirm.draft")
+    : draft ? t("agentRemove.confirm.both", { messages }) : messages;
+  return t("agentRemove.confirm.unsent", { items });
+}
+
 /** Confirmation modal explaining that workspace files and history are kept. */
 export function renderRemoveAgentConfirm(
   target: RemoveConfirmState,
   actions: { readonly cancel: () => void; readonly confirm: () => void },
 ): HTMLElement {
+  const checking = !!target.chat && target.unsent === undefined;
   return renderConfirmDialog(
     {
       title: t("agentRemove.confirm.title", { name: target.title }),
+      checking,
+      lead: checking ? t("agentRemove.confirm.checking") : target.unsent ? unsentWarning(target.unsent) : undefined,
       // A start that failed has no agent to stop.
       description: t(target.startFailedAtMs === undefined ? "agentRemove.confirm.description" : "agentRemove.confirm.failedStart"),
       confirmLabel: t("agentRemove.confirm.verb"),

@@ -81,6 +81,7 @@ const SERVER_CAPABILITIES: &[&str] = &[
     "agent.launch_account_v1",
     "agent.run_background_v1",
     "hmux.input.draft_guard_v1",
+    "hmux.stop.preview_v1",
     // `/hmux/attach` accepts an Agent's current native runtime without a Run
     // record (the `agent_runtime` identity) and never launches a provider.
     "hmux.attach.agent_runtime_v1",
@@ -604,6 +605,14 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
         method: Method::Post,
         path: "/hmux/convert",
         action: "hmux.convert",
+        waits_for_receipt: true,
+        scope: RouteScope::Control,
+        destructive: false,
+    },
+    FrontendRoute {
+        method: Method::Post,
+        path: "/hmux/stop/preview",
+        action: "hmux.stop.preview",
         waits_for_receipt: true,
         scope: RouteScope::Control,
         destructive: false,
@@ -2264,6 +2273,17 @@ mod tests {
     }
 
     #[test]
+    fn agent_removal_preview_is_authenticated_and_never_confirms_a_stop() {
+        let route = frontend_route(&Method::Post, "/hmux/stop/preview").unwrap();
+        assert_eq!(route.action, "hmux.stop.preview");
+        assert!(route.waits_for_receipt);
+        assert_eq!(route.scope, RouteScope::Control);
+        assert!(!route.destructive);
+        assert!(frontend_route(&Method::Post, "/hmux/stop").unwrap().destructive);
+        assert!(SERVER_CAPABILITIES.contains(&"hmux.stop.preview_v1"));
+    }
+
+    #[test]
     fn work_list_controls_are_correlated_and_never_destructive() {
         let route = frontend_route(&Method::Post, "/work/list").unwrap();
         assert_eq!(route.action, "work.list");
@@ -2838,6 +2858,7 @@ mod tests {
                 "agent.launch_account_v1",
                 "agent.run_background_v1",
                 "hmux.input.draft_guard_v1",
+                "hmux.stop.preview_v1",
                 "hmux.attach.agent_runtime_v1",
                 "agent.run_parent_v1",
                 "agent.run_start_order_v1",

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { agentEndRequest, appServerMissingReceipt, collectAgentRemoval, collectRunRecordRemoval, formatAgentRemovalReport,
-  parseAgentRemoveCommand, removesRunRecord } from "../cli/lib/agent-remove-command.mjs";
+  parseAgentRemoveCommand, removesRunRecord, unsentRemovalNotice } from "../cli/lib/agent-remove-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { binding, runtimeOf } from "./fixtures/send-backend.mjs";
 
 const backend = { profile: { id: "local", transport: { kind: "local" } } };
 const run = { agentId: "agent-scheduled-1", operationId: "spawn-scheduled-1", name: "nightly-review",
@@ -37,6 +38,73 @@ function stopWith(results, runs = [run]) {
 }
 
 describe("removing a Run the app has not opened", () => {
+  it("previews without confirming or discarding a Run that might never have started", async () => {
+    const f = stopWith({}, [{ ...run, launchState: "failed" }]);
+    const sent = [];
+    const report = await collectAgentRemoval({ agentId: run.agentId, resolveBackend: async () => backend,
+      appServer: { port: 1, token: "t", capabilities: ["hmux.stop.preview_v1"] },
+      requestBackend: f.requestBackend, environment: {}, preview: true,
+      requestApp: async (url, init) => {
+        sent.push([new URL(url).pathname, JSON.parse(init.body)]);
+        return new Response(JSON.stringify(appReceipt), { status: 409 });
+      } });
+    expect(sent).toEqual([["/hmux/stop/preview", { agentId: run.agentId }]]);
+    expect(f.operations()).toEqual(["agent_spawn.list"]);
+    expect(report).toMatchObject({ ok: true, agent: { id: run.agentId } });
+  });
+
+  it("includes queued messages and drafts in a --yes receipt", () => {
+    expect(formatAgentRemovalReport({ ok: true, dispatchStop: { status: "workspace_preserved" },
+      unsent: { queued: 2, draft: true } }, "nightly-review")).toContain("2 messages and a draft were not sent");
+  });
+
+  it("warns only for unsent work or an unreadable Chat queue", () => {
+    expect(unsentRemovalNotice(undefined, true)).toBe("");
+    expect(unsentRemovalNotice({ queued: 0, draft: false }, true)).toBe("");
+    expect(unsentRemovalNotice({ queued: 0, draft: true }, true)).toContain("A draft hasn't been sent");
+    expect(unsentRemovalNotice({ queued: 1, draft: false }, true)).toContain("1 message hasn't been sent");
+    expect(unsentRemovalNotice({ queued: null, draft: true }, true)).toContain("A draft and any unsent messages");
+    expect(unsentRemovalNotice({ queued: null, draft: false }, false)).toContain("count was unavailable");
+  });
+
+  it.each(["stable", "restarting"])("reads all unsent inputs of a %s Chat before stopping a headless Run", async (state) => {
+    const runtime = runtimeOf(run.agentId, { state, interactionProfile: "structured_protocol" });
+    let unreadable = false;
+    const f = stopWith({
+      "agent_runtime.projection.inspect": runtime,
+      "agent_conversation.inspect": { schemaVersion: 1, binding: { ...binding, agentId: run.agentId } },
+      "agent_conversation.read_queue": ({ interactionSessionId, afterSequence }) => {
+        if (afterSequence && unreadable) throw new Error("reply lost");
+        return { schemaVersion: 1, page: { interactionSessionId, nextAfter: afterSequence ? null : 64,
+          inputs: Array.from({ length: afterSequence ? 1 : 64 }, (_, i) =>
+            ({ sequence: afterSequence + i + 1, preview: "private" })) } };
+      },
+      "dispatch.stop.status": stopResult({ status: "workspace_preserved", runtime: {} }, 3),
+    });
+    const request = { agentId: run.agentId, environment: {}, requestBackend: f.requestBackend,
+      resolveBackend: async () => ({ profile: { ...backend.profile,
+        expected: { capabilities: ["agent_runtime.projection.inspect", "agent_conversation.inspect", "agent_conversation.read_queue"] } } }) };
+    const preview = await collectAgentRemoval({ ...request, preview: true });
+    expect(preview).toMatchObject({ ok: true, unsent: { queued: 65, draft: false } });
+    expect(JSON.stringify(preview)).not.toContain("private");
+    expect(f.operations()).not.toContain("dispatch.stop.status");
+    unreadable = true;
+    expect(await collectAgentRemoval({ ...request, expected: preview.preview }))
+      .toMatchObject({ ok: false, error: { code: "agent_dispatch_stop_conflict" } });
+    expect(f.operations()).not.toContain("dispatch.stop.status");
+    expect(await collectAgentRemoval(request)).toMatchObject({ ok: true, unsent: { queued: null, draft: false } });
+  });
+
+  it("does not send a preview or confirm to an app without preview support", async () => {
+    const requestApp = vi.fn();
+    const report = await collectAgentRemoval({
+      preview: true, agentId: run.agentId, appServer: { port: 1, token: "t" }, requestApp,
+      registry: { state: "available", agents: [{ id: run.agentId, interactionProfile: { kind: "structured_protocol" } }] },
+    });
+    expect(report).toMatchObject({ ok: true, unsent: { queued: null } });
+    expect(requestApp).not.toHaveBeenCalled();
+  });
+
   it("lets the app forget a presentation only after the guarded backend removal", async () => {
     const f = stopWith({
       "dispatch.stop.status": { schemaVersion: 1, receipt: null },

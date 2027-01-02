@@ -1,4 +1,7 @@
 import type { AgentCanonicalSpawnV1 } from "@/lib/agents/agentCanonicalSpawn";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { readAgentRemovalChat } from "@/lib/agents/agentRemovalChat";
+import { agentRemovalRegistrationIdentity } from "@/lib/agents/agentRemovalRegistration";
 import { CanonicalAgentLegacyWriterRefusedError } from "@/lib/agents/agentWriterPartition";
 import type { CanonicalAgentStopReceiptV1 } from "@/lib/agents/canonicalAgentStopLifecycle";
 import {
@@ -12,6 +15,7 @@ import {
 	resolveExactAgent,
 } from "@/lib/hmux/identity/hmuxAgentTarget";
 import { validSpawnParentClient } from "../../../cli/lib/contracts/spawn-parent.mjs";
+import { sameRemovalPreview } from "../../../cli/lib/contracts/agent-removal.mjs";
 import type { DureAgentStopCallerV1 } from "@/lib/ipc/dureAgentStop";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
@@ -59,6 +63,7 @@ export function resolveCliHmuxStopTarget(
 ): { selection: OptionalAgentPaneSelection } & (
 	| { target: ManagedAgentStopTarget }
 	| { canonical: Agent & { canonicalSpawn: AgentCanonicalSpawnV1 } }
+	| { chat: Agent }
 ) {
 	const agent =
 		typeof selector === "string"
@@ -73,12 +78,16 @@ export function resolveCliHmuxStopTarget(
 			"selected pane references a different Agent",
 		);
 	}
-	return agent.canonicalSpawn
-		? {
-				canonical: { ...agent, canonicalSpawn: agent.canonicalSpawn },
-				selection,
-			}
-		: { target: resolveManagedAgentStopTarget(agent), selection };
+	if (agent.canonicalSpawn) {
+		return {
+			canonical: { ...agent, canonicalSpawn: agent.canonicalSpawn },
+			selection,
+		};
+	}
+	if (agent.interactionProfile?.kind === "structured_protocol") {
+		return { chat: agent, selection };
+	}
+	return { target: resolveManagedAgentStopTarget(agent), selection };
 }
 
 const canonicalRuntime = {
@@ -100,11 +109,12 @@ const runtime: CliHmuxStopRuntime = {
 
 function agentReceipt(selected: ReturnType<typeof resolveCliHmuxStopTarget>) {
 	const { selection } = selected;
-	if ("canonical" in selected) {
+	if (!("target" in selected)) {
+		const agent = "canonical" in selected ? selected.canonical : selected.chat;
 		return {
-			id: selected.canonical.id,
-			name: selected.canonical.name,
-			sessionId: selected.canonical.sessionId,
+			id: agent.id,
+			name: agent.name,
+			sessionId: agent.sessionId,
 			...(selection.kind === "agent" ? {} : { panelId: selection.panelId }),
 		};
 	}
@@ -181,6 +191,7 @@ export async function handleCliHmuxStop(
 	params: Record<string, unknown>,
 	reqId: string,
 	deps: CliHmuxStopRuntime = runtime,
+	action: "hmux.stop" | "hmux.stop.preview" = "hmux.stop",
 ) {
 	let claimed = false;
 	const claim = async () => {
@@ -201,6 +212,39 @@ export async function handleCliHmuxStop(
 		selected = deps.resolve(selector, targetPanelId);
 		const { selection } = selected;
 		if (!(await claim())) return null;
+		const agent = "target" in selected ? selected.target.agent
+			: "canonical" in selected ? selected.canonical : selected.chat;
+		const chat = await readAgentRemovalChat(agent);
+		const unsent = chat ? { queued: chat.queued, draft: chat.draft } : undefined;
+		const preview = {
+			source: "app",
+			agentId: agent.id,
+			sessionId: agent.sessionId,
+			operationId: agent.canonicalSpawn?.operationId,
+			backendProfileId: agent.canonicalSpawn?.backendProfileId ?? agentManagerBackendProfileId(agent),
+			interactionSessionId: agent.interactionProfile?.kind === "structured_protocol"
+				? agent.interactionProfile.interactionSessionId : undefined,
+			...unsent,
+		};
+		if (action === "hmux.stop.preview") {
+			return { ok: true, preview, unsent, agent: agentReceipt(selected) };
+		}
+		if (params.expected !== undefined && !sameRemovalPreview(params.expected, preview)) {
+			throw new PaneCommandError("pane_changed", "The Agent or its unsent messages changed. Confirm removal again.");
+		}
+		if ("chat" in selected) {
+			const { prepareAgentRemoval, executeAgentRemoval } = await import("@/lib/agents/resourceLifecycle");
+			const operation = await prepareAgentRemoval(agent.id, {
+				deleteWorktree: false,
+				expectedIdentity: agentRemovalRegistrationIdentity(agent),
+			});
+			if (operation.preview.agents.length !== 1 || operation.preview.agents[0].id !== agent.id) {
+				throw new PaneCommandError("pane_changed", "The selected Chat changed.");
+			}
+			revalidateAgentPaneSelection(selection);
+			const removed = await executeAgentRemoval(operation);
+			return { ok: true, removed, unsent, agent: agentReceipt(selected) };
+		}
 		if ("canonical" in selected) {
 			const canonical = deps.canonical ?? canonicalRuntime;
 			revalidateAgentPaneSelection(selection);
@@ -229,7 +273,7 @@ export async function handleCliHmuxStop(
 					"Agent presentation changed; retry cleanup for the original Agent",
 				);
 			}
-			return { ok: true, dispatchStop, agent: agentReceipt(selected) };
+			return { ok: true, dispatchStop, unsent, agent: agentReceipt(selected) };
 		}
 		const target = await deps.prepare(selected.target);
 		selected = { target, selection };

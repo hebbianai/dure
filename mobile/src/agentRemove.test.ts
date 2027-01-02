@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { agentRemoveRefusalText, createAgentRemover, removableAgentOf } from "./agentRemove";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { agentRemoveRefusalText, createAgentRemover, createRemovalPrompt, removableAgentOf, type RemoveConfirmState, renderRemoveAgentConfirm } from "./agentRemove";
 import { type AgentRemoveOutcome, agentRemoveCommands } from "./agentRemoveWire";
 import { type HubSessions, routesForRow } from "./allSessions";
 import { createApprovalGate } from "./approvalGate";
 import type { BiometricCheck } from "./biometricLock";
 import { t } from "./i18n";
+import { ipc } from "./ipc";
+import { agentBox, keepDraft } from "./personalKept";
 
 function hub(reachable: boolean, removable?: boolean, agentId?: string): HubSessions {
   return {
@@ -55,6 +57,67 @@ describe("removableAgentOf", () => {
     expect(agentRemoveRefusalText("not_removable")).toBe(t("agentRemove.refused.notRemovable"));
     expect(agentRemoveRefusalText("screen_unreachable")).toBe(t("hub.refused.screenUnreachable"));
     expect(agentRemoveRefusalText(null)).toBe(t("agentRemove.refused.unknown"));
+  });
+});
+
+describe("Chat removal", () => {
+  const source = { kind: "hub" as const, id: "hub-1", label: "Laptop", place: "account-1", boxId: "box", holder: undefined };
+  const chat = { hubId: source.id, agentId: "agent-1", title: "worker", sessionId: "session", source, chat: source };
+  const actions = { confirm: vi.fn(), cancel: vi.fn() };
+  const warning = async () => {
+    let target: RemoveConfirmState = chat;
+    await createRemovalPrompt({
+      current: () => target, show: (next) => { target = next; }, hasDraft: () => false, rows: () => [], open: vi.fn(),
+    })(chat);
+    const dialog = renderRemoveAgentConfirm(target, actions);
+    expect(dialog.querySelector<HTMLButtonElement>(".confirm-dialog__button--confirm")?.disabled).toBe(false);
+    return dialog.querySelector(".confirm-dialog__lead")?.textContent;
+  };
+
+  it("checks the queue without marking Chat seen and only reads this account's saved draft", async () => {
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({
+      outcome: "timeline", timeline: { provider_id: "claude", items: [], latest: 0, history_complete: true, pending: [], queued: [] },
+    });
+    onTestFinished(() => { read.mockRestore(); localStorage.clear(); });
+    const save = (id: string, text: string) => keepDraft(localStorage, id, agentBox(chat.sessionId), { text }, () => true);
+    save(source.id, "Another account");
+    save(source.place, "   ");
+    expect(await warning()).toBeUndefined();
+    expect(read).toHaveBeenCalledWith(source.id, { boxId: source.boxId, agentId: chat.sessionId }, undefined, 1);
+    save(source.place, "Remember me");
+    expect(await warning()).toContain("lose your draft.");
+  });
+
+  it("ignores a late queue read after Cancel", async () => {
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({ outcome: "unknown" });
+    onTestFinished(() => { read.mockRestore(); });
+    const show = vi.fn();
+    await createRemovalPrompt({ current: () => undefined, show, hasDraft: () => false, rows: () => [], open: vi.fn() })(chat);
+    expect(show).toHaveBeenCalledExactlyOnceWith(chat);
+  });
+
+  it("says when the queue length is unknown or the list of previews may be truncated", async () => {
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockRejectedValueOnce(new Error("unreachable"))
+      .mockResolvedValueOnce({ outcome: "refused", code: "remote_unsupported" });
+    onTestFinished(() => { read.mockRestore(); });
+    expect(await warning()).toContain("lose any unsent messages.");
+    expect(await warning()).toContain("lose any unsent messages.");
+    for (const [count, label] of [[1, "1 unsent message"], [32, "32+ unsent messages"]] as const) {
+      read.mockResolvedValueOnce({ outcome: "timeline", timeline: { provider_id: "claude", items: [], latest: 0,
+        history_complete: true, pending: [], queued: Array.from({ length: count }, () => ({ preview: "Message" })) } });
+      expect(await warning()).toContain(`lose ${label}.`);
+    }
+  });
+
+  it("allows only Cancel while checking, and never checks a terminal or failed start", () => {
+    const checking = renderRemoveAgentConfirm(chat, actions);
+    expect([...checking.querySelectorAll("button")].map((button) => button.disabled)).toEqual([false, true]);
+    const { hubId, agentId, title } = chat;
+    for (const target of [{ ...chat, chat: undefined }, { hubId, agentId, title, startFailedAtMs: 3 }]) {
+      const dialog = renderRemoveAgentConfirm(target, actions);
+      expect(dialog.querySelector(".confirm-dialog__lead")).toBeNull();
+      expect(dialog.querySelector("button:disabled")).toBeNull();
+    }
   });
 });
 

@@ -12,6 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/ipc", () => ({
   gitStatus: vi.fn(),
 }));
+const chat = vi.hoisted(() => ({ inspect: vi.fn(), readQueue: vi.fn() }));
+vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
+	createDureAgentRuntimeClient: () => chat,
+}));
+vi.mock("@/lib/ipc/dureAgentConversation", () => ({
+	createDureAgentConversationClient: () => chat,
+}));
 vi.mock("@/lib/agents/resourceLifecycle", () => {
 	class AgentRemovalScopeChangedError extends Error {
 		constructor(readonly retry: "reprepare" | "same_operation") {
@@ -44,7 +51,7 @@ import {
 	type PreparedAgentRemoval,
 	prepareAgentRemoval,
 } from "@/lib/agents/resourceLifecycle";
-import { t } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import { gitStatus } from "@/lib/ipc";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -118,6 +125,74 @@ afterEach(() => {
 });
 
 describe("KillAgentDialog", () => {
+	describe("removing a Chat", () => {
+		const profile = { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "first" } as const;
+		const target = { ...dedicatedAgent, interactionProfile: profile };
+		const routeAuthority = { profileId: "local" };
+		const emptyPage = { interactionSessionId: "first", inputs: [], nextAfter: null };
+
+		beforeEach(() => {
+			setLang("en");
+			useStore.setState({ agents: [target], chatDrafts: {} });
+			chat.inspect.mockResolvedValue({ state: "stable", routeAuthority });
+			chat.readQueue.mockResolvedValue(emptyPage);
+		});
+		afterEach(() => {
+			setLang("ko");
+			useStore.setState({ chatDrafts: {} });
+		});
+
+		it("counts every queued page and the draft, and leaves them alone on Cancel", async () => {
+			useStore.getState().updateChatDraft({ ...profile, agentId: target.id }, () => ({ text: "Private", attachments: [] }));
+			chat.readQueue.mockResolvedValueOnce({
+				...emptyPage, inputs: Array.from({ length: 64 }, (_, i) => ({ sequence: i + 8 })), nextAfter: 71,
+			}).mockResolvedValueOnce({ ...emptyPage, inputs: [{ sequence: 72 }] });
+			const close = vi.fn();
+			render(<KillAgentDialog agent={target} onClose={close} />);
+			expect(screen.getByRole("button", { name: "Remove" }).hasAttribute("disabled")).toBe(true);
+			await screen.findByText("You’ll lose 65 unsent messages and your draft. Copy anything you need first.");
+			expect(chat.readQueue).toHaveBeenLastCalledWith({
+				schemaVersion: 1, interactionSessionId: "first", afterSequence: 71,
+			}, routeAuthority);
+			fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+			expect(close).toHaveBeenCalledOnce();
+			expect(prepareAgentRemoval).not.toHaveBeenCalled();
+			expect(Object.values(useStore.getState().chatDrafts[target.id])[0].text).toBe("Private");
+		});
+
+		it("offers to remove just the waiting Chat when its holder works in the same folder", async () => {
+			useStore.setState({ agents: [target, sharedAgent] });
+			chat.inspect.mockResolvedValue({ state: "transitioning", conversationHolderSessionId: sharedAgent.sessionId, routeAuthority });
+			chat.readQueue.mockResolvedValue({ ...emptyPage, inputs: [{ sequence: 1 }] });
+			render(<KillAgentDialog agent={target} onClose={vi.fn()} />);
+			await screen.findByText("You’ll lose 1 unsent message. Copy anything you need first.");
+			expect(screen.queryByRole("switch")).toBeNull();
+			fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+			await waitFor(() => expect(prepareAgentRemoval).toHaveBeenCalledWith(target.id, {
+				deleteWorktree: false, expectedIdentity: agentRemovalRegistrationIdentity(target),
+			}));
+		});
+
+		it("warns of unknown input when a backend cannot read the queue", async () => {
+			chat.readQueue.mockRejectedValue(new Error("unsupported"));
+			render(<KillAgentDialog agent={target} onClose={vi.fn()} />);
+			await screen.findByText("You’ll lose any unsent messages. Copy anything you need first.");
+		});
+
+		it("warns about just the draft when the queue is empty", async () => {
+			useStore.getState().updateChatDraft({ ...profile, agentId: target.id }, () => ({ text: "Private", attachments: [] }));
+			render(<KillAgentDialog agent={target} onClose={vi.fn()} />);
+			await screen.findByText("You’ll lose your draft. Copy anything you need first.");
+		});
+
+		it("stays quiet for an empty Chat, even with a draft in another Chat", async () => {
+			useStore.getState().updateChatDraft({ ...profile, agentId: sharedAgent.id }, () => ({ text: "Other", attachments: [] }));
+			render(<KillAgentDialog agent={target} onClose={vi.fn()} />);
+			await screen.findByRole("switch");
+			expect(chat.readQueue).toHaveBeenCalledOnce();
+			expect(screen.queryByText(/You’ll lose/)).toBeNull();
+		});
+	});
     it("says the No-project folder stays and shows its path without offering disk deletion", () => {
         const path = "/Users/person/Dure/Agents/release-notes-1a2b3c4d";
         const agent = { ...dedicatedAgent, branch: "", projectId: "", worktreePath: path };

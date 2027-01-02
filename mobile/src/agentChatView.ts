@@ -143,6 +143,7 @@ export interface AgentChatViewOptions extends LoadOptions {
 }
 
 export interface AgentChatController {
+  hasDraft(key?: ReplyKey): boolean;
   restoreReply(): void;
   mount(container: HTMLElement): void;
   /** Asks and watches only while shown. */
@@ -836,6 +837,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   paint();
 
   return {
+    hasDraft: (key) => !!input.value.trim() && (!key || (options.replyKey?.hubId === key.hubId && options.replyKey.agentId === key.agentId)),
     restoreReply,
     listed() {
       paintMessages(true);
