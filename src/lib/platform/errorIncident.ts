@@ -1,4 +1,5 @@
 import { configuredFrontendAppChannel } from "@/lib/platform/appChannel";
+import type values from "@/lib/platform/errorReportValues.json";
 import { frontendRuntimeObservation } from "@/lib/platform/frontendRuntimeObservation";
 
 const ERROR_REPORT_KIND = "dure.error-report" as const;
@@ -12,32 +13,14 @@ const NOTES_LIMIT = 4 * 1024;
 const TOKEN_LIMIT = 96;
 const REDACTED = "[redacted]";
 
-export type ErrorReportSurface =
-  | "main"
-  | "diff-window"
-  | "session-window"
-  | "source-control-window"
-  | "popout-window"
-  | "presentation-window"
-  | "quick-message-window";
-export type ErrorIncidentBoundary =
-  | "app"
-  | "backend-loop"
-  | "diff-window"
-  | "session-window"
-  | "source-control-window"
-  | "popout-window"
-  | "presentation-window"
-  | "quick-message-window"
-  | "entry";
+/** The boundaries, surfaces and diagnostic kinds a report may name. The desktop
+ * reads the same file and refuses to save a report with any other, so a new one
+ * needs a line in it. */
+export type ErrorReportSurface = keyof (typeof values)["surfaces"];
+export type ErrorIncidentBoundary = keyof (typeof values)["boundaries"];
 
 export interface ErrorDiagnosticReference {
-  kind:
-    | "backend_loop"
-    | "backend_receipt"
-    | "backend_version"
-    | "hmux_connection"
-    | "render";
+  kind: keyof (typeof values)["diagnosticKinds"];
   code: string;
   reference?: string;
 }
