@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::future::Future;
 use std::time::Duration;
 
@@ -5,6 +6,7 @@ use dure_backend_client::local_stream::{LocalStream, other_end_left};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
+use crate::backend_log::event::RequestStep;
 use crate::{
     account_usage, agent_compaction, agent_conversation_api, agent_spawn_discard, agent_start,
     client_link, client_outbox, folder_questions, project_accounts, signed_folder_trust,
@@ -49,7 +51,7 @@ impl RequestExecutionPolicy {
 #[derive(Debug)]
 pub(super) enum RequestExecutionOutcome<T> {
     Completed(T),
-    ResponseDeadlineExceeded,
+    ResponseDeadlineExceeded(Option<RequestStep>),
     /// Nobody is left to answer.
     ClientGone,
     WorkerFailed,
@@ -167,6 +169,21 @@ pub(super) fn longest_response_deadline(
     request_deadline.max(workflow_deadline)
 }
 
+tokio::task_local! {
+    static STEP: Cell<Option<RequestStep>>;
+}
+
+/// Name one sequential read until it completes. Include any inner timeout
+/// in `work`: dropping this future leaves the step for the request deadline.
+pub(super) async fn during<T>(step: RequestStep, work: impl Future<Output = T>) -> T {
+    let previous = STEP.try_with(|current| current.replace(Some(step)));
+    let result = work.await;
+    if let Ok(previous) = previous {
+        STEP.with(|current| current.set(previous));
+    }
+    result
+}
+
 /// Runs `operation` under `policy`. `client_gone` completes once the client that
 /// asked has gone; a caller inside this process never goes.
 pub(super) async fn execute<F, T>(
@@ -182,13 +199,15 @@ where
     match policy.action {
         ResponseDeadlineAction::CancelOperation | ResponseDeadlineAction::CancelWithClient => {
             let ends_with_client = policy.action == ResponseDeadlineAction::CancelWithClient;
-            let outcome = tokio::select! {
-                result = timeout(policy.response_deadline, operation) => match result {
-                    Ok(result) => RequestExecutionOutcome::Completed(result),
-                    Err(_) => RequestExecutionOutcome::ResponseDeadlineExceeded,
-                },
-                () = client_gone, if ends_with_client => RequestExecutionOutcome::ClientGone,
-            };
+            let outcome = STEP.scope(Cell::new(None), async {
+                tokio::select! {
+                    result = timeout(policy.response_deadline, operation) => match result {
+                        Ok(result) => RequestExecutionOutcome::Completed(result),
+                        Err(_) => RequestExecutionOutcome::ResponseDeadlineExceeded(STEP.with(Cell::get)),
+                    },
+                    () = client_gone, if ends_with_client => RequestExecutionOutcome::ClientGone,
+                }
+            }).await;
             drop(permit);
             outcome
         }
@@ -201,7 +220,7 @@ where
             match timeout(policy.response_deadline, worker).await {
                 Ok(Ok(result)) => RequestExecutionOutcome::Completed(result),
                 Ok(Err(_)) => RequestExecutionOutcome::WorkerFailed,
-                Err(_) => RequestExecutionOutcome::ResponseDeadlineExceeded,
+                Err(_) => RequestExecutionOutcome::ResponseDeadlineExceeded(None),
             }
         }
     }
@@ -222,6 +241,37 @@ mod tests {
 
     fn policy(operation: &str) -> RequestExecutionPolicy {
         policy_for(operation, REQUEST, WORKFLOW)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_deadlines_keep_only_their_own_pending_step() {
+        async fn expired(work: impl Future<Output = ()> + Send + 'static) -> Option<RequestStep> {
+            let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+            let policy = policy("agent_runtime.projection.inspect");
+            let outcome = execute(policy, permit, pending(), work).await;
+            let RequestExecutionOutcome::ResponseDeadlineExceeded(step) = outcome else {
+                panic!("expected a deadline");
+            };
+            step
+        }
+
+        let shared = during(RequestStep::SharedConversation, async {
+            during(RequestStep::HmuxProbe, tokio::task::yield_now()).await;
+            pending().await
+        });
+        let chat = during(
+            RequestStep::SharedConversation,
+            during(RequestStep::ChatSession, pending()),
+        );
+        let steps = tokio::join!(expired(shared), expired(chat), expired(pending()));
+        assert_eq!(
+            steps,
+            (
+                Some(RequestStep::SharedConversation),
+                Some(RequestStep::ChatSession),
+                None
+            )
+        );
     }
 
     /// A computer's outbox read may wait 25 s for a first entry, so it has an
@@ -455,7 +505,7 @@ mod tests {
 
         assert!(matches!(
             response.await.unwrap(),
-            RequestExecutionOutcome::ResponseDeadlineExceeded,
+            RequestExecutionOutcome::ResponseDeadlineExceeded(None),
         ));
         assert_eq!(
             slots.available_permits(),
