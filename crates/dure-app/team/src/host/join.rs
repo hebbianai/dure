@@ -186,7 +186,10 @@ impl Host<'_> {
             _ => return Err(DenyReason::NoGrant.into()),
         };
         let id = InviteId::new(principal.as_str()).map_err(|_| Refusal::UnknownInvite)?;
-        self.facts.invite(&id).map(Some).ok_or(Refusal::UnknownInvite)
+        self.facts
+            .invite(&id)
+            .map(Some)
+            .ok_or(Refusal::UnknownInvite)
     }
 }
 
