@@ -1097,6 +1097,7 @@ log_codes! {
     BackgroundLoop {
         DispatchDeadlines => "dispatch_deadlines",
         InteractionWake => "interaction_wake",
+        UnreadAlerts => "unread_alerts",
         AgentRuntimeAtRest => "agent_runtime_at_rest",
         AgentCompaction => "agent_compaction",
         ChildResultDelivery => "child_result_delivery",

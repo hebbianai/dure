@@ -4,7 +4,7 @@ use super::child_result_delivery_tests::{chat_coordinator, parent_message};
 use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
 use crate::interaction_wake::unread_alert::{
-    UNREAD_ALERT_THRESHOLD_MS, UnreadAlertTracker, alert_ids, check_due,
+    UNREAD_ALERT_THRESHOLD_MS, UnreadAlertTracker, alert_ids, check_due, run_loop,
 };
 use std::collections::HashMap;
 
@@ -514,6 +514,7 @@ async fn respects_batch_digest_window_before_and_after_flush_while_urgent_alerts
         json!({ "wakeUrgency": "urgent" }),
     )
     .await;
+    let after_send = crate::now_ms().unwrap();
     let batched_alert = alert_ids(&sender_id, &recipient_id, "message.batched-1");
     let urgent_alert = alert_ids(&sender_id, &urgent_recv_id, "message.urgent-1");
 
@@ -534,12 +535,13 @@ async fn respects_batch_digest_window_before_and_after_flush_while_urgent_alerts
             .is_empty()
     );
 
-    // Release the digest at `now` (= batched_sent_at + batch_ms) via retry_queued_wakes,
-    // which triggers TriggeredBatch and clears reasonCode. Immediately afterward,
-    // the batched message STILL gets its full 15m unread grace period.
+    // Release the digest at `after_send` (>= batched_sent_at + batch_ms) via
+    // retry_queued_wakes, which triggers TriggeredBatch and clears reasonCode.
+    // Immediately afterward, the batched message STILL gets its full 15m unread
+    // grace period.
     let mut attempted = HashMap::new();
-    crate::interaction_wake::retry_queued_wakes(&state, now, &mut attempted).await;
-    check_due(&state, now + 60_000, &mut tracker).await;
+    crate::interaction_wake::retry_queued_wakes(&state, after_send, &mut attempted).await;
+    check_due(&state, after_send + 60_000, &mut tracker).await;
     assert!(
         state
             .store
@@ -550,11 +552,12 @@ async fn respects_batch_digest_window_before_and_after_flush_while_urgent_alerts
         "digest release must not immediately alert before 15m grace elapses"
     );
 
-    // At now + 15m + 1s: BOTH the flushed batched message (15m after digest release)
-    // AND the urgent message (15m after send, NOT waiting 20m batch_ms) alert once.
+    // At after_send + 15m + 5s: BOTH the flushed batched message (15m after
+    // digest release) AND the urgent message (15m after send, NOT waiting 20m
+    // batch_ms) alert once.
     check_due(
         &state,
-        now + UNREAD_ALERT_THRESHOLD_MS + 1_000,
+        after_send + UNREAD_ALERT_THRESHOLD_MS + 5_000,
         &mut tracker,
     )
     .await;
@@ -808,4 +811,263 @@ async fn skips_ambiguous_multi_agent_session_history() {
             "ambiguous session history must not emit misattributed alert for {recipient}"
         );
     }
+}
+
+#[tokio::test]
+async fn run_loop_alerts_only_while_mutation_authority() {
+    let (_root, state, _launcher, _deliverer) = fixture_with_delivery(
+        Vec::new(),
+        vec![DeliveryOutcome::Fail("hmux_input_draft_pending", false)],
+    )
+    .await;
+    assert!(!state.is_mutation_authority());
+    let (sender_id, sender_session, _sender_ctx) =
+        live_terminal_agent(&state, "agent-loop-sender-noauth", "session-lsn", "ws-lsn").await;
+    let (recipient_id, recipient_session, recipient_ctx) =
+        live_terminal_agent(&state, "agent-loop-worker-noauth", "session-lwn", "ws-lwn").await;
+    let sent_at = crate::now_ms().unwrap() - UNREAD_ALERT_THRESHOLD_MS - 60_000;
+    send_message(
+        &state,
+        &recipient_session,
+        &recipient_ctx,
+        Some(&sender_session),
+        "message.loop-noauth",
+        sent_at,
+        json!({}),
+    )
+    .await;
+    let noauth_ids = alert_ids(&sender_id, &recipient_id, "message.loop-noauth");
+    let state = std::sync::Arc::new(state);
+    tokio::select! {
+        () = run_loop(std::sync::Arc::clone(&state)) => unreachable!(),
+        () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+    }
+    assert!(
+        state
+            .store
+            .orchestration_message_progress(&noauth_ids.interaction_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "run_loop must stay silent without mutation authority"
+    );
+
+    let (_root2, mut auth_state, _launcher2, _deliverer2) = fixture_with_delivery(
+        Vec::new(),
+        vec![
+            DeliveryOutcome::Fail("hmux_input_draft_pending", false),
+            DeliveryOutcome::Succeed,
+        ],
+    )
+    .await;
+    make_fixture_mutation_authority(&mut auth_state);
+    let (auth_sender_id, auth_sender_session, _auth_sender_ctx) =
+        live_terminal_agent(&auth_state, "agent-loop-sender", "session-ls", "ws-ls").await;
+    let (auth_recipient_id, auth_recipient_session, auth_recipient_ctx) =
+        live_terminal_agent(&auth_state, "agent-loop-worker", "session-lw", "ws-lw").await;
+    send_message(
+        &auth_state,
+        &auth_recipient_session,
+        &auth_recipient_ctx,
+        Some(&auth_sender_session),
+        "message.loop-auth",
+        sent_at,
+        json!({}),
+    )
+    .await;
+    let auth_ids = alert_ids(&auth_sender_id, &auth_recipient_id, "message.loop-auth");
+    let auth_state = std::sync::Arc::new(auth_state);
+    let delivered = async {
+        loop {
+            let progress = auth_state
+                .store
+                .orchestration_message_progress(&auth_ids.interaction_id)
+                .await
+                .unwrap();
+            if progress.iter().any(|item| {
+                item.receipt.wake.as_ref().is_some_and(|w| {
+                    w.state == agent_orchestration::contract::DeliveryWakeState::Triggered
+                })
+            }) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        () = run_loop(std::sync::Arc::clone(&auth_state)) => unreachable!(),
+        outcome = tokio::time::timeout(std::time::Duration::from_secs(30), delivered) => {
+            outcome.expect("run_loop should deliver overdue alert on its first pass");
+        }
+    }
+}
+
+#[tokio::test]
+async fn pluralizes_pile_realerts_after_drain_and_excludes_label_only_unattributed_and_withdrawn() {
+    let (_root, state, _launcher, _deliverer) =
+        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed; 10]).await;
+    let (sender_id, sender_session, sender_ctx) =
+        live_terminal_agent(&state, "agent-pl-sender", "session-ps", "ws-ps").await;
+    let (recipient_id, recipient_session, recipient_ctx) =
+        live_terminal_agent(&state, "agent-pl-worker", "session-pw", "ws-pw").await;
+    state
+        .store
+        .rename_agent(
+            &recipient_id,
+            Some(&dure_app::AgentNameInputV1::new("worker-alpha").unwrap()),
+            dure_app::AgentNamedByV1::Person,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let sent_at = crate::now_ms().unwrap();
+    // Two unread local messages from the same sender -> one pluralized alert.
+    send_message(
+        &state,
+        &recipient_session,
+        &recipient_ctx,
+        Some(&sender_session),
+        "message.pl-1",
+        sent_at,
+        json!({}),
+    )
+    .await;
+    send_message(
+        &state,
+        &recipient_session,
+        &recipient_ctx,
+        Some(&sender_session),
+        "message.pl-2",
+        sent_at + 1_000,
+        json!({ "descriptionMarkdown": "Second distinct ping" }),
+    )
+    .await;
+    // Label-only and unattributed messages must never alert.
+    send_message(
+        &state,
+        &recipient_session,
+        &recipient_ctx,
+        None,
+        "message.pl-label",
+        sent_at,
+        json!({ "sender": { "label": "external-script" } }),
+    )
+    .await;
+    send_message(
+        &state,
+        &recipient_session,
+        &recipient_ctx,
+        None,
+        "message.pl-unattributed",
+        sent_at,
+        json!({}),
+    )
+    .await;
+    // Withdrawn message must never alert.
+    state
+        .store
+        .put_wake_batch(&recipient_id, Some(20 * 60_000))
+        .await
+        .unwrap();
+    send_message(
+        &state,
+        &recipient_session,
+        &recipient_ctx,
+        Some(&sender_session),
+        "message.pl-withdrawn",
+        sent_at,
+        json!({ "descriptionMarkdown": "Withdrawn ping" }),
+    )
+    .await;
+    assert!(
+        state
+            .store
+            .withdraw_inbox_hold(&recipient_id, "message.pl-withdrawn")
+            .await
+            .unwrap()
+    );
+    state
+        .store
+        .put_wake_batch(&recipient_id, None)
+        .await
+        .unwrap();
+
+    let mut tracker = UnreadAlertTracker::default();
+    let overdue_at = sent_at + UNREAD_ALERT_THRESHOLD_MS + 2_000;
+    check_due(&state, overdue_at, &mut tracker).await;
+
+    let first_alert = alert_ids(&sender_id, &recipient_id, "message.pl-1");
+    let record = parent_message(&state, &sender_ctx, &first_alert.interaction_id).await;
+    assert_eq!(
+        record["common"]["title"],
+        "Dure · unread messages to worker-alpha"
+    );
+    let body = record["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.contains("2 of your messages to worker-alpha (agent-pl-worker)"),
+        "{body}"
+    );
+    assert!(body.contains("while these messages stay unread"), "{body}");
+    for skipped in [
+        "message.pl-label",
+        "message.pl-unattributed",
+        "message.pl-withdrawn",
+    ] {
+        let skipped_ids = alert_ids(&sender_id, &recipient_id, skipped);
+        assert!(
+            state
+                .store
+                .orchestration_message_progress(&skipped_ids.interaction_id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{skipped} must not produce an alert"
+        );
+    }
+
+    // Drain the pile by reading all unread messages, run one clean check to
+    // reset tracker state, then open a fresh unread message and verify it
+    // alerts once overdue.
+    invoke_orchestration(
+        &state,
+        "read-pl-drain",
+        "events.read",
+        json!({
+            "schemaVersion": 1,
+            "authority": recipient_ctx["target"]["authority"],
+            "target": recipient_ctx["target"],
+            "participant": recipient_ctx["participant"],
+            "deliveryCapability": recipient_ctx["deliveryCapability"],
+            "endpointFence": recipient_ctx["endpointFence"],
+            "after": 0,
+            "limit": 128,
+        }),
+    )
+    .await;
+    check_due(&state, overdue_at + 60_000, &mut tracker).await;
+
+    let fresh_at = overdue_at + 120_000;
+    send_message(
+        &state,
+        &recipient_session,
+        &recipient_ctx,
+        Some(&sender_session),
+        "message.pl-3",
+        fresh_at,
+        json!({ "descriptionMarkdown": "Fresh ping after drain" }),
+    )
+    .await;
+    check_due(&state, fresh_at + UNREAD_ALERT_THRESHOLD_MS, &mut tracker).await;
+    let third_alert = alert_ids(&sender_id, &recipient_id, "message.pl-3");
+    assert_eq!(
+        state
+            .store
+            .orchestration_message_progress(&third_alert.interaction_id)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "a new unread pile after draining must alert again"
+    );
 }

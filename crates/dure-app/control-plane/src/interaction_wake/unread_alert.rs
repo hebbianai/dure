@@ -19,6 +19,8 @@
 //! interrupted.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tokio::time::{Duration, MissedTickBehavior};
 
 use agent_orchestration::contract::{DeliveryReceipt, DeliveryWakeState};
 use dure_app::{
@@ -39,10 +41,13 @@ use super::WAKE_RETRY_WINDOW_MS;
 /// How long an unread terminal inbox message may wait before its sending agent
 /// receives one alert.
 pub(crate) const UNREAD_ALERT_THRESHOLD_MS: i64 = 15 * 60_000;
-const UNREAD_ALERT_POLL_INTERVAL_MS: i64 = 60_000;
+const UNREAD_ALERT_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const UNREAD_ALERT_RETRY_BACKOFF_MS: i64 = 5 * 60_000;
 const UNREAD_ALERT_LIMIT: u32 = 256;
 const MAX_ATTEMPTS_PER_PASS: usize = 8;
+const MAX_RECIPIENT_NAME_BYTES: usize = 120;
+
+type PileKey = (AgentIdV1, AgentIdV1, String);
 
 struct SettledPile {
     oldest_interaction_id: String,
@@ -51,9 +56,8 @@ struct SettledPile {
 
 #[derive(Default)]
 pub(crate) struct UnreadAlertTracker {
-    last_check_ms: Option<i64>,
-    settled: HashMap<(AgentIdV1, AgentIdV1), SettledPile>,
-    retry_after: HashMap<(AgentIdV1, AgentIdV1), i64>,
+    settled: HashMap<PileKey, SettledPile>,
+    retry_after: HashMap<PileKey, i64>,
 }
 
 /// Deterministic IDs for one unread-past-limit alert, keyed by the sender,
@@ -77,17 +81,21 @@ pub(crate) fn alert_ids(
     }
 }
 
-/// Runs [`check_due`] at most once per [`UNREAD_ALERT_POLL_INTERVAL_MS`] on
-/// the background wake retry poll.
-pub(crate) async fn maybe_check(state: &ServiceState, now: i64, tracker: &mut UnreadAlertTracker) {
-    if tracker
-        .last_check_ms
-        .is_some_and(|last| now.saturating_sub(last) < UNREAD_ALERT_POLL_INTERVAL_MS)
-    {
-        return;
+/// Checks overdue unread agent-to-agent terminal inbox piles on its own
+/// background loop so slow provider deliveries never delay
+/// [`super::retry_loop`].
+pub(crate) async fn run_loop(state: Arc<ServiceState>) {
+    let mut interval = tokio::time::interval(UNREAD_ALERT_POLL_INTERVAL);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut tracker = UnreadAlertTracker::default();
+    loop {
+        interval.tick().await;
+        if !state.is_mutation_authority() {
+            continue;
+        }
+        let Ok(now) = crate::now_ms() else { continue };
+        check_due(&state, now, &mut tracker).await;
     }
-    tracker.last_check_ms = Some(now);
-    check_due(state, now, tracker).await;
 }
 
 /// Checks overdue unread agent-to-agent terminal inbox piles at `now` and
@@ -105,12 +113,13 @@ pub(crate) async fn check_due(state: &ServiceState, now: i64, tracker: &mut Unre
         return;
     };
 
-    let active_keys: HashSet<(AgentIdV1, AgentIdV1)> = piles
+    let active_keys: HashSet<PileKey> = piles
         .iter()
         .map(|pile| {
             (
                 pile.sender_agent_id.clone(),
                 pile.recipient_agent_id.clone(),
+                pile.authority_key.clone(),
             )
         })
         .collect();
@@ -126,9 +135,10 @@ pub(crate) async fn check_due(state: &ServiceState, now: i64, tracker: &mut Unre
         if attempts >= MAX_ATTEMPTS_PER_PASS {
             break;
         }
-        let key = (
+        let key: PileKey = (
             pile.sender_agent_id.clone(),
             pile.recipient_agent_id.clone(),
+            pile.authority_key.clone(),
         );
         if let Some(prior) = tracker.settled.get_mut(&key)
             && (prior.oldest_interaction_id == pile.interaction_id
@@ -333,8 +343,10 @@ async fn is_live_chat(state: &ServiceState, binding: &AgentInteractionBindingV1)
     {
         return false;
     }
+    // Require `busy == false` so an in-flight stop/hibernation/transition backs
+    // off instead of racing into `enqueue_turn` and re-waking a sleeping Chat.
     match read_unwaited(state, &binding.agent_id).await {
-        Ok((Observed::Stable { authority, .. }, _))
+        Ok((Observed::Stable { authority, .. }, false))
             if matches!(
                 authority.as_ref(),
                 AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: current }
@@ -383,8 +395,21 @@ async fn live_sender_inbox(state: &ServiceState, sender: &AgentIdV1) -> SenderIn
 
 fn clean_name(id: &AgentIdV1, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    (!trimmed.is_empty() && !trimmed.chars().any(char::is_control) && trimmed != id.as_str())
-        .then(|| trimmed.to_owned())
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) || trimmed == id.as_str() {
+        return None;
+    }
+    if trimmed.len() <= MAX_RECIPIENT_NAME_BYTES {
+        return Some(trimmed.to_owned());
+    }
+    let mut end = 0;
+    for (idx, ch) in trimmed.char_indices() {
+        if idx + ch.len_utf8() > MAX_RECIPIENT_NAME_BYTES {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    let truncated = trimmed[..end].trim_end();
+    (!truncated.is_empty()).then(|| format!("{truncated}…"))
 }
 
 async fn display_name(state: &ServiceState, id: &AgentIdV1) -> Option<String> {
@@ -461,19 +486,27 @@ fn build_message(
     let age = format_age(age_ms);
     let threshold = format_age(UNREAD_ALERT_THRESHOLD_MS);
     let wake = wake_summary(oldest, now);
-    let lead = if count == 1 {
-        format!("Your message to {subject} has stayed unread for {age} ({wake}).")
+    let (title, lead, scope) = if count == 1 {
+        (
+            format!("Dure · unread message to {label}"),
+            format!("Your message to {subject} has stayed unread for {age} ({wake})."),
+            "this message stays",
+        )
     } else {
-        format!(
-            "{count} of your messages to {subject} have stayed unread past {threshold} (oldest {age}; {wake})."
+        (
+            format!("Dure · unread messages to {label}"),
+            format!(
+                "{count} of your messages to {subject} have stayed unread past {threshold} (oldest {age}; {wake})."
+            ),
+            "these messages stay",
         )
     };
     let markdown = format!(
-        "{lead}\n\nDure alerts you once while this message stays unread. Check with `dure status` or `dure inspect {recipient}` before resending."
+        "{lead}\n\nDure alerts you once while {scope} unread. Check with `dure status` or `dure inspect {recipient}` before resending."
     );
     InboxMessage {
         ids,
-        title: format!("Dure · unread message to {label}"),
+        title,
         markdown,
         from: None,
         hearing: Hearing::NextStep,
@@ -556,5 +589,35 @@ mod tests {
             ids.interaction_id,
             alert_ids(&sender, &recipient, "message.2").interaction_id
         );
+    }
+
+    #[test]
+    fn bounds_long_recipient_names_and_pluralizes_multi_message_copy() {
+        let recipient = AgentIdV1::new("agent-recipient").unwrap();
+        let long_ascii = "a".repeat(512);
+        let bounded_ascii = clean_name(&recipient, &long_ascii).unwrap();
+        assert!(bounded_ascii.ends_with('…'));
+        assert!(bounded_ascii.len() <= MAX_RECIPIENT_NAME_BYTES + '…'.len_utf8());
+
+        let long_utf8 = "가".repeat(170);
+        let bounded_utf8 = clean_name(&recipient, &long_utf8).unwrap();
+        assert!(bounded_utf8.ends_with('…'));
+        assert!(bounded_utf8.len() <= MAX_RECIPIENT_NAME_BYTES + '…'.len_utf8());
+
+        let now = 1_000_000_000;
+        let ids = alert_ids(&AgentIdV1::new("agent-s").unwrap(), &recipient, "message.1");
+        let plural = build_message(
+            ids,
+            &recipient,
+            Some(&bounded_utf8),
+            3,
+            30 * 60_000,
+            &receipt(None),
+            now,
+        );
+        assert!(plural.title.len() <= 512);
+        assert!(plural.title.starts_with("Dure · unread messages to "));
+        assert!(plural.markdown.contains("3 of your messages to "));
+        assert!(plural.markdown.contains("while these messages stay unread"));
     }
 }
