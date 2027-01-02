@@ -9,6 +9,8 @@
 //! to 2 seconds before refusing.
 
 /// Foreground state of the phone app for gating read marks (#5689).
+/// iOS constructs all three variants; Android and desktop construct a subset.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForegroundState {
     /// Active in the foreground and protected data is unlocked.
