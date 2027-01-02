@@ -1125,6 +1125,7 @@ beforeEach(() => {
   hubLayouts = {};
   hubUnreachable = false;
   holdHubOpen = false;
+  pairFromScanError = undefined;
   hubPreviewError = undefined;
   hubProbeError = undefined;
   hubProbeListError = undefined;
