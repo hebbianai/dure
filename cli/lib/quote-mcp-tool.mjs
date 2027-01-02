@@ -7,7 +7,7 @@ import { loadBackendProfiles, selectBackendProfile } from "./backend-profiles.mj
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { selectedProfile } from "./orchestration-backend-transport.mjs";
-import { isQuoteId, resolveQuote } from "./quote.mjs";
+import { isQuoteId, resolveQuote } from "./quote-resolve.mjs";
 import { exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 
 export const quoteResolveMcpTool = {

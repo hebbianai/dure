@@ -104,7 +104,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "contracts/caller-agent-environment.mjs",
   "workspace-features.mjs",
   "personal-workspace.mjs",
-  "quote.mjs",
+  "quote-resolve.mjs",
   "quote-mcp-tool.mjs",
   "short-id.mjs",
   "backend-admission.mjs",

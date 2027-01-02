@@ -31,13 +31,14 @@ const MAX_DELIVERY_RESPONSE_BYTES = 256 * 1024;
 // delivery. Dure installed on the worker checks none, so an older worker
 // accepts a newer bound. The script carries the compressed archive in base64,
 // about 1.4 times its size, so the script's bound stays the outer one: the
-// compressed archive's 384 KiB fills the script to about 91%. The payload grows
-// with the CLI: #4519 took it past 80% of both archives' bounds, and connecting
-// to servers from Windows (#1954) past 80% of the compressed one's.
+// compressed archive's 448 KiB fills the script to about 91%. The payload grows
+// with the CLI: #4519 took it past 80% of both archives' bounds, connecting
+// to servers from Windows (#1954) past 80% of the compressed one's, and
+// delivery timelines (#5723) + quote verification (#5695) past 80% again.
 const DELIVERY_BUDGETS = Object.freeze({
   decodedArchive: 1280 * 1024,
-  compressedArchive: 384 * 1024,
-  script: 576 * 1024,
+  compressedArchive: 448 * 1024,
+  script: 672 * 1024,
 });
 const DELIVERY_KIND = "dure.orchestration.integration_delivery";
 const DELIVERY_ERROR_KIND = "dure.orchestration.integration_delivery_error";
