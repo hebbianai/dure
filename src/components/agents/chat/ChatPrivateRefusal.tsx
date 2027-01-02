@@ -19,7 +19,7 @@ export function ChatPrivateRefusal({
 			data-slot="private-refusal"
 			className="mb-2 flex flex-wrap items-center gap-2 px-1 text-[0.92em]"
 		>
-			<p role="status" className="m-0 min-w-0 flex-[1_1_16rem] [overflow-wrap:anywhere]">
+			<p role="status" className="m-0 min-w-0 flex-[1_1_16rem] text-status-warn [overflow-wrap:anywhere]">
 				{message}
 			</p>
 			{onSendAnyway && (

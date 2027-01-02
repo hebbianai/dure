@@ -72,7 +72,7 @@ const answer: Body = { type: "message", role: "assistant", markdown: "Done" };
 const lines = () =>
 	[...document.querySelectorAll('[data-slot="private-details-left-out"]')].map((line) => line.textContent);
 
-function show(omitted: AgentTimelinePageV1["privateDetailsOmitted"]) {
+function show(omitted: AgentTimelinePageV1["privateDetailsOmitted"], providerId?: string) {
 	const value = page([
 		[user("First"), "message-1"],
 		[answer, "message-1"],
@@ -81,32 +81,37 @@ function show(omitted: AgentTimelinePageV1["privateDetailsOmitted"]) {
 	]);
 	return render(
 		<TranscriptContents
-			page={{ ...value, place: { kind: "cloud" }, privateDetailsOmitted: omitted }}
+			page={{ ...value, binding: { ...value.binding, ...(providerId ? { providerId } : {}) }, place: { kind: "cloud" }, privateDetailsOmitted: omitted }}
 			loadingOlder={false}
 			onLoadOlder={async () => {}}
 		/>,
 	);
 }
 
-it("says at the message itself how many private details Dure left out, once and with nothing to press", () => {
+it("says at the message itself that the cloud got it without some details, once and with nothing to press", () => {
 	show({ "message-1": 2 });
-	expect(lines()).toEqual(["Dure left out 2 private details."]);
+	expect(lines()).toEqual(["Claude Cloud got this with 2 details left out."]);
 	const row = screen.getByText("First").closest("[data-agent-chat-row-anchors]");
-	expect(row?.textContent).toContain("Dure left out 2 private details.");
+	expect(row?.textContent).toContain("Claude Cloud got this with 2 details left out.");
 	expect(screen.queryByRole("alert")).toBeNull();
 	expect(screen.queryAllByRole("button")).toEqual([]);
 });
 
 it("counts one as one", () => {
 	show({ "message-2": 1 });
-	expect(lines()).toEqual(["Dure left out 1 private detail."]);
+	expect(lines()).toEqual(["Claude Cloud got this with 1 detail left out."]);
 });
 
 it("says it in Korean", async () => {
 	await ensureLangLoaded("ko");
 	setLang("ko");
 	show({ "message-1": 2 });
-	expect(lines()).toEqual(["Dure가 개인 정보 2건을 뺐습니다."]);
+	expect(lines()).toEqual(["Claude Cloud에는 이 메시지에서 정보 2건을 빼고 보냈습니다."]);
+});
+
+it("says the cloud where its name isn't known", () => {
+	show({ "message-1": 2 }, "later");
+	expect(lines()).toEqual(["The cloud got this with 2 details left out."]);
 });
 
 it("shows nothing for a backend that does not say", () => {
