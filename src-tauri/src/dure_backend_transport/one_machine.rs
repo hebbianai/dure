@@ -41,22 +41,29 @@ impl DureBackendTransportState {
         &self,
         profile_id: &str,
     ) -> Result<OneMachine, DureBackendTransportError> {
+        self.one_machine_in(app_root()?, profile_id, None).await
+    }
+
+    pub(crate) async fn one_machine_in(
+        &self,
+        root: PathBuf,
+        profile_id: &str,
+        proof: Option<&ProvenServer>,
+    ) -> Result<OneMachine, DureBackendTransportError> {
         self.recovery
             .wait_for_startup()
             .await
             .map_err(coordinator_error)?;
-        self.one_machine_in(app_root()?, profile_id).await
-    }
-
-    async fn one_machine_in(
-        &self,
-        root: PathBuf,
-        profile_id: &str,
-    ) -> Result<OneMachine, DureBackendTransportError> {
         let selected = selected_profile(&root, &self.config, Some(profile_id))?;
         let deadline = Instant::now() + selected.profile.deadline();
         let mut refused = ssh_references::not_pinned();
+        // A caller checking an existing proof can only use that exact login.
         for key in pinned_keys_of(&selected)? {
+            if proof
+                .is_some_and(|p| p.key != key || !p.selected.same_connection_identity(&selected))
+            {
+                continue;
+            }
             let connection =
                 PersistentConnection::connect_pinned_to(&selected, &self.config, deadline, &key)
                     .await?;
@@ -263,7 +270,7 @@ done
             let home = home();
             let state = server(home.path(), held, &both());
             let machine = state
-                .one_machine_in(home.path().to_owned(), "remote")
+                .one_machine_in(home.path().to_owned(), "remote", None)
                 .await
                 .unwrap();
             assert_eq!(machine.key().blob, held);
@@ -286,7 +293,7 @@ done
         let state = server(home.path(), FIRST, &both());
         std::fs::write(home.path().join("deny"), "").unwrap();
         let error = state
-            .one_machine_in(home.path().to_owned(), "remote")
+            .one_machine_in(home.path().to_owned(), "remote", None)
             .await
             .err()
             .unwrap();
@@ -305,7 +312,7 @@ done
             let home = home();
             let state = server(home.path(), "AAAAstranger", &copy);
             let refused = state
-                .one_machine_in(home.path().to_owned(), "remote")
+                .one_machine_in(home.path().to_owned(), "remote", None)
                 .await
                 .err()
                 .expect("nothing there is known");
@@ -320,7 +327,7 @@ done
         let home = home();
         let state = server(home.path(), FIRST, &both());
         let machine = state
-            .one_machine_in(home.path().to_owned(), "remote")
+            .one_machine_in(home.path().to_owned(), "remote", None)
             .await
             .unwrap();
         let next = home.path().join("next");

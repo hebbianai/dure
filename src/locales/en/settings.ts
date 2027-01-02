@@ -20,6 +20,7 @@ export const settingsEnglishTranslations = {
 	"settings.custom.serverQuestion": "Allow private terminal agents in {project} on {server} to read from {address} and request changes?",
 	"settings.issues.serverQuestion": "Allow private terminal agents in {project} on {server} to search and read issues in {address}?",
 	"settings.mail.serverQuestion": "Allow private terminal agents in {project} on {server} to read mail from {address}?",
+	"settings.apps.serverKeyChanged": "This server now proves who it is with another key you trust, so agents there can't use this app. Add this project again to allow it.",
 	"settings.apps.serverLastUsed": "Last used by {agent} on {server} · {time}",
 	"settings.custom.grant": "The service can mislead agents, and agents can share what they read. Allow agents in {project} to read from {address} and request changes in private terminal sessions on this computer?",
 	"settings.custom.disconnect": "All projects lose access to {host}. Disconnect it?",

@@ -17,6 +17,7 @@ export const settings: Record<string, string> = {
 	"settings.custom.serverQuestion": "¿Permitir que los agentes de terminal privada de {project} en {server} lean el contenido de {address} y soliciten cambios?",
 	"settings.issues.serverQuestion": "¿Permitir que los agentes de terminal privada de {project} en {server} busquen y lean incidencias en {address}?",
 	"settings.mail.serverQuestion": "¿Permitir que los agentes de terminal privada de {project} en {server} lean el correo de {address}?",
+	"settings.apps.serverKeyChanged": "Este servidor ahora demuestra su identidad con otra clave en la que confías, así que los agentes de allí no pueden usar esta aplicación. Vuelve a añadir este proyecto para permitirlo.",
 	"settings.apps.serverLastUsed": "Último uso por {agent} en {server} · {time}",
 	"settings.custom.grant": "El servicio puede engañar a los agentes y estos pueden compartir lo que leen. ¿Permitir que los agentes de {project} lean datos de {address} y soliciten cambios en sesiones privadas de terminal en este equipo?",
 	"settings.custom.disconnect": "Todos los proyectos perderán el acceso a {host}. ¿Desconectarlo?",
