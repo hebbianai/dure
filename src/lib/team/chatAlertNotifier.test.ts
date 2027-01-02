@@ -953,13 +953,23 @@ describe("createChatAlertNotifier", () => {
 		]);
 	});
 
-	it("drops a waiting alert if it is read before its burst sends", async () => {
+	it("drops a waiting alert if it is read before its burst sends and clears stale catch-up rests", async () => {
 		const { notifier, sent, states } = harness();
-		states.set("studio", listing(1, { read: 0 }));
-		notifier.observe(applied(workspace(), posted(message(1))));
-		states.set("studio", listing(1, { read: 1 }));
+		states.set("studio", listing(5, { read: 0 }));
+		notifier.catchUp(
+			"studio",
+			[candidate(1)],
+			{ messages: 4, conversations: 2 },
+			new Map(),
+		);
+		states.set("studio", listing(5, { read: 1 }));
 		notifier.recheck();
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
 		expect(sent).toEqual([]);
+
+		// A later catch-up must not inherit the dropped catch-up's uncounted rest.
+		notifier.catchUp("studio", [candidate(2)], none, new Map());
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
 	});
 });

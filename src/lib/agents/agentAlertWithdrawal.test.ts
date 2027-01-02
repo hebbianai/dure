@@ -12,6 +12,8 @@ import {
 import type { AgentReadMarks } from "@/lib/agents/agentReadMarks";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 
+const LOCAL = new Set([LOCAL_BACKEND_PROFILE]);
+
 describe("isWaitAlertSettled", () => {
 	const wait = (
 		kind: "approval" | "input" | "signIn" | "failure" | "exited",
@@ -44,6 +46,9 @@ describe("isWaitAlertSettled", () => {
 
 		expect(isWaitAlertSettled(wait("failure"), { displayStates: { "agent-a": "error" } })).toBe(false);
 		expect(isWaitAlertSettled(wait("failure"), { displayStates: { "agent-a": "limit" } })).toBe(false);
+		// A failed agent put to rest flashes "exited" before async recovery facts land.
+		expect(isWaitAlertSettled(wait("failure"), { displayStates: { "agent-a": "exited" } })).toBe(false);
+		expect(isWaitAlertSettled(wait("failure"), { displayStates: { "agent-a": "connecting" } })).toBe(true);
 		expect(isWaitAlertSettled(wait("failure"), { displayStates: { "agent-a": "working" } })).toBe(true);
 		expect(isWaitAlertSettled(wait("failure"), { displayStates: { "agent-a": "waiting" } })).toBe(true);
 
@@ -90,12 +95,13 @@ describe("isAnswerAlertSettled", () => {
 		turns,
 	});
 
-	it("judges each answer by its own epoch and turn count", () => {
+	it("judges each answer by its own epoch and turn count and ignores prototype properties", () => {
 		expect(isAnswerAlertSettled(answer(1), {})).toBe(false);
 		expect(isAnswerAlertSettled(answer(1), { "agent-a": { "epoch-2": 5 } })).toBe(false);
 		expect(isAnswerAlertSettled(answer(2), { "agent-a": { "epoch-1": 1 } })).toBe(false);
 		expect(isAnswerAlertSettled(answer(1), { "agent-a": { "epoch-1": 1 } })).toBe(true);
 		expect(isAnswerAlertSettled(answer(1), { "agent-a": { "epoch-1": 2 } })).toBe(true);
+		expect(isAnswerAlertSettled(answer(1, "toString"), { "agent-a": {} })).toBe(false);
 		// Reading turn 1 settles turn 1 while keeping newer unread turn 2.
 		const marks = { "agent-a": { "epoch-1": 1 } };
 		expect(isAnswerAlertSettled(answer(1), marks)).toBe(true);
@@ -104,61 +110,92 @@ describe("isAnswerAlertSettled", () => {
 });
 
 describe("isKeptAlertSettled and isSummaryAlertSettled", () => {
-	const kept = (seq: number, organization = "org-local", conversation = "cnv-1") => ({
+	const kept = (
+		seq: number,
+		organization = "org-local",
+		conversation = "cnv-1",
+		profiles: ReadonlySet<string> = LOCAL,
+	) => ({
 		kind: "kept" as const,
 		eventId: `notify:${conversation}:${seq}`,
-		profileId: LOCAL_BACKEND_PROFILE,
+		profiles,
 		organization,
 		conversation,
 		seq,
 	});
 
-	it("settles a kept message only when read through its seq with no open question", () => {
+	it("settles a kept message only when loaded, read through its seq, on the same server, with no open question", () => {
 		const unread: DirectReadSnapshot = {
-			rows: [{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", lastReadSeq: 1, unread: 1, asking: 0 }],
-			readyProfiles: new Set([LOCAL_BACKEND_PROFILE]),
+			rows: [{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 2, lastReadSeq: 1, unread: 1, asking: 0 }],
+			completeProfiles: LOCAL,
 		};
 		expect(isKeptAlertSettled(kept(1), unread)).toBe(true);
 		expect(isKeptAlertSettled(kept(2), unread)).toBe(false);
 
+		// heardReadMark ahead of newestSeq must not settle before message seq (and its asking count) loads.
+		const heardAhead: DirectReadSnapshot = {
+			rows: [{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 1, lastReadSeq: 2, unread: 0, asking: 0 }],
+			completeProfiles: LOCAL,
+		};
+		expect(isKeptAlertSettled(kept(2), heardAhead)).toBe(false);
+
 		// Open question stays even after the conversation was read.
 		const asking: DirectReadSnapshot = {
-			rows: [{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", lastReadSeq: 2, unread: 0, asking: 1 }],
-			readyProfiles: new Set([LOCAL_BACKEND_PROFILE]),
+			rows: [{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 2, lastReadSeq: 2, unread: 0, asking: 1 }],
+			completeProfiles: LOCAL,
 		};
 		expect(isKeptAlertSettled(kept(2), asking)).toBe(false);
 
-		// Unknown / missing conversation stays.
-		expect(isKeptAlertSettled(kept(1, "org-other", "cnv-1"), unread)).toBe(false);
+		// Matching org/conversation on a DIFFERENT server never settles this server's alert.
+		expect(isKeptAlertSettled(kept(1, "org-local", "cnv-1", new Set(["ssh-other"])), unread)).toBe(false);
+		// Aliased SSH profiles for the same server match the canonical direct profile.
+		const remote: DirectReadSnapshot = {
+			rows: [{ profile: "ssh-build", organization: "org-build", conversation: "cnv-1", newestSeq: 1, lastReadSeq: 1, unread: 0, asking: 0 }],
+			completeProfiles: new Set(["ssh-build"]),
+		};
+		expect(
+			isKeptAlertSettled(
+				kept(1, "org-build", "cnv-1", new Set(["ssh-build", "ssh-build-alias"])),
+				remote,
+			),
+		).toBe(true);
 	});
 
-	it("settles a multi-message summary only when its backend is ready and all rows are read and answered", () => {
+	it("settles a multi-message summary only when its server has a complete list and all its rows are read and answered", () => {
 		const summary = {
 			kind: "summary" as const,
 			eventId: "notify:cnv-1:3",
-			profileId: LOCAL_BACKEND_PROFILE,
-			organization: "org-local",
+			profiles: new Set(["ssh-build", "ssh-build-alias"]),
+			organization: "org-build",
 			conversation: "cnv-1",
 			seq: 3,
 		};
 		const base: DirectReadSnapshot = {
 			rows: [
-				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", lastReadSeq: 3, unread: 0, asking: 0 },
-				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-2", lastReadSeq: 4, unread: 0, asking: 0 },
+				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-1", newestSeq: 3, lastReadSeq: 3, unread: 0, asking: 0 },
+				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-2", newestSeq: 4, lastReadSeq: 4, unread: 0, asking: 0 },
+				// Unread on another server does not block this server's summary.
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-9", newestSeq: 5, lastReadSeq: 0, unread: 5, asking: 1 },
 			],
-			readyProfiles: new Set([LOCAL_BACKEND_PROFILE]),
-			localUnreadAgents: 0,
+			completeProfiles: new Set(["ssh-build"]),
 		};
 		expect(isSummaryAlertSettled(summary, base)).toBe(true);
-		expect(isSummaryAlertSettled(summary, { ...base, readyProfiles: new Set() })).toBe(false);
-		expect(isSummaryAlertSettled(summary, { ...base, localUnreadAgents: 1 })).toBe(false);
+		// Incomplete / paginated or not-ready profile keeps the summary alert.
+		expect(isSummaryAlertSettled(summary, { ...base, completeProfiles: new Set([LOCAL_BACKEND_PROFILE]) })).toBe(false);
+		// Another server with same org/conversation cannot satisfy the anchor.
 		expect(
 			isSummaryAlertSettled(summary, {
 				...base,
 				rows: [
-					base.rows[0],
-					{ ...base.rows[1], unread: 1 },
+					{ profile: "ssh-other", organization: "org-build", conversation: "cnv-1", newestSeq: 3, lastReadSeq: 3, unread: 0, asking: 0 },
 				],
+			}),
+		).toBe(false);
+		// Unread conversation on the same server keeps the summary alert.
+		expect(
+			isSummaryAlertSettled(summary, {
+				...base,
+				rows: [base.rows[0], { ...base.rows[1], unread: 1 }],
 			}),
 		).toBe(false);
 	});
@@ -168,7 +205,7 @@ describe("createAgentAlertWithdrawal", () => {
 	function harness(maxTracked?: number) {
 		let wait: WaitSettlementSnapshot = { displayStates: {} };
 		let marks: Record<string, AgentReadMarks> = {};
-		let direct: DirectReadSnapshot = { rows: [], readyProfiles: new Set() };
+		let direct: DirectReadSnapshot = { rows: [], completeProfiles: new Set() };
 		let onAttention: (() => void) | undefined;
 		let onDirect: (() => void) | undefined;
 		const withdraw = vi.fn();
@@ -252,7 +289,6 @@ describe("createAgentAlertWithdrawal", () => {
 		});
 		// Approved before systemNotify resolves.
 		h.setWait({ displayStates: { "agent-a": "working" } });
-		expect(tracked.isSettled()).toBe(true);
 		expect(h.withdraw).toHaveBeenCalledWith(["hmux:s:e1:attention:a1"]);
 		// Resolving afterward does not withdraw a second time or re-track.
 		tracked.finish(true);
@@ -265,7 +301,7 @@ describe("createAgentAlertWithdrawal", () => {
 		const tracked = h.controller.begin({
 			kind: "kept",
 			eventId: "notify:cnv-1:1",
-			profileId: LOCAL_BACKEND_PROFILE,
+			profiles: LOCAL,
 			organization: "org-local",
 			conversation: "cnv-1",
 			seq: 1,
@@ -281,15 +317,15 @@ describe("createAgentAlertWithdrawal", () => {
 		const h = harness();
 		h.setDirect({
 			rows: [
-				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", lastReadSeq: 0, unread: 2, asking: 0 },
-				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-2", lastReadSeq: 0, unread: 1, asking: 0 },
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 2, lastReadSeq: 0, unread: 2, asking: 0 },
+				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-2", newestSeq: 1, lastReadSeq: 0, unread: 1, asking: 0 },
 			],
-			readyProfiles: new Set([LOCAL_BACKEND_PROFILE, "ssh-build"]),
+			completeProfiles: new Set([LOCAL_BACKEND_PROFILE, "ssh-build"]),
 		});
 		h.controller.begin({
 			kind: "kept",
 			eventId: "notify:cnv-1:1",
-			profileId: LOCAL_BACKEND_PROFILE,
+			profiles: LOCAL,
 			organization: "org-local",
 			conversation: "cnv-1",
 			seq: 1,
@@ -297,7 +333,7 @@ describe("createAgentAlertWithdrawal", () => {
 		h.controller.begin({
 			kind: "kept",
 			eventId: "notify:cnv-1:2",
-			profileId: LOCAL_BACKEND_PROFILE,
+			profiles: LOCAL,
 			organization: "org-local",
 			conversation: "cnv-1",
 			seq: 2,
@@ -305,7 +341,7 @@ describe("createAgentAlertWithdrawal", () => {
 		h.controller.begin({
 			kind: "kept",
 			eventId: "notify:cnv-2:1",
-			profileId: "ssh-build",
+			profiles: new Set(["ssh-build"]),
 			organization: "org-build",
 			conversation: "cnv-2",
 			seq: 1,
@@ -316,10 +352,10 @@ describe("createAgentAlertWithdrawal", () => {
 		// Read cnv-1 through seq 1 and cnv-2 through seq 1: cnv-1:2 stays unread.
 		h.setDirect({
 			rows: [
-				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", lastReadSeq: 1, unread: 1, asking: 0 },
-				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-2", lastReadSeq: 1, unread: 0, asking: 0 },
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 2, lastReadSeq: 1, unread: 1, asking: 0 },
+				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-2", newestSeq: 1, lastReadSeq: 1, unread: 0, asking: 0 },
 			],
-			readyProfiles: new Set([LOCAL_BACKEND_PROFILE, "ssh-build"]),
+			completeProfiles: new Set([LOCAL_BACKEND_PROFILE, "ssh-build"]),
 		});
 		expect(h.withdraw).toHaveBeenCalledTimes(1);
 		expect(h.withdraw).toHaveBeenLastCalledWith(["notify:cnv-1:1", "notify:cnv-2:1"]);
@@ -328,16 +364,56 @@ describe("createAgentAlertWithdrawal", () => {
 		// Reading cnv-1 through seq 2 withdraws the last kept alert and releases the watch.
 		h.setDirect({
 			rows: [
-				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", lastReadSeq: 2, unread: 0, asking: 0 },
-				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-2", lastReadSeq: 1, unread: 0, asking: 0 },
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 2, lastReadSeq: 2, unread: 0, asking: 0 },
+				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-2", newestSeq: 1, lastReadSeq: 1, unread: 0, asking: 0 },
 			],
-			readyProfiles: new Set([LOCAL_BACKEND_PROFILE, "ssh-build"]),
+			completeProfiles: new Set([LOCAL_BACKEND_PROFILE, "ssh-build"]),
 		});
 		expect(h.withdraw).toHaveBeenLastCalledWith(["notify:cnv-1:2"]);
 		expect(h.directWatchStops).toHaveBeenCalledTimes(1);
 	});
 
-	it("handles single-agent limit notices without false withdrawal on stale pre-limit working state", () => {
+	it("does not settle a summary alert on a stale pre-summary snapshot before a fresh direct update", () => {
+		const h = harness();
+		// Stale snapshot from before the second summarized message arrived in cnv-2.
+		h.setDirect({
+			rows: [
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 5, lastReadSeq: 5, unread: 0, asking: 0 },
+			],
+			completeProfiles: LOCAL,
+		});
+		h.controller.begin({
+			kind: "summary",
+			eventId: "notify:cnv-1:5",
+			profiles: LOCAL,
+			organization: "org-local",
+			conversation: "cnv-1",
+			seq: 5,
+		}).finish(true);
+		expect(h.withdraw).not.toHaveBeenCalled();
+
+		// Fresh direct update shows the new unread message in cnv-2 -> stays.
+		h.setDirect({
+			rows: [
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 5, lastReadSeq: 5, unread: 0, asking: 0 },
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-2", newestSeq: 10, lastReadSeq: 9, unread: 1, asking: 0 },
+			],
+			completeProfiles: LOCAL,
+		});
+		expect(h.withdraw).not.toHaveBeenCalled();
+
+		// Once cnv-2 is read, the summary withdraws.
+		h.setDirect({
+			rows: [
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 5, lastReadSeq: 5, unread: 0, asking: 0 },
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-2", newestSeq: 10, lastReadSeq: 10, unread: 0, asking: 0 },
+			],
+			completeProfiles: LOCAL,
+		});
+		expect(h.withdraw).toHaveBeenCalledWith(["notify:cnv-1:5"]);
+	});
+
+	it("handles single-agent limit notices across stale working, resting exit, and Claude terminal_dialog input", () => {
 		const h = harness();
 		// Desktop Hmux is momentarily still "working" when the backend notice arrives.
 		h.setWait({ displayStates: { "agent-a": "working" } });
@@ -349,13 +425,28 @@ describe("createAgentAlertWithdrawal", () => {
 		}).finish(true);
 		expect(h.withdraw).not.toHaveBeenCalled();
 
-		// Desktop observes the limit state.
+		// Desktop observes the limit state, then cached reset expires -> Claude terminal_dialog "input".
 		h.setWait({ displayStates: { "agent-a": "limit" } });
+		h.setWait({ displayStates: { "agent-a": "input" } });
+		// Resting flash "exited" before recovery facts land keeps the alert.
+		h.setWait({ displayStates: { "agent-a": "exited" } });
 		expect(h.withdraw).not.toHaveBeenCalled();
 
 		// Person switches account / resumes -> working -> withdrawn.
 		h.setWait({ displayStates: { "agent-a": "working" } });
 		expect(h.withdraw).toHaveBeenCalledWith(["notify:n.lim1"]);
+
+		// Limit notice arriving while already at a Claude terminal_dialog ("input") settles on resume.
+		h.setWait({ displayStates: { "agent-a": "input" } });
+		h.controller.begin({
+			kind: "limit",
+			eventId: "notify:n.limDialog",
+			agentId: "agent-a",
+			waiting: false,
+		}).finish(true);
+		expect(h.withdraw).toHaveBeenCalledTimes(1);
+		h.setWait({ displayStates: { "agent-a": "working" } });
+		expect(h.withdraw).toHaveBeenLastCalledWith(["notify:n.limDialog"]);
 	});
 
 	it("handles auto-waiting limit notices only after the agent resumes working", () => {

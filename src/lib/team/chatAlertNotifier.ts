@@ -252,14 +252,52 @@ export function createChatAlertNotifier(
 		return listed !== undefined && listed.lastReadSeq >= seq;
 	};
 
+	const dropTogether = (
+		dropped: readonly {
+			readonly organization: OrganizationId;
+			readonly conversation: string;
+			readonly seq: number;
+		}[],
+	) => {
+		if (dropped.length === 0) return;
+		const touchedOrgs = new Set<OrganizationId>();
+		for (const alert of dropped) {
+			const key = placeKey(alert.organization, alert);
+			if (together.delete(key)) touchedOrgs.add(alert.organization);
+		}
+		for (const org of touchedOrgs) {
+			let remaining = false;
+			for (const key of together) {
+				if (JSON.parse(key)[0] === org) {
+					remaining = true;
+					break;
+				}
+			}
+			if (!remaining) togetherRests.delete(org);
+		}
+	};
+
 	const withdrawRead = () => {
 		const read = delivered.filter(isReadInWorkspace);
 		if (read.length > 0) {
 			delivered = delivered.filter((each) => !read.includes(each));
 			ports.withdraw?.(read.map((each) => each.eventId));
 		}
-		unnamed = unnamed.filter((entry) => !isReadInWorkspace(entry.candidate));
-		named = named.filter((alert) => !isReadInWorkspace(alert));
+		const droppedWaiting: {
+			organization: OrganizationId;
+			conversation: string;
+			seq: number;
+		}[] = [];
+		unnamed = unnamed.filter((entry) => {
+			if (!isReadInWorkspace(entry.candidate)) return true;
+			droppedWaiting.push(entry.candidate);
+			return false;
+		});
+		named = named.filter((alert) => {
+			if (!isReadInWorkspace(alert)) return true;
+			droppedWaiting.push(alert);
+			return false;
+		});
 		gatheredCount = Math.min(gatheredCount, named.length);
 		if (named.length === 0) {
 			clearTimeout(gathering);
@@ -267,8 +305,13 @@ export function createChatAlertNotifier(
 			gatheredSince = undefined;
 		}
 		for (const each of leaving) {
-			each.alerts = each.alerts.filter((alert) => !isReadInWorkspace(alert));
+			each.alerts = each.alerts.filter((alert) => {
+				if (!isReadInWorkspace(alert)) return true;
+				droppedWaiting.push(alert);
+				return false;
+			});
 		}
+		dropTogether(droppedWaiting);
 	};
 
 	const send = async () => {

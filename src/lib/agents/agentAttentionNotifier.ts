@@ -9,7 +9,9 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   beginTrackingAgentAlert,
   holdAgentAlertWithdrawal,
+  isAppAlertAlreadyRead,
   isAppWaitAlertSettled,
+  type TrackedAgentAlert,
 } from "@/lib/agents/agentAlertWithdrawal";
 import {
   type AttentionEpisodeKind,
@@ -330,6 +332,9 @@ export async function notifyAgentEvent(
     /** The free terminal the alert is about: its title, and the pane a click
      *  opens and that hides the alert while it is seen. */
     terminal?: { title: string; pane: NotificationPane | undefined };
+    /** Withdrawal tracking metadata for notices whose matter settles via read
+     *  marks, Work conversations, or limit state (#5689). */
+    track?: TrackedAgentAlert;
   },
 ): Promise<AgentNotificationReceipt> {
   const policy = NOTIFICATION_POLICY[kind];
@@ -376,15 +381,20 @@ export async function notifyAgentEvent(
     }
     lastNotified.set(notificationId, now);
   }
-  const tracked =
-    agent && kind !== "message" && options?.eventId
-      ? beginTrackingAgentAlert({
+  if (options?.track && isAppAlertAlreadyRead(options.track)) {
+    return { agent: sender, desktop: { status: "not_sent", reason: "visible" }, phone };
+  }
+  const trackedAlert: TrackedAgentAlert | undefined =
+    options?.track ??
+    (agent && kind !== "message" && options?.eventId
+      ? {
           kind: "wait",
           eventId: options.eventId,
           agentId: agent.id,
           wait: kind,
-        })
-      : undefined;
+        }
+      : undefined);
+  const tracked = trackedAlert ? beginTrackingAgentAlert(trackedAlert) : undefined;
   const receipt = await systemNotify(options?.workTitle ?? options?.terminal?.title ?? title, body, {
     eventId: options?.eventId,
     target: agentAlertTarget({
@@ -465,15 +475,18 @@ let exitedNoticeSeq = 0;
  * the exit, and the window that shows the app's alerts tells it. One that its
  * backend put to rest is not told (#3928): its rows say that it rests. */
 export async function notifyAgentExited(agentId: string): Promise<void> {
+  // Capture the exited epoch before async IPC so a restart in flight cannot
+  // stamp the exit notification with a newer epoch.
+  const before = useStore.getState();
+  const exitedAgent = before.agents.find((item) => item.id === agentId);
+  const epoch = exitedAgent && before.sessionAgentRuntimeState[exitedAgent.sessionId]?.terminalEpoch;
+  const eventId = epoch ? `exited:${agentId}:${epoch}` : `exited:${agentId}:${++exitedNoticeSeq}`;
   // Each window lists its agents itself: it asks who rests now.
   refreshAgentRecovery();
   if (!(await isAlertingWindow().catch(() => false))) return;
   // The backend may have recorded the rest only after the read above.
   if (await stoppedByItsBackend(agentId)) return refreshAgentRecovery();
-  const st = useStore.getState();
-  const agent = st.agents.find((item) => item.id === agentId);
-  const epoch = agent && st.sessionAgentRuntimeState[agent.sessionId]?.terminalEpoch;
-  const eventId = epoch ? `exited:${agentId}:${epoch}` : `exited:${agentId}:${++exitedNoticeSeq}`;
+  if (isAppWaitAlertSettled(agentId, "exited", eventId)) return;
   await notifyAgentEvent(agentId, "exited", t("app.notifications.agentProcessExited"), { eventId });
 }
 

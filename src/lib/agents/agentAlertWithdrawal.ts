@@ -4,8 +4,8 @@
 // answered, resumed or replaced.
 //
 // Every settlement decision is a pure function over the authoritative state
-// this window already holds (`useAgentAttention`, `directConversations` and
-// `useTeamUnread`). Unknown or unreachable state never settles an alert.
+// this window already holds (`useAgentAttention` and `directConversations`).
+// Unknown, incomplete, or unreachable state never settles an alert.
 import {
 	type AttentionEpisodeKind,
 	listedDisplayStates,
@@ -13,13 +13,11 @@ import {
 } from "@/lib/agents/agentAttentionStore";
 import type { AgentReadMarks } from "@/lib/agents/agentReadMarks";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { systemWithdraw } from "@/lib/settings/notify";
 import {
 	directConversations,
 	watchDirectConversations,
 } from "@/lib/team/direct/appDirectConversations";
-import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 
 /** As many delivered alerts as `notification_withdrawal.rs` keeps. */
 export const MAX_TRACKED_AGENT_ALERTS = 256;
@@ -52,7 +50,9 @@ export type TrackedAgentAlert =
 	| {
 			readonly kind: "kept";
 			readonly eventId: string;
-			readonly profileId: string;
+			/** Backend profile IDs reaching the server that kept this message
+			 *  (including SSH aliases to the same backend). */
+			readonly profiles: ReadonlySet<string>;
 			readonly organization: string;
 			readonly conversation: string;
 			readonly seq: number;
@@ -60,7 +60,8 @@ export type TrackedAgentAlert =
 	| {
 			readonly kind: "summary";
 			readonly eventId: string;
-			readonly profileId: string;
+			/** Backend profile IDs reaching the server that raised this summary. */
+			readonly profiles: ReadonlySet<string>;
 			readonly organization: string;
 			readonly conversation: string;
 			readonly seq: number;
@@ -81,14 +82,16 @@ export interface DirectReadSnapshot {
 		readonly profile: string;
 		readonly organization?: string;
 		readonly conversation: string;
+		/** Highest loaded message sequence on this row, guarding against
+		 *  `heardReadMark` advancing `lastReadSeq` ahead of an unfetched question. */
+		readonly newestSeq: number;
 		readonly lastReadSeq: number;
 		readonly unread: number;
 		readonly asking?: number;
 	}[];
-	readonly readyProfiles: ReadonlySet<string>;
-	/** Unread local personal-workspace messages from the team store, covering
-	 *  conversations beyond Work's first page. */
-	readonly localUnreadAgents?: number;
+	/** Profiles whose direct conversation list is `"ready"` and complete (no
+	 *  unfetched older page, so `rows` covers every conversation on that backend). */
+	readonly completeProfiles: ReadonlySet<string>;
 }
 
 /** Whether `displayState` is still the wait `wait` alerted about. */
@@ -111,14 +114,18 @@ export function isWaitStateActive(
 }
 
 /** Whether a wait or exit alert is settled by `snapshot`. Unknown state never
- *  settles an alert; a newer non-completion wait episode replaces an older one
- *  on the same agent without touching an `exited` alert. */
+ *  settles an alert; `"exited"` never settles a `"failure"` alert on its own
+ *  (a failed agent put to rest streams `"exited"` before async recovery facts
+ *  flip its listed state back to `"error"` / `"limit"`). A newer non-completion
+ *  wait episode replaces an older one on the same agent without touching an
+ *  `"exited"` alert. */
 export function isWaitAlertSettled(
 	alert: Extract<TrackedAgentAlert, { kind: "wait" }>,
 	snapshot: WaitSettlementSnapshot,
 ): boolean {
 	const current = snapshot.displayStates[alert.agentId];
 	if (current === undefined || current === "unknown") return false;
+	if (alert.wait === "failure" && current === "exited") return false;
 	if (!isWaitStateActive(alert.wait, current)) return true;
 	const latestId = snapshot.episodeIds?.[alert.agentId];
 	const latestKind = snapshot.episodeKinds?.[alert.agentId];
@@ -136,57 +143,71 @@ export function isAnswerAlertSettled(
 	alert: Extract<TrackedAgentAlert, { kind: "answer" }>,
 	readMarks: Readonly<Record<string, AgentReadMarks | undefined>>,
 ): boolean {
-	const readThrough = readMarks[alert.agentId]?.[alert.terminalEpoch];
-	return readThrough !== undefined && readThrough >= alert.turns;
+	const agentMarks = Object.getOwnPropertyDescriptor(
+		readMarks,
+		alert.agentId,
+	)?.value as AgentReadMarks | undefined;
+	if (!agentMarks) return false;
+	const readThrough = Object.getOwnPropertyDescriptor(
+		agentMarks,
+		alert.terminalEpoch,
+	)?.value;
+	return typeof readThrough === "number" && readThrough >= alert.turns;
 }
 
-/** Whether a kept Work message alert has been read and has no open question
- *  waiting in its conversation. */
+/** Whether a kept Work message alert has been loaded, read through its seq,
+ *  and has no open question waiting in its conversation on the same server. */
 export function isKeptAlertSettled(
 	alert: Extract<TrackedAgentAlert, { kind: "kept" }>,
 	direct: DirectReadSnapshot,
 ): boolean {
 	const row = direct.rows.find(
 		(candidate) =>
+			alert.profiles.has(candidate.profile) &&
 			candidate.organization === alert.organization &&
 			candidate.conversation === alert.conversation,
 	);
 	if (!row) return false;
-	return row.lastReadSeq >= alert.seq && (row.asking ?? 0) === 0;
+	return (
+		row.newestSeq >= alert.seq &&
+		row.lastReadSeq >= alert.seq &&
+		(row.asking ?? 0) === 0
+	);
 }
 
-/** Whether a multi-message Work summary alert on `alert.profileId` is settled:
- *  its anchor message is read, no conversation on that backend has unread
- *  messages or open questions, and (for this computer) the team store agrees. */
+/** Whether a multi-message Work summary alert on `alert.profiles` is settled:
+ *  its backend has a complete ready list (no unfetched pages), its anchor
+ *  message is loaded and read with no open question, and no conversation on
+ *  that backend has unread messages or open questions. */
 export function isSummaryAlertSettled(
 	alert: Extract<TrackedAgentAlert, { kind: "summary" }>,
 	direct: DirectReadSnapshot,
 ): boolean {
-	if (!direct.readyProfiles.has(alert.profileId)) return false;
-	if (
-		alert.profileId === LOCAL_BACKEND_PROFILE &&
-		direct.localUnreadAgents !== undefined &&
-		direct.localUnreadAgents > 0
-	) {
-		return false;
-	}
+	const complete = [...alert.profiles].some((profile) =>
+		direct.completeProfiles.has(profile),
+	);
+	if (!complete) return false;
 	const anchor = direct.rows.find(
 		(candidate) =>
+			alert.profiles.has(candidate.profile) &&
 			candidate.organization === alert.organization &&
 			candidate.conversation === alert.conversation,
 	);
-	if (!anchor || anchor.lastReadSeq < alert.seq || (anchor.asking ?? 0) > 0) {
+	if (
+		!anchor ||
+		anchor.newestSeq < alert.seq ||
+		anchor.lastReadSeq < alert.seq ||
+		(anchor.asking ?? 0) > 0
+	) {
 		return false;
 	}
 	return direct.rows
-		.filter((candidate) => candidate.profile === alert.profileId)
+		.filter((candidate) => alert.profiles.has(candidate.profile))
 		.every((candidate) => candidate.unread === 0 && (candidate.asking ?? 0) === 0);
 }
 
 /** Handle for an alert whose notification dispatch is under way. */
 export interface TrackedAlertHandle {
-	/** True once this alert settled while its dispatch was in flight. */
-	isSettled(): boolean;
 	/** Completes tracking once dispatch returns. Pass `false` when the
 	 *  notification was not shown (suppressed, disabled, muted, or failed). */
 	finish(shown: boolean): void;
@@ -207,19 +228,23 @@ export interface AgentAlertWithdrawalPorts {
 
 interface TrackedEntry {
 	readonly alert: TrackedAgentAlert;
-	inFlight: boolean;
 	settled: boolean;
 	/** For `limit` alerts: whether the agent has been observed in its stopped
 	 *  or waiting state, preventing withdrawal on stale pre-limit `"working"`. */
 	seenLimitState: boolean;
+	/** For `summary` alerts: the `directGeneration` when tracking started, so a
+	 *  summary never settles on a stale pre-summary all-read snapshot. */
+	startedDirectGeneration: number;
 }
 
 function isDirectAlert(alert: TrackedAgentAlert): boolean {
 	return alert.kind === "kept" || alert.kind === "summary";
 }
 
+/** States where a manual single-agent limit stop still stands, including
+ *  Claude's `terminal_dialog` limit when `limitsReached` omits a reset (#4724). */
 function isLimitStoppedState(state: AgentDisplayState | undefined): boolean {
-	return state === "limit" || state === "error";
+	return state === "limit" || state === "error" || state === "input";
 }
 
 function isLimitAlertSettled(
@@ -235,6 +260,8 @@ function isLimitAlertSettled(
 		}
 		return entry.seenLimitState;
 	}
+	// A limited agent put to rest streams "exited" before recovery facts arrive.
+	if (current === "exited") return false;
 	if (isLimitStoppedState(current)) {
 		entry.seenLimitState = true;
 		return false;
@@ -250,9 +277,15 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 	const limit = ports.maxTracked ?? MAX_TRACKED_AGENT_ALERTS;
 	const entries = new Map<string, TrackedEntry>();
 	let directCount = 0;
+	let directGeneration = 0;
 	let stopAttention: (() => void) | undefined;
 	let stopDirect: (() => void) | undefined;
 	let running = false;
+
+	const onDirectChanged = () => {
+		directGeneration += 1;
+		recheck();
+	};
 
 	const syncDirectWatch = () => {
 		if (!running || directCount === 0) {
@@ -261,7 +294,7 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 			return;
 		}
 		if (!stopDirect) {
-			stopDirect = ports.watchDirect(recheck);
+			stopDirect = ports.watchDirect(onDirectChanged);
 		}
 	};
 
@@ -305,7 +338,11 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 			case "kept":
 				return direct !== undefined && isKeptAlertSettled(entry.alert, direct);
 			case "summary":
-				return direct !== undefined && isSummaryAlertSettled(entry.alert, direct);
+				return (
+					direct !== undefined &&
+					directGeneration > entry.startedDirectGeneration &&
+					isSummaryAlertSettled(entry.alert, direct)
+				);
 		}
 	};
 
@@ -333,7 +370,6 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 	};
 
 	const noopHandle: TrackedAlertHandle = {
-		isSettled: () => false,
 		finish: () => {},
 	};
 
@@ -362,9 +398,9 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 			removeEntry(alert.eventId);
 			const entry: TrackedEntry = {
 				alert,
-				inFlight: true,
 				settled: false,
 				seenLimitState: initialSeenLimitState(alert),
+				startedDirectGeneration: directGeneration,
 			};
 			entries.set(alert.eventId, entry);
 			if (isDirectAlert(alert)) directCount += 1;
@@ -375,9 +411,7 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 			}
 			syncDirectWatch();
 			return {
-				isSettled: () => entry.settled,
 				finish: (shown: boolean) => {
-					entry.inFlight = false;
 					if (!shown) {
 						if (entries.get(alert.eventId) === entry) {
 							removeEntry(alert.eventId);
@@ -423,9 +457,9 @@ export function isAppWaitAlertSettled(
 function readAppDirectSnapshot(): DirectReadSnapshot {
 	const list = directConversations();
 	const { rows, sources } = list.getState();
-	const readyProfiles = new Set(
+	const completeProfiles = new Set(
 		sources
-			.filter((source) => source.state === "ready")
+			.filter((source) => source.state === "ready" && source.next === undefined)
 			.map((source) => source.profile),
 	);
 	return {
@@ -433,18 +467,34 @@ function readAppDirectSnapshot(): DirectReadSnapshot {
 			profile: row.source.profile,
 			organization: list.workspaceOf(row.source.profile)?.organization,
 			conversation: row.conversation,
+			newestSeq: row.newest.seq,
 			lastReadSeq: row.lastReadSeq,
 			unread: row.unread,
 			asking: row.asking,
 		})),
-		readyProfiles,
-		localUnreadAgents: useTeamUnread.getState().agents,
+		completeProfiles,
 	};
+}
+
+/** Whether `alert` is already monotonically read in this window's authoritative
+ *  state before dispatch (so showing and immediately withdrawing it can be
+ *  skipped). Applies only to `answer` and `kept` alerts. */
+export function isAppAlertAlreadyRead(alert: TrackedAgentAlert): boolean {
+	if (alert.kind === "answer") {
+		return isAnswerAlertSettled(
+			alert,
+			useAgentAttention.getState()?.readMarks ?? {},
+		);
+	}
+	if (alert.kind === "kept") {
+		return isKeptAlertSettled(alert, readAppDirectSnapshot());
+	}
+	return false;
 }
 
 const appWithdrawal = createAgentAlertWithdrawal({
 	readWait: readAppWaitSnapshot,
-	readMarks: () => useAgentAttention.getState().readMarks,
+	readMarks: () => useAgentAttention.getState()?.readMarks ?? {},
 	readDirect: readAppDirectSnapshot,
 	subscribeAttention: (listener) =>
 		useAgentAttention.subscribe((state, previous) => {
@@ -456,6 +506,7 @@ const appWithdrawal = createAgentAlertWithdrawal({
 				state.restingSince !== previous.restingSince ||
 				state.restingAfterFailure !== previous.restingAfterFailure ||
 				state.recoveryUnknown !== previous.recoveryUnknown ||
+				state.recoveryFaults !== previous.recoveryFaults ||
 				state.waitsForLead !== previous.waitsForLead ||
 				state.heavyTurnWaits !== previous.heavyTurnWaits ||
 				state.recoveryWaits !== previous.recoveryWaits
@@ -466,9 +517,7 @@ const appWithdrawal = createAgentAlertWithdrawal({
 	watchDirect: (listener) => {
 		const stopWatch = watchDirectConversations({ background: true });
 		const stopDirect = directConversations().subscribe(listener);
-		const stopUnread = useTeamUnread.subscribe(listener);
 		return () => {
-			stopUnread();
 			stopDirect();
 			stopWatch();
 		};

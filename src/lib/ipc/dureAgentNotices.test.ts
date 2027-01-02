@@ -171,6 +171,7 @@ describe("subscribeDureAgentNotices", () => {
 		);
 		await opened;
 		const answerId = `t.${"a".repeat(32)}`;
+		const longChatEpoch = `${"s".repeat(255)}:${"t".repeat(256)}`; // 512 bytes, matching MAX_AGENT_READ_MARK_EPOCH_BYTES
 		channel.onmessage(
 			event({
 				subscriber: SUBSCRIBER,
@@ -183,11 +184,25 @@ describe("subscribeDureAgentNotices", () => {
 				},
 			}),
 		);
+		channel.onmessage(
+			event({
+				subscriber: SUBSCRIBER,
+				notice: {
+					id: answerId,
+					text: "All green",
+					sender: null,
+					kept: null,
+					turn: { terminalEpoch: longChatEpoch, turns: 4 },
+				},
+			}),
+		);
 		// Malformed turns on an answer notice or any turn on a non-answer notice are ignored without losing the notice.
 		for (const bad of [
 			{ id: answerId, turn: { terminalEpoch: "", turns: 3 } },
 			{ id: answerId, turn: { terminalEpoch: "epoch-1", turns: 0 } },
 			{ id: answerId, turn: { terminalEpoch: "epoch-1", turns: -1 } },
+			{ id: answerId, turn: { terminalEpoch: "e".repeat(513), turns: 1 } },
+			{ id: answerId, turn: { terminalEpoch: "bad\nepoch", turns: 1 } },
 			{ id: answerId, turn: "epoch-1" },
 			{ id: "n.1", turn: { terminalEpoch: "epoch-1", turns: 3 } },
 		]) {
@@ -208,7 +223,16 @@ describe("subscribeDureAgentNotices", () => {
 				kept: null,
 				turn: { terminalEpoch: "epoch-1", turns: 3 },
 			},
-			...Array.from({ length: 4 }, () => ({
+			{
+				kind: "notice",
+				id: answerId,
+				text: "All green",
+				subscriber: SUBSCRIBER,
+				sender: null,
+				kept: null,
+				turn: { terminalEpoch: longChatEpoch, turns: 4 },
+			},
+			...Array.from({ length: 6 }, () => ({
 				kind: "notice",
 				id: answerId,
 				text: "All green",

@@ -21,10 +21,8 @@
 import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { limitNoticeMessage } from "@/lib/agents/accountLimitNotice";
 import {
-	beginTrackingAgentAlert,
 	holdAgentAlertWithdrawal,
 	type TrackedAgentAlert,
-	type TrackedAlertHandle,
 } from "@/lib/agents/agentAlertWithdrawal";
 import { agentBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { agentNotificationTitle, notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
@@ -147,7 +145,6 @@ interface ShowNoticeDependencies {
 	server: (profileId: string) => Promise<NoticeServer | null>;
 	profiles: (profileId: string) => Promise<ReadonlySet<string>>;
 	wait: (ms: number) => Promise<void>;
-	track?: (alert: TrackedAgentAlert) => TrackedAlertHandle;
 }
 
 const defaultDependencies: ShowNoticeDependencies = {
@@ -283,7 +280,7 @@ function serverNoticeSender(profileId: string): string {
  *  identity (e.g. a command notice, a multi-agent limit group, or an older
  *  backend's answer notice without a turn count). */
 export function trackedNoticeAlert(
-	profileId: string,
+	profiles: ReadonlySet<string>,
 	agentId: string | null,
 	notice: DureAgentNoticeV1,
 ): TrackedAgentAlert | undefined {
@@ -292,7 +289,7 @@ export function trackedNoticeAlert(
 		return {
 			kind: notice.summaryCount !== undefined && notice.summaryCount > 1 ? "summary" : "kept",
 			eventId,
-			profileId,
+			profiles,
 			organization: notice.kept.organization,
 			conversation: notice.kept.conversation,
 			seq: notice.kept.seq,
@@ -382,8 +379,7 @@ export async function showBackendNotice(
 				...(notice.kept.thread === undefined ? {} : { thread: notice.kept.thread }),
 			}
 		: undefined;
-	const alert = trackedNoticeAlert(profileId, agentId, notice);
-	const tracked = alert ? (dependencies.track ?? beginTrackingAgentAlert)(alert) : undefined;
+	const track = trackedNoticeAlert(profiles, agentId, notice);
 	const desktop = await dependencies
 		.notify(workTitle ? null : agentId, "message", body, {
 			...(workTitle ? { workTitle } : {}),
@@ -391,10 +387,10 @@ export async function showBackendNotice(
 			...(server === null ? {} : { server: server.name }),
 			...(keptPlace ? { kept: keptPlace } : {}),
 			...(answer ? { inPane: true } : {}),
+			...(track ? { track } : {}),
 		})
 		.then((receipt) => receipt.desktop)
 		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));
-	tracked?.finish(desktop.status === "shown");
 	await answerNotice(profileId, notice, desktop, dependencies.answer);
 	const seen = desktop.status === "not_sent" && desktop.reason === "visible";
 	await (relayed ?? (seen ? undefined : relay()));

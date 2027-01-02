@@ -1122,7 +1122,7 @@ describe("the conversations with the person's agents", () => {
 
 	it("keeps watching while hidden when a background watcher holds it, and stops once released", async () => {
 		const here = backend("local", [{ conversation: "a", atMs: 10, unread: 1 }]);
-		let seen = false;
+		const seen = false;
 		const told = new Set<() => void>();
 		const { made } = list(
 			{ local: here },

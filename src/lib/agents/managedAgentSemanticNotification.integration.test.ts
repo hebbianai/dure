@@ -1367,11 +1367,9 @@ it("keeps a failed turn's alert while the agent rests after failure, and withdra
 	const eventId = `hmux:${agent.sessionId}:${working.terminalEpoch}:attention:err-1`;
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
 
-	// Backend rests the failed agent: listed state stays "error", so the alert stays.
-	useAgentAttention.setState({
-		restingSince: { [agent.id]: Date.now() },
-		restingAfterFailure: { [agent.id]: true },
-	});
+	// Real order: Host streams lifecycle "exited" BEFORE async readRestingAgents
+	// records restingSince/restingAfterFailure. The failure alert must stay
+	// across the brief "exited" flash and after restingAfterFailure lands.
 	connections[0].emit({
 		...working,
 		revision: "3",
@@ -1380,6 +1378,13 @@ it("keeps a failed turn's alert while the agent rests after failure, and withdra
 		activity: "waiting",
 		attention: "none",
 		source: "process_lifecycle",
+	});
+	await flushMicrotasks();
+	expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+
+	useAgentAttention.setState({
+		restingSince: { [agent.id]: Date.now() },
+		restingAfterFailure: { [agent.id]: true },
 	});
 	await flushMicrotasks();
 	expect(mocks.systemWithdraw).not.toHaveBeenCalled();

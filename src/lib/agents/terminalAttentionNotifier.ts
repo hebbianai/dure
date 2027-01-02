@@ -58,7 +58,7 @@ export function installTerminalAttentionNotifier(): () => void {
 	let approvalSignatures: ReadonlyMap<string, string> = new Map();
 	const tracked = new Map<
 		string,
-		{ sessionId: string; wait: AgentWaitAlertKind; settled: boolean }
+		{ sessionId: string; wait: AgentWaitAlertKind }
 	>();
 	const withdrawSettled = (
 		states: Readonly<Record<string, AgentDisplayState | undefined>>,
@@ -75,7 +75,6 @@ export function installTerminalAttentionNotifier(): () => void {
 				current !== "unknown" &&
 				!isWaitStateActive(entry.wait, current);
 			if (!replaced && !left) continue;
-			entry.settled = true;
 			tracked.delete(eventId);
 			withdrawn.push(eventId);
 		}
@@ -100,7 +99,7 @@ export function installTerminalAttentionNotifier(): () => void {
 		for (const { agentId: sessionId, kind, eventId } of next.bumps) {
 			// A finished turn alerts nothing by itself (#3124).
 			if (kind === "done") continue;
-			const entry = eventId ? { sessionId, wait: kind, settled: false } : undefined;
+			const entry = eventId ? { sessionId, wait: kind } : undefined;
 			if (eventId && entry) {
 				tracked.delete(eventId);
 				tracked.set(eventId, entry);

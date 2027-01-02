@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  attentionState: { episodes: {} } as Record<string, unknown>,
   attentionSubscribe: vi.fn(),
+  watchDirectConversations: vi.fn(() => () => {}),
   ownsLimit: vi.fn(),
   inspect: vi.fn(),
   refreshAgentRecovery: vi.fn(),
@@ -47,7 +49,7 @@ vi.mock("@/lib/agents/agentAttentionStore", () => ({
     state.displayStates ?? {},
   useAgentAttention: {
     subscribe: mocks.attentionSubscribe,
-    getState: () => ({ episodes: {} }),
+    getState: () => mocks.attentionState,
   },
 }));
 vi.mock("@/lib/agents/agentDisplayName", () => ({
@@ -77,7 +79,7 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => ({
     subscribe: () => () => {},
     workspaceOf: () => undefined,
   }),
-  watchDirectConversations: () => () => {},
+  watchDirectConversations: mocks.watchDirectConversations,
 }));
 vi.mock("@/lib/workspace/window/alertingWindow", () => ({
   isAlertingWindow: mocks.isAlertingWindow,
@@ -108,6 +110,7 @@ function mountedPane(panelId: string, component = "agent", params: Record<string
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.attentionState = { episodes: {} };
   // A new main window opens on Work; these cases act on the Spaces deck.
   useWindowSidebarStore.getState().setTab("spaces");
   vi.stubGlobal("document", { hasFocus: () => true });
@@ -1108,5 +1111,96 @@ describe("agent messages (dure notify)", () => {
       .toEqual({ status: "not_sent", reason: "unsupported" });
     expect((await notifyAgentEvent("missing", "approval", "Approval", { eventId: "event-b" })).desktop)
       .toEqual({ status: "not_sent", reason: "no_agent" });
+  });
+
+  it("skips suppressed kept notices without starting a background direct watch and skips already-read answers (#5689)", async () => {
+    const stop = installAgentAttentionNotifier();
+    try {
+      mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a", notificationsMuted: true }];
+      mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true });
+      await notifyAgentEvent("agent-a", "message", "Kept", {
+        eventId: "notify:cnv-1:1",
+        track: {
+          kind: "kept",
+          eventId: "notify:cnv-1:1",
+          profiles: new Set(["local"]),
+          organization: "org-1",
+          conversation: "cnv-1",
+          seq: 1,
+        },
+      });
+      expect(mocks.watchDirectConversations).not.toHaveBeenCalled();
+
+      mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a" }];
+      mocks.attentionState = {
+        episodes: {},
+        readMarks: { "agent-a": { "epoch-1": 2 } },
+      };
+      const receipt = await notifyAgentEvent("agent-a", "message", "Answer", {
+        eventId: "notify:t.1",
+        inPane: true,
+        track: {
+          kind: "answer",
+          eventId: "notify:t.1",
+          agentId: "agent-a",
+          terminalEpoch: "epoch-1",
+          turns: 2,
+        },
+      });
+      expect(receipt.desktop).toEqual({ status: "not_sent", reason: "visible" });
+      expect(mocks.systemNotify).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("skips notifyAgentExited when the agent restarts while stoppedByItsBackend awaits (#5689)", async () => {
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Codex", projectId: "project-a" }];
+    mocks.storeState.sessionAgentRuntimeState = { "session-a": { terminalEpoch: "epoch-1" } };
+    mocks.attentionState = { displayStates: { "agent-a": "exited" } };
+    mocks.inspect.mockImplementation(async () => {
+      // Agent restarts before backend inspect returns.
+      mocks.storeState.sessionAgentRuntimeState = { "session-a": { terminalEpoch: "epoch-2" } };
+      mocks.attentionState = { displayStates: { "agent-a": "working" } };
+      return { state: "running" };
+    });
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentExited: true, suppressWhenVisible: false });
+
+    await notifyAgentExited("agent-a");
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+  });
+
+  it("skips announceEpisode when an approval or failure settles while ownsLimit awaits (#5689)", async () => {
+    let subscription:
+      | ((state: Record<string, unknown>, prev: Record<string, unknown>) => void)
+      | undefined;
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscription = callback;
+      return () => undefined;
+    });
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Codex", projectId: "project-a" }];
+    mocks.storeState.notifyPrefs = { enabled: true, agentMessage: true };
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, approvalRequired: true, agentExited: true, suppressWhenVisible: false });
+    mocks.attentionState = { displayStates: { "agent-a": "error" } };
+    mocks.ownsLimit.mockImplementation(async () => {
+      // Failure resolved while ownsLimit IPC was in flight.
+      mocks.attentionState = { displayStates: { "agent-a": "working" } };
+      return false;
+    });
+
+    const stop = installAgentAttentionNotifier();
+    try {
+      subscription?.({
+        episodes: { "agent-a": 1 },
+        episodeKinds: { "agent-a": "failure" },
+        displayStates: { "agent-a": "error" },
+        episodeIds: { "agent-a": "hmux:session-a:epoch-1:attention:err-1" },
+      }, { episodes: {} });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mocks.systemNotify).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
   });
 });
