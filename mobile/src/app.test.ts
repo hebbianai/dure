@@ -4466,6 +4466,9 @@ describe("연결의 실제 권한", () => {
 });
 
 describe("startup store reads", () => {
+  const computersError = "Could not read the saved computers: Error: store locked";
+  const serversError = "Could not read the server list: Error: store locked";
+
   beforeEach(() => {
     serverRows = [];
     censusReports = [];
@@ -4478,8 +4481,22 @@ describe("startup store reads", () => {
 
   function expectPlainBackground(root: HTMLElement): void {
     expectNoFirstRun(root);
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
     expect(root.textContent).toBe("");
     expect(root.querySelector(":scope > .view:only-child:empty")).not.toBeNull();
+  }
+
+  function expectReadFailure(root: HTMLElement, message: string, busy = false): HTMLButtonElement {
+    expectNoFirstRun(root);
+    expect(root.querySelector(".toast")).toBeNull();
+    const page = pick(root, ".read-failed");
+    expect(page.querySelector(".pair-bar.first-run__bar .dure-wordmark")).not.toBeNull();
+    expect(pick(page, ".read-failed__message").textContent).toBe(message);
+    expect(page.querySelectorAll("button")).toHaveLength(1);
+    const retry = pick(page, "button.pair-button--solid");
+    expect(retry.textContent).toBe("Try again");
+    expect(retry.disabled).toBe(busy);
+    return retry;
   }
 
   it("shows only the background until a paired computer opens Home ahead of the server list", async () => {
@@ -4526,22 +4543,127 @@ describe("startup store reads", () => {
     expect(commands).not.toContain("hub_open");
   });
 
+  it("waits for the server list before showing a computer read failure", async () => {
+    failHubList = true;
+    holdServerList = true;
+    const root = await launch();
+    expect(releaseServerList).toBeDefined();
+    expectPlainBackground(root);
+
+    releaseServerList?.();
+    await settle();
+    expectReadFailure(root, computersError);
+  });
+
+  it("keeps the retry disabled across both reads and starts only one retry", async () => {
+    failHubList = true;
+    const root = await launch();
+    failHubList = false;
+    holdHubList = holdServerList = true;
+    const reads = () => invocations.map(({ command }) => command)
+      .filter((command) => command === "hub_list" || command === "list_servers");
+    expectReadFailure(root, computersError).click();
+    const disabled = expectReadFailure(root, computersError, true);
+    disabled.click();
+    disabled.dispatchEvent(new MouseEvent("click"));
+    await settle();
+    expect(reads()).toEqual(["hub_list", "list_servers", "hub_list"]);
+
+    releaseHubList?.();
+    await settle();
+    expectReadFailure(root, computersError, true);
+    expect(reads()).toEqual(["hub_list", "list_servers", "hub_list", "list_servers"]);
+
+    releaseServerList?.();
+    await settle();
+    expect(root.querySelector(".first-run")?.textContent).toContain("Connect your desktop");
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
+    expect(invocations.map(({ command }) => command)).not.toContain("take_session_census");
+  });
+
+  it("opens Home and loads sessions without a stale error when retry finds a computer", async () => {
+    failServerList = true;
+    const root = await launch();
+    failServerList = false;
+    hubRows = [hubRow()];
+    holdServerList = true;
+    expectReadFailure(root, serversError).click();
+    await settle();
+    expectReadFailure(root, serversError, true);
+    releaseServerList?.();
+    await settle();
+    expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
+    expectNoFirstRun(root);
+    const commands = invocations.map(({ command }) => command);
+    expect(commands).toContain("take_session_census");
+    expect(commands).toContain("hub_open");
+    expect(root.textContent).toContain("배선");
+  });
+
+  it("clears the previous failure when retry finds only an SSH server", async () => {
+    failHubList = true;
+    const root = await launch();
+    failHubList = false;
+    serverRows = [serverRow()];
+    expectReadFailure(root, computersError).click();
+    await settle();
+    expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
+    expect(invocations.map(({ command }) => command)).toContain("take_session_census");
+  });
+
+  it("updates the reason and enables another retry when the other store fails", async () => {
+    failHubList = true;
+    const root = await launch();
+    failHubList = false;
+    failServerList = true;
+    expectReadFailure(root, computersError).click();
+    await settle();
+    expectReadFailure(root, serversError);
+  });
+
+  it("remembers the computer read failure after dismissing it and deleting the last server", async () => {
+    failHubList = true;
+    serverRows = [serverRow()];
+    const root = await launch();
+    pick(root, ".toast__close").click();
+    pick(root, ".work-foot__settings").click();
+    pick(root, ".settings__host").click();
+    pick(root, ".host-settings__list-row").click();
+    await settle();
+    pick(root, ".host-settings__remove").click();
+    pick(root, ".confirm-dialog__button--confirm").click();
+    await settle();
+    expect(invocations.map(({ command }) => command)).toContain("delete_server");
+    pick(root, ".host-settings .icon-tap").click();
+    pick(root, ".settings .icon-tap").click();
+    expectReadFailure(root, computersError);
+  });
+
+  it("clears the saved read failure after a successful device reset", async () => {
+    failServerList = true;
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    settingsRow(root, "reset").click();
+    pick(root, ".confirm-dialog__button--confirm").click();
+    await settle();
+    expect(root.querySelector(".first-run")?.textContent).toContain("Connect your desktop");
+    expect(root.querySelector(".read-failed, .toast")).toBeNull();
+  });
+
   describe.each([
-    { store: "hub_list", message: "Could not read the saved computers: Error: store locked" },
-    { store: "list_servers", message: "Could not read the server list: Error: store locked" },
+    { store: "hub_list", message: computersError },
+    { store: "list_servers", message: serversError },
   ])("when $store fails", ({ store, message }) => {
     beforeEach(() => {
       failHubList = store === "hub_list";
       failServerList = store === "list_servers";
     });
 
-    it("shows the error and leaves only the background after dismissal", async () => {
-      const root = await launch();
-      expect(pick(root, ".toast--destructive").textContent).toBe(message);
-      expectNoFirstRun(root);
-
-      pick(root, ".toast__close").click();
-      expectPlainBackground(root);
+    it("shows the failure and retry action on the page when nothing is listed", async () => {
+      expectReadFailure(await launch(), message);
     });
 
     it("keeps the error on Home through startup until a manual refresh", async () => {
@@ -4550,6 +4672,8 @@ describe("startup store reads", () => {
       const root = await launch();
       expect(invocations.map(({ command }) => command)).toContain("take_session_census");
       expect(pick(root, ".toast--destructive").textContent).toBe(message);
+      expect(root.querySelector(".workspace__list .home")).not.toBeNull();
+      expect(root.querySelector(".read-failed")).toBeNull();
       expectNoFirstRun(root);
 
       pick(root, ".home__refresh").click();

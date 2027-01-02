@@ -61,13 +61,7 @@ import { type AgentSettingAction, agentSettingMenuItems, executeAgentSetting } f
 import { type RemoveConfirmState, createAgentRemover, createRemovalPrompt, removeAgentMenuItem, removingOpenAgent } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
-import {
-  renderCodeEntry,
-  renderConfirm,
-  renderFirstRun,
-  renderPaste,
-  renderScan,
-} from "./pairingScreens";
+import { renderCodeEntry, renderConfirm, renderFirstRun, renderPaste, renderReadFailed, renderScan } from "./pairingScreens";
 import { type ScanOutcome, scanPairingCode } from "./scanner";
 import { biometricBridge, cameraBridge } from "./nativeBridges";
 import {
@@ -787,6 +781,9 @@ export function startApp(root: HTMLElement): () => void {
   let connectionEpoch = 0;
   // Empty lists mean first run only once both local stores have been read.
   let hubsRead = false, serversRead = false;
+  let hubsReadError: string | undefined, serversReadError: string | undefined;
+  // Keep the previous reason on screen until both retry reads settle.
+  let retryingRead: string | undefined;
 
   const view = element("div", "view");
   /** Which conversation home was last drawn over (`behindKey`). */
@@ -953,14 +950,12 @@ export function startApp(root: HTMLElement): () => void {
       const listing = await ipc.listServers();
       if (epoch !== connectionEpoch) return;
       serversRead = true;
+      serversReadError = undefined;
       publish({ servers: sortServers(listing.servers) });
     } catch (error) {
       if (epoch !== connectionEpoch) return;
-      publish({
-        banner: t("서버 목록을 읽지 못했습니다: {message}", {
-          message: describeError(error),
-        }),
-      });
+      serversReadError = t("서버 목록을 읽지 못했습니다: {message}", { message: describeError(error) });
+      publish({ banner: serversReadError });
     }
   }
 
@@ -974,16 +969,14 @@ export function startApp(root: HTMLElement): () => void {
       ]);
       if (epoch !== connectionEpoch) return;
       hubsRead = true;
+      hubsReadError = undefined;
       publish({ hubs, hubLayouts });
       syncPush();
       if (hubs.length > 0) void alerts.askOnce();
     } catch (error) {
       if (epoch !== connectionEpoch) return;
-      publish({
-        banner: t("저장된 컴퓨터를 읽지 못했습니다: {message}", {
-          message: describeError(error),
-        }),
-      });
+      hubsReadError = t("저장된 컴퓨터를 읽지 못했습니다: {message}", { message: describeError(error) });
+      publish({ banner: hubsReadError });
     }
   }
 
@@ -1134,10 +1127,13 @@ export function startApp(root: HTMLElement): () => void {
     const keptScroll = transcriptScroll;
     // Both columns exist at every width. Only CSS changes their visibility and
     // geometry, so fold/rotation/resize never replaces the terminal or its IME.
-    const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
+    const hasWorkspace = !retryingRead && (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     if (!hasWorkspace && !keeping) terminalPicture.left(false);
-    const keptBanner = updateBanner(view, state.banner);
+    const readSettled = (hubsRead || !!hubsReadError) && (serversRead || !!serversReadError);
+    const readError = retryingRead ?? hubsReadError ?? serversReadError;
+    const notices: Pick<State, "banner" | "report"> = home && !hasWorkspace && (!readSettled || readError) ? {} : state;
+    const keptBanner = updateBanner(view, notices.banner);
     for (const child of [...view.children]) {
       if (child === keptBanner || (hasWorkspace && child === workspace.node) || child.classList.contains("work-queue-sheet")) continue;
       child.remove();
@@ -1173,8 +1169,8 @@ export function startApp(root: HTMLElement): () => void {
 
     // Notices float over the column rather than sitting in it, so the row
     // somebody pressed stays under the finger still on it (`toast.ts`).
-    drawNotices(view, state, keptBanner, workspace.node.isConnected ? workspace.node : null, (key) => setState({ [key]: undefined }));
-    if (state.banner) sessionCensus.noticeShown(state.banner);
+    drawNotices(view, notices, keptBanner, workspace.node.isConnected ? workspace.node : null, (key) => setState({ [key]: undefined }));
+    if (notices.banner) sessionCensus.noticeShown(notices.banner);
 
     // The screen a swipe leaves stays under it until its navigation is done.
     const held = slide.from(state.screen) && !home;
@@ -1212,7 +1208,8 @@ export function startApp(root: HTMLElement): () => void {
     switch (state.screen.kind) {
       case "home":
       case "sessions": {
-        if (!hasWorkspace && hubsRead && serversRead) view.append(renderCensus());
+        if (!hasWorkspace && readSettled) view.append(readError
+          ? renderReadFailed(readError, !!retryingRead, () => void readSaved(readError)) : renderCensus());
         break;
       }
       case "source-control": {
@@ -2166,21 +2163,11 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function renderCensus(): HTMLElement {
-    // Nothing paired yet: the first-run screen replaces this one whole, header
-    // and all. Figma 2863:76314 gives it its own bar and its own guide, and
-    // keeping the session header above it would show a refresh button for a
-    // census with nothing to ask.
+    // First run has its own header and no sessions to refresh.
     if (state.servers.length === 0 && state.hubs.length === 0) {
       return renderFirstRun({
         scan: () => void startScan(),
-        paste: () =>
-          setState({
-            screen: {
-              kind: "pair",
-              stage: { kind: "paste", deviceLabel: t("내 폰"), payload: "" },
-              busy: false,
-            },
-          }),
+        paste: () => setState({ screen: pairScreen({ kind: "paste", deviceLabel: defaultDeviceLabel(), payload: "" }) }),
       });
     }
 
@@ -3069,6 +3056,7 @@ export function startApp(root: HTMLElement): () => void {
     }
     forgetEverything();
     hubsRead = serversRead = true;
+    hubsReadError = serversReadError = retryingRead = undefined;
     setState({
       screen: { kind: "home" },
       hubs: [],
@@ -3442,6 +3430,7 @@ export function startApp(root: HTMLElement): () => void {
       const listing = await ipc.deleteServer(draft.id);
       if (epoch !== connectionEpoch) return;
       serversRead = true;
+      serversReadError = undefined;
       setState({
         screen: here() ? { kind: "servers" } : state.screen,
         servers: sortServers(listing.servers),
@@ -4157,16 +4146,28 @@ export function startApp(root: HTMLElement): () => void {
   // is stale from that moment until something else resizes.
   window.visualViewport?.addEventListener("scroll", refit);
 
-  render();
-  void (async () => {
-    // Paired computers can open Home before the server list answers.
+  async function readSaved(retry?: string): Promise<void> {
+    if (disposed || retryingRead) return;
+    if (retry) {
+      retryingRead = retry;
+      setState({ banner: undefined });
+    }
+    // Only the initial launch opens Home before the server list answers.
     await refreshHubs();
     if (disposed) return;
     await refresh();
     if (disposed) return;
-    if (state.servers.length > 0 || state.hubs.length > 0) void census({ keepBanner: true });
+    retryingRead = undefined;
+    if (retry) setState({});
+    if (!state.servers.length && !state.hubs.length) return;
+    void census({ keepBanner: true });
     // Alerts come from the Hubs: wait for their read only, which joins census's.
     await readHubs({ keepBanner: true });
+  }
+
+  render();
+  void (async () => {
+    await readSaved();
     if (disposed) return;
     void syncAlertActions(state.settings, ipc.pushAlertActions);
     try {
