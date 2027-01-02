@@ -658,6 +658,11 @@ takes a feed that isn't there yet as "nothing newer", and keeps its version.
 The updater only offers a version newer than the installed one, so turning the
 switch off never installs an older version.
 
+A feed also says what changed, in `whats_new`: one sentence per change, newest
+first, up to 64 KiB of them (`scripts/lib/whats-new.mjs`). The app shows those
+that came after the installed version. A release whose list can't be collected
+is published without it.
+
 To promote a published release, from the reviewed release-tool checkout:
 
 ```sh

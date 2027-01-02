@@ -70,11 +70,17 @@ export class AppUpdateSession {
 
 	publish(): void {
 		const ready = this.stage !== "available";
+		const { currentVersion: since, whatsNew: entries } = this.update;
 		upsertUpdateNotice({
 			sourceRef: this.sourceRef,
 			revision: this.revision,
 			importance: "application",
-			appRelease: { version: this.update.version, installed: this.stage === "installed", restarts: ready },
+			appRelease: {
+				version: this.update.version,
+				installed: this.stage === "installed",
+				restarts: ready,
+				...(entries ? { whatsNew: { since, entries } } : {}),
+			},
 			title: {
 				key: ready
 					? "platform.updater.readyToRestart"
@@ -90,7 +96,7 @@ export class AppUpdateSession {
 					: "platform.updater.installImpact",
 			},
 			details: [
-				`${this.update.currentVersion} → ${this.update.version}`,
+				`${since} → ${this.update.version}`,
 				this.update.body?.trim(),
 			]
 				.filter(Boolean)

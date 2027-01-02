@@ -579,3 +579,175 @@ fn transcript_person_views_controls_quiet_devices() {
         vec![hub.phone_id()]
     );
 }
+
+#[test]
+fn catalog_and_personal_recent_notify_alert_wake_observer_with_pre_read_timestamp() {
+    use crate::agent_chat::{BackendFailure, ChatChanges};
+    use crate::alerts::AlertWakeObserver;
+    use crate::permission::Asks;
+    use crate::personal::PersonalBackend;
+    use crate::test_hub::BOX_ID;
+    use dure_hub_protocol::catalog;
+    use dure_hub_protocol::personal::{
+        self as personal_wire, PersonalKind, PersonalQuery, PersonalRange, RecentAfter,
+    };
+    use std::io::Write as _;
+    use std::time::{Duration, Instant};
+
+    struct RecordedWakes {
+        catalog_reads: Mutex<Vec<(String, Instant)>>,
+        personal_reads: Mutex<Vec<(String, Instant)>>,
+    }
+
+    impl AlertWakeObserver for RecordedWakes {
+        fn phone_read_catalog(&self, device_id: &str, asked_at: Instant) {
+            self.catalog_reads
+                .lock()
+                .unwrap()
+                .push((device_id.to_owned(), asked_at));
+        }
+
+        fn phone_read_personal(&self, device_id: &str, asked_at: Instant) {
+            self.personal_reads
+                .lock()
+                .unwrap()
+                .push((device_id.to_owned(), asked_at));
+        }
+    }
+
+    struct DelayedPersonal {
+        inside_request_at: Mutex<Vec<Instant>>,
+        reply: Mutex<serde_json::Value>,
+    }
+
+    impl PersonalBackend for DelayedPersonal {
+        fn has_any(&self) -> bool {
+            true
+        }
+
+        fn request(
+            &self,
+            _operation: &str,
+            _body: serde_json::Value,
+            _within: Duration,
+            _asks: Asks<'_>,
+        ) -> Result<serde_json::Value, BackendFailure> {
+            std::thread::sleep(Duration::from_millis(2));
+            self.inside_request_at.lock().unwrap().push(Instant::now());
+            Ok(self.reply.lock().unwrap().clone())
+        }
+
+        fn changes(&self, _within: Duration) -> Result<ChatChanges, BackendFailure> {
+            Err(BackendFailure {
+                code: "team_not_hosted".into(),
+                message: "unused".into(),
+            })
+        }
+    }
+
+    let wakes = Arc::new(RecordedWakes {
+        catalog_reads: Mutex::default(),
+        personal_reads: Mutex::default(),
+    });
+    let personal = Arc::new(DelayedPersonal {
+        inside_request_at: Mutex::default(),
+        reply: Mutex::new(serde_json::json!({
+            "schemaVersion": 1,
+            "answer": { "answer": "recent", "with": { "items": [] } }
+        })),
+    });
+
+    let hub = TestHub::start(|services| {
+        services
+            .serving_personal(Arc::clone(&personal) as Arc<dyn PersonalBackend>)
+            .observing_alert_wakes(Arc::clone(&wakes) as Arc<dyn AlertWakeObserver>)
+    });
+
+    // 1. Catalog read notifies `phone_read_catalog` with a timestamp from before reply completion.
+    let before_catalog = Instant::now();
+    let mut tls = hub.ask(HubRequest::Catalog);
+    let _catalog = catalog::read(&mut tls).unwrap();
+    let after_catalog = Instant::now();
+    drop(tls);
+    // Allow dispatch thread to finish calling `phone_read_catalog`.
+    for _ in 0..50 {
+        if !wakes.catalog_reads.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let catalog_reads = wakes.catalog_reads.lock().unwrap().clone();
+    assert_eq!(catalog_reads.len(), 1);
+    assert_eq!(catalog_reads[0].0, hub.phone_id());
+    assert!(catalog_reads[0].1 >= before_catalog && catalog_reads[0].1 <= after_catalog);
+
+    // Helper for PersonalQueryV1 requests.
+    let ask_personal = |box_id: &str, query: &PersonalQuery| {
+        let mut tls = hub.ask(HubRequest::PersonalQueryV1 {
+            box_id: box_id.to_owned(),
+        });
+        let framed = personal_wire::encode_query(query).unwrap();
+        tls.write_all(&framed).unwrap();
+        personal_wire::read_answer(&mut tls).unwrap()
+    };
+
+    // 2. First-page own-box DM recent query notifies `phone_read_personal` with `asked_at <= inside_request_at`.
+    let _ = ask_personal(
+        BOX_ID,
+        &PersonalQuery::Recent {
+            kinds: vec![PersonalKind::Dm],
+            limit: 50,
+            after: None,
+        },
+    );
+    for _ in 0..50 {
+        if !wakes.personal_reads.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let personal_reads = wakes.personal_reads.lock().unwrap().clone();
+    assert_eq!(personal_reads.len(), 1);
+    assert_eq!(personal_reads[0].0, hub.phone_id());
+    let inside_at = personal.inside_request_at.lock().unwrap()[0];
+    assert!(
+        personal_reads[0].1 <= inside_at,
+        "asked_at must be captured before PersonalBackend::request runs"
+    );
+
+    // 3. Paginated `after: Some(...)`, non-DM kinds, Timeline, and refused documents must NOT notify.
+    let _ = ask_personal(
+        BOX_ID,
+        &PersonalQuery::Recent {
+            kinds: vec![PersonalKind::Dm],
+            limit: 50,
+            after: Some(RecentAfter {
+                at_ms: 1,
+                conversation: "c-1".into(),
+            }),
+        },
+    );
+    let _ = ask_personal(
+        BOX_ID,
+        &PersonalQuery::Timeline {
+            conversation: "c-1".into(),
+            range: PersonalRange::Latest,
+            limit: 20,
+            reads: Vec::new(),
+        },
+    );
+    *personal.reply.lock().unwrap() = serde_json::json!({
+        "schemaVersion": 1,
+        "refused": { "refused": "unavailable" }
+    });
+    let _ = ask_personal(
+        BOX_ID,
+        &PersonalQuery::Recent {
+            kinds: vec![PersonalKind::Dm],
+            limit: 50,
+            after: None,
+        },
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(wakes.personal_reads.lock().unwrap().len(), 1);
+}

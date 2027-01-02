@@ -27,6 +27,8 @@ const ORCHESTRATION_RETRY_BUDGET_MS = 12_000;
  * connection drop cannot duplicate an effect. */
 const IDEMPOTENT_READ_METHODS = new Set([
   "agent_goal.get",
+  "agent_scope.get",
+  "agent_scope.history",
   "dispatch.context.get",
   "dispatch.context.get.batch",
   "dispatch.context.get.exact-session",
@@ -183,6 +185,7 @@ export async function requestOrchestrationThroughBackendProfile(
         operation: "orchestration.invoke",
         body: request,
         requiredCapabilities: ["orchestration.invoke",
+          ...(["agent_scope.get", "agent_scope.history"].includes(request.method) ? ["agent_scope.v1"] : []),
           ...(["dispatch.deadline.set", "dispatch.deadline.get"].includes(request.method) ? ["orchestration.dispatch.deadline_v1"] : []),
           ...(request.method === "interaction.progress" ? ["orchestration.interaction.progress_v1"] : []),
         ],

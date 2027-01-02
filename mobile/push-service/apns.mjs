@@ -22,6 +22,8 @@ const BODY = {
   failure: "notifications.push.failureBody",
 };
 export const ALERT_KINDS = Object.freeze(Object.keys(BODY));
+/** Silent background wake asking the phone to check which alerts still stand (#5689). */
+export const RECONCILE_KIND = "reconcile";
 /** A message that names no agent came from a command (`dure notify` outside one). */
 const COMMAND_MESSAGE_BODY = "notifications.push.commandMessageBody";
 /** 400 reasons that mean the token can never be delivered in that environment. */
@@ -68,10 +70,10 @@ export function createApnsSender({ key, keyId, teamId, openConnection = connect,
     return session;
   };
 
-  // One alert to one device. `accepted`, `unregistered` (APNs will never
+  // One notification to one device. `accepted`, `unregistered` (APNs will never
   // deliver to this token: 410 Unregistered, or 400 BadDeviceToken or
   // DeviceTokenNotForTopic) or `unavailable`.
-  const deliver = ({ environment, token: device, expiresIn, collapseId, body }) => new Promise((resolve) => {
+  const deliver = ({ environment, token: device, pushType = "alert", priority = "10", expiresIn, collapseId, body }) => new Promise((resolve) => {
     let request;
     let settled = false;
     const finish = (result) => {
@@ -92,8 +94,8 @@ export function createApnsSender({ key, keyId, teamId, openConnection = connect,
         ":path": `/3/device/${device}`,
         authorization: `bearer ${token()}`,
         "apns-topic": TOPIC,
-        "apns-push-type": "alert",
-        "apns-priority": "10",
+        "apns-push-type": pushType,
+        "apns-priority": priority,
         "apns-expiration": String(Math.floor(now() / 1000) + expiresIn),
         "apns-collapse-id": collapseId,
         "content-type": "application/json",
@@ -195,6 +197,26 @@ export function createApnsSender({ key, keyId, teamId, openConnection = connect,
         body: JSON.stringify({
           aps: { alert: { title: "Dure", body: catalog["notifications.push.setupBody"] } },
           dure: { challenge: nonce, key },
+        }),
+      });
+    },
+    /**
+     * Silent background wake asking the phone to check which alerts from
+     * `sender` still stand (#5689). Separate from `send()` so it can never
+     * carry alert text, sound, category or mutable-content.
+     */
+    reconcile(subscription, sender) {
+      const hub = sender.replace(/=+$/, "");
+      return deliver({
+        environment: subscription.environment,
+        token: subscription.token,
+        pushType: "background",
+        priority: "5",
+        expiresIn: 3600,
+        collapseId: createHash("sha256").update(`${hub}\0reconcile`).digest("hex"),
+        body: JSON.stringify({
+          aps: { "content-available": 1 },
+          dure: { hub, kind: RECONCILE_KIND },
         }),
       });
     },

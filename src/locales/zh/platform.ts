@@ -1,6 +1,13 @@
 export const platform: Record<string, string> = {
 	"platform.updater.installed": "Dure {version} 已安装",
 	"platform.updater.reminder": "Dure {version} 已就绪",
+	"platform.whatsNew.title": "更新内容",
+	"platform.whatsNew.since": "{version} 之后",
+	"platform.whatsNew.more": "还有 {count} 项",
+	"platform.whatsNew.onlyInternalSince": "{version} 之后只有内部更改。",
+	"platform.whatsNew.onlyInternal": "{version} 只有内部更改。",
+	"platform.whatsNew.area.commandLine": "命令行",
+	"platform.whatsNew.area.elsewhere": "其他",
 	"platform.updater.versionReady": "Dure {version} 已就绪。",
 	"platform.externalOpen.failed": "无法打开链接：{error}",
 	"platform.updater.updateAvailable": "有可用更新",

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { compareVersions, parseVersion } from "./release-version.mjs";
+import { isWhatsNewList } from "./whats-new.mjs";
 
 /** The two update feeds in the compatibility repository (#2865). Beta gets
  * every version at once; Stable only one that `release-public.mjs stable`
@@ -40,7 +41,8 @@ function manifest(bytes, channel = "beta") {
   const expected = ["darwin-aarch64", ...(linux ? LINUX_UPDATER_PACKAGES.map((entry) => entry.platform) : [])];
   if (
     value.channel !== channel ||
-    Object.keys(value).sort().join() !== "channel,platforms,pub_date,version" ||
+    Object.keys(value).filter((key) => key !== "whats_new").sort().join() !== "channel,platforms,pub_date,version" ||
+    (Object.hasOwn(value, "whats_new") && !isWhatsNewList(value.whats_new)) ||
     typeof value.pub_date !== "string" || !Number.isFinite(Date.parse(value.pub_date)) ||
     !version.every(Number.isSafeInteger) ||
     platforms.join() !== expected.join() ||

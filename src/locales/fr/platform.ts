@@ -1,6 +1,13 @@
 export const platform: Record<string, string> = {
 	"platform.updater.installed": "Dure {version} est installé",
 	"platform.updater.reminder": "Dure {version} est prêt",
+	"platform.whatsNew.title": "Nouveautés",
+	"platform.whatsNew.since": "Depuis la version {version}",
+	"platform.whatsNew.more": "{count} de plus",
+	"platform.whatsNew.onlyInternalSince": "Depuis la version {version}, uniquement des changements internes.",
+	"platform.whatsNew.onlyInternal": "La version {version} ne contient que des changements internes.",
+	"platform.whatsNew.area.commandLine": "Ligne de commande",
+	"platform.whatsNew.area.elsewhere": "Autres",
 	"platform.updater.versionReady": "Dure {version} est prêt.",
 	"platform.externalOpen.failed": "Impossible d'ouvrir le lien : {error}",
 	"platform.updater.updateAvailable": "Mise à jour disponible",
