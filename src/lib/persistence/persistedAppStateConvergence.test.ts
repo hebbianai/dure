@@ -2148,6 +2148,27 @@ describe("agent pin convergence", () => {
 		});
 	});
 
+	it("keeps a committed interior drag-to-pin order when another window concurrently moves a pin (#5685)", () => {
+		const third = agent("agent-third", home.id, "session-third");
+		const fourth = agent("agent-fourth", home.id, "session-fourth");
+		const a = agentPinKey("local", first.id);
+		const b = agentPinKey("local", second.id);
+		const c = agentPinKey("local", third.id);
+		const d = agentPinKey("local", fourth.id);
+		const base = appState({
+			projects: [home],
+			agents: [first, second, third, fourth],
+			pinnedPanes: { [a]: true, [b]: true, [c]: true },
+		});
+		// Local moves C to the top while remote already committed dragging new pin D above A.
+		// Both count as explicit order changes in mergeDurableOrder, so remote's order stays and local's move is dropped.
+		const localMove = { ...base, pinnedPanes: { [c]: true, [a]: true, [b]: true } };
+		const remoteDragIn = { ...base, pinnedPanes: { [d]: true, [a]: true, [b]: true, [c]: true } };
+
+		const merged = convergePersistedAppState(base, localMove, remoteDragIn);
+		expect(Object.keys(merged.pinnedPanes)).toEqual([d, a, b, c]);
+	});
+
 	it("reads and preserves pins written by an older app without a separate order field (#5685)", () => {
 		const third = agent("agent-third", home.id, "session-third");
 		const a = agentPinKey("local", first.id);
