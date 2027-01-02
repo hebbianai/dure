@@ -434,7 +434,9 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
         Err(error) => eprintln!("[hub] {error}"),
     }
     let state = app.state::<HubState>();
-    tauri::async_runtime::spawn(super::phone_servers::watch(app.clone()));
+    if super::phone_servers::RECORDS_HERE {
+        tauri::async_runtime::spawn(super::phone_servers::watch(app.clone()));
+    }
     for device_id in removed_phones(app, &state).ids() {
         tauri::async_runtime::spawn(go_on_removing(app.clone(), device_id));
     }

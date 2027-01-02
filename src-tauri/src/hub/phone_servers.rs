@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// The app can't find Hmux on Windows yet, so a removal there couldn't take a
+/// key back. Until it can, no key is recorded there and no removal waits.
+pub(super) const RECORDS_HERE: bool = !cfg!(windows);
+
 trait Hub: Sync {
     fn phones(&self) -> Result<Vec<PairedDevice>, ()>;
     fn ask(&self, id: &str, ask: bool) -> Result<(), ()>;
