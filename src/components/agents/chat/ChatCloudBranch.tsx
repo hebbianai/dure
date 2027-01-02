@@ -40,10 +40,19 @@ export function ChatCloudResult({ result, rowKey }: { result: CloudResult; rowKe
 	return (
 		<ChatSystemRow
 			icon={GitBranch}
-			attention={!result.here}
+			attention={!result.here || !!result.warning}
 			disclosureKey={`cloud-result:${rowKey}`}
 			wraps
-			line={<BranchSentence says={result} />}
+			line={
+				<span className="min-w-0">
+					<BranchSentence says={result} />
+					{result.warning && (
+						<span data-selectable className="mt-1 block break-words text-foreground">
+							{result.warning}
+						</span>
+					)}
+				</span>
+			}
 		/>
 	);
 }

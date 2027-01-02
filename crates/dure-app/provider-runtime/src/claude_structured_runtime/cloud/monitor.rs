@@ -271,7 +271,8 @@ impl Monitor {
                     delay = interval;
                     continue;
                 }
-                let brought = destination::bring_result(&cwd, &branch, &result.sha).await;
+                let brought =
+                    destination::bring_result(&cwd, &branch, &result.sha, &forge, &journal).await;
                 // The agent pushed again since GitHub was read: read it again.
                 if brought.state == AgentCloudResultStateV1::Different {
                     delay = interval;

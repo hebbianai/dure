@@ -505,7 +505,8 @@ if (goesOn) {
 			: {},
 	});
 }
-const cloudResult = scene.match(/^cloud_result_(.+)$/)?.[1];
+// `_address` warns of one commit in a public repository, `_addresses` of more than it names where Dure can't tell who sees it.
+const [, cloudResult, addresses] = scene.match(/^cloud_result_(.+?)(_address(?:es)?)?$/) ?? [];
 if (cloudResult) {
 	const branch = "codex/dure-3f9a1c07b2d84e6f5a10";
 	const commit = "8d2f6b1e4c7a90352d1b6f8e0a4c9b7d3e5f1a26";
@@ -526,7 +527,17 @@ if (cloudResult) {
 				type: "provider_evidence",
 				namespace: "dure",
 				kind: "cloud_result",
-				value: { branch, commit, state: cloudResult },
+				value: {
+					branch,
+					commit,
+					state: cloudResult,
+					...(addresses && {
+						addressWarning:
+							addresses === "_address"
+								? { repository: "public", count: 1, commits: [commit] }
+								: { repository: "unknown", count: 23, commits: Array.from({ length: 20 }, (_, at) => commit.slice(at) + commit.slice(0, at)) },
+					}),
+				},
 			},
 			"qa-message",
 		),
