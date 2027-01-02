@@ -4,7 +4,7 @@
 mod support;
 
 use dure_team::conversation::Visibility;
-use dure_team::host::{Command, FoundingName, Refusal, Reply};
+use dure_team::host::{Answer, Command, FoundingName, Query, Refusal, Reply};
 use dure_team::id::Handle;
 use dure_team::identity::{Change, Member};
 use dure_team::policy::{Attested, DenyReason};
@@ -86,6 +86,35 @@ fn a_link_prevents_overlapping_invitations() {
 }
 
 #[test]
+fn only_a_live_work_link_without_a_waiting_join_is_offered_for_withdrawal() {
+    let read = |team: &Team| {
+        let pending = Query::PendingJoins {
+            after: None,
+            limit: 1,
+        };
+        let Ok(Answer::PendingJoins(page)) = team.ask("mina", &pending) else {
+            panic!("the founder reads pending joins");
+        };
+        page.withdrawable.map(|signed| signed.statement.key)
+    };
+    let mut ordinary = Team::founded("mina");
+    ordinary.invite("Theo", "organization.member", &[]);
+    assert_eq!(read(&ordinary), None);
+    let mut team = questions();
+    let first = team.invite("Theo", "organization.member", &["questions"]);
+    let key = first.keys().invite_key;
+    assert_eq!(read(&team), Some(key));
+    let cancel = Command::CancelInvite { key };
+    assert_eq!(team.run("mina", &cancel), Ok(Reply::Done));
+    assert_eq!(read(&team), None);
+    let next = team.invite("Ada", "organization.member", &["questions"]);
+    assert_eq!(team.run("mina", &cancel), Ok(Reply::Done));
+    assert_eq!(read(&team), Some(next.keys().invite_key));
+    team.ask_to_join(&next);
+    assert_eq!(read(&team), None);
+}
+
+#[test]
 fn a_join_in_progress_still_holds_the_guest_place() {
     let mut team = questions();
     let theo = team.invite("Theo", "organization.member", &["questions"]);
@@ -157,6 +186,10 @@ fn an_expired_join_cannot_preempt_its_replacement() {
     assert_eq!(
         team.run_at("mina", NOW + 10, &late),
         Err(Refusal::InviteExpired)
+    );
+    assert_eq!(
+        team.run_at("mina", NOW + 9, &late),
+        Err(Refusal::NotInOrganization)
     );
 }
 

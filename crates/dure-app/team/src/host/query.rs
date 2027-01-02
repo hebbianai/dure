@@ -485,9 +485,7 @@ pub(super) fn answer_framed(
                     action::CONVERSATION_CREATE => {
                         host.channel_available(&actor, Visibility::Private)
                     }
-                    action::MEMBER_INVITE => host
-                        .replaceable_invite(&actor, caller.context.now_ms)
-                        .is_ok(),
+                    action::MEMBER_INVITE => host.can_invite(&actor),
                     _ => true,
                 })
                 .map(|(action, _)| action.clone())

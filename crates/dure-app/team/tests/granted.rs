@@ -41,7 +41,10 @@ fn work_shows_only_the_grants_still_available_to_each_person() {
     let owner = granted(&team, "mina");
     assert!(owner.contains(&"member.invite".into()));
     assert!(!owner.contains(&"conversation.create".into()));
-    team.add_to("theo", "organization.member", &["questions"]);
+    let link = team.invite("theo", "organization.member", &["questions"]);
+    assert!(granted(&team, "mina").contains(&"member.invite".into()));
+    team.ask_to_join(&link);
+    team.confirm("mina", "theo");
     for person in ["mina", "theo"] {
         let grants = granted(&team, person);
         for action in [
