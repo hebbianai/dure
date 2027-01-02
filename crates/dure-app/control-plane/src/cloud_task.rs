@@ -165,6 +165,15 @@ fn path_end(c: char) -> bool {
         )
 }
 
+// What a relative path can go through. Chinese or Japanese text can stand
+// directly before a path, and so can a written-out line end.
+fn folder(name: &str) -> bool {
+    matches!(name, "." | ".." | "~")
+        || name.ends_with(|c| word(c) && c < '\u{250}')
+            && name.contains(char::is_alphanumeric)
+            && !["\\n", "\\r", "\\t"].iter().any(|end| name.ends_with(end))
+}
+
 // A home folder begins a path. Inside one, `home` and `Users` are ordinary folder names.
 // What isn't plainly such a folder leaves the home folder found.
 fn inside_path(before: &str) -> bool {
@@ -172,24 +181,27 @@ fn inside_path(before: &str) -> bool {
         .rsplit(|c| (c != ':' && path_end(c)) || c == '=')
         .next()
         .unwrap_or_default();
-    let parent = token.rsplit(':').next().unwrap_or_default();
-    let folder = parent.rsplit('/').next().unwrap_or_default();
-    // Chinese or Japanese text can stand directly before a path, and so can a written-out line end.
-    let named = matches!(folder, "." | ".." | "~")
-        || folder.ends_with(|c| word(c) && c < '\u{250}')
-            && folder.contains(char::is_alphanumeric)
-            && !["\\n", "\\r", "\\t"]
-                .iter()
-                .any(|end| folder.ends_with(end));
-    if !named && !(parent.ends_with('*') && parent.contains('/')) {
-        return false;
-    }
-    // An option or a variable directly before it: -I/Users/…, $ROOT/home/…
-    if parent.starts_with(['-', '$']) && !parent.contains('/') {
+    let mut parent = token.rsplit(':').next().unwrap_or_default();
+    if !folder(parent.rsplit('/').next().unwrap_or_default())
+        && !(parent.ends_with('*') && parent.contains('/'))
+    {
         return false;
     }
     if let Some((scheme, _)) = token.rsplit_once("://") {
         return scheme.ends_with("http") || scheme.ends_with("https");
+    }
+    // An option, a variable, a diff's sign or text directly before the path: -I/Users/…, $ROOT/home/…
+    let first = parent.split('/').next().unwrap_or_default();
+    if first.starts_with(['-', '$', '+']) || !folder(first) {
+        let rest = &parent[first.len()..];
+        if rest.is_empty() && !first.starts_with('+') {
+            return false;
+        }
+        parent = rest;
+    }
+    // Windows names its Linux systems and other computers after two slashes.
+    if parent.starts_with("//") {
+        return false;
     }
     let root = parent.strip_prefix('/').unwrap_or(parent).split('/').next();
     let port = parent != token
