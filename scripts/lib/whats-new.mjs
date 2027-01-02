@@ -63,6 +63,10 @@ function readTitle(title) {
   return area && area !== "elsewhere" ? { type: "feat", scope: placed[1], text: placed[2] } : { scope: "", text: title };
 }
 
+const LEFT_OUT = /^\W*none\W*$/i;
+/** A heading, a list, a quote, code, a `Name:` line or a link to an issue. */
+const OTHER_LINE = /^\s*(?:[#>|`~]|[-*+]\s|\*\*|\d+[.)]\s|[A-Z][\w'’ -]{0,40}:(?:\s|$)|(?:refs|closes|fixes|resolves)\s+\S*#\d)/i;
+
 /** What the author wrote after "What's new:", or undefined. */
 function authorLine(body) {
   const lines = body
@@ -72,17 +76,19 @@ function authorLine(body) {
     .split("\n");
   const first = lines.findIndex((line) => /^[*_]*What['’]s new:[*_]*\s*[^\s<]/i.test(line));
   if (first < 0) return;
-  let text = lines[first];
-  // GitHub wraps a squash message at 72 characters: the next line goes on with
-  // the sentence when its first word had no room on this one.
-  for (let at = first; lines[at + 1]?.trim() && lines[at].length + 1 + words(lines[at + 1])[0].length > 72; at += 1)
-    text += ` ${lines[at + 1].trim()}`;
-  return text.replace(/^[^:]*:[*_]*\s*/, "");
+  let text = lines[first].replace(/^[^:]*:[*_]*\s*/, "").trim();
+  // The author or GitHub may have wrapped it: it goes on until the sentence
+  // ends, or something else begins.
+  for (let at = first + 1; lines[at]?.trim() && !/[.!?][*_`"')]*$/.test(text) && !LEFT_OUT.test(text) && !OTHER_LINE.test(lines[at]); at += 1)
+    text += ` ${lines[at].trim()}`;
+  return text;
 }
 
 /** One plain line, without issue and pull request numbers. */
 function sentence(text) {
+  // Cut first: the patterns take long on a very long line.
   const plain = text
+    .slice(0, SENTENCE_LENGTH * 4)
     .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
     .replace(/\s*\([^()]*#\d+[^()]*\)/g, "")
     .replace(/(?:(?:^|\s+)(?:and|before|after|since|from|see|in|of|for|with))*(?:^|\s+)#\d+\b/gi, "")
@@ -99,7 +105,7 @@ function readChange({ title, body, files }, version) {
   const { type, scope, text } = readTitle(title);
   const said = authorLine(body);
   if (said !== undefined) {
-    if (/^\W*none\W*$/i.test(said)) return { out: "author" };
+    if (LEFT_OUT.test(said)) return { out: "author" };
   } else {
     if (!["feat", "fix"].includes(type)) return { out: "type" };
     if (files.every((file) => DEVELOPER_FILE.some((pattern) => pattern.test(file)))) return { out: "files" };

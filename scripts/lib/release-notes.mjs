@@ -12,6 +12,7 @@
 import { spawnSync } from "node:child_process";
 import { OLDER_READER_LIMITS, OLDER_READER_NOTICES } from "../../cli/lib/older-readers.mjs";
 import { RELEASE_REPOSITORY, listReleases } from "./public-release-contract.mjs";
+import { compareVersions, isReleaseTag } from "./release-version.mjs";
 import { collectWhatsNew, releasePageLines } from "./whats-new.mjs";
 
 const BUILD_IDENTITY_PATH = "cli/lib/control-plane-build-identity.json";
@@ -121,12 +122,25 @@ export function releaseSource(sha, { cwd, env = process.env } = {}) {
   };
 }
 
-/** The notes of every published release; a draft's notes no one has read.
+/** Every published release's tag and notes; a draft's notes no one has read.
  * `read(route)` answers a GitHub API route. */
-export function publishedReleaseNotes(read) {
+export function publishedReleases(read) {
   return listReleases(read)
     .filter((entry) => entry?.draft === false)
-    .map((entry) => String(entry.body ?? ""));
+    .map((entry) => ({ tag: String(entry.tag_name ?? ""), notes: String(entry.body ?? "") }));
+}
+
+/** The changes since the last version published before this one, also those of
+ * a version between them that stayed a draft. */
+function changesToPublish({ version, sourceSha, published, env }) {
+  const earlier = published
+    .filter(({ tag }) => isReleaseTag(tag) && compareVersions(tag.slice(1), version) < 0)
+    .map(({ tag }) => tag.slice(1))
+    .sort(compareVersions);
+  const last = earlier.at(-1);
+  return collectWhatsNew({ env, head: sourceSha, version }).filter((entry) =>
+    last ? compareVersions(entry.version, last) > 0 : entry.version === version,
+  );
 }
 
 /** The notes `tag`'s draft is created with, from the release's checkout in the
@@ -142,12 +156,10 @@ export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification,
   const signing = linux
     ? "The macOS app is Developer ID signed, notarized and stapled. The Linux AppImage and Debian packages, and the backend archives that dure backend install sends to Linux hosts, carry the same updater signature as the macOS archive; they are not signed by a Linux distribution."
     : "Developer ID signed; the app is notarized and stapled.";
-  const compatibility = releaseCompatibilityNotes(releaseSource(sourceSha, { env }), publishedReleaseNotes(read))
+  const published = publishedReleases(read);
+  const compatibility = releaseCompatibilityNotes(releaseSource(sourceSha, { env }), published.map(({ notes }) => notes))
     .map((note) => `- ${note}\n`)
     .join("");
-  const version = tag.slice(1);
-  const whatsNew = releasePageLines(
-    collectWhatsNew({ env, head: sourceSha, version }).filter((entry) => entry.version === version),
-  );
+  const whatsNew = releasePageLines(changesToPublish({ version: tag.slice(1), sourceSha, published, env }));
   return `Dure ${tag} Public Beta for ${platforms}.\n\n${signing} Installation and restart require your explicit action.\n\n${whatsNew && `What's new:\n${whatsNew}\n`}${compatibility && `Compatibility:\n${compatibility}\n`}${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
 }

@@ -11,6 +11,7 @@ import { normalizePersistedState, persistedSlice } from "@/lib/persistence/persi
 import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { classifyAppCompatibility } from "@/lib/platform/backendCompatibility";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { frontendRuntimeObservation } from "@/lib/platform/frontendRuntimeObservation";
 import { resetUpdateNotices } from "@/lib/updates/updateNotice";
 import type { WhatsNewEntry } from "@/lib/updates/whatsNew";
@@ -66,8 +67,12 @@ function ranBefore(version: string | undefined, prefs = {}) {
 	});
 }
 
+const backend = (shown: Partial<typeof NO_PREVIOUS_BACKEND>) =>
+	act(() => usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, ...shown } }));
+
 beforeEach(() => {
 	vi.useFakeTimers({ now });
+	backend({ start: "up" });
 	vi.spyOn(folders, "useFolderQuestions").mockReturnValue([]);
 	vi.spyOn(folderEvents, "onFolderTrustedOnPhone").mockResolvedValue(vi.fn());
 	setLang("en");
@@ -88,6 +93,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.useRealTimers();
 	useBackendCompatibilityStore.setState({ compatibility: null });
+	usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND });
 	useStore.setState({ uiPrefs: DEFAULT_UI_PREFS });
 	setLang("ko");
 });
@@ -166,6 +172,33 @@ it("keeps its list behind another window and gives the corner to an agent's ques
 	view.rerender(<Toaster />);
 	await settle();
 	expect(line()).toBeNull();
+});
+
+it("waits until this computer's backend is up and stays through a later restart of it", async () => {
+	for (const shown of [{}, { start: "starting" }, { start: "up", updatingData: true }, { start: "failed" }] as const) {
+		backend(shown);
+		await start("0.3.179");
+		expect(line(), JSON.stringify(shown)).toBeNull();
+		expect(prefs()?.unsaid).toBe(true);
+	}
+	backend({ start: "up" });
+	await settle();
+	expect(line()).toBe("Dure 0.3.179 is installed");
+	backend({ start: "starting" });
+	expect(line()).toBe("Dure 0.3.179 is installed");
+});
+
+it("gives the keyboard back to where the person was", async () => {
+	const composer = document.body.appendChild(document.createElement("textarea"));
+	await start("0.3.179");
+	composer.focus();
+	act(() => button("What's new")!.focus());
+	fireEvent.click(button("What's new")!);
+	await settle();
+	fireEvent.keyDown(screen.getByRole("dialog", { name: "What's new" }), { key: "Escape" });
+	await settle();
+	expect(document.activeElement).toBe(composer);
+	composer.remove();
 });
 
 it("survives a restart before it was seen", async () => {

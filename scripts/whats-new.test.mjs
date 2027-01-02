@@ -178,6 +178,21 @@ describe("the author's line", () => {
     );
   });
 
+  it("is whole again when the author wrapped it, and ends where something else begins", () => {
+    for (const rest of ["", "\n\nMore.", "\n## Verification", "\n- a list", "\nRefs #12", "\nVerified: all"])
+      expect(read("feat(work): x (#13)", { body: `What's new: an agent that waits for its limit\nsays when it goes on${rest}` }).text, rest).toBe(
+        "An agent that waits for its limit says when it goes on",
+      );
+    expect(read("feat(work): x (#13)", { body: "What's new: It goes on.\nThis is for people." }).text).toBe("It goes on");
+    expect(read("feat(work): x (#13)", { body: "What's new: none\nIt is switched off." })).toBe("author");
+  });
+
+  it("is cut before a very long line can slow a build", () => {
+    const started = Date.now();
+    expect(read("feat(work): x (#13)", { body: `What's new: a ${"(#1".repeat(30_000)}` }).text.length).toBeLessThanOrEqual(240);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it("is not the template's empty line, its comment, an example or a quote", () => {
     for (const body of [
       "What's new:\n\n## Verification",

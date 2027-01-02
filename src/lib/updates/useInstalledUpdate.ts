@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { t, tAround } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
 import { keepOpenLine, readOpenLine, whenLineShown } from "@/lib/updates/updateLine";
 import { useWhatsNew } from "@/lib/updates/useWhatsNew";
@@ -12,7 +13,10 @@ const OPEN = "dure:open-installed-update";
  * said when it was on screen; until somebody closes it, it only steps aside
  * for what comes first, `covered`. `ready`, the line about a newer version,
  * ends it, and so does opening its list: the line then stays only to hold the
- * list, also while the window is out of sight behind a pull request. */
+ * list, also while the window is out of sight behind a pull request.
+ *
+ * A new line waits until this computer's backend is up (#4418), and keeps the
+ * corner for itself meanwhile. One that was said stays through a restart. */
 export function useInstalledUpdate(
 	main: boolean,
 	{ visible, covered, ready }: { visible: boolean; covered: boolean; ready: boolean },
@@ -25,8 +29,11 @@ export function useInstalledUpdate(
 	const record = version && saved?.version === version && !worktreeReleaseProfile() ? saved : undefined;
 	const due = !!record && (record.unsaid === true || open === version);
 	const held = covered || (!visible && !listOpen);
-	const takesCorner = due && !held && !ready;
-	const whatsNew = useWhatsNew(version || null, takesCorner);
+	const start = usePreviousBackendStore(({ shown }) => (shown.updatingData ? "starting" : shown.start));
+	const unsaid = record?.unsaid === true;
+	const takesCorner = due && !held && !ready && !(unsaid && start === "failed");
+	const shows = takesCorner && (!unsaid || start === "up");
+	const whatsNew = useWhatsNew(version || null, shows);
 
 	function say(showing: boolean) {
 		const state = useStore.getState();
@@ -46,7 +53,7 @@ export function useInstalledUpdate(
 	}, [held, covered, ready, open, listOpen]);
 
 	// The corner is taken while the list loads, so nothing flashes before it.
-	if (!takesCorner || !whatsNew) return { takesCorner, line: null };
+	if (!shows || !whatsNew) return { takesCorner, line: null };
 	const [before, after] = tAround("platform.updater.installed", "version");
 	return {
 		takesCorner,

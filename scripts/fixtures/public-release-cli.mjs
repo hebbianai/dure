@@ -269,7 +269,7 @@ export const LINUX_FIXTURE_PACKAGES = Object.freeze([
  * assembled macOS and Linux set, as the draft job stages it. `capabilities` is
  * how many capabilities the source's control plane advertises. */
 export function createPublicReleaseFixture({
-  remoteVersion = true, linux = false, capabilities = 1, earlierTag, sourceTitle = "source",
+  remoteVersion = true, linux = false, capabilities = 1, earlierTag, earlierMessage = "earlier source", sourceTitle = "source",
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-cli-"));
   const repo = path.join(root, "repo"),
@@ -329,7 +329,7 @@ export function createPublicReleaseFixture({
   git("config", "user.name", "Release fixture");
   git("config", "user.email", "release@example.test");
   if (earlierTag) {
-    git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "earlier source");
+    git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", earlierMessage);
     git("tag", earlierTag);
   }
   git("add", ".");

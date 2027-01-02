@@ -62,6 +62,15 @@ describe("What's new", () => {
 		expect(document.activeElement?.textContent).toBe("Change 6");
 	});
 
+	it("unfolds a month of changes in steps", async () => {
+		await open(Array.from({ length: 120 }, (_, at) => entry(at + 1, "work")));
+		fireEvent.click(screen.getByRole("button", { name: "115 more" }));
+		expect(screen.getAllByRole("link")).toHaveLength(55);
+		expect(document.activeElement?.textContent).toBe("Change 6");
+		fireEvent.click(screen.getByRole("button", { name: "65 more" }));
+		expect(document.activeElement?.textContent).toBe("Change 56");
+	});
+
 	it("opens an entry's pull request like other links and shows its words as they are", async () => {
 		const opened = vi.spyOn(links, "openExternalUrl").mockResolvedValue();
 		await open([entry(5673, "work", { text: "`dure` <b>x</b> @name" })]);

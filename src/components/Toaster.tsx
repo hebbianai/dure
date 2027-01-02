@@ -21,7 +21,7 @@ import {
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { LocalNetworkNotice } from "@/components/settings/LocalNetworkNotice";
 import { SignInExpiryNotice } from "@/components/settings/SignInExpiryNotice";
-import { WhatsNewPopoverContent } from "@/components/settings/WhatsNewList";
+import { WhatsNewPopover } from "@/components/settings/WhatsNewList";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { useLocalNetworkNotice } from "@/lib/settings/useLocalNetworkNotice";
 import { useSignInExpiryNotice } from "@/lib/usage/useSignInExpiryNotice";
@@ -172,8 +172,6 @@ function SecretEndNotice({ notice }: { notice: SecretEnd }) {
     </CornerNotice>
   );
 }
-
-const VERSION_ACTION_CLASS = "text-meta font-normal";
 
 /** One small line about Dure's own version: a newer one is ready, or this one
  * was installed. */
@@ -346,27 +344,15 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
               key="ready"
               line={reminder}
               action={
-                <Button size="xs" variant="ghost" className={VERSION_ACTION_CLASS} onClick={reminder.run}>
+                <Button size="xs" variant="ghost" className="text-meta font-normal" onClick={reminder.run}>
                   {reminder.label}
                 </Button>
               }
             />
           ) : installed.line?.list ? (
-            <Popover.Root {...installed.line.list}>
-              <VersionLine
-                key="installed"
-                line={installed.line}
-                anchor={Popover.Anchor}
-                action={
-                  <Popover.Trigger asChild>
-                    <Button size="xs" variant="ghost" className={VERSION_ACTION_CLASS}>
-                      {installed.line.label}
-                    </Button>
-                  </Popover.Trigger>
-                }
-              />
-              <WhatsNewPopoverContent version={installed.line.version} />
-            </Popover.Root>
+            <WhatsNewPopover version={installed.line.version} label={installed.line.label} {...installed.line.list}>
+              {(button) => <VersionLine line={installed.line} anchor={Popover.Anchor} action={button} />}
+            </WhatsNewPopover>
           ) : (
             installed.line && <VersionLine key="installed" line={installed.line} />
           )}

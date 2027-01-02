@@ -1564,6 +1564,17 @@ describe("what's new on the release page (#5714)", () => {
     success(value.run(script, "verify", "v0.2.29"));
   });
 
+  test("also lists what a version in between brought that stayed a draft", () => {
+    const value = fixture({
+      earlierTag: "v0.2.28",
+      earlierMessage: "feat(work): a thing (#11)\n\nWhat's new: A thing of the version in between.",
+      sourceTitle: "feat(work): a new thing (#12)",
+    });
+    value.change({ extraReleases: [{ id: 7, tag_name: "v0.2.27", draft: false, body: "" }] });
+    success(stage(value));
+    expect(value.state().release.body).toMatch(/What's new:\n- A new thing .*\n- A thing of the version in between .*\n\n/);
+  });
+
   test("leaves the section out when the history can't tell, and stages all the same", () => {
     const value = fixture({ sourceTitle: "feat(work): a new thing (#12)" });
     const result = stage(value);

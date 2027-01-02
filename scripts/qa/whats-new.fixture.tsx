@@ -8,6 +8,7 @@ import { Toaster } from "@/components/Toaster";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import { classifyAppCompatibility } from "@/lib/platform/backendCompatibility";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { frontendRuntimeObservation } from "@/lib/platform/frontendRuntimeObservation";
 import type { WhatsNewEntry } from "@/lib/updates/whatsNew";
 import { whatsNewEntries } from "@/lib/updates/whatsNewEntries";
@@ -66,6 +67,7 @@ async function render() {
 		onboardingDismissed: true,
 		appUpdateReminder: { version, since, firstSeenAt: Date.now(), unsaid: true },
 	});
+	usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start: "up" } });
 	useBackendCompatibilityStore.setState({
 		compatibility: classifyAppCompatibility(frontendRuntimeObservation, {
 			name: "Dure", protocolVersion: 1, buildId: version, packageVersion: version, features: [],

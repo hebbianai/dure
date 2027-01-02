@@ -3,7 +3,7 @@
 Describe the problem and the resulting behavior or documentation improvement.
 Link a related issue when one exists (`Closes #123` or `Refs #123`).
 
-<!-- Optional. The app's What's new shows the title of this pull request. To say it better, write one sentence after the colon; `none` leaves the change out. -->
+<!-- Optional. The app's What's new may show the title of this pull request. To say it better, write one sentence after the colon; `none` leaves the change out. -->
 What's new:
 
 ## Verification
