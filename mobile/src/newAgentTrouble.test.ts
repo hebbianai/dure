@@ -12,6 +12,7 @@ describe("a start on the phone that needs the person", () => {
 	it.each([
 		["worktree", "workspace_branch_already_checked_out", undefined, "branchOpen", { branch: "agent/improve-the-sign-in" }],
 		["worktree", "workspace_git_timeout", undefined, "gitTimeout", {}],
+		["worktree", "workspace_git_unavailable", undefined, "gitUnavailableThere", { host: "Laptop" }],
 		["worktree", "workspace_repository_unavailable", undefined, "notRepository", {}],
 		["worktree", "some_code", undefined, "worktree", {}],
 		["structured_launch", "claude_conversation_credential_stale", undefined, "signInSameAccount", {}],
@@ -64,6 +65,14 @@ describe("a start on the phone that needs the person", () => {
 	});
 });
 
+it("says that the computer can't run Git before it has a receipt", () => {
+	const code = "workspace_git_unavailable";
+	expect(newAgentRefusal({ code, message: code, disposition: "terminal" }, "Laptop")).toEqual({
+		next: t("agents.startFailure.gitUnavailableThere", { host: "Laptop" }),
+		details: code,
+	});
+});
+
 it("explains a shutdown refusal in the phone language", () => {
 	const refusal = newAgentRefusal({
 		code: "agent_spawn_provider_unavailable", message: "server text", disposition: "terminal",
@@ -94,4 +103,14 @@ it("explains project_accounts_not_allowed and unreadable refusals by code, never
 		"Dure on Mac Studio can't read Client Portal's accounts, so no agent can start there. Choose them again on that computer, under Settings → Agents.",
 	);
 	expect(unreadable.next).not.toContain("Raw backend");
+});
+
+it.each(["home_path", "email", "login", "private_host", "key"])("uses the phone's own words for a refused cloud retry with %s", (kind) => {
+	const error = { code: "cloud_task_private", message: "Raw backend message", disposition: "terminal" } as const;
+	const refusal = (line: number) => newAgentRefusal({ ...error, details: { findings: [{ kind, line }] } }, "Laptop");
+	// The words continue a sentence elsewhere, and are one here.
+	const why = t(`talk.place.why.${kind}`);
+	expect(refusal(2)).toEqual({ next: `T${why.slice(1)}` });
+	if (kind === "email") expect(refusal(2).next).toBe("The task has an email address, so it wasn't sent to the cloud.");
+	expect(refusal(-1)).toEqual({ next: t("new.cloud.notSent") });
 });

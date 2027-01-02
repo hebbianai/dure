@@ -184,6 +184,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.supply.outputs.sha }}
+          # A release's app lists what changed, which it reads from the history
+          # and the release tags (#5714). Other builds need neither.
+          fetch-depth: ${{ inputs.published-host-tools && '0' || '1' }}
           persist-credentials: false
       - name: Install Linux build and smoke dependencies
         # A build of a commit from before scripts/ci-apt-update.sh updates from

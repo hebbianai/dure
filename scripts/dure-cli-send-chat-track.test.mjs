@@ -178,7 +178,10 @@ describe("dure send to a Chat agent the app lists", () => {
       expect(report).toEqual({ apiVersion: "dure.send/v1", ok: true,
         target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
         receipt: { kind: "structured_chat", delivery: "sent", inputId: start.body.clientMessageId,
-          receiptPath: expect.stringMatching(/message-receipts/) } });
+          receiptPath: expect.stringMatching(/message-receipts/) },
+        timeline: { stage: "woke", queuedAtMs: expect.any(Number),
+          wake: { state: "triggered", atMs: expect.any(Number), reasonCode: null },
+          wokeAtMs: expect.any(Number), readAtMs: null, acknowledgedAtMs: null } });
       expect(readMessageTracking(report.receipt.receiptPath)).toMatchObject({
         apiVersion: "dure.chat-input-tracking/v1", backendId: "local", agentId: "agent-chat",
         interactionSessionId: "claude-chat-conversation", messageIds: { direct: start.body.clientMessageId } });

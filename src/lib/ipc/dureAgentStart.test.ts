@@ -298,3 +298,13 @@ it("checks the suggested model group and sends a terminal preference explicitly"
 			interactionPreference: "native_cli", hasSetupCommand: false },
 	}));
 });
+
+it("marks only a confirmed New start as the person's own press", async () => {
+	const invoke = vi.fn(async (_command: string, _args: Record<string, unknown>) => response({ schemaVersion: 1 }));
+	const client = createAgentStartClient(invoke);
+	const cloud = { ...body, attachments: [], worktree: { kind: "cloud" } };
+	await client.start(cloud, authority);
+	await client.start({ ...cloud, confirmedPromptDigest: `sha256:${"a".repeat(64)}` }, authority);
+	expect(invoke.mock.calls[0][1]).not.toHaveProperty("inputOrigin");
+	expect(invoke.mock.calls[1][1].inputOrigin).toBe("person");
+});

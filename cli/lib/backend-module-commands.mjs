@@ -1,5 +1,6 @@
 // Commands that live in their own module and reach the selected backend:
-// `dure goal`, `dure claim`/`dure claims`, `dure storage` and `dure turn`.
+// `dure goal`, `dure claim`/`dure claims`, `dure reserve`/`dure reservations`,
+// `dure storage` and `dure turn`.
 // Each module parses its own arguments; a usage error it throws exits 2.
 
 const COMMANDS = {
@@ -11,6 +12,10 @@ const COMMANDS = {
     const { runClaimCommand } = await import("./claim-command.mjs");
     return runClaimCommand(name, args, options);
   },
+  reserve: async (args, options, name) => {
+    const { runReserveCommand } = await import("./reserve-command.mjs");
+    return runReserveCommand(name, args, options);
+  },
   storage: async (args, options) => {
     const { runStorageCommand } = await import("./storage-command.mjs");
     return runStorageCommand(args, options);
@@ -21,6 +26,7 @@ const COMMANDS = {
   },
 };
 COMMANDS.claims = COMMANDS.claim;
+COMMANDS.reservations = COMMANDS.reserve;
 
 /** What `dure help` says of these commands, one block in its list. */
 export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch NAME] [--paths PATTERN...] [--check] [--json]
@@ -28,6 +34,10 @@ export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch 
                                       --release --issue N drops one issue. --release drops all for the holder.
   dure claims [--repo PATH | --all] [--json]
                                       List who claimed which issue, branch and paths
+  dure reserve <RESOURCE> --for <DURATION> [--from ISO] [--check] [--json]
+                                      Reserve a named shared resource for a time window (or check availability)
+  dure reservations [<RESOURCE>] [--json]
+                                      List active/upcoming reservations, standing UTC blackouts and precedence
   dure storage [--project PROJECT] [--all] [--json]
                                       Free space and build output per project and worktree (Beta)
   dure storage reclaim [--project PROJECT] [--yes] [--json]

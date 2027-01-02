@@ -20,6 +20,12 @@
 #                              Hmux processes, as after an app update; stop them
 #                              with --stop <root>. Default: a temporary directory
 #                              that is removed afterwards.
+#   DURE_MACOS_SMOKE_LAUNCH_SERVICES
+#                              1 to launch the app through Launch Services
+#                              (`open -n -F`) so macOS assigns the app bundle as
+#                              its own responsible process (needed for session
+#                              starter eligibility in release launch checks).
+#                              Default: 0 (direct exec).
 #   DURE_MACOS_SMOKE_EVIDENCE  directory for the log, screenshot and summary
 #   DURE_MACOS_SMOKE_SECONDS   seconds to wait for each step (default 180)
 set -eu
@@ -38,6 +44,17 @@ owned_processes() {
 }
 
 stop_owned() {
+  # Stop child processes (backend, Hmux hosts, agents) before their session
+  # starter parents so starters exit and boot out their own launchd jobs
+  # cleanly instead of leaving orphaned launchd entries behind.
+  starters=$(owned_listing "$1" | grep -F 'session-starter/' | awk '{ printf "%s ", $1 }' || true)
+  for pid in $(owned_processes "$1"); do
+    case " $starters" in
+      *" $pid "*) continue ;;
+    esac
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  sleep 2
   for pid in $(owned_processes "$1"); do
     kill -TERM "$pid" 2>/dev/null || true
   done
@@ -59,7 +76,9 @@ if [ -z "$app" ] || [ ! -d "$app/Contents/MacOS" ]; then
   exit 2
 fi
 executable="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")"
+real_exe="$(cd "$(dirname "$executable")" && pwd -P)/$(basename "$executable")"
 seconds=${DURE_MACOS_SMOKE_SECONDS:-180}
+launch_services=${DURE_MACOS_SMOKE_LAUNCH_SERVICES:-0}
 evidence=${DURE_MACOS_SMOKE_EVIDENCE:-}
 here=$(cd "$(dirname "$0")" && pwd -P)
 
@@ -89,9 +108,15 @@ fail() {
 
 cleanup() {
   if [ -n "$app_pid" ]; then
-    kill -TERM -- "-$app_pid" 2>/dev/null || true
-    sleep 2
-    kill -KILL -- "-$app_pid" 2>/dev/null || true
+    if [ "$launch_services" = 1 ]; then
+      kill -TERM "$app_pid" 2>/dev/null || true
+      sleep 2
+      kill -KILL "$app_pid" 2>/dev/null || true
+    else
+      kill -TERM -- "-$app_pid" 2>/dev/null || true
+      sleep 2
+      kill -KILL -- "-$app_pid" 2>/dev/null || true
+    fi
   fi
   if [ -n "$evidence" ] && [ -f "$log" ]; then
     cp "$log" "$evidence/"
@@ -120,15 +145,18 @@ has_cli() {
     [ "$(plutil -extract buildId raw -o - "$cli_install/current/install.json" 2>/dev/null)" = "$build" ]
 }
 has_backend() { owned_listing "$root" | grep -Fq "$cli_install/versions/$build/bin/dure-control-plane serve"; }
-
-# The subshell becomes the app in a session of its own, so its process ID is
-# the app's process group.
-(
-  unset HMUX_SESSION_ID HMUX_WORKSPACE_ID
-  export HOME="$root/home" DURE_HOME="$root/dure" HMUX_DISCOVERY_ROOT="$root/discovery" TMPDIR="$root/tmp"
-  exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or die "exec: $!\n"' -- "$executable"
-) >"$log" 2>&1 &
-app_pid=$!
+find_launched_app_pid() {
+  owned_listing "$root" | awk -v exe="$real_exe" '
+    {
+      pid = $1
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+      if ($0 == exe || substr($0, 1, length(exe) + 1) == exe " ") {
+        print pid
+        exit
+      }
+    }
+  '
+}
 
 # How the app ended, once it has, into $ended: its exit status or the signal
 # that stopped it, and the app's last output. When SIGKILL stopped it, also
@@ -137,22 +165,67 @@ app_pid=$!
 # so a complaint counts only beside a kill. It waits in this shell, the app's
 # parent, so never in a subshell.
 app_ended() {
-  status=0
-  wait "$app_pid" 2>/dev/null || status=$?
-  if [ "$status" -gt 128 ]; then
-    ended="killed by signal $((status - 128))"
-  else
-    ended="exit status $status"
-  fi
-  if [ "$status" = 137 ]; then
-    real="$(cd "$(dirname "$executable")" && pwd -P)/$(basename "$executable")"
+  if [ "$launch_services" = 1 ]; then
+    ended="exited (launched via Launch Services)"
     refusal=$(/usr/bin/log show --style compact --last 10m --predicate 'process == "amfid"' 2>/dev/null |
-      grep -F -- "$real not valid" | sed -n 's/.*Code=\(-[0-9]*\) "\([^"]*\)".*/\2 (\1)/p' | tail -n 1 || true)
+      grep -F -- "$real_exe not valid" | sed -n 's/.*Code=\(-[0-9]*\) "\([^"]*\)".*/\2 (\1)/p' | tail -n 1 || true)
     [ -z "$refusal" ] || ended="$ended; the system refused its code signature: $refusal"
+  else
+    status=0
+    wait "$app_pid" 2>/dev/null || status=$?
+    if [ "$status" -gt 128 ]; then
+      ended="killed by signal $((status - 128))"
+    else
+      ended="exit status $status"
+    fi
+    if [ "$status" = 137 ]; then
+      refusal=$(/usr/bin/log show --style compact --last 10m --predicate 'process == "amfid"' 2>/dev/null |
+        grep -F -- "$real_exe not valid" | sed -n 's/.*Code=\(-[0-9]*\) "\([^"]*\)".*/\2 (\1)/p' | tail -n 1 || true)
+      [ -z "$refusal" ] || ended="$ended; the system refused its code signature: $refusal"
+    fi
   fi
   last=$(tail -n 3 "$log" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//' || true)
   [ -z "$last" ] || ended="$ended; its last output: $last"
 }
+
+if [ "$launch_services" = 1 ]; then
+  # Clear quarantine on this disposable copy so Launch Services opens it without
+  # waiting on a first-open sheet, while still making the app bundle its own
+  # responsible process for macOS code-signature checks (#4060).
+  xattr -dr com.apple.quarantine "$app" 2>/dev/null || true
+  : >"$log"
+  if ! env -u HMUX_SESSION_ID -u HMUX_WORKSPACE_ID /usr/bin/open -n -F \
+    -o "$log" --stderr "$log" \
+    --env "HOME=$root/home" \
+    --env "DURE_HOME=$root/dure" \
+    --env "HMUX_DISCOVERY_ROOT=$root/discovery" \
+    --env "TMPDIR=$root/tmp" \
+    --env "PATH=$PATH" \
+    "$app" 2>>"$log"; then
+    app_ended
+    fail "Launch Services failed to open $app: $ended"
+  fi
+  find_elapsed=0
+  while [ -z "$app_pid" ]; do
+    app_pid=$(find_launched_app_pid || true)
+    [ -n "$app_pid" ] && break
+    if [ "$find_elapsed" -ge 30 ]; then
+      app_ended
+      fail "the app launched via Launch Services did not appear within 30s: $ended"
+    fi
+    sleep 1
+    find_elapsed=$((find_elapsed + 1))
+  done
+else
+  # The subshell becomes the app in a session of its own, so its process ID is
+  # the app's process group.
+  (
+    unset HMUX_SESSION_ID HMUX_WORKSPACE_ID
+    export HOME="$root/home" DURE_HOME="$root/dure" HMUX_DISCOVERY_ROOT="$root/discovery" TMPDIR="$root/tmp"
+    exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or die "exec: $!\n"' -- "$executable"
+  ) >"$log" 2>&1 &
+  app_pid=$!
+fi
 
 wait_for() {
   description=$1

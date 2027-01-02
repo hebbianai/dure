@@ -153,6 +153,8 @@ export type TeamStranded = { because: "hosted_elsewhere" } | { because: "silent"
 export interface TeamHostedWorkspace {
 	id: OrganizationId;
 	name: string;
+	/** The host restricts this workspace to one guest and one private channel. */
+	agentQuestions?: true;
 	/** `unavailable`: the hub can't open it now. It can still be deleted. */
 	state: "active" | "frozen" | "unavailable";
 	/** This app created it. One it did not is shown as such, since another
@@ -178,6 +180,8 @@ export interface TeamFlowsSnapshot {
 
 export interface TeamCreateDraft {
 	name: string;
+	/** Work founds a workspace for one guest and one private channel. */
+	agentQuestions?: true;
 	/** How the creator is shown to the people who join. */
 	displayName: string;
 	/** Kept while the form is open, so sending again names the same

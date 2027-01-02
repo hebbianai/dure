@@ -11,6 +11,7 @@ import { integrationCommand } from "./integration-commands-help.mjs";
 import { INSTALLABLE_PROVIDERS, ORCHESTRATION_INTEGRATION_PROVIDERS } from "./orchestration-integration-target.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
 import { LIMIT_MENU_WAKE_REASON } from "./deferred-wake.mjs";
+import { trackedMessageTimeline } from "./delivery-timeline.mjs";
 import { backgroundAtSend, notAgentNorSession } from "./exact-session-input.mjs";
 import { readRecoveryWaits, sessionLimitResetMs } from "./recovery-waits.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
@@ -62,6 +63,8 @@ async function readMessageProgress(backend, query, options, request) {
   }
 }
 
+export const MESSAGE_TRACKING = "dure.message-tracking/v1";
+
 /** A tracked send to a Chat agent: its input in the agent's conversation,
  * which chat-input-tracking.mjs sends and reads again. */
 export const CHAT_INPUT_TRACKING = "dure.chat-input-tracking/v1";
@@ -82,7 +85,7 @@ export function readMessageTracking(file) {
   if (!stat.isFile() || stat.size > 32768 || !ownerOnly(stat, process.platform, stat.uid)) throw new Error("Message tracking requires a private regular receipt file (mode 0600).");
   const value = JSON.parse(fs.readFileSync(file, "utf8"));
   if (value.apiVersion === CHAT_INPUT_TRACKING && validChatInputTracking(value)) return value;
-  if (value.apiVersion !== "dure.message-tracking/v1" || !value.session || !value.query ||
+  if (value.apiVersion !== MESSAGE_TRACKING || !value.session || !value.query ||
       typeof value.backendId !== "string" || typeof value.query.interactionId !== "string" ||
       typeof value.query.readCapability !== "string") throw new Error("Invalid message tracking file");
   return value;
@@ -219,12 +222,13 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
     participant: context.coordinatorGrant.participant, readCapability: context.interactionCapability };
   if (!query.readCapability || !context.endpointFence?.endpointRef) throw new SendFailure(CONTEXT_UNAVAILABLE, "Exact message context unavailable. Nothing was sent.");
   const receiptPath = writeMessageTracking({ environment, name: interactionId,
-    value: { apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query, name } });
-  const accepted = async (deliveries, batchMs) => {
+    value: { apiVersion: MESSAGE_TRACKING, backendId: backend.profile.id, session, query, name } });
+  const accepted = async (deliveries, batchMs, acceptedAtMs) => {
     const limitResetsAtMs = live ? await resolveLimitMenuResetMs(live, deliveries, { backend, readWaits }) : null;
     return {
       sessionId: session.sessionId,
       workspaceId: session.workspaceId,
+      ...(Number.isSafeInteger(acceptedAtMs) ? { acceptedAtMs } : {}),
       ...(live && backgroundAtSend(live)),
       ...(batchMs ? { batchMs } : {}),
       ...(limitResetsAtMs !== null ? { limitResetsAtMs } : {}),
@@ -232,22 +236,24 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
     };
   };
   const claim = senderClaim(backend, sender);
+  const openedAtMs = Date.now();
   let failure;
   try {
     const receipt = await request(backend, "interaction.message.open.exact-session", {
       schemaVersion: 1, session, expectedEndpointRef: context.endpointFence.endpointRef,
-      idempotencyKey: interactionId, interactionId, title, descriptionMarkdown: text, openedAtMs: Date.now(),
+      idempotencyKey: interactionId, interactionId, title, descriptionMarkdown: text, openedAtMs,
       ...(claim ? { sender: claim } : {}),
       ...(wakeUrgency && { wakeUrgency }), ...(restingAgentId && { restingAgentId }),
     });
-    return await accepted(receipt.deliveries, receipt.batchMs);
+    const acceptedAtMs = receipt.acceptedAtMs ?? receipt.interaction?.common?.createdAtMs ?? openedAtMs;
+    return await accepted(receipt.deliveries, receipt.batchMs, acceptedAtMs);
   } catch (error) {
     failure = error;
   }
   // The request may have committed, so its exact query was kept before the write.
   // One exact read of that query settles what it can; it never resubmits.
   const stored = await storedDeliveries(backend, query, request);
-  if (stored) return await accepted(stored.deliveries, stored.batchMs);
+  if (stored) return await accepted(stored.deliveries, stored.batchMs, stored.acceptedAtMs);
   // A backend answer means the request is no longer in flight, so only then does
   // a missing message prove it was never stored. A backend that did not answer
   // in time keeps working on the request and may still store it.
@@ -266,7 +272,11 @@ async function storedDeliveries(backend, query, request) {
   try {
     const progress = await readMessageProgress(backend, query, { deadlineMs: MESSAGE_READ_DEADLINE_MS }, request);
     if (progress.interactionId === query.interactionId && Array.isArray(progress.deliveries)) {
-      return { deliveries: progress.deliveries.map((entry) => entry.delivery), batchMs: progress.batchMs };
+      return {
+        deliveries: progress.deliveries.map((entry) => entry.delivery),
+        batchMs: progress.batchMs,
+        acceptedAtMs: progress.acceptedAtMs,
+      };
     }
   } catch (error) {
     if (error.code === MESSAGE_NOT_STORED) return false;
@@ -302,12 +312,16 @@ export async function queryTrackedMessage({ tracking, backend, hmuxCommand, dead
   const limitResetsAtMs = exact
     ? await resolveLimitMenuResetMs(report.session, pending, { backend, readWaits, deadlineMs, signal })
     : null;
-  return { receipt: { interactionId: receipt.interactionId, acceptedAtMs: receipt.acceptedAtMs, observed, acknowledged,
+  const nowMs = Date.now();
+  const projected = {
+    interactionId: receipt.interactionId, acceptedAtMs: receipt.acceptedAtMs, observed, acknowledged,
     wakeTurnStarted: turns.length > 0, wakeTurns: turns, dispatchState: receipt.dispatchState,
     ...(receipt.batchMs && { batchMs: receipt.batchMs }),
     deliveries: receipt.deliveries, pendingDeliveryCount: pending.length,
-    oldestPendingAgeMs: Math.max(0, ...pending.filter(d => Number.isSafeInteger(d.queuedAtMs)).map(d => Date.now() - d.queuedAtMs)),
+    oldestPendingAgeMs: Math.max(0, ...pending.filter(d => Number.isSafeInteger(d.queuedAtMs)).map(d => nowMs - d.queuedAtMs)),
     ...(limitResetsAtMs !== null ? { limitResetsAtMs } : {}),
     progress: progress ?? null,
-    runtimeObservation: !report.session?.liveness?.exactGeneration ? "unavailable" : exact ? "current_generation" : "generation_changed" } };
+    runtimeObservation: !report.session?.liveness?.exactGeneration ? "unavailable" : exact ? "current_generation" : "generation_changed",
+  };
+  return { receipt: { ...projected, timeline: trackedMessageTimeline(projected, { nowMs }) } };
 }

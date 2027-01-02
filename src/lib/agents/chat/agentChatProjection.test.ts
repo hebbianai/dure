@@ -1188,6 +1188,12 @@ describe("agent chat projection", () => {
 		expect(became(...runs, lifecycleRow(8, "turn_completed", asked))).toEqual(["arrived"]);
 		expect(became(...runs, lifecycleRow(8, "turn_completed", asked), lifecycleRow(9, "turn_started", { turnId: "turn-3", clientMessageId: "message-3" }))).toEqual(["arrived"]);
 		expect(became(...runs, lifecycleRow(8, "turn_failed", asked))).toEqual(["missed"]);
+		const restart = lifecycleRow(8, "session_exited", asked, JSON.stringify(detail));
+		const retry = { turnId: "turn-3", clientMessageId: `cloud-answer-${restart.item.itemId}` };
+		const interrupted = [...runs, restart, lifecycleRow(9, "session_ready", asked)];
+		expect(became(...interrupted, queued(10, "queued", retry.clientMessageId))).toEqual([undefined]);
+		expect(became(...interrupted, queued(10, "canceled", retry.clientMessageId))).toEqual(["missed"]);
+		expect(became(...interrupted, lifecycleRow(10, "turn_started", retry), lifecycleRow(11, "turn_completed", retry))).toEqual(["arrived"]);
 		expect(became(queued(5, "queued"), queued(6, "canceled"))).toEqual(["missed"]);
 		expect(became(lifecycleRow(5, "turn_started", { turnId: "turn-3", clientMessageId: "message-3" }))).toEqual(["missed"]);
 	});

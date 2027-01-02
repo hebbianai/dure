@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProcessLoadObservation {
     pub load: ProcessLoadProjection,
+    /// Only equal, present keys can contribute to the same quiet hour.
+    /// The sampler withholds this during deliberate CLI waits.
+    pub quiet_key: Option<std::num::NonZeroU64>,
     pub current_until: Instant,
 }
 
@@ -29,7 +32,7 @@ pub(super) struct QuietWindow {
 
 impl TerminalReplay {
     /// Keep the snapshot reading and the start of uninterrupted low CPU use.
-    /// Missing samples and changes in tree size break the evidence of a wait.
+    /// Missing samples and changes in tree membership break the evidence of a wait.
     pub fn observe_process_load(&mut self, observation: ProcessLoadObservation) {
         self.observe_process_load_at(observation, Instant::now());
     }
@@ -42,9 +45,10 @@ impl TerminalReplay {
         let previous = self
             .process_load
             .replace(observation)
-            .and_then(|old| old.current_at(now));
+            .filter(|old| old.current_at(now).is_some());
         let load = observation.load;
-        if load.process_count < 2
+        if observation.quiet_key.is_none()
+            || load.process_count < 2
             || load.cpu_percent >= ProcessLoadObservation::IDLE_CPU_PERCENT
             || !self.quiet_turn(now)
             || self
@@ -55,11 +59,12 @@ impl TerminalReplay {
             return;
         }
         let transcript = self.drawn_transcript();
-        if previous.is_none_or(|old| old.process_count != load.process_count)
-            || self
-                .agent_progress
-                .quiet
-                .is_none_or(|window| window.transcript != transcript)
+        if previous.is_none_or(|old| {
+            old.quiet_key != observation.quiet_key || old.load.process_count != load.process_count
+        }) || self
+            .agent_progress
+            .quiet
+            .is_none_or(|window| window.transcript != transcript)
         {
             self.agent_progress.quiet = Some(QuietWindow {
                 since: now,
@@ -116,6 +121,7 @@ mod tests {
                 process_count: 4,
                 window_ms: 3_000,
             },
+            quiet_key: std::num::NonZeroU64::new(1),
             current_until: now + Duration::from_secs(1),
         };
         assert_eq!(observation.current_at(now), Some(observation.load));

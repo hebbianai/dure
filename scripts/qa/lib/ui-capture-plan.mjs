@@ -27,7 +27,7 @@ const customApps = {
 
 const serverApps = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["server-grant", "server-used", "write-server", "write-server-list", "write-server-list-open", "write-server-disconnected", "write-server-uncertain"]
+  scenes: ["server-grant", "server-used", "server-key-changed", "write-server", "write-server-list", "write-server-list-open", "write-server-disconnected", "write-server-uncertain"]
     .flatMap((scene) => [scene, scene + "-ko"]),
   about: "Apps access for one project on a server, its last use and a one-time decision in Work",
 };
@@ -151,7 +151,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "git-push": {
     page: "scripts/qa/git-push.fixture.html",
     viewport: { width: 760, height: 520 },
-    scenes: ["public", "unknown", "internal", "force", "force-checking"].flatMap((state) => [state + "-en", state + "-ko"]),
+    scenes: ["public", "unknown", "unchecked", "unchecked-many", "internal", "force", "force-checking"].flatMap((state) => [state + "-en", state + "-ko"]),
     about: "Email address review before push and force push, and the notice after an internal push",
   },
   "phone-access": {
@@ -284,11 +284,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "cloud-refused", "cloud-refused-long-ko", "waits", "waits-narrow",
+    scenes: ["cloud-one", "cloud-five", ...["en", "es", "fr", "ja", "ko", "pt", "zh"].map((lang) => `cloud-five-narrow-${lang}`),
+      "empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "cloud-refused", "cloud-refused-long-ko", "waits", "waits-narrow",
       "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
       "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
-    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, the question before sending task details to the cloud, a start that failed, and one that waits about its folder",
   },
   "work-new-server-permissions": {
     page: "scripts/qa/work-new.fixture.html",
@@ -559,6 +560,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "menu-few-ko", "settings-ko", "settings-local-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
   },
+  "whats-new": {
+    page: "scripts/qa/whats-new.fixture.html",
+    viewport: { width: 760, height: 620 },
+    viewportForScene: (scene) =>
+      scene.startsWith("narrow") ? { width: 400, height: 620 } : /^(line|internal)/.test(scene) ? { width: 760, height: 320 } : undefined,
+    scenes: ["line", "three", "long", "all", "narrow", "narrow-line", "internal", "settings"].flatMap((scene) => [scene, `${scene}-ko`]),
+    about: "After an update: the line that says what is installed, the list it opens over three versions, over many with and without each group's rest, in a narrow window and with only internal changes, and the same list in Settings → App updates",
+  },
   "sign-in-expiry-notice": {
     page: "scripts/qa/sign-in-expiry-notice.fixture.html",
     viewport: { width: 460, height: 360 },
@@ -689,6 +698,15 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["empty", "few", "stopped", "many", "narrow", "few-ko", "many-ko", "claim", "claim-four", "claim-interrupted", "claim-ended", "claim-long", "claim-four-ko"],
     about: "Work list and conversation bar for unfinished agents and issues without a worker, including an interrupted start, an ended worker, a narrow column and Korean",
   },
+  "work-teammate": {
+    page: "scripts/qa/work-questions.fixture.html",
+    viewport: { width: 760, height: 660 },
+    viewportForScene: (scene) => scene.endsWith("-narrow") ? { width: 390, height: 680 }
+      : scene === "teammate-guest" ? { width: 1190, height: 710 } : undefined,
+    scenes: ["teammate-off", "teammate-invite", "teammate-link", "teammate-waiting", "teammate-question",
+      "teammate-answer", "teammate-answer-narrow", "teammate-warning", "teammate-guest"],
+    about: "A teammate's question in Work, the owner reviewing it and the proposed reply",
+  },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },
@@ -794,6 +812,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 780, height: 920 },
     scenes: ["full-en", "full-ko", "partial-prior-en", "partial-prior-ko", "older-host-en", "older-host-ko"],
     about: "Settings › Stats and usage › Usage by agent with own/fork/unknown split, model and login detail, incomplete prior span, and older-host fallback in English and Korean",
+  },
+  "work-pinned-reorder": {
+    page: "scripts/qa/work-pinned-reorder.fixture.html",
+    viewport: { width: 304, height: 500 },
+    viewportForScene: (scene) =>
+      scene === "menu" ? { width: 520, height: 560 } : undefined,
+    scenes: ["drag-reorder", "drag-pin", "menu"],
+    about: "Work Pinned group during drag reorder, dragging an unpinned row into Pinned, and Move up / Move down in the row menu (#5685)",
   },
 });
 

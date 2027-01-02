@@ -257,7 +257,8 @@ export function fixtureActions(
 		});
 	return {
 		show: () => {},
-		post: async (conversation, draft, threadRoot) => {
+		post: async (conversation, draft, root) => {
+			const threadRoot = typeof root === "object" ? root.seq : root;
 			if (tooLong(draft.body)) return refused("invalid_body.too_long");
 			// The bound of changes kept unsent, for the capture of what it says.
 			if (new URLSearchParams(window.location.search).get("qaTeamRefuse") === "too_many_unsent")

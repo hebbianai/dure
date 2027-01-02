@@ -11,6 +11,7 @@ import {
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { QUIET_NEEDS_INBOX, requestWakePolicy, supportsBatch } from "./inbox-wake-policy.mjs";
 import { deferredWake, intentionalWake } from "./deferred-wake.mjs";
+import { formatDeliveryTimeline, sendTimeline } from "./delivery-timeline.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable, unknownSendFlag } from "./send-failure.mjs";
 import { followingSuccessor } from "./send-successor.mjs";
@@ -161,18 +162,25 @@ export function formatDelivery(agent, input, opts) {
   const diagnostic = input?.receipt?.kind === "durable_message"
     ? deferredWake(input.receipt.deliveries, { limitResetsAtMs: input.limitResetsAtMs, name: agent.name ?? receiptName(agent), batchMs: input.batchMs })
     : input?.diagnostic;
+  const timeline = sendTimeline(input);
   if (opts.json) {
     return `${JSON.stringify({
       apiVersion: "dure.send/v1", ok: !input.exitCode || (input.exitCode === 124 && input.firstPrompt?.state === "held"),
       target: { agentId: agent.id, sessionId: input.sessionId, workspaceId: input.workspaceId },
       receipt: input.receipt,
+      timeline,
       ...(input.firstPrompt ? { firstPrompt: input.firstPrompt } : {}),
       ...(diagnostic ? { diagnostic } : {}),
     })}\n`;
   }
   if (input?.receipt?.kind === "durable_message") {
     const separator = intentionalWake(diagnostic?.wakeReasonCode) ? " " : "\n";
-    return `Message accepted.${separator}${diagnostic ? `${diagnostic.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
+    const statusLine = diagnostic
+      ? `${diagnostic.message}\n`
+      : timeline.wake.state === "triggered"
+        ? `Timeline: ${formatDeliveryTimeline(timeline)}\n`
+        : "";
+    return `Message accepted.${separator}${statusLine}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
     const woke = input.receipt.woke ? " after waking it" : "";

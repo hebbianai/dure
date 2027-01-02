@@ -56,6 +56,7 @@ export const en: Record<string, string> = {
   "agents.startFailure.worktree": "The worktree couldn't be created.",
   "agents.startFailure.branchOpen": "The worktree couldn't be created: the branch {branch} is already open in another worktree.",
   "agents.startFailure.gitTimeout": "The worktree couldn't be created: Git took too long to answer.",
+  "agents.startFailure.gitUnavailableThere": "Git couldn't be run on {host}. Check that it is installed there and that nothing blocks it.",
   "agents.startFailure.notRepository": "The worktree couldn't be created: the project's folder can't be read as a Git repository.",
   "agents.startFailure.signInSameAccount": "That account's sign-in can't be used. Sign in again.",
   "agents.startFailure.folderGone": "The agent's folder is no longer there.",
@@ -145,6 +146,7 @@ export const en: Record<string, string> = {
   "new.cloud.refused": "{cloud} refused the task.",
   "new.cloud.unanswered": "{cloud} gave no answer, so Dure doesn't know whether it has the task. Check there before you start it again.",
   "new.cloud.unknown": "Dure doesn't know whether {cloud} has the task. Check there before you start it again.",
+  "new.cloud.notSent": "This task wasn't sent to the cloud.",
   "new.cloud.sentAgain": "The task was sent to the cloud again meanwhile, so nothing was started here. Check there first.",
   "new.cloud.newNote": "New note",
   "new.permission.providerRules": "Provider rules",
@@ -538,6 +540,7 @@ export const en: Record<string, string> = {
   "기기를 초기화할까요?": "Reset this device?",
   "호스트 {count}개, 기기 키, 명령 기록과 설정이 삭제됩니다. 되돌릴 수 없습니다.":
     "{count} host(s), device keys, command history and settings will be deleted. This cannot be undone.",
+  "settings.reset.closesDure": "Dure closes when it's done.",
   "초기화": "Reset",
   "일반": "General",
   "언어": "Language",

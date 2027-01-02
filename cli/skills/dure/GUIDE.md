@@ -33,6 +33,14 @@ adds or updates that issue and lists who overlaps. `dure claims` lists all.
 `dure claim --release --issue 245` ends just that claim. `dure claim --release`
 ends all of yours in this repository. → who, claim
 
+For scarce shared resources that need exclusive time windows or respect
+standing UTC blackout windows (a shared host, an exclusive test slot, a service
+deploy window), ask or reserve with `dure reserve NAME --for 15m` (add
+`--check` to check without reserving). It exits 0 when free and 3 when blocked,
+naming the current holder, blocking blackout, and next clear time.
+`dure reservations` lists active windows, blackouts, and owner-set precedence.
+→ reserve
+
 ## Start another agent
 
 ```sh

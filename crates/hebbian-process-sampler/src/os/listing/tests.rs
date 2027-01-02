@@ -109,7 +109,8 @@ fn a_command_line_is_what_ps_shows() {
         .output()
         .unwrap();
     let shown = String::from_utf8_lossy(&shown.stdout).trim_end().to_owned();
-    let read = command_line(child.pid()).expect("the child's command line");
+    let (read, wait) = command_line(child.pid()).expect("the child's command line");
+    assert_eq!(wait, None);
     // `ps` escapes what it cannot print; this reads the arguments as they are.
     assert_eq!(read, "/bin/cat - probe two words \u{c548}\u{b155}");
     assert_eq!(

@@ -67,6 +67,8 @@ pub const CLIENT_OUTBOX_MESSAGE_KIND_V1: &str = "message";
 /// The content kind of a child Run's result, which only a reader that names
 /// it is handed.
 pub const CLIENT_OUTBOX_CHILD_RESULT_KIND_V1: &str = "child_result";
+/// A reader that understands an hour of silence during a running turn.
+pub const CLIENT_OUTBOX_CHILD_QUIET_FEATURE_V1: &str = "child_quiet";
 /// The most of a child's answer a result carries, in UTF-8 bytes: the first
 /// paragraph, as a parent on this backend is quoted it.
 pub const CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1: usize = 512;
@@ -250,6 +252,26 @@ pub enum ClientOutboxContentV1 {
 }
 
 impl ClientOutboxContentV1 {
+    /// Apply the same negotiation when queueing a quiet report and when
+    /// reading it back. Older readers do not recognize the quiet outcome.
+    #[must_use]
+    pub fn accepted_by(&self, accepts: &[String]) -> bool {
+        let names = |kind: &str| accepts.iter().any(|value| value == kind);
+        names(self.kind())
+            && (!self.is_quiet_report() || names(CLIENT_OUTBOX_CHILD_QUIET_FEATURE_V1))
+    }
+
+    #[must_use]
+    pub fn is_quiet_report(&self) -> bool {
+        matches!(
+            self,
+            Self::ChildResult {
+                outcome: ClientOutboxChildOutcomeV1::Quiet,
+                ..
+            }
+        )
+    }
+
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
@@ -261,10 +283,16 @@ impl ClientOutboxContentV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         match self {
             Self::Message { text } => message_text(text),
-            Self::ChildResult { response, .. } => match response {
-                Some(response) => child_response(response),
-                None => Ok(()),
-            },
+            Self::ChildResult {
+                response: Some(_),
+                outcome: ClientOutboxChildOutcomeV1::Quiet,
+                ..
+            } => Err(invalid("content.response", "a quiet turn has no answer")),
+            Self::ChildResult {
+                response: Some(response),
+                ..
+            } => child_response(response),
+            Self::ChildResult { response: None, .. } => Ok(()),
         }
     }
 }
@@ -274,6 +302,8 @@ impl ClientOutboxContentV1 {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientOutboxChildOutcomeV1 {
+    /// The child is still working. This report does not settle the Run.
+    Quiet,
     TurnCompleted,
     InputRequired,
     DialogOpen,
@@ -495,7 +525,7 @@ impl ClientOutboxReadRequestV1 {
 
     #[must_use]
     pub fn accepts(&self, content: &ClientOutboxContentV1) -> bool {
-        self.accepts.iter().any(|kind| kind == content.kind())
+        content.accepted_by(&self.accepts)
     }
 
     /// Whether this reader takes `entry`: its content kind, and for a relay,
@@ -1085,6 +1115,21 @@ mod tests {
         ] {
             assert!(message(&text).validate().is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_quiet_child_report_requires_both_features_and_has_no_answer() {
+        let quiet = |response| ClientOutboxContentV1::ChildResult {
+            operation_id: OperationIdV1::new("operation-child-1").unwrap(),
+            outcome: ClientOutboxChildOutcomeV1::Quiet,
+            response,
+        };
+        assert!(quiet(Some("done".into())).validate().is_err());
+        let report = quiet(None);
+        report.validate().unwrap();
+        assert!(!report.accepted_by(&["child_result".into()]));
+        assert!(!report.accepted_by(&["child_quiet".into()]));
+        assert!(report.accepted_by(&["child_result".into(), "child_quiet".into()]));
     }
 
     #[test]

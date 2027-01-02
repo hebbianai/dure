@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openWaitingAgent } from "@/lib/agents/nextUpNavigation";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	NOTIFICATION_ACTIVATION_AVAILABLE_EVENT,
 	type NotificationActivation,
@@ -11,9 +12,15 @@ import {
 } from "@/lib/ipc/notifications";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { resolveNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { openTeamConversation } from "@/lib/team/openTeamConversation";
+import { liveDirectAgentId } from "@/lib/team/recentConversations";
+import { conversationKey } from "@/lib/team/teamModel";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { agentKey } from "@/lib/work/conversationList";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
+import { openWorkRow } from "@/lib/work/openWorkRow";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
@@ -55,11 +62,19 @@ async function openPane(
 	return true;
 }
 
-/** A team message: this window shows its conversation. */
+/** Follow the same pending channel as the Work row. Without a current
+ * pair or a live local conversation, keep the original Channels target. */
 async function openConversation(
 	target: NotificationConversationTarget,
 	window: CurrentWindow,
 ): Promise<boolean> {
+	const key = conversationKey(target.organization, target.conversation);
+	const agentId = useTeamUnread.getState().teammateQuestions?.get(key);
+	if (agentId && directConversations().getState().rows.some((row) =>
+		row.source.profile === LOCAL_BACKEND_PROFILE && liveDirectAgentId(row) === agentId)) {
+		await openWorkRow({ key: agentKey(LOCAL_BACKEND_PROFILE, agentId) });
+		return true;
+	}
 	await bringWindowForward(window);
 	openTeamConversation(target);
 	return true;

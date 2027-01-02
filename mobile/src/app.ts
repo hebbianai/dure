@@ -62,6 +62,7 @@ import { type RemoveConfirmState, createAgentRemover, createRemovalPrompt, remov
 import { describeOfferError, describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import { renderCodeEntry, renderConfirm, renderFirstRun, renderPaste, renderReadFailed, renderScan } from "./pairingScreens";
+import { resetQuestion } from "./resetQuestion";
 import { type ScanOutcome, scanPairingCode } from "./scanner";
 import { biometricBridge, cameraBridge } from "./nativeBridges";
 import {
@@ -1273,10 +1274,7 @@ export function startApp(root: HTMLElement): () => void {
             renderConfirmDialog(
               {
                 title: t("기기를 초기화할까요?"),
-                description: t(
-                  "호스트 {count}개, 기기 키, 명령 기록과 설정이 삭제됩니다. 되돌릴 수 없습니다.",
-                  { count: state.hubs.length + state.servers.length },
-                ),
+                description: resetQuestion(state.hubs.length + state.servers.length),
                 confirmLabel: t("초기화"),
                 busy: state.screen.reset === "busy",
               },

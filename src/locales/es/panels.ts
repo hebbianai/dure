@@ -64,6 +64,7 @@ export const panels: Record<string, string> = {
 	"panels.mobile.copyScreen": "Copiar ruta de captura",
 	"panels.mobile.screenCopied": "Ruta copiada. Pégala en la conversación con tu agente.",
 	"panels.git.availability.missing": "Git no está instalado",
+	"panels.git.availability.blocked": "Windows bloquea Git en este ordenador. Consulta Control de aplicaciones inteligentes en Seguridad de Windows o pregunta a quien administre este ordenador.",
 	"panels.git.availability.checking": "Comprobando Git…",
 	"panels.git.availability.unknown": "No se pudo confirmar la disponibilidad de Git",
 	"panels.git.availability.local": "Git es necesario para el control de versiones y los worktrees dedicados. Puedes seguir abriendo carpetas, editando archivos y usando terminales.",

@@ -16,6 +16,7 @@
 #[cfg(any(target_os = "ios", test))]
 mod alert_content;
 mod alert_line;
+pub mod alert_withdrawal;
 pub mod attach;
 pub mod catalog;
 pub mod census;
@@ -643,6 +644,13 @@ fn server_public_key(app: AppHandle, id: String) -> Result<String, CommandError>
     Ok(device_key::imported(&pem)?.public_openssh)
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn reset_device() -> Result<(), CommandError> {
+    Ok(device_reset::android::erase()?)
+}
+
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn reset_device(app: AppHandle) -> Result<(), CommandError> {
     let config = config_root(&app)?;
@@ -1265,12 +1273,20 @@ async fn hub_probe(
 #[tauri::command]
 async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> {
     let asked = std::time::Instant::now();
+    let asked_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
     let opened = open_hub(&app, &id).await;
     // What this computer lists is what the census leaves to it; one that did
     // not answer leaves its servers to the census ([`census::HubCoverage`]).
     let coverage = app.state::<census::HubCoverage>();
     match &opened {
-        Ok(probe) => coverage.answered(&id, asked, probe.covered.clone(), probe.account.as_ref()),
+        Ok(probe) => {
+            coverage.answered(&id, asked, probe.covered.clone(), probe.account.as_ref());
+            alert_withdrawal::reconcile_from_probe(&app, probe, asked_at_ms);
+        }
         Err(_) => coverage.failed(&id, asked),
     }
     opened
@@ -1882,6 +1898,8 @@ async fn hub_mark_agent_read(
         terminal_epoch,
         read_through,
     } = input;
+    let settled_agent_id = agent_id.clone();
+    let settled_epoch = terminal_epoch.clone();
     let entry = hub_target(&app, &id)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let relay = match (&entry.relay_endpoint, &entry.server_id) {
@@ -1908,6 +1926,20 @@ async fn hub_mark_agent_read(
         code: error.code().to_string(),
         message: error.to_string(),
     })?;
+    if result.applied {
+        let effective = result.read_through.unwrap_or(read_through);
+        alert_withdrawal::withdraw_local(
+            id,
+            alert_withdrawal::LocalSettlement {
+                read_mark: Some(alert_withdrawal::LocalReadMark {
+                    agent_id: settled_agent_id,
+                    terminal_epoch: settled_epoch,
+                    read_through: effective,
+                }),
+                ..alert_withdrawal::LocalSettlement::default()
+            },
+        );
+    }
     Ok(AgentReadOutcome {
         applied: result.applied,
         read_through: result.read_through,
@@ -3672,6 +3704,7 @@ pub fn run() {
             push::push_activations,
             push::push_alert_actions,
             push::prepare_chat_alert,
+            push::push_reconcile_delivered_alerts,
             ssh_file_diff,
             hub_scm_write,
             hub_preview,

@@ -68,7 +68,10 @@ describe.each([["the app lists", true], ["only its backend names", false]])(
         message: { kind: "given", title: HEADER, text: "hello" } } }]);
       expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
         target: { agentId: "agent-term", sessionId: "session-new", workspaceId: "workspace-new" },
-        receipt: { kind: "resting_agent", delivery: "sent" } });
+        receipt: { kind: "resting_agent", delivery: "sent" },
+        timeline: { stage: "woke", queuedAtMs: null,
+          wake: { state: "triggered", atMs: null, reasonCode: null },
+          wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null } });
       expect(c.sendTracked).not.toHaveBeenCalled();
       expect(c.sendExactSession).not.toHaveBeenCalled();
     });

@@ -1,3 +1,4 @@
+use crate::agent_operation_lock::AgentGuard;
 use dure_app::{
     AGENT_DISPATCH_STOP_SCHEMA_VERSION_V1, AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
     AgentDispatchStopAuthorizeRequestV1, AgentDispatchStopPlanTokenV1, AgentDispatchStopPreviewV1,
@@ -14,7 +15,6 @@ use dure_git_checkout::GitCheckoutInstanceError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::OwnedMutexGuard;
 
 use crate::agent_runtime_close_apply::{resolve_stop_requester, validate_stop_caller};
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
@@ -256,7 +256,7 @@ pub(super) async fn status(
 pub(super) async fn drive_locked(
     state: &ServiceState,
     stop: &AgentDispatchStopRecordV1,
-    agent_guard: OwnedMutexGuard<()>,
+    agent_guard: AgentGuard,
 ) -> Result<AgentDispatchStopRecordV1, BackendDispatchError> {
     let child_operation_id = match stop.state() {
         AgentDispatchStopStateV1::Authorized {
@@ -349,7 +349,7 @@ impl DispatchStopRuntimeObservation {
             }),
             Self::Transitioning(transition) => {
                 let (selection, authority) = transition
-                    .runtime_for_removal(planned_at_ms)
+                    .runtime_for_close(planned_at_ms)
                     .map_err(store_error)?;
                 Ok(DispatchStopRuntimePlan {
                     selection,

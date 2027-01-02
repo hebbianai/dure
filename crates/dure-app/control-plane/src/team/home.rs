@@ -1,5 +1,6 @@
 //! Where the organizations this backend hosts are kept:
-//! `<DURE_HOME>/team/hosted/<org-id>/`, one owner-only directory each,
+//! `<DURE_HOME>/team/hosted/<org-id>/` during the trial, then
+//! `<DURE_HOME>/team/hosted-protected/<org-id>/`, one owner-only directory each,
 //! holding the store's file. Its person's personal workspace (#2651) is kept
 //! the same way in a place of its own, `<DURE_HOME>/team/personal/`, so that
 //! nothing that serves the hosted ones ever finds it.
@@ -80,6 +81,7 @@ pub(crate) struct Signer {
 /// The paths below `DURE_HOME`, one directory at a time: of the
 /// organizations hosted for their members, and of the personal workspace.
 const HOSTED: [&str; 2] = ["team", "hosted"];
+const PROTECTED: [&str; 2] = ["team", "hosted-protected"];
 const PERSONAL: [&str; 2] = ["team", "personal"];
 
 /// The organizations kept in one place of one `DURE_HOME`.
@@ -126,6 +128,61 @@ impl TeamHome {
         }
     }
 
+    pub(super) fn protected(&self) -> bool {
+        self.place == PROTECTED
+    }
+
+    /// Select under the hub lock, before the first route. Only a known
+    /// absence of the new directory allows serving the trial stores.
+    pub(crate) fn selected(&self, protected_choice: bool) -> Self {
+        let protected = Self {
+            place: PROTECTED,
+            ..self.clone()
+        };
+        if !protected_choice && matches!(protected.parent(), Ok(None)) {
+            self.clone()
+        } else {
+            protected
+        }
+    }
+
+    /// The new directory itself records the switch, even before anyone
+    /// creates a team. Nothing in the trial directory moves or is imported.
+    pub(crate) fn protect(&self) -> Result<Self, ControlPlaneError> {
+        let team = ensure_owner_subdirectory(&self.dure_home, PROTECTED[0])?;
+        ensure_owner_subdirectory(&team, PROTECTED[1])?;
+        private_record::sync_directory(&team)?;
+        Ok(Self {
+            place: PROTECTED,
+            ..self.clone()
+        })
+    }
+
+    /// Names for Settings only, after the trial host closed. Listing a
+    /// live host would also expire unsealed stores and require a route.
+    pub(crate) fn trial_names(&self) -> Vec<(OrgId, Option<String>)> {
+        let mut names = Vec::new();
+        let kept = match self.kept() {
+            Ok(kept) => kept,
+            Err(error) => {
+                record_file_failed(OwnFile::TeamFolder, FileStep::Read, &error);
+                return names;
+            }
+        };
+        for id in kept {
+            let name = match self.directory_of(&id) {
+                Ok(directory) => match dure_team_sqlite::sealed_name(&directory, &id) {
+                    Ok(None) => continue,
+                    Ok(name) => name,
+                    Err(_) => None,
+                },
+                Err(_) => None,
+            };
+            names.push((id, name));
+        }
+        names
+    }
+
     /// Where the personal workspace of this home's person is kept.
     pub(crate) fn personal_in(dure_home: &Path) -> Self {
         Self {
@@ -142,7 +199,7 @@ impl TeamHome {
     /// The directory that holds every organization, once each directory on
     /// the way is known to be its owner's alone and no link. `None` when
     /// none was made yet.
-    fn parent(&self) -> Result<Option<PathBuf>, ControlPlaneError> {
+    pub(super) fn parent(&self) -> Result<Option<PathBuf>, ControlPlaneError> {
         let mut directory = self.dure_home.clone();
         for name in self.place {
             directory.push(name);

@@ -30,6 +30,7 @@ pub mod personal;
 pub(crate) mod phone_answers;
 pub(crate) mod phone_servers;
 mod phones;
+pub(crate) mod removed_keys;
 mod removed_phones;
 mod screen;
 mod screen_answers;

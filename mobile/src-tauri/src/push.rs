@@ -592,10 +592,27 @@ pub fn answer_from_alert(
                 return done(FailureNotice::about(&context, words.failed));
             }
             let app = app.clone();
+            let settled_agent_id = session.as_str().to_owned();
+            let settled_interaction = press.approval.interaction_session_id.as_str().to_owned();
+            let settled_request = press.approval.request_id.as_str().to_owned();
             tauri::async_runtime::spawn(async move {
                 let check = prepare_chat_alert(app.clone(), hub.clone(), session, press);
                 let result =
                     background_chat(deadline, check, || crate::hub_target(&app, &hub).ok()).await;
+                if result.is_ok() {
+                    crate::alert_withdrawal::withdraw_local_now(
+                        &hub,
+                        crate::alert_withdrawal::LocalSettlement {
+                            chat_approval: Some(crate::alert_withdrawal::LocalChatAnswer {
+                                agent_id: settled_agent_id,
+                                interaction_session_id: Some(settled_interaction),
+                                request_id: settled_request,
+                            }),
+                            ..crate::alert_withdrawal::LocalSettlement::default()
+                        },
+                    )
+                    .await;
+                }
                 done(result.err().and_then(|why| {
                     let body = match why {
                         ChatNotice::Unconfirmed => words.unconfirmed,
@@ -851,7 +868,23 @@ async fn answer_here(
     let Some(input) = approval_target(&probe, session, approval, choice, shown) else {
         return false;
     };
-    written(crate::hub_conversation::answer_approval(app, &hub, input).await)
+    let settled = crate::alert_withdrawal::LocalTerminalRequest {
+        session_id: input.session_id.clone(),
+        terminal_epoch: input.expected_terminal_epoch.clone(),
+        attention_id: input.attention_id.clone(),
+    };
+    let landed = written(crate::hub_conversation::answer_approval(app, &hub, input).await);
+    if landed {
+        crate::alert_withdrawal::withdraw_local_now(
+            &hub,
+            crate::alert_withdrawal::LocalSettlement {
+                terminal_approval: Some(settled),
+                ..crate::alert_withdrawal::LocalSettlement::default()
+            },
+        )
+        .await;
+    }
+    landed
 }
 
 /// The prompt the chat's composer would send to this agent: the catalog
@@ -1049,6 +1082,9 @@ pub fn reply_from_alert(
             };
             let answered =
                 hub_personal::answer_message(&app, &hub, place, agent, &text, &client_id).await;
+            if answered == Answered::Kept {
+                crate::alert_withdrawal::reconcile_personal_hub_within(&app, &hub, deadline).await;
+            }
             done(failed.and_then(|notice| unsent_notice(notice, answered, text, client_id)));
         });
         return;
@@ -1403,6 +1439,14 @@ pub fn push_activations(
     channel: Channel<PushActivation>,
 ) {
     activations.listen(Box::new(move |activation| channel.send(activation).is_ok()));
+}
+
+/// Reconciles delivered remote alerts on this phone against each paired
+/// computer that still has shown alerts (#5689). Makes zero network calls when
+/// no remote alerts stand.
+#[tauri::command]
+pub async fn push_reconcile_delivered_alerts(app: tauri::AppHandle) {
+    crate::alert_withdrawal::reconcile_all_delivered(&app).await;
 }
 
 /// How long forgetting a computer waits for it to hear that alerts stop.

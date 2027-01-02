@@ -9,7 +9,7 @@ import {
 import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitPanel } from "./GitPanel";
-import { t } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import { useStore } from "@/store";
 
 const mocks = vi.hoisted(() => ({
@@ -145,6 +145,27 @@ describe("Git panel for a checkout (#1105)", () => {
 });
 
 describe("Git panel push review", () => {
+  afterEach(() => setLang("ko"));
+
+  it.each([1, 2])("asks without claiming addresses are new when history is unavailable (count %i)", async (count) => {
+    setLang("en");
+    const commits = ["a".repeat(40), "b".repeat(40)].slice(0, count);
+    mocks.invoke.mockImplementation(async (command: string) => command === "git_push_warning"
+      ? { visibility: "public", count, commits, historyUnchecked: true }
+      : { status: "available" });
+    render(<GitPanel {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Push" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Dure couldn't check whether");
+    expect(dialog.textContent).toContain("this repository's history");
+    expect(dialog.textContent).not.toContain("history yet");
+    expect(dialog.textContent).toContain(t("scm.push.uncheckedPublic"));
+    expect(dialog.textContent).not.toContain(t("scm.push.public"));
+    for (const id of commits) expect(dialog.textContent).toContain(id.slice(0, 8));
+    fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+    expect(mocks.gitExec).not.toHaveBeenCalled();
+  });
+
   for (const commit of [false, true]) {
     it.each(["cancel", "push"])(`checks before pushing (commit first: ${commit}) on %s`, async (choice) => {
       let checks = 0;

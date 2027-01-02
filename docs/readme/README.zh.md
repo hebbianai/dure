@@ -115,7 +115,7 @@ Dure 免费，并以 Apache-2.0 许可开源。它运行你已经安装的编程
 | Windows | 源代码已公开；原生桌面验证和公开安装包尚待完成。 |
 | Linux · x86_64, arm64 | 公开测试版：[下载](https://www.dureai.dev/download/#linux) AppImage 或 Debian 软件包，并可在应用内更新。[在 Linux 上安装](https://docs.dureai.dev/cn/install#在-linux-上安装) · [限制](https://docs.dureai.dev/cn/install#linux-测试版的限制) |
 | iOS | [App Store](https://apps.apple.com/app/id6813029287)（iPhone；与 macOS 应用配对使用）。 |
-| Android · ARM64 | [下载预览版 APK](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 及以上。已通过模拟器验证；尚未完成真机验证。 |
+| Android · ARM64 | [下载预览版 APK](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.2.4/Dure_0.2.4_android_arm64.apk) · Android 7.0 及以上，需要最新的 Android System WebView。已通过模拟器验证；尚未完成真机验证。0.1.4 的 **Reset device** 不会删除任何内容：如果用过，请在每台已配对的电脑上打开**设置 → 手机 → 已登记的设备**解除该手机的登记，并从手动添加的服务器上删除它的密钥。 |
 
 源码构建和验证详情见[各平台开发指南](../../CONTRIBUTING.md#platforms)。
 

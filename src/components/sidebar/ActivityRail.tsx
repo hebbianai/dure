@@ -1,7 +1,6 @@
 import { useSurfaceCommit } from "@/components/common/usePageWork";
 import {
 	Bot,
-	Download,
 	Ellipsis,
 	Folder,
 	GitBranch,
@@ -20,6 +19,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { PluginMark } from "@/components/plugins/PluginMark";
+import { RailUpdateButton } from "@/components/sidebar/RailUpdateButton";
 import { useRailViews } from "@/components/sidebar/useRailViews";
 import { followLocalUnread, followWaitingCount, readLocalUnread, readWorkUnread } from "@/lib/agents/waitingCount";
 import { needYouOnly } from "@/lib/team/teamUnread";
@@ -55,12 +55,6 @@ import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
 import { lastInputWasKeyboard } from "@/lib/ui/inputModality";
 import { cn } from "@/lib/utils";
-import {
-	appReleaseMessageKey,
-	closeUpdateCard,
-	openUpdateCard,
-} from "@/lib/updates/updateNotice";
-import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -240,16 +234,6 @@ export function ActivityRail({
 	const [moreOpen, setMoreOpen] = useState(false);
 	const language = useStore((state) => state.language);
 	const lang = resolveLang(language);
-	const updateNotices = useUpdateNoticeSnapshot();
-	const updateCount = updateNotices.unresolvedCount;
-	// Closing the card leaves the mark and its count in place.
-	const toggleUpdateCard = updateNotices.open ? closeUpdateCard : openUpdateCard;
-	const release = updateNotices.notices[0]?.appRelease;
-	const updateLabel = updateCount !== 1
-		? t("sidebar.rail.updatesNeedAction", { count: updateCount })
-		: release
-			? t(appReleaseMessageKey(release), { version: release.version })
-			: t("sidebar.rail.updatesNeedAction.one");
 
 	/** Opens a view; on the one already open, folds or unfolds the sidebar. */
 	const openView = (id: RailViewId) => {
@@ -444,50 +428,21 @@ export function ActivityRail({
 					})}
 				</DropdownMenuContent>
 			</DropdownMenu>
-			{updateCount > 0 ? (
-				<Titled title={updateLabel} side="right">
+			{/* Settings stays the last action; what waits to be updated sits right
+			    above it. */}
+			<div className="mt-auto flex shrink-0 flex-col items-center gap-1">
+				<RailUpdateButton />
+				<Titled title={settingsTooltip} side="right">
 					<button
 						type="button"
-						className={cn(
-							RAIL_ITEM_BASE,
-							railItemSurface(false),
-							"relative mt-auto",
-						)}
-						aria-label={updateLabel}
-						aria-expanded={updateNotices.open}
-						onClick={toggleUpdateCard}
+						className={cn(RAIL_ITEM_BASE, railItemSurface(false))}
+						aria-label={settingsLabel}
+						onClick={onOpenSettings}
 					>
-						<Download className={RAIL_ICON_SIZE} />
-						<span
-							// A neutral count, not the attention tone: orange on this rail
-							// means an agent is waiting on a decision (the Spaces badge);
-							// an available update is optional maintenance and only needs
-							// to be seen (owner call 2026-09-15). The selection tint —
-							// brightness says "worth a look", the app's rule.
-							className="absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-foreground/[0.13] px-1 text-center text-[9px] leading-3.5 font-semibold text-foreground"
-							aria-hidden="true"
-						>
-							{Math.min(updateCount, 99)}
-						</span>
+						<Settings className={RAIL_ICON_SIZE} />
 					</button>
 				</Titled>
-			) : null}
-			{/* Settings remains the final rail action. The update affordance, when
-			    present, owns the bottom spacer immediately above it. */}
-			<Titled title={settingsTooltip} side="right">
-				<button
-					type="button"
-					className={cn(
-						RAIL_ITEM_BASE,
-						railItemSurface(false),
-						updateCount === 0 && "mt-auto",
-					)}
-					aria-label={settingsLabel}
-					onClick={onOpenSettings}
-				>
-					<Settings className={RAIL_ICON_SIZE} />
-				</button>
-			</Titled>
+			</div>
 		</div>
 	);
 }

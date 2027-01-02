@@ -68,8 +68,27 @@ struct Start {
     /// An order can have no return address, even by choice (--no-parent).
     #[serde(default)]
     started_by_agent: bool,
+    /// The commit that the worktree Dure makes for this start begins at, for
+    /// a start that leaves its checkout to Dure. Without it, the project's own.
+    base_commit_sha: Option<String>,
     #[serde(flatten)]
     launch: Map<String, Value>,
+}
+
+/// The branch of the worktree that Dure makes for a start which names none.
+fn own_branch(name: &str, agent: &AgentIdV1) -> String {
+    let nonce = agent.as_str().strip_prefix("agent-").unwrap_or_default();
+    format!("agent/{name}-{}", nonce.get(..8).unwrap_or(nonce))
+}
+
+/// Whether Dure made the planned worktree, and not the caller's own choice.
+fn has_own_worktree(planned: &AgentSpawnJournalReceiptV1) -> bool {
+    let request = &planned.plan.request;
+    matches!(
+        &request.worktree,
+        dure_app::AgentSpawnWorktreePolicyV1::Dedicated { branch, .. }
+            if *branch == own_branch(&request.agent_name, &planned.plan.agent_id)
+    )
 }
 
 pub(crate) fn supported(body: &Value, capabilities: &[String]) -> bool {
@@ -112,7 +131,7 @@ fn invalid() -> BackendDispatchError {
     BackendDispatchError::terminal("agent_spawn_request_invalid")
 }
 
-fn nonce(backend: &str, key: &str) -> String {
+pub(crate) fn nonce(backend: &str, key: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"dure.agent-start.v1\0");
     hash.update(backend.as_bytes());
@@ -236,6 +255,7 @@ pub(crate) async fn start(
             && (!incoming.started_by_agent || matches!(source, Source::Phone)))
         || !crate::valid_token(&incoming.idempotency_key)
         || (!incoming.prepare_only && incoming.launch.contains_key("accountChoice"))
+        || (incoming.base_commit_sha.is_some() && incoming.launch.contains_key("worktree"))
         || (incoming.launch.contains_key("workLevel")
             && (body["providerId"] != "auto"
                 || !body["workLevel"].is_object()
@@ -398,9 +418,12 @@ pub(crate) async fn start(
     if !preview.contains_key("worktree") {
         let worktree = if let Some(existing) = &existing {
             serde_json::to_value(&existing.plan.request.worktree).map_err(|_| invalid())?
-        } else if project.root().join(".git").exists() {
-            let base = crate::workspace_git::resolve_base_commit(project.root(), None).await?;
-            json!({"kind":"dedicated", "base_commit_sha":base, "branch":format!("agent/{name}-{}", &nonce[..8])})
+        } else if project.root().join(".git").exists()
+            && let base = incoming.base_commit_sha.as_deref()
+            && (base.is_some() || !crate::workspace_git::has_no_commit(project.root()).await)
+        {
+            let base = crate::workspace_git::resolve_base_commit(project.root(), base).await?;
+            json!({"kind":"dedicated", "base_commit_sha":base, "branch":own_branch(&name, &agent_id)})
         } else {
             json!({"kind":"project_root"})
         };

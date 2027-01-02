@@ -436,7 +436,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_one_hundred_thirty_three_gains_agent_scope_tables() {
+    async fn schema_one_hundred_thirty_four_gains_agent_scope_tables() {
         let dir = TempDir::new().unwrap();
         let db = dir.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&db).await.unwrap();
@@ -448,14 +448,14 @@ mod tests {
             .execute(&store.pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE store_metadata SET schema_version = 133 WHERE singleton = 1")
+        sqlx::query("UPDATE store_metadata SET schema_version = 134 WHERE singleton = 1")
             .execute(&store.pool)
             .await
             .unwrap();
         drop(store);
 
         let migrated = SqliteDomainStore::open(&db).await.unwrap();
-        assert_eq!(migrated.schema_info().schema_version, 134);
+        assert_eq!(migrated.schema_info().schema_version, 135);
         let agent_id = AgentIdV1::new("agent-scope-migrated").unwrap();
         assert_eq!(migrated.agent_scope(&agent_id, None).await.unwrap(), None);
         let saved = migrated

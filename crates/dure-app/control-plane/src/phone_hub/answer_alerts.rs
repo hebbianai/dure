@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dure_app::AgentIdV1;
-use dure_hub_protocol::notice::{NoticeReply, check_notice_text, is_unseen_character};
+use dure_hub_protocol::notice::{NoticeReply, NoticeTurn, check_notice_text, is_unseen_character};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::beginning;
 use dure_team::host::RECENT_TEXT_CHARACTERS;
@@ -122,6 +122,27 @@ impl Shown {
             )),
         }
     }
+
+    // Capture the turn count at the same moment as `reply_target`, in the
+    // same count as `AgentReadMarkV1` (`<interaction session>:<timeline epoch>`
+    // for a Chat, never from a later reading).
+    pub(super) fn answer_turn(&self, turns: u64) -> Option<NoticeTurn> {
+        if turns == 0 {
+            return None;
+        }
+        let terminal_epoch = match &self.on {
+            On::Terminal => self.reading.terminal_epoch.clone(),
+            On::Chat(chat) => dure_phone_hub::row_state::chat_count(
+                chat.interaction_session_id.as_str(),
+                chat.timeline_epoch.as_str(),
+            ),
+        };
+        let turn = NoticeTurn {
+            terminal_epoch,
+            turns,
+        };
+        turn.is_valid().then_some(turn)
+    }
 }
 
 impl AnswerAlerts {
@@ -207,6 +228,9 @@ impl AnswerAlerts {
             reply: shown
                 .reply_target()
                 .map(|target| (shown.key.clone(), target)),
+            answer_turn: shown
+                .answer_turn(turns)
+                .map(|turn| (shown.key.clone(), turn)),
             state: Arc::clone(state),
             agent: shown.agent_id.clone(),
             watched,
@@ -230,6 +254,7 @@ impl AnswerAlerts {
 
 struct Look {
     reply: Option<(String, NoticeReply)>,
+    answer_turn: Option<(String, NoticeTurn)>,
     state: Arc<ServiceState>,
     agent: AgentIdV1,
     /// Whether the turn was counted while the agent was watched, not before.
@@ -281,8 +306,15 @@ impl Look {
                     {
                         continue;
                     }
-                    let handled =
-                        alert(&self.state, &self.agent, &turn, now(), self.reply.as_ref()).await;
+                    let handled = alert(
+                        &self.state,
+                        &self.agent,
+                        &turn,
+                        now(),
+                        self.reply.as_ref(),
+                        self.answer_turn.as_ref(),
+                    )
+                    .await;
                     *last = Some(turn.key);
                     // One of a conversation the agent goes on with, or an
                     // ineligible earlier turn read before the newly counted
@@ -358,6 +390,7 @@ async fn alert(
     turn: &Completed,
     now: i64,
     reply: Option<&(String, NoticeReply)>,
+    answer_turn: Option<&(String, NoticeTurn)>,
 ) -> bool {
     let record = &state.phone_hub.notices.record;
     let since = record.answers_since(now).await;
@@ -376,7 +409,20 @@ async fn alert(
         let target = reply
             .filter(|(key, _)| key == &sender.key)
             .map(|(_, target)| target.clone());
-        alert_answer(state, sender, &id, text, finished, from_phone, target).await;
+        let observed_turn = answer_turn
+            .filter(|(key, _)| key == &sender.key)
+            .map(|(_, observed)| observed.clone());
+        alert_answer(
+            state,
+            sender,
+            &id,
+            text,
+            finished,
+            from_phone,
+            target,
+            observed_turn,
+        )
+        .await;
     }
     true
 }

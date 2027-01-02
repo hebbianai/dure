@@ -416,6 +416,10 @@ async function runRemovalChat(backend, requestBackend, agentId) {
   if (!capabilities.includes("agent_runtime.projection.inspect")) return UNKNOWN_UNSENT;
   const scope = { backend, requestBackend };
   const { observation } = await inspectAgentRuntime(scope, agentId);
+  return unsentChat(scope, agentId, observation);
+}
+
+export async function unsentChat(scope, agentId, observation) {
   const profile = observation?.receipt?.authority?.interactionProfile ??
     observation?.targetInteractionProfile ?? observation?.source?.interactionProfile;
   if (profile === "native_cli") return;

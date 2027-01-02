@@ -66,6 +66,9 @@ pub enum CommandFailure {
     /// path given. Kept apart from `Spawn` so a caller can tell "install it"
     /// from "it would not start".
     ProgramNotFound,
+    /// Windows refuses to run it: Smart App Control, or a rule of the
+    /// organization's. Trying again doesn't help. Only Windows says so.
+    Blocked,
     StdinPrepare,
     StdoutUnavailable,
     StdoutConfigure,
@@ -85,6 +88,7 @@ impl CommandFailure {
         match self {
             Self::Spawn => "spawn",
             Self::ProgramNotFound => "program_not_found",
+            Self::Blocked => "blocked_by_windows",
             Self::StdinPrepare => "stdin_prepare",
             Self::StdoutUnavailable => "stdout_capture",
             Self::StdoutConfigure => "stdout_configure",

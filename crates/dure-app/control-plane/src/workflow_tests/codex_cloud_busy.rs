@@ -18,6 +18,10 @@ if [ "$4" = resume ]; then
     (sleep 0.4; touch "$0.lost") </dev/null >/dev/null 2>&1 &
   fi
   if [ -f "$0.eof" ]; then exit 1; fi
+  if [ -f "$0.refused" ]; then
+    echo '{"type":"turn.failed","error":{"message":"Thread refused the request"}}'
+    exit 1
+  fi
   if [ -f "$0.connect" ]; then
     echo '{"type":"error","message":"Failed to connect: Network is unreachable"}'
     exit 1
@@ -62,16 +66,19 @@ if [ "$4" != resume ]; then
   fi
   exit 1
 fi
-while [ -f "$0.running" ]; do sleep 0.01; done
+if [ -f "$0.reply" ]; then cat "$0.reply"; exit; fi
+if [ -f "$0.note" ]; then cat "$0.note"; fi
 if [ -f "$0.answer" ]; then
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"The answer"}}'
 fi
+while [ -f "$0.running" ]; do sleep 0.01; done
+if [ -f "$0.end" ]; then exit 1; fi
 echo '{"type":"turn.completed"}'
 "#;
 
 struct Cloud {
     root: TempDir,
-    _repo: TempDir,
+    repo: TempDir,
     state: Arc<ServiceState>,
     binding: AgentInteractionBindingV1,
 }
@@ -98,7 +105,7 @@ impl Cloud {
             .unwrap();
         Self {
             root,
-            _repo: repo,
+            repo,
             state: Arc::new(state),
             binding,
         }
@@ -118,6 +125,14 @@ impl Cloud {
 
     async fn page(&self) -> AgentTimelinePageV1 {
         newest_page(self.state.agent_conversations.service(), &self.binding).await
+    }
+
+    async fn response(&self) -> Value {
+        let body = json!({"schemaVersion": 1, "agentId": self.binding.agent_id});
+        crate::agent_final_response::read(&self.state, &body)
+            .await
+            .unwrap()["response"]
+            .clone()
     }
 
     async fn idle(&self) {
@@ -609,19 +624,286 @@ async fn a_question_the_cloud_never_confirms_reports_the_loss() {
 }
 
 #[tokio::test]
-async fn an_answer_lost_twice_is_reported_and_not_asked_for_again() {
+async fn a_refused_question_is_not_asked_again() {
     let mut chat = Cloud::new().await;
+    chat.lose().await;
+    chat.flag("refused");
+    assert!(
+        advance(&chat.state, &chat.binding.agent_id, None)
+            .await
+            .is_err()
+    );
+    chat.restart().await;
+    chat.step().await;
+    assert!(!lost_reading(&chat).await.1);
+    assert!(chat.page().await.queued_inputs.inputs.is_empty());
+    assert_eq!(
+        chat.read("attempts")
+            .matches("Repeat your final answer")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_question_whose_client_ends_is_reported_and_not_asked_again() {
+    let chat = Cloud::new().await;
     chat.lose().await;
     chat.flag("free");
     chat.flag("running");
     chat.step().await;
     chat.step().await;
     assert!(chat.page().await.active_turn.is_some());
-    chat.restart().await;
+    chat.flag("end");
+    fs::remove_file(chat.root.path().join("codex.running")).unwrap();
     chat.idle().await;
     assert_eq!(lost_reading(&chat).await, (true, false));
     chat.step().await;
     assert!(chat.waiting().await.is_empty());
+    assert_eq!(heard(&chat), ["First", "?"]);
+}
+
+#[tokio::test]
+async fn a_restart_while_the_question_waits_keeps_one_question() {
+    let mut chat = Cloud::new().await;
+    chat.lose().await;
+    chat.restart().await;
+    chat.step().await;
+    let waiting = chat.waiting().await;
+    assert_eq!(waiting.len(), 1);
+    chat.restart().await;
+    assert_eq!(chat.waiting().await, waiting);
+    chat.flag("free");
+    chat.flag("answer");
+    chat.step().await;
+    chat.idle().await;
+    chat.restart().await;
+    chat.step().await;
+    assert_eq!(heard(&chat), ["First", "?"]);
+    assert!(chat.waiting().await.is_empty());
+}
+
+/// The Stop was kept, but Dure ended before the cloud's client heard of it.
+#[tokio::test]
+async fn a_turn_a_person_stopped_is_not_asked_about_after_a_restart() {
+    for question in [false, true] {
+        let mut chat = Cloud::new().await;
+        if question {
+            chat.lose().await;
+            chat.flag("free");
+            chat.flag("running");
+            chat.step().await;
+        }
+        let page = chat.page().await;
+        let turn = page.active_turn.unwrap();
+        let stop = dure_app::AgentInterruptTurnRequestV1 {
+            schema_version: 1,
+            interaction_session_id: chat.binding.interaction_session_id.clone(),
+            runtime: page.binding.runtime,
+            turn_id: turn.turn_id,
+            client_message_id: turn.client_message_id,
+            interrupt_request_id: "stop".into(),
+            requested_at_ms: 123,
+        };
+        let store = &chat.state.store;
+        assert!(store.record_agent_turn_stop_asked(&stop).await.unwrap());
+        let before = heard(&chat);
+        chat.restart().await;
+        assert_eq!(lost_reading(&chat).await, (true, false), "{question}");
+        chat.step().await;
+        assert!(chat.waiting().await.is_empty());
+        assert_eq!(heard(&chat), before);
+    }
+}
+
+async fn child_with_parent() -> (Cloud, Value, Value) {
+    use crate::workflow_tests::child_result_delivery_tests::{PARENT_SESSION, PARENT_WORKSPACE};
+    use crate::workflow_tests::inbox_digest_tests::worker_read;
+
+    let (root, state, _, _) = backend().await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let initial = worker_read(&state, &context, "initial", &json!(0), 128, None).await;
+    let parent = json!({"sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE});
+    let chat = Cloud::launch(root, state, parent).await;
+    (chat, context, initial["nextCursor"].clone())
+}
+
+async fn one_child_result(chat: &Cloud, context: &Value, cursor: &Value) -> String {
+    use crate::child_result_delivery::{self, ChildResultDeliveries};
+    use crate::workflow_tests::child_result_delivery_tests::parent_message;
+    use crate::workflow_tests::inbox_digest_tests::worker_read;
+
+    let state = &chat.state;
+    for _ in 0..2 {
+        child_result_delivery::tick(state, &mut ChildResultDeliveries::new(state))
+            .await
+            .unwrap();
+    }
+    let read = worker_read(state, context, "result", cursor, 128, None).await;
+    let events = read["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    let id = events[0]["kind"]["interactionId"].as_str().unwrap();
+    let message = parent_message(state, context, id).await;
+    assert_eq!(message["common"]["title"], "fix-12 finished a turn");
+    message["common"]["descriptionMarkdown"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+async fn wait_for_assistant_message(chat: &Cloud, text: &str) {
+    eventually(async || chat.page().await.rows.iter().any(|row| {
+        matches!(&row.item.body, Body::Message { role: Role::Assistant, markdown } if markdown == text)
+    })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_restart_after_an_answer_without_a_commit_asks_again_and_reports_one_result() {
+    let (mut chat, context, cursor) = child_with_parent().await;
+    chat.lose().await;
+    chat.flag("free");
+    chat.flag("running");
+    chat.flag("answer");
+    chat.step().await;
+    wait_for_assistant_message(&chat, "The answer").await;
+    chat.restart().await;
+    assert_eq!(lost_reading(&chat).await, (false, true));
+    assert_eq!(chat.response().await, Value::Null);
+    fs::remove_file(chat.root.path().join("codex.running")).unwrap();
+    chat.step().await;
+    chat.idle().await;
+    assert_eq!(heard(&chat), ["First", "?", "?"]);
+    assert_eq!(chat.response().await, "The answer");
+    assert_eq!(lost_reading(&chat).await, (false, false));
+    let text = one_child_result(&chat, &context, &cursor).await;
+    assert_eq!(text.matches("The answer").count(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_during_the_question_a_day_after_the_first_loss_reports_it() {
+    let mut chat = Cloud::new().await;
+    chat.lose().await;
+    chat.flag("free");
+    chat.flag("running");
+    chat.step().await;
+    assert!(chat.page().await.active_turn.is_some());
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(chat.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let aged = sqlx::query(
+        "UPDATE agent_timeline_rows SET created_at_ms = created_at_ms - 86400000 \
+         WHERE lifecycle_state = 'session_exited'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(aged.rows_affected(), 1);
+    chat.restart().await;
+    assert_eq!(lost_reading(&chat).await, (true, false));
+    chat.step().await;
+    assert_eq!(heard(&chat), ["First", "?"]);
+    assert!(chat.waiting().await.is_empty());
+}
+
+#[tokio::test]
+async fn restarts_during_the_question_bring_one_answer_and_one_child_result_with_the_branch() {
+    use crate::child_result_delivery::{self, ChildResultDeliveries};
+    use crate::workflow_tests::inbox_digest_tests::worker_read;
+    use crate::workspace_git::{git_output, resolve_branch_base};
+    use dure_app::{AgentCloudResultStateV1, AgentCloudResultV1};
+
+    let progress = "I'm checking the branch first.";
+    for (restarts, note) in [(1, None), (2, None), (1, Some(progress))] {
+        let (mut chat, context, cursor) = child_with_parent().await;
+        chat.lose().await;
+        chat.flag("free");
+        chat.flag("running");
+        if let Some(text) = note {
+            // An agent_message without a phase is stored as an assistant message.
+            let event =
+                json!({"type":"item.completed","item":{"type":"agent_message","text":text}});
+            fs::write(chat.root.path().join("codex.note"), format!("{event}\n")).unwrap();
+        }
+        let deadline = chat.step().await.unwrap();
+        if let Some(text) = note {
+            wait_for_assistant_message(&chat, text).await;
+        }
+        for attempt in 1..=restarts {
+            assert!(chat.page().await.active_turn.is_some());
+            chat.restart().await;
+            assert_eq!(lost_reading(&chat).await, (false, true));
+            fs::remove_file(chat.root.path().join("codex.free")).unwrap();
+            chat.step().await;
+            assert_eq!(chat.waiting().await.len(), 1);
+            assert_eq!(lost_reading(&chat).await, (false, true));
+            assert_eq!(chat.response().await, Value::Null);
+            let state = &chat.state;
+            let settled = child_result_delivery::settlement(state, &chat.binding.agent_id).await;
+            assert_eq!(settled.reading["state"], "working");
+            child_result_delivery::tick(state, &mut ChildResultDeliveries::new(state))
+                .await
+                .unwrap();
+            let request = format!("waiting-{attempt}");
+            let before = worker_read(state, &context, &request, &cursor, 128, None).await;
+            assert_eq!(before["events"], json!([]));
+            chat.flag("free");
+            elapse(31).await;
+            if attempt < restarts {
+                assert_eq!(chat.step().await, Some(deadline));
+            }
+        }
+        let branch = crate::managed_structured_runtime::cloud::result_branch(&chat.binding);
+        let origin = crate::workspace_git::tests::repository().await;
+        let commit = crate::workspace_git::tests::branch_behind_head(origin.path(), &branch).await;
+        let repo = chat.repo.path();
+        let remote = ["remote", "add", "origin", origin.path().to_str().unwrap()];
+        assert!(
+            git_output(repo, remote, None)
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let answer = format!("Done.\n\nBranch `{branch}` at `{commit}`");
+        let event = json!({"type":"item.completed","item":{"type":"agent_message","text":answer}});
+        fs::write(
+            chat.root.path().join("codex.reply"),
+            format!("{event}\n{{\"type\":\"turn.completed\"}}\n"),
+        )
+        .unwrap();
+        assert_eq!(chat.step().await, Some(deadline));
+        chat.idle().await;
+        chat.step().await;
+        assert_eq!(heard(&chat)[1..], vec!["?"; restarts + 1]);
+        let page = chat.page().await;
+        let answers = page.rows.iter().filter_map(|row| match &row.item.body {
+            Body::Message {
+                role: Role::Assistant,
+                markdown,
+            } => Some(markdown.as_str()),
+            _ => None,
+        });
+        let expected = note
+            .into_iter()
+            .chain([answer.as_str()])
+            .collect::<Vec<_>>();
+        assert_eq!(answers.collect::<Vec<_>>(), expected);
+        assert_eq!(chat.response().await, answer);
+        let results: Vec<_> = page
+            .rows
+            .iter()
+            .filter_map(|row| AgentCloudResultV1::read(&row.item.body))
+            .collect();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].state, AgentCloudResultStateV1::Here);
+        assert_eq!(resolve_branch_base(repo, &branch).await.unwrap(), commit);
+        let text = one_child_result(&chat, &context, &cursor).await;
+        assert_eq!(text.matches("Done.").count(), 1);
+        assert!(!text.contains(progress));
+        assert!(text.contains(&results[0].summary()));
+    }
 }
 
 #[tokio::test]

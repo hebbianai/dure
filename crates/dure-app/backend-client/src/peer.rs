@@ -150,53 +150,50 @@ impl Program {
     /// separate peer whose executable cannot be inspected (fail closed).
     /// Always `false` for the current process itself.
     pub fn is_gateway_peer(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.process.process_id() == std::process::id() {
+            return false;
+        }
+        if self.is_backend_program() {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
         {
-            if self.process.process_id() == std::process::id() {
-                return false;
-            }
-            if self.is_backend_program() {
+            let Some(path) = executable_path(&self.process) else {
+                return true;
+            };
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_control_plane_binary_name)
+            {
                 return true;
             }
-            #[cfg(target_os = "macos")]
-            {
-                let Some(path) = executable_path(&self.process) else {
-                    return true;
-                };
-                if path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(is_control_plane_binary_name)
-                {
-                    return true;
-                }
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|own| own.canonicalize().ok())
-                    .zip(path.canonicalize().ok())
-                    .is_some_and(|(own, peer)| own == peer)
-            }
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::unix::ffi::OsStrExt as _;
-                let running = format!("/proc/{}/exe", self.process.process_id());
-                let Ok(link) = std::fs::read_link(&running) else {
-                    return true;
-                };
-                let raw = link.as_os_str().as_bytes();
-                let trimmed = raw.strip_suffix(b" (deleted)").unwrap_or(raw);
-                let trimmed_path = Path::new(std::ffi::OsStr::from_bytes(trimmed));
-                if trimmed_path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(is_control_plane_binary_name)
-                {
-                    return true;
-                }
-                LocalFileIdentity::at(Path::new("/proc/self/exe")).ok() == Some(self.file)
-            }
+            std::env::current_exe()
+                .ok()
+                .and_then(|own| own.canonicalize().ok())
+                .zip(path.canonicalize().ok())
+                .is_some_and(|(own, peer)| own == peer)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let running = format!("/proc/{}/exe", self.process.process_id());
+            let Ok(link) = std::fs::read_link(&running) else {
+                return true;
+            };
+            let raw = link.as_os_str().as_bytes();
+            let trimmed = raw.strip_suffix(b" (deleted)").unwrap_or(raw);
+            let trimmed_path = Path::new(std::ffi::OsStr::from_bytes(trimmed));
+            if trimmed_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_control_plane_binary_name)
+            {
+                return true;
+            }
+            LocalFileIdentity::at(Path::new("/proc/self/exe")).ok() == Some(self.file)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         false
     }
 

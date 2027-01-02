@@ -550,6 +550,14 @@ INSERT INTO client_outbox_clients (client_id, label, last_seen_at_ms, accepts_js
 VALUES ('client-outbox-accepts-133', 'this computer 0123', 1699999980000, '["message","child_result","relay","recipient_words"]');
 
 -- step 133 -> 134
+INSERT INTO resource_reservations (reservation_id, resource, holder, agent_id, starts_at_ms, ends_at_ms, note, session_id, owner_created, created_at_ms, updated_at_ms)
+VALUES ('res-sample-1', 'staging-db', 'worker-1', 'agents.agent_id', 1700000000000, 1700000900000, 'sample reservation', 'session-1', 1, 1700000000000, 1700000000000);
+INSERT INTO resource_blackouts (blackout_id, resource, days_mask, start_minute_utc, end_minute_utc, override_min_precedence, label, created_at_ms, updated_at_ms)
+VALUES ('blk-sample-1', 'staging-db', 0, 860, 904, 100, 'daily quiet window', 1700000000000, 1700000000000);
+INSERT INTO resource_precedence (resource, holder, precedence, note, updated_at_ms)
+VALUES ('staging-db', 'release-bot', 100, 'release priority', 1700000000000);
+
+-- step 134 -> 135
 INSERT INTO agent_scope_revisions (agent_id, revision, record_json)
 VALUES ('agents.agent_id', 1, '{"schemaVersion":1,"agentId":"agents.agent_id","revision":1,"objective":"Own area triage","mayDecide":["Split work into slices"],"mustNotDo":["Merge without green checks"],"ownerQuotes":[{"text":"You own triage for this area","context":"owner chat","recordedAtMs":1699999980000}],"changeNote":"Initial scope","createdAtMs":1699999980000,"updatedAtMs":1699999980000}');
 INSERT INTO agent_scope_mutations (agent_id, idempotency_key, request_json, revision)

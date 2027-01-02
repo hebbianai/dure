@@ -145,13 +145,15 @@ export function startPlace({ projectId, projectPath, implicitProject }) {
  * name in plain words, or from the task when there is no name. */
 export const startHandle = (name) => isDureSlugV1(name) ? name : "agent";
 
-export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice, unattended, required = [] }) {
+export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice, unattended, baseCommitSha, required = [] }) {
   const { projectId, projectPath, agentName: _handle, agentNameSupplied: _supplied,
     promptDigest: _digest, includePresentationProject: _presentation,
     includeStartFolder: _startFolder, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
     ...(accountChoice ? { accountChoice } : {}),
     ...(unattended ? { unattended } : {}),
+    // Only for a worktree that the backend makes. One that names a commit takes it.
+    ...(baseCommitSha && settings.worktree === undefined ? { baseCommitSha } : {}),
     ...(required.includes(AGENT_ORIGIN) ? { startedByAgent: true } : {}),
     place: startPlace({ projectId, projectPath, implicitProject }),
     ...(name === undefined ? {} : { name }),

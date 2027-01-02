@@ -2356,6 +2356,7 @@ describe("public CI change planning", () => {
       ["src-tauri/resources/managed-claude-hook.py", ["runAppTests", "runDesktopChecks", "runHmuxChecks"], ["runAppTests", "runDesktopChecks", "runHmuxChecks"]],
       ["src-tauri/src/managed_hook_rendering.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       ["src-tauri/src/dure_backend_transport/operations.json", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
+      ["src/lib/platform/errorReportValues.json", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["mobile/push-service/service.mjs", ["runAppTests"], ["runAppTests", "runDesktopChecks"]],
       ["crates/dure-hub-protocol/src/lib.rs", ["runAppTests"], all],
       ["package.json", [], all],
