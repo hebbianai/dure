@@ -90,6 +90,9 @@ pub const MAX_AGENT_CHAT_LABEL_BYTES: usize = 2 * 1024;
 /// The most skipped hooks one row names; its count has them all.
 pub const MAX_AGENT_CHAT_SKIPPED_HOOKS: usize = 20;
 
+/// The number of full commit IDs the phone names in an address warning.
+pub const MAX_AGENT_CHAT_ADDRESS_COMMITS: usize = 3;
+
 /// The most queued messages one answer previews.
 pub const MAX_AGENT_CHAT_QUEUED: usize = 32;
 
@@ -438,6 +441,13 @@ pub enum AgentChatItem {
         /// Who would see that branch, while the changes wait.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen_by: Option<AgentChatBranchSeenBy>,
+        /// A finding about this result, never the address itself.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "AgentChatAddressWarning::read"
+        )]
+        address_warning: Option<AgentChatAddressWarning>,
     },
     /// The person deleted the message `client_message_id`
     /// (`dure_app::AgentDeletedMessageV1`). The row draws nothing of its own:
@@ -488,6 +498,57 @@ pub enum AgentChatBranchSeenBy {
     /// Dure could not tell, or a word a later build knows.
     #[serde(other)]
     Unknown,
+}
+
+/// The count includes commits beyond the three named on the phone. Keep the
+/// fields private so only checked IDs can enter the timeline's byte budget.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct AgentChatAddressWarning {
+    repository: AgentChatBranchSeenBy,
+    count: u64,
+    commits: Vec<String>,
+}
+
+impl AgentChatAddressWarning {
+    /// Check the whole finding before keeping just the IDs the phone shows.
+    #[must_use]
+    pub fn new(
+        repository: AgentChatBranchSeenBy,
+        count: u64,
+        mut commits: Vec<String>,
+    ) -> Option<Self> {
+        if repository == AgentChatBranchSeenBy::Private
+            || count > (1 << 53) - 1 // Largest safe integer in the WebView.
+            || commits.is_empty()
+            || commits.len() as u64 > count
+            || commits.iter().any(|id| {
+                !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        {
+            return None;
+        }
+        commits.truncate(MAX_AGENT_CHAT_ADDRESS_COMMITS);
+        Some(Self {
+            repository,
+            count,
+            commits,
+        })
+    }
+
+    /// Read the optional field in isolation. A malformed finding must neither
+    /// hide the branch nor put the rejected value in a protocol error.
+    fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        #[derive(Deserialize)]
+        struct Finding {
+            repository: AgentChatBranchSeenBy,
+            count: u64,
+            commits: Vec<String>,
+        }
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(serde_json::from_value::<Finding>(value)
+            .ok()
+            .and_then(|finding| Self::new(finding.repository, finding.count, finding.commits)))
+    }
 }
 
 /// One hook the provider skips, in the fixed words of
@@ -1174,8 +1235,16 @@ fn bound_item(item: &mut AgentChatItem) {
                 }
             }
         }
-        AgentChatItem::CloudChanges { branch, .. } => {
+        AgentChatItem::CloudChanges {
+            branch,
+            place,
+            address_warning,
+            ..
+        } => {
             truncate_on_char_boundary(branch, MAX_AGENT_CHAT_LABEL_BYTES);
+            if *place == AgentChatChangesPlace::Waiting {
+                *address_warning = None;
+            }
         }
         AgentChatItem::Status { .. }
         | AgentChatItem::TurnFailureCause { .. }
@@ -1573,6 +1642,7 @@ mod tests {
             place: AgentChatChangesPlace::Waiting,
             branch: "codex/dure-1".into(),
             seen_by: Some(AgentChatBranchSeenBy::Public),
+            address_warning: None,
         };
         let wire = serde_json::json!({"kind": "cloud_changes", "sequence": 7,
             "place": "waiting", "branch": "codex/dure-1", "seen_by": "public"});
@@ -1591,8 +1661,66 @@ mod tests {
                 place: AgentChatChangesPlace::Unknown,
                 branch: "main".into(),
                 seen_by: Some(AgentChatBranchSeenBy::Unknown),
+                address_warning: None,
             }
         );
+    }
+
+    #[test]
+    fn cloud_address_warnings_work_with_old_and_new_phones() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OldItem {
+            CloudChanges {
+                sequence: u64,
+                place: AgentChatChangesPlace,
+                branch: String,
+                seen_by: Option<AgentChatBranchSeenBy>,
+            },
+        }
+
+        let old = br#"{"kind":"cloud_changes","sequence":8,"place":"here","branch":"codex/test"}"#;
+        let new = br#"{"kind":"cloud_changes","sequence":8,"place":"here","branch":"codex/test","address_warning":{"repository":"public","count":5,"commits":["0123456789abcdef0123456789abcdef01234567"]}}"#;
+        let plain: AgentChatItem = serde_json::from_slice(old).unwrap();
+        assert_eq!(serde_json::to_vec(&plain).unwrap(), old);
+        let warned: AgentChatItem = serde_json::from_slice(new).unwrap();
+        let bytes = serde_json::to_vec(&warned).unwrap();
+        assert_eq!(bytes, new);
+        assert_eq!(
+            serde_json::from_slice::<OldItem>(&bytes).unwrap(),
+            serde_json::from_slice::<OldItem>(old).unwrap()
+        );
+
+        // The same budget fits just the branch before the warning is added.
+        let limit = serialized_len(&HubAgentChatTimelineResult::timeline(timeline(vec![plain])))
+            + FRAME_SLACK_BYTES
+            + 1;
+        let page = HubAgentChatTimelineResult::timeline_within(timeline(vec![warned]), limit);
+        assert!(page.timeline.unwrap().items.is_empty());
+    }
+
+    #[test]
+    fn cloud_address_warnings_keep_unknown_audiences_and_drop_bad_lists_only() {
+        let id = "a".repeat(40);
+        let branch = serde_json::json!({"kind":"cloud_changes","sequence":8,"place":"here","branch":"codex/test"});
+        let read = |warning| {
+            let mut wire = branch.clone();
+            wire["address_warning"] = warning;
+            let item: AgentChatItem = serde_json::from_value(wire).unwrap();
+            serde_json::to_value(item).unwrap()
+        };
+        let later = read(serde_json::json!({"repository":"partners","count":1,"commits":[id]}));
+        assert_eq!(later["address_warning"]["repository"], "unknown");
+        for warning in [
+            serde_json::json!({"repository":"private","count":1,"commits":[id]}),
+            serde_json::json!({"repository":"public","count":"bad","commits":[id]}),
+            serde_json::json!({"repository":"public","count":1,"commits":[]}),
+            serde_json::json!({"repository":"public","count":1,"commits":[id,id]}),
+            serde_json::json!({"repository":"public","count":1,"commits":["redacted@example.invalid"]}),
+            serde_json::json!({"repository":"public","count":2,"commits":[id,17]}),
+        ] {
+            assert_eq!(read(warning), branch);
+        }
     }
 
     #[test]
