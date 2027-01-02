@@ -12,6 +12,19 @@ export interface WhatsNewEntry {
 	text: string;
 }
 
+/** The list as an update feed carries it, which is not signed: only entries
+ * this app can show, each as one plain line. Undefined without a list. */
+export function readWhatsNewEntries(value: unknown): WhatsNewEntry[] | undefined {
+	if (!Array.isArray(value)) return;
+	return value.flatMap((item: Partial<Record<keyof WhatsNewEntry, unknown>> | null): WhatsNewEntry[] => {
+		const { version, pr, area, text } = item ?? {};
+		const words = typeof text === "string" ? text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, 300).replace(/\p{Cs}/gu, "") : "";
+		if (typeof version !== "string" || !Number.isSafeInteger(pr) || Number(pr) < 1 || !words) return [];
+		// A newer release may name an area that this version doesn't know yet.
+		return [{ version, pr: Number(pr), area: WHATS_NEW_AREAS.find((known) => known === area) ?? "elsewhere", text: words }];
+	});
+}
+
 /** What changed from the version a person had, `since`, up to the `installed`
  * one. Without a version before, only what the installed one brought. */
 export function whatsNewSince(

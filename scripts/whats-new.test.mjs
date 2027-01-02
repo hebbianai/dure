@@ -2,8 +2,10 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { planFeedUpdate } from "./lib/release-feed.mjs";
 import { collectWhatsNew, readWhatsNewHistory, releasePageLines, whatsNewPlugin } from "./lib/whats-new.mjs";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-whats-new-"));
@@ -301,5 +303,43 @@ describe("the release page", () => {
     const shown = title.replace(/\\([^\w\s])/g, "$1");
     expect(shown).not.toMatch(/@\w|https?:\/\/|www\.|GH-\d|#\d|\b[0-9a-f]{7,40}\b/);
     expect(title).not.toMatch(/(?<!\\)[`*[\]<>!]/);
+  });
+});
+
+describe("the update feed", () => {
+  const script = fileURLToPath(new URL("./build-latest-json.mjs", import.meta.url));
+  const feed = (cwd) => {
+    const signature = path.join(cwd, "Dure.app.tar.gz.sig");
+    fs.writeFileSync(signature, "signed\n");
+    execFileSync(process.execPath, [script, "0.3.2", signature, "Dure.app.tar.gz", "hebbianai/dure", "beta"], { cwd, env, stdio: "pipe" });
+    const bytes = fs.readFileSync(path.join(cwd, "latest.json"));
+    // What publication checks before it writes the feed.
+    planFeedUpdate({ tag: "v0.3.2", bytes, signature: "signed", previous: null });
+    return JSON.parse(bytes);
+  };
+
+  it("says what changed up to its version", () => {
+    const repository = history();
+    repository.merge("fix(phone): an answer arrives (#2)");
+    expect(feed(repository.cwd).whats_new).toEqual([
+      { version: "0.3.2", pr: 2, area: "phone", text: "An answer arrives" },
+      { version: "0.3.1", pr: 1, area: "work", text: "The first thing there ever was" },
+    ]);
+  });
+
+  it("stays readable when a long sentence is cut inside an emoji", () => {
+    const repository = history();
+    for (const length of [236, 237, 238, 239])
+      repository.merge(`feat(work): a change (#${length})`, { body: `What's new: ${"x".repeat(length)}🎉 and more` });
+    const { whats_new: listed } = feed(repository.cwd);
+    expect(listed).toHaveLength(5);
+    for (const { text } of listed) expect(text.isWellFormed(), text).toBe(true);
+    expect(listed[3].text).toBe(`X${"x".repeat(235)}🎉…`);
+  });
+
+  it("is written without a list when the history can't be read", () => {
+    const written = feed(fs.mkdtempSync(path.join(root, "no-repository-")));
+    expect(written.version).toBe("0.3.2");
+    expect(written).not.toHaveProperty("whats_new");
   });
 });
