@@ -53,6 +53,25 @@ function parsedTransitionInspectionFields(source: ReturnType<typeof envelope>) {
 }
 
 describe("Dure Agent runtime client", () => {
+	it("removes on the selected route and omits the caller only after an older backend refuses it", async () => {
+		const source = envelope();
+		const invokeCommand = vi.fn()
+			.mockRejectedValueOnce({
+				code: "backend_transport_capability_missing",
+				message: "unsupported",
+				details: { capability: "agent_runtime.stop.caller.v1" },
+			})
+			.mockResolvedValueOnce({ ...source, result: { schemaVersion: 1, stopped: true } });
+		const caller = { agentId: "agent-lead" };
+		await createDureAgentRuntimeClient({ invokeCommand }).remove("agent-1", source.routeAuthority, { caller });
+		const body = { schemaVersion: 1, agentId: "agent-1" };
+		const removal = { operation: "agent_runtime.remove", route: { kind: "exact", authority: source.routeAuthority } };
+		expect(invokeCommand.mock.calls.map(([, request]) => request)).toEqual([
+			expect.objectContaining({ ...removal, body: { ...body, caller } }),
+			expect.objectContaining({ ...removal, body }),
+		]);
+	});
+
 	it("reads runtime and canonical workspace identity in one selected snapshot", async () => {
 		const source = envelope();
 		const context = projectionContext();

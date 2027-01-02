@@ -279,24 +279,7 @@ async fn park_replaced_binding(
         })
         .await
         .unwrap();
-    let failed = store
-        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
-            schema_version: 1,
-            interaction_session_id: binding().interaction_session_id,
-            expected_binding_revision: 1,
-            source: binding().runtime,
-            source_execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            target: AgentProviderRuntimeFenceV1 {
-                runtime_generation: "failed-runtime".into(),
-                provider_epoch: "failed-provider".into(),
-            },
-            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            provider_conversation_ref: Some("thread-1".into()),
-            replaced_at_ms: 125,
-            target_provider_id: None,
-        })
-        .await
-        .unwrap();
+    let failed = replace_binding(store, 125).await;
     store
         .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
             schema_version: 1,
@@ -319,6 +302,124 @@ async fn park_replaced_binding(
         })
         .await
         .unwrap()
+}
+
+async fn replace_binding(store: &SqliteDomainStore, at: i64) -> AgentInteractionBindingV1 {
+    store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: 1,
+            interaction_session_id: binding().interaction_session_id,
+            expected_binding_revision: 1,
+            source: binding().runtime,
+            source_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            target: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "failed-runtime".into(),
+                provider_epoch: "failed-provider".into(),
+            },
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: Some("thread-1".into()),
+            replaced_at_ms: at,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn removal_retires_only_the_exact_wake_and_rolls_back_with_its_close() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&root.path().join("domain.sqlite")).await;
+    let mut intent = transition_intent();
+    intent.target_interaction_profile = intent.source.interaction_profile;
+    store
+        .admit_deferred_agent_runtime_transition(&intent)
+        .await
+        .unwrap();
+    let advance = |revision, advance, at| AgentRuntimeTransitionAdvanceRequestV1 {
+        schema_version: 1,
+        operation_id: intent.operation_id.clone(),
+        expected_journal_revision: revision,
+        advance,
+        advanced_at_ms: at,
+    };
+    store
+        .advance_agent_runtime_transition(&advance(
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(wake) = store
+        .authorize_agent_runtime_transition_wake(&dure_app::AgentRuntimeTransitionWakeRequestV1 {
+            schema_version: 1,
+            operation_id: intent.operation_id.clone(),
+            expected_journal_revision: 2,
+            wake_operation_id: OperationIdV1::new("wake").unwrap(),
+            woken_at_ms: 130,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected an authorized wake")
+    };
+    let mut close = close_intent();
+    close.requested_at_ms = 150;
+    close.stopped_transition = wake.stopped_transition_for_close();
+    // The wake can be parked, but this close cannot be admitted.
+    let mut invalid = close.clone();
+    invalid.source.revision += 1;
+    assert!(
+        store
+            .admit_agent_runtime_removal_from_by(&invalid, &plan(), None, None, Some(&wake))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&close.source.agent_id)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&wake)
+    );
+
+    let target = AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+        binding: replace_binding(&store, 140).await,
+    };
+    let started = store
+        .advance_agent_runtime_transition(&advance(
+            3,
+            AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                workspace: None,
+                authority: Box::new(target.clone()),
+                launch_idempotency_key: None,
+            },
+            140,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .admit_agent_runtime_removal_from_by(&close, &plan(), None, None, Some(&wake))
+            .await
+            .is_err()
+    );
+    (close.source, close.source_authority) = started.runtime_for_removal(150).unwrap();
+    close.stopped_transition = started.stopped_transition_for_close();
+    let admitted = store
+        .admit_agent_runtime_removal_from_by(&close, &plan(), None, None, Some(&started))
+        .await
+        .unwrap();
+    assert_eq!(admitted.intent.source_authority, target);
+    assert!(admitted.intent.stopped_transition.is_none());
+    assert_eq!(
+        store
+            .admit_agent_runtime_removal(&close, &plan())
+            .await
+            .unwrap(),
+        admitted
+    );
 }
 
 fn plan() -> AgentRuntimeRemovalPlanV1 {

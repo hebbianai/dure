@@ -13,6 +13,24 @@ export interface AgentRemovalPreview {
 	readonly worktreeAlreadyAbsent?: boolean;
 }
 
+export type AgentRemovalProgress = (
+	| { kind: "agent"; agentId: string }
+	| { kind: "worktree"; path: string }
+) & { status: "started" | "completed" };
+
+export function reportAgentRemovalProgress(
+  observer: ((progress: AgentRemovalProgress) => void) | undefined,
+  progress: AgentRemovalProgress,
+): void {
+  try {
+    observer?.(progress);
+  } catch (error) {
+    // Progress is presentation-only. A broken observer must never interrupt a
+    // destructive lifecycle operation after its stop boundary has begun.
+    console.warn("[agent removal progress] observer failed", error);
+  }
+}
+
 /** Compares user-confirmed scope; Host admission remains authoritative. */
 export function sameAgentRemovalPreview(
 	left: AgentRemovalPreview,
