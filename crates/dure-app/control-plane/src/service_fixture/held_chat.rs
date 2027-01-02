@@ -1,4 +1,7 @@
 use super::*;
+use crate::agent_runtime_transition_apply::{
+    AgentRuntimeTransitionApplyBodyV1, AgentRuntimeTransitionApplyReceiptV1, apply,
+};
 use dure_app::{AgentIdV1, AgentQueuedInputPageV1, AgentQueuedTurnStore};
 
 pub(crate) fn reserve_competing_writer(
@@ -170,33 +173,40 @@ pub(crate) async fn assert_quiet(
     );
 }
 
-pub(crate) async fn resume_after_stop(state: &ServiceState, agent: &AgentIdV1, pending: &str) {
-    use crate::agent_runtime_transition_apply::{AgentRuntimeTransitionApplyBodyV1, apply};
+/// A person's request to start the Agent as it is selected, with `edit`.
+pub(crate) async fn start(
+    state: &ServiceState,
+    key: &str,
+    agent: &AgentIdV1,
+    edit: impl FnOnce(&mut AgentRuntimeTransitionApplyBodyV1),
+) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
     let selection = state
         .store
         .agent_runtime_selection(agent)
         .await
         .unwrap()
         .unwrap();
-    let error = Box::pin(apply(
-        state,
-        "resume-held-chat",
-        AgentRuntimeTransitionApplyBodyV1 {
-            schema_version: 1,
-            agent_id: agent.clone(),
-            expected_source_revision: Some(selection.revision),
-            expected_operation_id: None,
-            expected_journal_revision: None,
-            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-            only_if_ended: false,
-            share_conversations: false,
-            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-            target_execution_profile: Some(selection.execution_profile),
-            target_launch_selection: None,
-            target_provider_id: None,
-        },
-    ))
-    .await
-    .unwrap_err();
+    let mut body = AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent.clone(),
+        expected_source_revision: Some(selection.revision),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: false,
+        target_interaction_profile: selection.interaction_profile,
+        target_execution_profile: Some(selection.execution_profile),
+        target_launch_selection: None,
+        target_provider_id: None,
+    };
+    edit(&mut body);
+    Box::pin(apply(state, key, body)).await
+}
+
+pub(crate) async fn resume_after_stop(state: &ServiceState, agent: &AgentIdV1, pending: &str) {
+    let error = start(state, "resume-held-chat", agent, |_| {})
+        .await
+        .unwrap_err();
     assert_eq!(error.code, pending, "{error:?}");
 }

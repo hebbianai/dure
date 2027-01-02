@@ -18,6 +18,7 @@ use dure_app::{
 use tempfile::TempDir;
 
 mod removal;
+mod start_after_stop;
 mod successor_lineage;
 
 use super::{

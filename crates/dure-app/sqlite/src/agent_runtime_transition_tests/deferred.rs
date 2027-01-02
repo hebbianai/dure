@@ -95,7 +95,9 @@ fn wake(plan: &AgentRuntimeTransitionIntentV1) -> AgentRuntimeTransitionWakeRequ
     }
 }
 
-async fn stopped_deferred(store: &SqliteDomainStore) -> dure_app::AgentRuntimeTransitionRecordV1 {
+pub(super) async fn stopped_deferred(
+    store: &SqliteDomainStore,
+) -> dure_app::AgentRuntimeTransitionRecordV1 {
     let plan = deferred_plan();
     store
         .initialize_agent_runtime_selection(&plan.source)

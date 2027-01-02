@@ -1239,6 +1239,24 @@ impl AgentRuntimeTransitionRecordV1 {
         Ok(record)
     }
 
+    /// This successor in the place of `step`, which the same Agent's stop
+    /// parked: with the replacement that `step` held, or else `chat`, the one
+    /// its Agent has now. A replacement in another folder is known by `step`
+    /// alone.
+    pub fn taking_over(
+        mut self,
+        step: &Self,
+        chat: Option<&AgentInteractionBindingV1>,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        self.replacement_authority = step.replacement_authority.clone();
+        self.replacement_workspace = step.replacement_workspace.clone();
+        self.validate()?;
+        Ok(match chat {
+            Some(chat) if step.intent.workspace_move.is_none() => self.replacing_current_chat(chat),
+            _ => self,
+        })
+    }
+
     /// This successor with `current`, the Chat its Agent has now, as the one
     /// to replace. The failed transition may say nothing of it, or name it as
     /// it was: its target took the Agent over in an earlier try that was cut
