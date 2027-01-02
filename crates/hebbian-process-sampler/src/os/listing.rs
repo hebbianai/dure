@@ -104,7 +104,7 @@ pub(crate) fn table_state(pid: u32) -> io::Result<Option<crate::os::ProcessState
 /// without arguments, or one that exited.
 pub(crate) fn command_line(pid: u32) -> Option<(String, Option<crate::DureWait>)> {
     #[cfg(windows)]
-    return imp::command_line(pid).map(|command| (command, None));
+    return imp::command_line(pid);
     #[cfg(unix)]
     {
         let bytes = crate::os::process_argument_bytes(pid)?;

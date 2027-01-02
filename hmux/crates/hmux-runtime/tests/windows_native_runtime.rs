@@ -969,6 +969,10 @@ impl WindowsAgentPromptFixture {
     }
 
     fn report_waiting(&self, conversation_id: &str) {
+        self.report(conversation_id, AgentRuntimeActivity::Waiting);
+    }
+
+    fn report(&self, conversation_id: &str, activity: AgentRuntimeActivity) {
         let descriptor = self.created.session().descriptor();
         let reported = ManagedAgentStateReporter::new(self.runtime, &self.cwd, ReportWait::Patient)
             .with_discovery_root(&self.discovery_root)
@@ -978,12 +982,13 @@ impl WindowsAgentPromptFixture {
                 AgentStateReport {
                     progress: None,
                     identity_only: false,
-                    activity: AgentRuntimeActivity::Waiting,
+                    activity,
                     attention: AgentRuntimeAttention::None,
                     turn_completed: false,
                     turn_completion_id: None,
                     causality: None,
-                    working_ttl_ms: None,
+                    working_ttl_ms: (activity == AgentRuntimeActivity::Working)
+                        .then_some(hmux_client::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
                     conversation_identity: Some(ProviderConversationIdentity {
                         provider_id: self.provider_id.into(),
                         conversation_id: conversation_id.into(),
@@ -1049,6 +1054,71 @@ impl WindowsAgentPromptFixture {
             .unwrap();
         assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
     }
+}
+
+/// The nested process blocks on an empty pipe. A line in the provider's
+/// console releases it so the same turn can print a result.
+#[test]
+#[ignore = "launched as a ConPTY provider waiting for a command"]
+fn quiet_pipe_fixture_provider() {
+    let mut reader = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "process_observed_agent_prompt_fixture_provider",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    println!("PIPE_READY");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    reader
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(line.as_bytes())
+        .unwrap();
+    assert!(reader.wait().unwrap().success());
+    println!("PIPE_FINISHED");
+    std::io::stdin().read_line(&mut line).unwrap();
+}
+
+#[test]
+fn a_windows_host_measures_a_quiet_command_and_its_return() {
+    let fixture =
+        WindowsAgentPromptFixture::running("quiet-pipe", "codex", "quiet_pipe_fixture_provider");
+    let session = fixture.created.session();
+    wait_for_snapshot(session, b"PIPE_READY", (24, 80));
+    fixture.report("windows-quiet-pipe", AgentRuntimeActivity::Working);
+    let until = Instant::now() + Duration::from_secs(15);
+    let blocked = loop {
+        let snapshot = session.read_screen(None).unwrap();
+        if snapshot
+            .process_load
+            .is_some_and(|load| load.process_count == 2 && load.cpu_percent < 3)
+        {
+            break Some(snapshot);
+        }
+        if Instant::now() >= until {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    person_types(&fixture, "release\r");
+    wait_for_snapshot(session, b"PIPE_FINISHED", (24, 80));
+    let received = fixture.wait_for_captured_prompt_lines(1);
+    let resumed = published_state(&fixture).unwrap();
+    fixture.stop("quiet-pipe");
+    let blocked = blocked.expect("the Host never measured the blocked command");
+    assert_eq!(
+        blocked.agent_runtime_state.unwrap().quiet_since_unix_ms,
+        None
+    );
+    assert_eq!(received.trim(), "release");
+    assert_eq!(resumed.quiet_since_unix_ms, None);
+    assert_eq!(resumed.turn_completed_count, "0");
 }
 
 #[test]

@@ -1621,6 +1621,12 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     let output_thread = thread::spawn(move || output_loop(spawned.output, output_state));
     discovery.publish_ready(&lifetime_lock, ready)?;
 
+    // A slow process lookup must never delay input, expiry or provider exit.
+    let observer = Arc::downgrade(&state);
+    let _ = thread::Builder::new()
+        .name("process-load".into())
+        .spawn(move || observe_process_load(observer));
+
     let mut terminated = false;
     let mut next_agent_runtime_expiry = Instant::now() + AGENT_RUNTIME_EXPIRY_POLL;
     let exit_code = loop {
@@ -1962,6 +1968,40 @@ impl<'a> WindowsInput<'a> {
                 }
             }
         }
+    }
+}
+
+/// The Job supplies load even when the census is unavailable. Only a quiet
+/// Job with a child needs the sampler's check for deliberate CLI waits.
+fn observe_process_load(observer: std::sync::Weak<WindowsServerState>) {
+    use hebbian_process_sampler::SharedProcessSampler;
+    use process_load::{JobWaitCheck, LOAD_WINDOW, ProcessLoadMeter};
+
+    let mut meter = ProcessLoadMeter::default();
+    let mut waits = JobWaitCheck::default();
+    loop {
+        thread::sleep(LOAD_WINDOW);
+        let Some(state) = observer.upgrade() else {
+            return;
+        };
+        if state.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let now = Instant::now();
+        let Some(mut reading) = meter.measure(now, LOAD_WINDOW, || state.provider.job_usage())
+        else {
+            continue;
+        };
+        waits.check(now, &mut reading, || {
+            SharedProcessSampler::host_default()
+                .and_then(|sampler| sampler.process_tree_usage(state.provider.process_id()))
+                .ok()
+                .flatten()
+        });
+        let Ok(mut host) = state.host.lock() else {
+            return;
+        };
+        let _ = host.observe_process_load(&state.fence, reading);
     }
 }
 
