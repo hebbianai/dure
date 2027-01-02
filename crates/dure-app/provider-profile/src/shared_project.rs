@@ -121,6 +121,7 @@ impl SharedProject {
         let mut transaction = crate::OverlayTransaction::default();
         crate::atomic_replace_regular_file(
             &path,
+            crate::Old::IsDropped,
             &mut transaction,
             &mut crate::FaultInjection::default(),
             |file| {

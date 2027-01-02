@@ -961,6 +961,7 @@ fn generation_change_after_staging_is_retried_without_overwriting_the_new_writer
 
     let result = atomic_replace_regular_file(
         &path,
+        crate::Old::GoesOn,
         &mut transaction,
         &mut fault,
         |file| {
@@ -992,6 +993,7 @@ fn rollback_preserves_an_in_place_external_write_to_the_published_generation() {
 
     let result = atomic_replace_regular_file(
         &path,
+        crate::Old::GoesOn,
         &mut transaction,
         &mut fault,
         |file| {

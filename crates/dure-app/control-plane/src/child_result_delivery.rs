@@ -135,9 +135,8 @@ const OLD_RUN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const SUMMARY_BYTES: usize = 512;
 const MAX_PULL_REQUESTS: usize = 8;
 const GITHUB: &str = "https://github.com/";
-/// How often a quiet/resting child is re-evaluated for unreported unfinished
-/// work (#4859), avoiding repeated git worktree probes on every 5-second tick.
-const UNFINISHED_CHECK_INTERVAL_MS: i64 = 5 * 60 * 1_000;
+/// Limit process and worktree probes without delaying a normal result.
+const EPISODE_CHECK_INTERVAL_MS: i64 = 5 * 60 * 1_000;
 /// How long one child's settlement may take, so a parent's page of children
 /// answers within its request deadline when one Host does not.
 const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
@@ -274,6 +273,7 @@ impl ChildResultDeliveries {
         for child in self.children.values_mut() {
             child.retry_at_ms = child.retry_at_ms.saturating_sub(passed);
             child.unfinished_checked_at_ms = child.unfinished_checked_at_ms.saturating_sub(passed);
+            child.quiet_retry_at_ms = child.quiet_retry_at_ms.saturating_sub(passed);
             if let Some((_, since)) = &mut child.settling {
                 *since = since.checked_sub(duration).unwrap();
             }
@@ -444,8 +444,9 @@ struct LinkedChild {
     /// The last exact inspection of the child's terminal Host, kept until the
     /// Host pass reads that Host showing another outcome or cannot read it.
     terminal: Option<TerminalReading>,
-    /// Episode already sent to the parent as an unfinished-rest notice (#4859).
-    unfinished_delivered: Option<String>,
+    /// Last quiet turn or unfinished rest handled separately from outcomes.
+    episode_handled: Option<String>,
+    quiet_retry_at_ms: i64,
     /// Last wall-clock ms this child was checked for unreported unfinished work.
     unfinished_checked_at_ms: i64,
     /// Whether an unfinished check already ran with a live Host inspection
@@ -973,7 +974,8 @@ async fn refresh_children(
             conversation: None,
             repairs: false,
             terminal: None,
-            unfinished_delivered: None,
+            episode_handled: None,
+            quiet_retry_at_ms: 0,
             unfinished_checked_at_ms: 0,
             unfinished_checked_with_host: false,
         });
@@ -1128,7 +1130,17 @@ async fn deliver_outcome(
         }
         Observation::Working => {
             child.read = true;
-            maybe_deliver_unfinished(state, operation_id, child, false).await?;
+            if let Some(episode) = child
+                .terminal
+                .as_ref()
+                .and_then(|t| quiet_episode(&t.inspection))
+            {
+                if notify != ChildResultNotifyV1::None {
+                    report_quiet(state, operation_id, child, episode).await?;
+                }
+            } else {
+                maybe_deliver_unfinished(state, operation_id, child, false).await?;
+            }
             return Ok(nothing(child));
         }
         Observation::Settled => {
@@ -1535,16 +1547,16 @@ async fn maybe_deliver_unfinished(
     child: &mut LinkedChild,
     allow_repair: bool,
 ) -> Result<(), BackendDispatchError> {
-    let LinkedParent::Here(parent) = &child.parent else {
+    if !matches!(child.parent, LinkedParent::Here(_)) {
         return Ok(());
-    };
+    }
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let has_host = child.terminal.is_some();
     let fresh_host = has_host && !child.unfinished_checked_with_host;
     if now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
         || (!fresh_host
             && child.unfinished_checked_at_ms > 0
-            && now.saturating_sub(child.unfinished_checked_at_ms) < UNFINISHED_CHECK_INTERVAL_MS)
+            && now.saturating_sub(child.unfinished_checked_at_ms) < EPISODE_CHECK_INTERVAL_MS)
     {
         return Ok(());
     }
@@ -1571,62 +1583,9 @@ async fn maybe_deliver_unfinished(
         dure_app::AgentUnfinishedTriggerV1::Stopped => false,
     };
     if !eligible
-        || child.unfinished_delivered.as_deref().is_some_and(|sent| {
+        || child.episode_handled.as_deref().is_some_and(|sent| {
             crate::agent_unfinished::episode_matches_dismissal(sent, &unfinished.episode)
         })
-    {
-        return Ok(());
-    }
-    let (recipient, _) = recipient(state, &child.agent_id, parent).await?;
-    let inbox = match AgentInbox::waking(state, &recipient).await {
-        Ok(Some(AgentInbox::Resting(Resting {
-            has_inbox: false, ..
-        })))
-        | Ok(None)
-        | Err(_) => return Ok(()),
-        Ok(Some(inbox)) => inbox,
-    };
-    let run_prefix = unfinished_run_prefix(operation_id);
-    // When a terminal has no readable transcript (`rest:term:...`), including
-    // after hibernation/restart or after a previously readable transcript file
-    // disappears, skip if the parent already received an unfinished notice for
-    // this Run.
-    if crate::agent_unfinished::needs_run_unfinished_dedup(&unfinished.episode) {
-        let already_sent = match &inbox {
-            AgentInbox::Conversation(binding) => state
-                .store
-                .chat_child_unfinished_already_sent(&binding.interaction_session_id, &run_prefix)
-                .await
-                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?,
-            _ => state
-                .store
-                .terminal_child_unfinished_already_sent(operation_id)
-                .await
-                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?,
-        };
-        if already_sent {
-            child.unfinished_delivered = Some(unfinished.episode);
-            return Ok(());
-        }
-    }
-    let digest = outcome_digest(
-        operation_id,
-        match &child.recorded {
-            LinkedParent::Here(original) => original,
-            _ => parent,
-        },
-        crate::agent_unfinished::notice_episode_key(&unfinished.episode),
-    );
-    let ids = InboxMessageIds {
-        interaction_id: format!("message.child-unfinished.{digest}"),
-        input_id: format!("{run_prefix}{digest}"),
-    };
-    if transfers::waiting(state, &ids.interaction_id).await?
-        || state
-            .store
-            .terminal_child_outcome_read(&ids.interaction_id)
-            .await
-            .map_err(crate::orchestration_store_error)?
     {
         return Ok(());
     }
@@ -1647,6 +1606,227 @@ async fn maybe_deliver_unfinished(
         child.agent_id.as_str(),
         operation_id.as_str()
     ));
+    send_episode(
+        state,
+        operation_id,
+        child,
+        unfinished.episode,
+        title,
+        markdown,
+    )
+    .await
+}
+
+const QUIET: &str = "quiet:";
+
+/// The Host owns the clock and the CPU test. A different quiet interval in
+/// the same turn is new information, even if we missed the intervening output.
+fn quiet_episode(inspection: &HmuxSessionInspection) -> Option<String> {
+    let since = inspection
+        .agent_runtime_state
+        .as_ref()?
+        .quiet_since_unix_ms()?;
+    Some(format!("{QUIET}{}:{since}", inspection.terminal_epoch))
+}
+
+async fn report_quiet(
+    state: &ServiceState,
+    run: &OperationIdV1,
+    child: &mut LinkedChild,
+    episode: String,
+) -> Result<(), BackendDispatchError> {
+    if child.episode_handled.as_ref() == Some(&episode)
+        || !matches!(child.parent, LinkedParent::Here(_))
+    {
+        return Ok(());
+    }
+    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    if now < child.quiet_retry_at_ms {
+        return Ok(());
+    }
+    child.quiet_retry_at_ms = now.saturating_add(EPISODE_CHECK_INTERVAL_MS);
+    if state
+        .heavy_turns
+        .waiting_by_agent()
+        .contains_key(child.agent_id.as_str())
+    {
+        child.episode_handled = Some(episode);
+        child.quiet_retry_at_ms = 0;
+        return Ok(());
+    }
+    let title = format!("{} has had no output for at least an hour", child.name);
+    let markdown = format!(
+        "Your child Run **{}** went at least an hour with no output and very little CPU use during a turn. A command may be waiting.\n\nCheck its current terminal with `dure read {}`.\nAgent `{}` · Run `{run}`.\n",
+        child.name, child.agent_id, child.agent_id
+    );
+    send_episode(state, run, child, episode.clone(), title, markdown).await?;
+    if child.episode_handled.as_ref() == Some(&episode) {
+        child.quiet_retry_at_ms = 0;
+    }
+    Ok(())
+}
+
+fn durable_inbox(inbox: &AgentInbox) -> bool {
+    !matches!(
+        inbox,
+        AgentInbox::Terminal(_)
+            | AgentInbox::Resting(Resting {
+                has_inbox: false,
+                ..
+            })
+    )
+}
+
+fn episode_ids(run: &OperationIdV1, original: &ChildParent, episode: &str) -> InboxMessageIds {
+    let digest = outcome_digest(
+        run,
+        original,
+        crate::agent_unfinished::notice_episode_key(episode),
+    );
+    if episode.starts_with(QUIET) {
+        InboxMessageIds {
+            interaction_id: format!("message.child-quiet.{digest}"),
+            input_id: format!("child-quiet-{digest}"),
+        }
+    } else {
+        InboxMessageIds {
+            interaction_id: format!("message.child-unfinished.{digest}"),
+            input_id: format!("{}{digest}", unfinished_run_prefix(run)),
+        }
+    }
+}
+
+/// A Chat can keep an attempted steer even when it refused the message.
+/// After a crash between refusal and queueing, retry the missing copy.
+async fn chat_received_quiet_notice(
+    state: &ServiceState,
+    input: &str,
+) -> Result<bool, BackendDispatchError> {
+    use crate::agent_conversation_api::{InputState, refused_steer_requeue_id};
+    let id = dure_app::AgentClientMessageIdV1::new(input)
+        .map_err(|_| BackendDispatchError::from("agent_inbox_input_invalid"))?;
+    for session in state
+        .store
+        .child_notice_sessions(&id)
+        .await
+        .map_err(crate::orchestration_store_error)?
+    {
+        let conversations = &state.agent_conversations;
+        let mut status = conversations
+            .input_state(&session, &id)
+            .await
+            .map_err(|error| BackendDispatchError::from(error.code()))?;
+        if status == InputState::SteerRefused {
+            let queued = refused_steer_requeue_id(&id)
+                .map_err(|error| BackendDispatchError::from(error.code()))?;
+            status = conversations
+                .input_state(&session, &queued)
+                .await
+                .map_err(|error| BackendDispatchError::from(error.code()))?;
+        }
+        match status {
+            InputState::Undelivered | InputState::SteerRefused => {}
+            InputState::Awaiting => return Err("agent_inbox_silent".into()),
+            InputState::Queued | InputState::Taken | InputState::Canceled => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+/// The original parent fixes the IDs, the current one receives the notice.
+/// An episode never settles a turn or displaces a pending result.
+async fn send_episode(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    child: &mut LinkedChild,
+    episode: String,
+    title: String,
+    markdown: String,
+) -> Result<(), BackendDispatchError> {
+    let LinkedParent::Here(parent) = &child.parent else {
+        return Ok(());
+    };
+    let ids = episode_ids(
+        operation_id,
+        match &child.recorded {
+            LinkedParent::Here(original) => original,
+            _ => parent,
+        },
+        &episode,
+    );
+    let quiet = episode.starts_with(QUIET);
+    let terminal = if quiet {
+        state
+            .store
+            .terminal_child_outcome_delivered(&ids.interaction_id)
+            .await
+    } else {
+        state
+            .store
+            .terminal_child_outcome_read(&ids.interaction_id)
+            .await
+    }
+    .map_err(crate::orchestration_store_error)?;
+    if terminal
+        || transfers::waiting(state, &ids.interaction_id).await?
+        || (quiet && chat_received_quiet_notice(state, &ids.input_id).await?)
+    {
+        child.episode_handled = Some(episode);
+        return Ok(());
+    }
+    let (recipient, _) = recipient(state, &child.agent_id, parent).await?;
+    let inbox = match AgentInbox::waking(state, &recipient).await {
+        // A terminal without an inbox forgets typed messages on restart.
+        Ok(Some(inbox)) if quiet && !durable_inbox(&inbox) => return Ok(()),
+        Ok(Some(AgentInbox::Resting(Resting {
+            has_inbox: false, ..
+        })))
+        | Ok(None)
+        | Err(_) => return Ok(()),
+        Ok(Some(inbox)) => inbox,
+    };
+    if quiet {
+        let Some(provider) = child
+            .terminal
+            .as_ref()
+            .and_then(|t| t.inspection.live_provider_process())
+        else {
+            return Ok(());
+        };
+        match crate::agent_runtime_transition_apply::left_work::has_dure_wait(provider).await {
+            Some(false) => {}
+            Some(true) => {
+                child.episode_handled = Some(episode);
+                return Ok(());
+            }
+            None => return Ok(()),
+        }
+    }
+    // When a terminal has no readable transcript (`rest:term:...`), including
+    // after hibernation/restart or after a previously readable transcript file
+    // disappears, skip if the parent already received an unfinished notice for
+    // this Run.
+    if crate::agent_unfinished::needs_run_unfinished_dedup(&episode) {
+        let already_sent = match &inbox {
+            AgentInbox::Conversation(binding) => state
+                .store
+                .chat_child_unfinished_already_sent(
+                    &binding.interaction_session_id,
+                    &unfinished_run_prefix(operation_id),
+                )
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?,
+            _ => state
+                .store
+                .terminal_child_unfinished_already_sent(operation_id)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?,
+        };
+        if already_sent {
+            child.episode_handled = Some(episode);
+            return Ok(());
+        }
+    }
     let Some(_delivery) = child.committing(state).await? else {
         return Ok(());
     };
@@ -1654,7 +1834,7 @@ async fn maybe_deliver_unfinished(
         let part = dure_app_sqlite::TerminalPart {
             run: operation_id.clone(),
             outcome_id: ids.interaction_id.clone(),
-            marker: unfinished.episode.clone(),
+            marker: episode.clone(),
             outcome: None,
             name: child.name.clone(),
             title: title.clone(),
@@ -1679,7 +1859,7 @@ async fn maybe_deliver_unfinished(
             },
         )
         .await?;
-    child.unfinished_delivered = Some(unfinished.episode);
+    child.episode_handled = Some(episode);
     Ok(())
 }
 
@@ -2516,7 +2696,9 @@ fn shown_outcome(
     let prompt = inspection.first_prompt(&inspection.terminal_epoch);
     let (state, outcome) = after_loss(Some(inspection), false, prompt);
     (
-        outcome.map(|o| outcome_marker(o, &inspection.terminal_epoch, inspection)),
+        outcome
+            .map(|o| outcome_marker(o, &inspection.terminal_epoch, inspection))
+            .or_else(|| quiet_episode(inspection)),
         prompt,
         state,
     )
@@ -3155,6 +3337,30 @@ mod tests {
             "attention_id": if attention == "none" { None } else { Some("attention-1") },
             "background_work": false,
         })
+    }
+
+    #[test]
+    fn quiet_child_needs_a_foreground_turn_and_a_readable_host_timestamp() {
+        let mut working = runtime("working", "none", "0");
+        working["quiet_since_unix_ms"] = json!(1_700_000_000_000_u64);
+        let inspect = |state| inspection("ready", state);
+        let host = inspect(working.clone());
+        assert!(quiet_episode(&host).is_some());
+        assert!(classify(&host).is_none());
+        for (key, value) in [
+            ("quiet_since_unix_ms", json!(null)),
+            ("quiet_since_unix_ms", json!("bad")),
+            ("quiet_since_unix_ms", json!(0)),
+            ("background_work", json!(true)),
+            ("activity", json!("waiting")),
+            ("lifecycle", json!("starting")),
+            ("attention", json!("input_required")),
+            ("compacting_since_unix_ms", json!(1)),
+        ] {
+            let mut changed = working.clone();
+            changed[key] = value;
+            assert!(quiet_episode(&inspect(changed)).is_none(), "{key}");
+        }
     }
 
     #[test]
@@ -4397,7 +4603,8 @@ mod tests {
             }),
             repairs: false,
             terminal: None,
-            unfinished_delivered: None,
+            episode_handled: None,
+            quiet_retry_at_ms: 0,
             unfinished_checked_at_ms: 0,
             unfinished_checked_with_host: false,
         };

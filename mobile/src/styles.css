@@ -1295,6 +1295,16 @@ button.scm__file-open:active {
   text-align: center;
 }
 
+.read-failed__message {
+  margin: 0 0 12px;
+  max-width: 32ch;
+  color: var(--foreground);
+  font-size: calc(16 * var(--type));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
 .first-run__title {
   margin: 0;
   font-size: calc(18 * var(--type));

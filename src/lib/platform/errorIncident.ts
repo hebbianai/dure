@@ -156,20 +156,8 @@ function replaceControlCharacters(value: string): string {
   }).join("");
 }
 
-/** Redact arbitrary exception text before it can enter a report bundle.
- *
- * This is intentionally lossy. The report keeps source basenames and stack
- * positions for debugging, but never keeps complete filesystem paths, URL
- * authorities or queries, credential-shaped values, environment values, or
- * email addresses.
- */
-export function redactErrorReportText(value: string, maximum = STACK_LIMIT): string {
-  let redacted = replaceControlCharacters(value.replace(/\r\n?/g, "\n"))
-    .replace(
-      /\b(?:https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?|tauri:\/\/localhost)(\/[^\s?#)"']*)?(?:[?#][^\s)"']*)?/gi,
-      (_match, pathname = "") => `app://${String(pathname).replace(/^\/+/, "")}`,
-    )
-    .replace(/\b(?:https?|wss?):\/\/[^\s<>"')\]]+/gi, "[url]")
+function redactTokens(value: string): string {
+  return value
     .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, REDACTED)
     .replace(
       /\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})\b/g,
@@ -178,7 +166,32 @@ export function redactErrorReportText(value: string, maximum = STACK_LIMIT): str
     .replace(
       /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
       REDACTED,
+    );
+}
+
+/** Test a line against the same credential and path checks as reports, without
+ * repeating any of the matched text in a warning. */
+export function privateDetail(line: string): "credential" | "path" | undefined {
+  if (redactTokens(line) !== line || redactCredentialAssignments(line) !== line) return "credential";
+  if (redactWindowsPaths(line) !== line || redactPosixPaths(line) !== line) return "path";
+  return undefined;
+}
+
+/** Redact arbitrary exception text before it can enter a report bundle.
+ *
+ * This is intentionally lossy. The report keeps source basenames and stack
+ * positions for debugging, but never keeps complete filesystem paths, URL
+ * authorities or queries, credential-shaped values, environment values, or
+ * email addresses.
+ */
+export function redactErrorReportText(value: string, maximum = STACK_LIMIT): string {
+  const withoutUrls = replaceControlCharacters(value.replace(/\r\n?/g, "\n"))
+    .replace(
+      /\b(?:https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?|tauri:\/\/localhost)(\/[^\s?#)"']*)?(?:[?#][^\s)"']*)?/gi,
+      (_match, pathname = "") => `app://${String(pathname).replace(/^\/+/, "")}`,
     )
+    .replace(/\b(?:https?|wss?):\/\/[^\s<>"')\]]+/gi, "[url]");
+  let redacted = redactTokens(withoutUrls)
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[email]");
   redacted = redactCredentialAssignments(redacted);
   redacted = redactEnvironmentValues(redacted);
