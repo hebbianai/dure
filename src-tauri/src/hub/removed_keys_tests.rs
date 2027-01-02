@@ -30,6 +30,8 @@ pub(crate) struct Hmux {
     meanwhile: Mutex<Option<&'static str>>,
     /// How many more steps of a try can't read what is being removed.
     unreadable: Mutex<u8>,
+    /// It can't be read from when Hmux names the pairings until the next step.
+    unreadable_once_listed: Mutex<bool>,
 }
 
 fn route(server: &str) -> Route {
@@ -84,6 +86,7 @@ impl Hmux {
             asked: Mutex::default(),
             meanwhile: Mutex::default(),
             unreadable: Mutex::default(),
+            unreadable_once_listed: Mutex::default(),
         }
     }
 
@@ -93,17 +96,10 @@ impl Hmux {
 
     pub(crate) fn take(&self, id: &str, whose: Whose, forget: bool) -> Result<Taken, String> {
         let mut unreadable = self.unreadable.lock().unwrap();
-        let (file, aside) = (self.home.path().join(FILE), self.home.path().join("aside"));
-        if *unreadable > 0 {
-            std::fs::rename(&file, &aside).unwrap();
-            std::fs::create_dir(&file).unwrap();
-        }
+        self.can_read(*unreadable == 0);
         let taken = take(self, &self.removed(), id, whose, forget);
-        if *unreadable > 0 {
-            std::fs::remove_dir(&file).unwrap();
-            std::fs::rename(&aside, &file).unwrap();
-            *unreadable -= 1;
-        }
+        self.can_read(true);
+        *unreadable = unreadable.saturating_sub(1);
         if let Some(server) = self.meanwhile.lock().unwrap().take() {
             self.turn_on(IN_USE, server);
         }
@@ -111,7 +107,26 @@ impl Hmux {
     }
 
     pub(crate) fn pairings(&self, id: &str, until: u64) -> Result<Vec<String>, String> {
+        if std::mem::take(&mut *self.unreadable_once_listed.lock().unwrap()) {
+            self.can_read(false);
+        }
         crate::mobile_pairing::phone_pairings_from(&self.print(), id, until)
+    }
+
+    /// Whether the app can read what is being removed.
+    fn can_read(&self, can: bool) {
+        let (file, aside) = (self.home.path().join(FILE), self.home.path().join("aside"));
+        match (can, file.is_dir()) {
+            (true, true) => {
+                std::fs::remove_dir(&file).unwrap();
+                std::fs::rename(&aside, &file).unwrap();
+            }
+            (false, false) => {
+                std::fs::rename(&file, &aside).unwrap();
+                std::fs::create_dir(&file).unwrap();
+            }
+            _ => {}
+        }
     }
 
     fn print(&self) -> String {
@@ -769,6 +784,24 @@ async fn a_failed_read_in_a_try_takes_nothing_for_gone() {
         assert!(hmux(&keys).lets_in().is_empty());
         assert_eq!(hmux(&keys).on_record(REMOVED), None);
     }
+}
+
+/// The removed record says which other pairings the phone had, so it stays until
+/// those are written down.
+#[tokio::test]
+async fn a_failed_read_before_the_other_pairings_are_saved_takes_nothing_yet() {
+    let keys = keys(Hmux::with(
+        &[(REMOVED, &["near"]), (IN_USE, &["near", "second"])],
+        &[],
+    ));
+    begin(&keys, REMOVED).await;
+    *hmux(&keys).unreadable_once_listed.lock().unwrap() = true;
+    assert_eq!(ask(&keys).await, Tried::Later);
+    hmux(&keys).can_read(true);
+    assert_eq!(hmux(&keys).lets_in(), ["near", "second"]);
+    assert!(hmux(&keys).on_record(REMOVED).is_some());
+    assert_eq!(ask(&keys).await, Tried::Done);
+    assert!(hmux(&keys).lets_in().is_empty());
 }
 
 #[tokio::test]

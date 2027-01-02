@@ -413,15 +413,18 @@ impl<'a> RemovedPhones<'a> {
     }
 
     /// Changes it while it is still being removed: the person may have stopped
-    /// that meanwhile.
-    pub(super) fn update(&self, device_id: &str, change: impl FnOnce(&mut RemovedPhone)) {
+    /// that meanwhile. Returns whether it was there to change, which a failed
+    /// read can't say.
+    pub(super) fn update(&self, device_id: &str, change: impl FnOnce(&mut RemovedPhone)) -> bool {
         let mut unwritten = self.lock();
         let phones = self.all(&unwritten);
         let mut phones = phones.into_iter();
-        if let Some(mut phone) = phones.find(|phone| phone.device_id == device_id) {
-            change(&mut phone);
-            self.write(&mut unwritten, phone);
-        }
+        let Some(mut phone) = phones.find(|phone| phone.device_id == device_id) else {
+            return false;
+        };
+        change(&mut phone);
+        self.write(&mut unwritten, phone);
+        true
     }
 
     /// All of them, also what still waits for its record. Unlike the other
@@ -732,9 +735,13 @@ async fn take_keys(
                             .any(|p| p.device_id == *id && p.waiting_for_record.is_some())
                 });
                 // Before its own goes, whose record says which phone it is.
-                removed.update(&device_id, |before| {
+                let noted = removed.update(&device_id, |before| {
                     before.pairings = Some(pairings.clone());
                 });
+                if !noted {
+                    phone.unsure = Some("Could not save which server keys are left".into());
+                    return false;
+                }
                 phone.pairings = Some(pairings);
             }
             Err(error) => phone.unsure = Some(shortened(&error)),
