@@ -111,14 +111,16 @@ impl ProjectRedactionPatternV1 {
                 }
             }
         }
-        let replacement = self.effective_replacement();
+        // Reject a rule name or replacement that matches its own pattern, so
+        // markers cannot echo redacted text and repeated redaction converges.
+        if !find_pattern_spans(&self.name, self).is_empty() {
+            return Err("rule_name_matches_pattern");
+        }
         if let Some(custom) = &self.replacement {
             validate_replacement(custom)?;
-        }
-        // Reject a replacement that would re-match its own pattern, so
-        // repeated redaction always converges.
-        if !find_pattern_spans(&replacement, self).is_empty() {
-            return Err("replacement_matches_pattern");
+            if !find_pattern_spans(custom, self).is_empty() {
+                return Err("replacement_matches_pattern");
+            }
         }
         Ok(())
     }
@@ -195,11 +197,16 @@ impl ProjectRedactionProfileV1 {
                 return Err("duplicate_rule_name");
             }
         }
-        // Reject cross-rule replacement cycles: no rule's effective replacement
-        // may match any pattern in the same profile.
+        // Reject cross-rule leaks and replacement cycles: neither a rule's bare
+        // name (shown in `[redacted:<name>]`) nor its custom replacement may
+        // match any pattern in the same profile.
         for pattern in &self.patterns {
-            let replacement = pattern.effective_replacement();
-            if !find_all_pattern_spans(&replacement, self).is_empty() {
+            if !find_all_pattern_spans(&pattern.name, self).is_empty() {
+                return Err("rule_name_matches_pattern");
+            }
+            if let Some(custom) = pattern.replacement.as_deref()
+                && !find_all_pattern_spans(custom, self).is_empty()
+            {
                 return Err("replacement_matches_pattern");
             }
         }
@@ -258,6 +265,7 @@ pub struct ProjectRedactionSpanV1 {
     pub end: usize,
     pub rule_name: String,
     pub replacement: String,
+    pub added_by: Option<ProjectRedactionRuleAuthorV1>,
 }
 
 #[must_use]
@@ -473,6 +481,7 @@ fn find_pattern_spans_in_segments(
                             end: seg_offset + end,
                             rule_name: pattern.name.clone(),
                             replacement: replacement.clone(),
+                            added_by: pattern.added_by,
                         });
                     },
                 );
@@ -488,6 +497,7 @@ fn find_pattern_spans_in_segments(
                             end: seg_offset + end,
                             rule_name: pattern.name.clone(),
                             replacement: replacement.clone(),
+                            added_by: pattern.added_by,
                         });
                     },
                 );
@@ -604,7 +614,6 @@ fn find_wildcard_in_segment(
     mut on_match: impl FnMut(usize, usize),
 ) {
     let pat_chars: Vec<char> = pattern.chars().collect();
-    let allow_hangul = pat_chars.iter().copied().any(is_hangul);
     let extra_chars: Vec<char> = pat_chars
         .iter()
         .copied()
@@ -615,29 +624,37 @@ fn find_wildcard_in_segment(
                 && !c.is_whitespace()
         })
         .collect();
+    let has_path_sep = extra_chars.iter().any(|&c| matches!(c, '/' | '\\'));
+    let allow_hangul = has_path_sep || pat_chars.iter().copied().any(is_hangul);
     let is_token_char = |c: char| -> bool {
         (c.is_alphanumeric() && (allow_hangul || !is_hangul(c)))
-            || matches!(c, '-' | '_' | '.')
+            || matches!(c, '-' | '_' | '.' | '%' | '+')
+            || (has_path_sep && matches!(c, '@' | '~'))
             || extra_chars.contains(&c)
     };
     let trim_leading_dot = !pattern.starts_with('.');
     let trim_trailing_dot = !pattern.ends_with('.');
 
+    let has_star = pat_chars.contains(&'*');
+    let ends_with_star = pat_chars.last() == Some(&'*');
     let lead_len = pat_chars
         .iter()
         .take_while(|&&c| !matches!(c, '*' | '?'))
         .count();
     let lead_lit = &pat_chars[..lead_len];
-    let tail_len = pat_chars
+    let trailing_q = pat_chars.iter().rev().take_while(|&&c| c == '?').count();
+    let tail_before_q = &pat_chars[..pat_chars.len() - trailing_q];
+    let tail_len = tail_before_q
         .iter()
         .rev()
         .take_while(|&&c| !matches!(c, '*' | '?'))
         .count();
-    let tail_lit = &pat_chars[pat_chars.len() - tail_len..];
+    let tail_lit = &tail_before_q[tail_before_q.len() - tail_len..];
     let has_q_before_star = pat_chars
         .iter()
         .take_while(|&&c| c != '*')
         .any(|&c| c == '?');
+    let lead_starts_with_slash = lead_lit.first() == Some(&'/');
 
     let mut iter = segment.char_indices().peekable();
     while let Some((start, ch)) = iter.next() {
@@ -691,20 +708,69 @@ fn find_wildcard_in_segment(
             continue;
         }
 
+        // Fixed-length `?`-only patterns (no `*`): every match has exact length
+        // `pat_chars.len()` bounded by token start/end or separators (e.g.
+        // `/srv/tenant?` inside `/srv/tenant1/file` or `http://host/srv/tenant1/file`).
+        if !has_star {
+            let plen = pat_chars.len();
+            if tlen < plen {
+                continue;
+            }
+            let mut i = 0;
+            while i + plen <= tlen {
+                let at_start = i == 0
+                    || (lead_starts_with_slash && token_chars[i] == '/')
+                    || is_boundary_sep(token_chars[i - 1]);
+                let at_end = i + plen == tlen || is_boundary_sep(token_chars[i + plen]);
+                if at_start
+                    && at_end
+                    && (lead_lit.is_empty()
+                        || slice_eq(
+                            &token_chars[i..i + lead_lit.len()],
+                            lead_lit,
+                            case_sensitive,
+                        ))
+                    && glob_matches_slice(&pat_chars, &token_chars[i..i + plen], case_sensitive)
+                {
+                    on_match(offsets[i], offsets[i + plen]);
+                    i += plen;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
         // Locate candidate start(s) anchored by `lead_lit` at 0 or a separator
-        // boundary, and the rightmost candidate end anchored by `tail_lit` at
-        // `tlen` or before a separator boundary.
+        // boundary, and the rightmost candidate end anchored by `tail_lit` (+
+        // any trailing `?`s) at `tlen` or before a separator boundary.
         let mut budget = tlen.saturating_mul(4).max(256);
 
-        let end_idx = if tail_lit.is_empty() {
+        let end_idx = if ends_with_star {
             tlen
-        } else {
+        } else if tail_lit.is_empty() {
+            // Pattern ends with `*` followed by `trailing_q` `?` characters.
             let mut found_end = None;
             let mut j = tlen;
-            while j >= tail_lit.len() {
+            while j >= trailing_q {
+                if j == tlen || is_boundary_sep(token_chars[j]) {
+                    found_end = Some(j);
+                    break;
+                }
+                j -= 1;
+            }
+            let Some(found) = found_end else {
+                continue;
+            };
+            found
+        } else {
+            let need = tail_lit.len() + trailing_q;
+            let mut found_end = None;
+            let mut j = tlen;
+            while j >= need {
                 if (j == tlen || is_boundary_sep(token_chars[j]))
                     && slice_eq(
-                        &token_chars[j - tail_lit.len()..j],
+                        &token_chars[j - need..j - trailing_q],
                         tail_lit,
                         case_sensitive,
                     )
@@ -730,7 +796,6 @@ fn find_wildcard_in_segment(
         if end_idx < lead_lit.len() {
             continue;
         }
-        let lead_starts_with_slash = lead_lit[0] == '/';
         let max_start = end_idx - lead_lit.len();
         for i in 0..=max_start {
             let at_boundary = i == 0
@@ -757,8 +822,7 @@ fn find_wildcard_in_segment(
             }
             // Without `?` before `*`, if the first valid `lead_lit` start
             // failed to match through `end_idx`, no later start can match
-            // unless `pattern` has no `*` at all (impossible for valid wildcards
-            // without `?`).
+            // unless `pattern` has no `*` at all (handled above).
             if !has_q_before_star {
                 break;
             }
@@ -890,6 +954,40 @@ mod tests {
             Err("replacement_matches_pattern")
         );
 
+        // Rule name matching its own or another profile pattern is rejected.
+        let self_named = pattern(
+            "acme-corp",
+            ProjectRedactionPatternKindV1::Literal,
+            "acme-corp",
+            true,
+        );
+        assert_eq!(self_named.validate(), Err("rule_name_matches_pattern"));
+
+        let mut profile_name_clash = ProjectRedactionProfileV1::empty(project(), 10);
+        profile_name_clash
+            .upsert_pattern(
+                pattern(
+                    "customer",
+                    ProjectRedactionPatternKindV1::Literal,
+                    "acme-corp",
+                    false,
+                ),
+                20,
+            )
+            .unwrap();
+        assert_eq!(
+            profile_name_clash.upsert_pattern(
+                pattern(
+                    "acme-corp-v2",
+                    ProjectRedactionPatternKindV1::Literal,
+                    "other-value",
+                    true,
+                ),
+                30,
+            ),
+            Err("rule_name_matches_pattern")
+        );
+
         // Cross-rule replacement cycle is rejected by profile validation.
         let mut profile = ProjectRedactionProfileV1::empty(project(), 10);
         let mut p1 = pattern("p1", ProjectRedactionPatternKindV1::Literal, "aaaa", true);
@@ -923,21 +1021,63 @@ mod tests {
             ]
         );
 
-        // URL wildcard without trailing `*` still matches URLs that have paths.
+        // URL wildcard without trailing `*` still matches URLs that have paths and userinfo.
         let url_host_pat = pattern(
             "corp-url",
             ProjectRedactionPatternKindV1::Wildcard,
             "https://*.corp.example",
             false,
         );
-        let url_text = "Open https://db.corp.example/login and https://api.corp.example";
+        let url_text = "Open https://db.corp.example/login, https://bob@db.corp.example/x and https://api.corp.example";
         let url_spans = find_pattern_spans(url_text, &url_host_pat);
         assert_eq!(
             url_spans
                 .iter()
                 .map(|s| &url_text[s.start..s.end])
                 .collect::<Vec<_>>(),
-            vec!["https://db.corp.example", "https://api.corp.example"]
+            vec![
+                "https://db.corp.example",
+                "https://bob@db.corp.example",
+                "https://api.corp.example"
+            ]
+        );
+
+        // Path wildcards consume percent-encoded, +, @, and Hangul path segments completely.
+        let tenants_pat = pattern(
+            "tenants",
+            ProjectRedactionPatternKindV1::Wildcard,
+            "/srv/tenants/*",
+            true,
+        );
+        let tenants_text = "Check /srv/tenants/acme%20corp/plan /srv/tenants/홍길동/plan.md /srv/tenants/team+a@b/doc";
+        let tenants_spans = find_pattern_spans(tenants_text, &tenants_pat);
+        assert_eq!(
+            tenants_spans
+                .iter()
+                .map(|s| &tenants_text[s.start..s.end])
+                .collect::<Vec<_>>(),
+            vec![
+                "/srv/tenants/acme%20corp/plan",
+                "/srv/tenants/홍길동/plan.md",
+                "/srv/tenants/team+a@b/doc",
+            ]
+        );
+
+        // Fixed-length `?` path wildcard matches parent segments of deeper paths.
+        let q_pat = pattern(
+            "tenant-q",
+            ProjectRedactionPatternKindV1::Wildcard,
+            "/srv/tenant?",
+            true,
+        );
+        let q_text = "Open /srv/tenant1/file and http://host/srv/tenant2/out";
+        let q_spans = find_pattern_spans(q_text, &q_pat);
+        assert_eq!(
+            q_spans
+                .iter()
+                .map(|s| &q_text[s.start..s.end])
+                .collect::<Vec<_>>(),
+            vec!["/srv/tenant1", "/srv/tenant2"]
         );
 
         // Suffix-anchored path wildcard matches parent segments of deeper paths.

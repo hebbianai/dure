@@ -109,8 +109,15 @@ export async function runRedactCommand(
       allowPositionals: true,
       strict: true,
     });
-  } catch (error) {
-    return failWith("backend_projects_request_invalid", `${error.message}\n\n${REDACT_HELP}`);
+  } catch {
+    // Never echo parseArgs' error.message: it quotes unknown options, which
+    // would echo raw input beginning with '-' (for example `-----BEGIN ...`).
+    return failWith(
+      "backend_projects_request_invalid",
+      wantsJson
+        ? "Could not parse command options. Put -- before text that starts with '-'."
+        : `Could not parse command options. Put -- before text that starts with '-'.\n\n${REDACT_HELP}`,
+    );
   }
 
   const { values, positionals } = parsed;
@@ -196,6 +203,16 @@ export async function runRedactCommand(
   if (resolvedProject.error) {
     return failWith(resolvedProject.error.code, resolvedProject.error.message);
   }
+  if (resolvedProject.inferredFromCwd && resolvedProject.projectId) {
+    const label =
+      resolvedProject.projectDisplayName &&
+      resolvedProject.projectDisplayName !== resolvedProject.projectId
+        ? `${resolvedProject.projectDisplayName} (${resolvedProject.projectId})`
+        : resolvedProject.projectId;
+    stderr.write(
+      `Note: using project redaction profile for ${label}. Pass --no-project for built-in rules only.\n`,
+    );
+  }
   if (resolvedProject.unregisteredCwd) {
     stderr.write(
       "Note: no registered project matches this directory; applying built-in redaction rules only. Pass --project <id> or --no-project to silence this note.\n",
@@ -225,6 +242,10 @@ export async function runRedactCommand(
         kind: "dure.redact",
         ok: true,
         ...(applied.projectId !== undefined ? { projectId: applied.projectId } : {}),
+        builtinsOnly: applied.projectId === undefined,
+        ...(resolvedProject.unregisteredCwd
+          ? { note: "No registered project matches this directory; applied built-in redaction rules only." }
+          : {}),
         text: applied.text,
         redactedCount: applied.redactedCount,
         counts: applied.counts,

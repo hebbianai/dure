@@ -15,9 +15,11 @@ import {
   assertLocalRedactionBackend,
   chunkTextForRedaction,
   findKeyBlockHeader,
+  formatFollowHeaderLabel,
   LOCAL_REDACTION_ONLY_MESSAGE,
   PROJECT_REDACTION_CAPABILITY,
   redactCliOutput,
+  redactRunsShowOutput,
 } from "../cli/lib/redaction-apply.mjs";
 import { PROJECTS_COMMANDS } from "../cli/lib/projects-commands-help.mjs";
 import { runRedactCommand } from "../cli/lib/redact-command.mjs";
@@ -143,7 +145,11 @@ describe("dure projects redact", () => {
     expect(sent[0].body.caller).toEqual({ agentId: "agent-0123456789abcdef0123456789abcdef" });
     expect(ioAdd.out).toContain("added by agent");
 
-    for (const args of [["remove", "proj-a", "corp"], ["clear", "proj-a"]]) {
+    for (const args of [
+      ["remove", "proj-a", "corp"],
+      ["clear", "proj-a"],
+      ["add-pattern", "proj-a", "aa", "--literal", "acme-corp", "--replacement", "acme corp"],
+    ]) {
       const io = capture();
       const code = await runProjectRedactionCommand(args, {
         resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
@@ -155,6 +161,28 @@ describe("dure projects redact", () => {
       expect(code).toBe(2);
       expect(io.err).toContain("project_redaction_person_only");
       expect(io.out).toBe("");
+    }
+  });
+
+  it("never echoes input from parseArgs or unknown action errors", async () => {
+    const secretFlag = "--super-secret-flag-99999";
+    for (const args of [
+      ["add-pattern", "proj-a", "rule", secretFlag],
+      ["add-pattern", "proj-a", "rule", "--json", secretFlag],
+      ["-----BEGIN-SECRET-ACTION", "proj-a"],
+    ]) {
+      const io = capture();
+      const code = await runProjectRedactionCommand(args, {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        environment: {},
+        stdout: io.stdout,
+        stderr: io.stderr,
+      });
+      expect(code).toBe(2);
+      expect(io.out).not.toContain(secretFlag);
+      expect(io.err).not.toContain(secretFlag);
+      expect(io.out).not.toContain("-----BEGIN-SECRET-ACTION");
+      expect(io.err).not.toContain("-----BEGIN-SECRET-ACTION");
     }
   });
 
@@ -401,8 +429,26 @@ describe("dure redact and chunking", () => {
     });
     expect(code).toBe(0);
     expect(io.out).toBe("connect [redacted:corp-host]\n");
-    expect(io.err).toBe("");
+    expect(io.err).toContain("using project redaction profile for Alpha (proj-a)");
     expect(calls.map((c) => c.operation)).toEqual(["projects.resolve", "project_redaction.apply"]);
+  });
+
+  it("never echoes secret input starting with '-' on parseArgs failure (plain and --json)", async () => {
+    const rawKey = "-----BEGIN PRIVATE KEY-----\nTOP_SECRET_KEY_BODY\n-----END PRIVATE KEY-----";
+    for (const args of [[rawKey], ["--json", rawKey]]) {
+      const io = capture();
+      const code = await runRedactCommand(args, {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        stdin: streamOf("", true),
+        stdout: io.stdout,
+        stderr: io.stderr,
+      });
+      expect(code).toBe(2);
+      expect(io.out).not.toContain("TOP_SECRET_KEY_BODY");
+      expect(io.err).not.toContain("TOP_SECRET_KEY_BODY");
+      expect(io.out).not.toContain("-----BEGIN");
+      expect(io.err).not.toContain("-----BEGIN");
+    }
   });
 
   it("warns on stderr when cwd is unregistered, silences with --no-project, and refuses unknown --project", async () => {
@@ -438,6 +484,21 @@ describe("dure redact and chunking", () => {
     ).toBe(0);
     expect(ioWarn.out).toBe("hello");
     expect(ioWarn.err).toContain("no registered project matches this directory");
+
+    const ioWarnJson = capture();
+    expect(
+      await runRedactCommand(["--json", "--", "hello"], {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        requestBackend,
+        cwd: "/tmp/unregistered-worktree",
+        stdin: streamOf("", true),
+        stdout: ioWarnJson.stdout,
+        stderr: ioWarnJson.stderr,
+      }),
+    ).toBe(0);
+    const parsedWarnJson = JSON.parse(ioWarnJson.out);
+    expect(parsedWarnJson.builtinsOnly).toBe(true);
+    expect(parsedWarnJson.note).toContain("built-in redaction rules only");
 
     const ioSilent = capture();
     expect(
@@ -580,55 +641,103 @@ describe("dure redact and chunking", () => {
     expect(applied.text).not.toContain("corp-secret");
   });
 
-  it("raw-text border check catches a cross-border secret even when an earlier rule altered the left chunk", async () => {
-    // Left chunk ends with an email + PASSWORD= prefix that gets altered if
-    // redacted alone; the full secret spans the chunk boundary into chunk 2.
-    const input = "intro\nPASSWORD=dev@corp.example\nSECOND_HALF_SECRET\ntail\n";
-    const mockRedact = (chunk) => {
-      // Simulate backend: full cross-border value wins over partial left match.
-      if (chunk.includes("PASSWORD=dev@corp.example\nSECOND_HALF_SECRET")) {
-        return {
-          text: chunk.replace("PASSWORD=dev@corp.example\nSECOND_HALF_SECRET", "PASSWORD=[redacted]"),
-          counts: { ...ZERO_COUNTS, secret: 1 },
-          redactedCount: 1,
-          rules: [],
-        };
-      }
-      if (chunk.includes("PASSWORD=dev@corp.example")) {
-        return {
-          text: chunk.replace("PASSWORD=dev@corp.example", "PASSWORD=[redacted:email]"),
-          counts: { ...ZERO_COUNTS, email: 1 },
-          redactedCount: 1,
-          rules: [],
-        };
-      }
-      return { text: chunk, counts: ZERO_COUNTS, redactedCount: 0, rules: [] };
-    };
-
-    const chunks = chunkTextForRedaction(input, 42);
-    expect(chunks.length).toBeGreaterThan(1);
-    expect(chunks[0]).toContain("PASSWORD=dev@corp.example");
-    expect(chunks[1]).toContain("SECOND_HALF_SECRET");
-
-    const applied = await applyRedaction({
-      text: input,
-      projectId: "proj-a",
-      backend: { profile: BACKEND_PROFILE },
-      maxChunkJsonBytes: 42,
-      borderSideBytes: 64,
-      requestBackend: async (_profile, request) => ({
+  it("refuses oversized single lines (long tokens or post-key-block lines) fail-closed and preserves small middle chunks", async () => {
+    let rpcCalls = 0;
+    const countingBackend = async (_profile, request) => {
+      rpcCalls += 1;
+      return {
         backend: BACKEND_INFO,
         result: {
           schemaVersion: 1,
           projectId: "proj-a",
-          ...mockRedact(request.body.text),
+          text: request.body.text.replaceAll("SECRET", "[redacted]"),
+          redactedCount: request.body.text.includes("SECRET") ? 1 : 0,
+          counts: { ...ZERO_COUNTS, secret: request.body.text.includes("SECRET") ? 1 : 0 },
+          rules: [],
         },
-      }),
+      };
+    };
+
+    // Single line > 48 KiB ("TOKEN=" + 60,000 base64 chars): refused before any RPC.
+    const hugeTokenLine = `TOKEN=${"A".repeat(60_000)}\n`;
+    const hugeRes = await applyRedaction({
+      text: hugeTokenLine,
+      projectId: "proj-a",
+      backend: { profile: BACKEND_PROFILE },
+      requestBackend: countingBackend,
     });
-    expect(applied.ok).toBe(true);
-    expect(applied.text).toBe("intro\nPASSWORD=[redacted]\ntail\n");
-    expect(applied.text).not.toContain("SECOND_HALF_SECRET");
-    expect(applied.text).not.toContain("dev@corp.example");
+    expect(hugeRes.ok).toBe(false);
+    expect(hugeRes.error.code).toBe("backend_projects_output_limit");
+    expect(hugeRes.error.message).toContain("single line exceeds");
+    expect(rpcCalls).toBe(0);
+
+    // 9 KB PGP private key block followed by a 50 KB single line: refused before any RPC.
+    const pgp9k = `-----BEGIN PGP PRIVATE KEY BLOCK-----\n${"K".repeat(60)}\n`.concat(
+      `${"M".repeat(60)}\n`.repeat(150),
+      "-----END PGP PRIVATE KEY BLOCK-----\n",
+    );
+    const pgpPlusHuge = `${pgp9k}password: ${"Z".repeat(50_000)}\n`;
+    const pgpHugeRes = await applyRedaction({
+      text: pgpPlusHuge,
+      projectId: "proj-a",
+      backend: { profile: BACKEND_PROFILE },
+      requestBackend: countingBackend,
+    });
+    expect(pgpHugeRes.ok).toBe(false);
+    expect(pgpHugeRes.error.code).toBe("backend_projects_output_limit");
+    expect(rpcCalls).toBe(0);
+
+    // Small middle chunk separated by line ends is never dropped or skipped.
+    const threeParts = `${"a".repeat(30)}\nmid SECRET\n${"b".repeat(30)}\n`;
+    const chunks = chunkTextForRedaction(threeParts, 40);
+    expect(chunks).toHaveLength(3);
+    const threeRes = await applyRedaction({
+      text: threeParts,
+      projectId: "proj-a",
+      backend: { profile: BACKEND_PROFILE },
+      maxChunkJsonBytes: 40,
+      requestBackend: countingBackend,
+    });
+    expect(threeRes.ok).toBe(true);
+    expect(threeRes.text).toBe(`${"a".repeat(30)}\nmid [redacted]\n${"b".repeat(30)}\n`);
+  });
+
+  it("redactRunsShowOutput redacts failed runs show reports as well as successful ones", async () => {
+    const failedText = "Error: agent /Users/alice/repo leaked sk-test12345678901234567890";
+    const redactedFail = await redactRunsShowOutput(failedText, {
+      report: { ok: false, error: { code: "run_not_found" } },
+      backend: { profile: BACKEND_PROFILE },
+      opts: { redact: true },
+      requestBackend: async (_profile, request) => {
+        expect(request.operation).toBe("project_redaction.apply");
+        expect(request.body.projectId).toBeUndefined();
+        return {
+          backend: BACKEND_INFO,
+          result: {
+            schemaVersion: 1,
+            text: "Error: agent [redacted:home-path]/repo leaked [redacted]",
+            redactedCount: 2,
+            counts: { ...ZERO_COUNTS, homePath: 1, secret: 1 },
+            rules: [],
+          },
+        };
+      },
+      fail: (msg) => { throw new Error(msg); },
+    });
+    expect(redactedFail).toBe("Error: agent [redacted:home-path]/repo leaked [redacted]");
+
+    const followHeader = await formatFollowHeaderLabel(
+      { name: "worker-acme-corp", project: "secret-project" },
+      {
+        shortId: (id) => id,
+        redact: true,
+        redactText: async (text) =>
+          text.replace("acme-corp", "[redacted:customer]").replace("secret-project", "[redacted:proj]"),
+      },
+    );
+    expect(followHeader).toBe("worker-[redacted:customer] · [redacted:proj]");
+    expect(followHeader).not.toContain("acme-corp");
+    expect(followHeader).not.toContain("secret-project");
   });
 
   it("handles PGP PRIVATE KEY BLOCK intact and splits oversized key blocks without leaking their tail", async () => {

@@ -207,6 +207,45 @@ fn project_redaction_profile_rules_always_block_cloud_and_never_leak_values() {
         )
         .is_empty()
     );
+
+    // Path wildcards catch percent-encoded, +, @, Hangul segments, and `?` suffixes;
+    // URL wildcards catch userinfo (`user@host`).
+    let mut extended = ProjectRedactionProfileV1::empty(ProjectIdV1::new("proj-ext").unwrap(), 100);
+    for (name, pat) in [
+        ("tenants", "/srv/tenants/*"),
+        ("corp-url", "https://*.corp.example"),
+        ("tenant-q", "/srv/tenant?"),
+    ] {
+        extended
+            .upsert_pattern(
+                ProjectRedactionPatternV1 {
+                    name: name.into(),
+                    kind: ProjectRedactionPatternKindV1::Wildcard,
+                    pattern: pat.into(),
+                    case_sensitive: false,
+                    replacement: None,
+                    added_by: Some(ProjectRedactionRuleAuthorV1::Person),
+                },
+                100,
+            )
+            .unwrap();
+    }
+    for line in [
+        "Inspect /srv/tenants/acme%20corp/plan",
+        "Inspect /srv/tenants/홍길동/plan.md",
+        "Inspect /srv/tenants/team+a@b/doc",
+        "Open https://bob@db.corp.example/x",
+        "Read /srv/tenant1/file",
+    ] {
+        assert_eq!(
+            findings(line, &Facts::default(), Some(&extended), &HashSet::new()),
+            vec![Finding {
+                kind: Kind::ProjectRule,
+                line: 1
+            }],
+            "expected cloud finding for {line:?}"
+        );
+    }
 }
 
 #[test]

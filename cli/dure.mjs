@@ -1225,10 +1225,10 @@ async function cmdRead(query, opts) {
       if (out !== prev) {
         prev = out;
         process.stdout.write("\x1b[2J\x1b[H"); // clear
-        const label =
-          typeof readLabel === "string"
-            ? shortId(readLabel)
-            : `${readLabel.name} · ${readLabel.project}`;
+        const { formatFollowHeaderLabel } = await import("./lib/redaction-apply.mjs");
+        const label = await formatFollowHeaderLabel(readLabel, {
+          shortId, redact: opts.redact, redactText: (value) => redactCliText(value, redactScope()),
+        });
         process.stdout.write(
           `\x1b[90m─ ${label} (follow, Ctrl-C to stop) ─\x1b[0m\n`,
         );
@@ -3524,10 +3524,11 @@ async function main() {
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),
       loadRegistry: loadClientProjection, signal: interruption?.signal }).finally(() => interruption?.dispose());
     const formatted = opts.json ? JSON.stringify(report) : formatRunsCommand(report);
-    const output = runsRedactBackend && report.ok ? await redactCliText(formatted, {
-      projectId: report.runtime?.projectionContext?.project?.projectId ?? report.run?.projectId,
-      projectName: report.agent?.project, projectPath: report.runtime?.projectionContext?.project?.rootPath, backend: runsRedactBackend, opts,
-    }) : formatted;
+    const output = runsRedactBackend
+      ? await (await import("./lib/redaction-apply.mjs")).redactRunsShowOutput(formatted, {
+        report, backend: runsRedactBackend, opts, resolveBackend: (o) => backendProfileQueryContext(o), fail,
+      })
+      : formatted;
     process.stdout.write(`${output}\n`);
     process.exitCode = runsCommandExitCode(report);
     return;

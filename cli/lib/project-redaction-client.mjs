@@ -332,12 +332,16 @@ export async function runProjectRedactionCommand(
       allowPositionals: true,
       strict: true,
     });
-  } catch (error) {
+  } catch {
+    // Never echo parseArgs' error.message: it quotes unknown options, which
+    // could echo sensitive values starting with '-'.
     const literalAt = args.indexOf("--");
     const json = (literalAt === -1 ? args : args.slice(0, literalAt)).includes("--json");
     const report = errorReport("redact", "backend_projects_request_invalid", Date.now(), 0, {
       deadlineMs: DEFAULT_DEADLINE_MS,
-      message: `${error.message}\n\n${PROJECT_REDACTION_HELP}`,
+      message: json
+        ? "Could not parse command options. Use --literal=TEXT or --wildcard=GLOB for values starting with '-'."
+        : `Could not parse command options. Use --literal=TEXT or --wildcard=GLOB for values starting with '-'.\n\n${PROJECT_REDACTION_HELP}`,
     });
     if (json) stdout.write(`${JSON.stringify(report)}\n`);
     else stderr.write(`${report.error.message}\n`);
@@ -366,7 +370,7 @@ export async function runProjectRedactionCommand(
   if (!["show", "add-pattern", "remove", "clear"].includes(subaction)) {
     return failWith(
       "backend_projects_request_invalid",
-      `Unknown redact action ${JSON.stringify(subaction ?? "")}. Expected show, add-pattern, remove, or clear.\n\n${PROJECT_REDACTION_HELP}`,
+      `Unknown redact action. Expected show, add-pattern, remove, or clear.\n\n${PROJECT_REDACTION_HELP}`,
     );
   }
   const deadlineMs =
@@ -393,6 +397,12 @@ export async function runProjectRedactionCommand(
     return failWith(
       "project_redaction_person_only",
       `Only a person can ${subaction === "clear" ? "clear a project's redaction profile" : "remove a rule from a project's redaction profile"}.`,
+    );
+  }
+  if (subaction === "add-pattern" && values.replacement !== undefined && callerInfo.isAgent) {
+    return failWith(
+      "project_redaction_person_only",
+      "Only a person can set a custom replacement for a redaction rule.",
     );
   }
 

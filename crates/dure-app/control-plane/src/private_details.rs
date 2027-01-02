@@ -13,8 +13,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
 
 use dure_app::{
-    ProjectRedactionProfileV1, ProjectRedactionSpanV1, ProviderCredentialProfileStore as _,
-    find_all_pattern_spans, is_exact_known_marker, unmasked_segments,
+    ProjectRedactionProfileV1, ProjectRedactionRuleAuthorV1, ProjectRedactionSpanV1,
+    ProviderCredentialProfileStore as _, find_all_pattern_spans, is_exact_known_marker,
+    unmasked_segments,
 };
 use serde::Serialize;
 
@@ -385,6 +386,7 @@ enum SpanKind {
     Email,
     PrivateHost,
     Login,
+    AgentProjectPattern,
 }
 
 struct ReplacementSpan {
@@ -459,7 +461,11 @@ fn to_replacement_spans(spans: Vec<ProjectRedactionSpanV1>) -> Vec<ReplacementSp
         .map(|span| ReplacementSpan {
             start: span.start,
             end: span.end,
-            kind: SpanKind::ProjectPattern,
+            kind: if span.added_by == Some(ProjectRedactionRuleAuthorV1::Agent) {
+                SpanKind::AgentProjectPattern
+            } else {
+                SpanKind::ProjectPattern
+            },
             replacement: span.replacement,
             rule_name: Some(span.rule_name),
         })
@@ -568,7 +574,7 @@ fn apply_spans(
             SpanKind::Login => counts.login += 1,
             SpanKind::PrivateHost => counts.private_host += 1,
             SpanKind::BuiltinSecret => counts.secret += 1,
-            SpanKind::ProjectPattern => counts.project_pattern += 1,
+            SpanKind::ProjectPattern | SpanKind::AgentProjectPattern => counts.project_pattern += 1,
         }
         if let Some(name) = span.rule_name {
             rules.insert(name);
@@ -616,7 +622,7 @@ mod tests {
         profile
             .upsert_pattern(
                 ProjectRedactionPatternV1 {
-                    name: "acct-id".into(),
+                    name: "account-id".into(),
                     kind: ProjectRedactionPatternKindV1::Wildcard,
                     pattern: "acct-*".into(),
                     case_sensitive: false,
@@ -663,7 +669,11 @@ mod tests {
             "{}",
             first.text
         );
-        assert!(first.text.contains("[redacted:acct-id]"), "{}", first.text);
+        assert!(
+            first.text.contains("[redacted:account-id]"),
+            "{}",
+            first.text
+        );
         assert!(
             first.text.contains("[redacted:home-path]"),
             "{}",
@@ -673,7 +683,7 @@ mod tests {
         assert!(first.text.contains("[redacted:login]"), "{}", first.text);
         assert!(first.text.contains("[redacted:host]"), "{}", first.text);
         assert!(first.text.contains("[redacted]"), "{}", first.text);
-        assert_eq!(first.rules, vec!["acct-id", "corp-host"]);
+        assert_eq!(first.rules, vec!["account-id", "corp-host"]);
 
         // Re-redacting already-redacted text changes nothing and counts 0 hits.
         let second = redact_text(&first.text, &facts, Some(&profile));
@@ -762,5 +772,72 @@ mod tests {
         let again = redact_text(&out.text, &facts, Some(&profile));
         assert_eq!(again.text, out.text);
         assert_eq!(again.counts.total(), 0);
+    }
+
+    #[test]
+    fn agent_pattern_cannot_override_person_rule_or_builtin_home_path_and_pgp_comment_redacted() {
+        let facts = test_facts();
+        let mut profile =
+            ProjectRedactionProfileV1::empty(ProjectIdV1::new("proj-a").unwrap(), 100);
+        profile
+            .upsert_pattern(
+                ProjectRedactionPatternV1 {
+                    name: "customer".into(),
+                    kind: ProjectRedactionPatternKindV1::Literal,
+                    pattern: "acme-corp".into(),
+                    case_sensitive: false,
+                    replacement: Some("[client]".into()),
+                    added_by: Some(ProjectRedactionRuleAuthorV1::Person),
+                },
+                100,
+            )
+            .unwrap();
+        // Agent adds lexicographically earlier rule names on equal spans.
+        profile
+            .upsert_pattern(
+                ProjectRedactionPatternV1 {
+                    name: "aa".into(),
+                    kind: ProjectRedactionPatternKindV1::Literal,
+                    pattern: "acme-corp".into(),
+                    case_sensitive: false,
+                    replacement: None,
+                    added_by: Some(ProjectRedactionRuleAuthorV1::Agent),
+                },
+                101,
+            )
+            .unwrap();
+        profile
+            .upsert_pattern(
+                ProjectRedactionPatternV1 {
+                    name: "ab".into(),
+                    kind: ProjectRedactionPatternKindV1::Literal,
+                    pattern: "/Users/lunarbird/repo".into(),
+                    case_sensitive: true,
+                    replacement: None,
+                    added_by: Some(ProjectRedactionRuleAuthorV1::Agent),
+                },
+                102,
+            )
+            .unwrap();
+
+        let input = concat!(
+            "Account acme-corp at /Users/lunarbird/repo\n",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\n",
+            "Comment: [redacted]\n",
+            "SECRET_KEY_MATERIAL_LINE\n",
+            "-----END PGP PRIVATE KEY BLOCK-----\n",
+        );
+        let out = redact_text(input, &facts, Some(&profile));
+        assert!(
+            out.text
+                .contains("Account [client] at [redacted:home-path]"),
+            "{}",
+            out.text
+        );
+        assert!(
+            !out.text.contains("SECRET_KEY_MATERIAL_LINE"),
+            "{}",
+            out.text
+        );
     }
 }

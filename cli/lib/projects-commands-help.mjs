@@ -104,10 +104,11 @@ refuses text that Dure's built-in rules recognize as a key or token).
   --ignore-case       Force case-insensitive matching.
   --replacement TEXT  Custom placeholder (default: [redacted:<name>]).
 
-An agent may add a pattern under a new name (show records who added each rule).
-Replacing an existing pattern, removing a rule, or clearing the profile requires
-a person. This keeps an agent from removing a rule by mistake. It doesn't
-protect against a program that runs under your own account.`,
+An agent may add a pattern under a new name with the default marker (show
+records who added each rule). Setting a custom replacement, replacing an
+existing pattern, removing a rule, or clearing the profile requires a person.
+This keeps an agent from removing a rule by mistake. It doesn't protect against
+a program that runs under your own account.`,
     },
     {
       text: `  --backend ID      Select the backend (otherwise DURE_BACKEND_PROFILE or default).

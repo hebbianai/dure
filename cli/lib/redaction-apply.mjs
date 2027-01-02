@@ -22,16 +22,16 @@ const APPLY_DEADLINE_MS = 10_000;
 /** Maximum total bytes `dure redact` accepts (split into backend-safe chunks). */
 export const MAX_CLI_REDACT_INPUT_BYTES = 2 * 1024 * 1024;
 /** Maximum JSON-encoded text chunk bytes per backend `project_redaction.apply`
- * call. Bounded to 48 KiB so even worst-case 21x literal expansion stays well
+ * call. Bounded to 48 KiB so even worst-case literal expansion stays well
  * within the 2 MiB backend response frame. */
 const MAX_CHUNK_JSON_BYTES = 48 * 1024;
 const MAX_APPLY_RESPONSE_BYTES = 2 * 1024 * 1024;
-/** Maximum raw bytes checked from each side of a chunk boundary. */
-const BORDER_SIDE_BYTES = 4 * 1024;
 /** Matches `dure_team::redact::MAX_LABEL`. */
 const MAX_KEY_BLOCK_LABEL_BYTES = 64;
 const KEY_BLOCK_PREFIX = "-----BEGIN ";
 const REDACTED_MARKER = "[redacted]";
+const LINE_TOO_LONG_MESSAGE =
+  "A single line exceeds the 48 KiB per-request redaction limit; split long lines before redacting.";
 
 const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true });
 
@@ -127,55 +127,40 @@ function findKeyBlockEnd(text, fromIndex) {
   return close === -1 ? text.length : close + 5;
 }
 
-/** Splits an oversized single line into pieces <= `maxJsonBytes`, preferring
- * whitespace/delimiter boundaries over mid-token splits. */
-function splitOversizedLine(line, maxJsonBytes) {
+/** Splits a single body line inside an oversized private key block into pieces
+ * <= `maxJsonBytes`. Only ever used inside a key block where every byte is
+ * redacted unconditionally by `Find::KeyBlock`; plain non-key-block lines are
+ * never split mid-line. */
+function splitKeyBlockLine(line, maxJsonBytes) {
   const pieces = [];
-  let start = 0;
-  while (start < line.length) {
-    let piece = "";
-    let pieceBytes = 2;
-    let cursor = start;
-    while (cursor < line.length) {
-      let next = cursor;
-      while (next < line.length && !/[\s,;|]/.test(line[next])) next += 1;
-      if (next < line.length) next += 1;
-      const seg = line.slice(cursor, next);
-      const segBytes = jsonEncodedContentBytes(seg);
-      if (piece.length > 0 && pieceBytes + segBytes > maxJsonBytes) break;
-      if (2 + segBytes <= maxJsonBytes) {
-        piece += seg;
-        pieceBytes += segBytes;
-        cursor = next;
-        continue;
-      }
-      for (const ch of seg) {
-        const chBytes = jsonEncodedContentBytes(ch);
-        if (piece.length > 0 && pieceBytes + chBytes > maxJsonBytes) {
-          pieces.push(piece);
-          piece = "";
-          pieceBytes = 2;
-        }
-        piece += ch;
-        pieceBytes += chBytes;
-      }
-      cursor = next;
-      break;
+  let piece = "";
+  let pieceBytes = 2;
+  for (const ch of line) {
+    const chBytes = jsonEncodedContentBytes(ch);
+    if (piece.length > 0 && pieceBytes + chBytes > maxJsonBytes) {
+      pieces.push(piece);
+      piece = "";
+      pieceBytes = 2;
     }
-    if (piece.length > 0) pieces.push(piece);
-    start = cursor;
+    piece += ch;
+    pieceBytes += chBytes;
   }
+  if (piece.length > 0) pieces.push(piece);
   return pieces;
 }
 
-/** Splits `text` into chunks whose JSON-encoded representation stays under
- * `maxJsonBytes`, keeping private key blocks (`-----BEGIN ...PRIVATE KEY...-----`
- * through `-----END ...-----`, including PGP PRIVATE KEY BLOCK) intact whenever
- * they fit. Key blocks larger than `maxJsonBytes` (or unclosed across chunks)
- * carry `continuationHeader` on continuation chunks so the backend redacts the
- * entire block without leaking its tail. */
+/** Splits `text` into chunks strictly on line boundaries (`\n`) and outside
+ * private key blocks (`-----BEGIN ...PRIVATE KEY...-----` through
+ * `-----END ...-----` or EOF). Because no redaction rule except `Find::KeyBlock`
+ * matches across a line end, every non-key-block chunk is independent with no
+ * cross-border splicing. Any single non-key-block line exceeding `maxJsonBytes`
+ * is refused fail-closed. */
 export function chunkTextForRedaction(text, maxJsonBytes = MAX_CHUNK_JSON_BYTES) {
-  return chunkPlanForRedaction(text, maxJsonBytes).map((entry) => entry.text);
+  const planned = chunkPlanForRedaction(text, maxJsonBytes);
+  if (planned.error) {
+    throw Object.assign(new Error(planned.error.message), { code: planned.error.code });
+  }
+  return planned.chunks.map((entry) => entry.text);
 }
 
 function splitLines(text) {
@@ -192,8 +177,17 @@ function splitLines(text) {
 }
 
 function chunkPlanForRedaction(text, maxJsonBytes = MAX_CHUNK_JSON_BYTES) {
-  if (text.length === 0) return [{ text: "" }];
-  if (Buffer.byteLength(JSON.stringify(text), "utf8") <= maxJsonBytes) return [{ text }];
+  if (text.length === 0) return { chunks: [{ text: "" }] };
+  if (Buffer.byteLength(JSON.stringify(text), "utf8") <= maxJsonBytes) {
+    return { chunks: [{ text }] };
+  }
+
+  const lineTooLong = () => ({
+    error: {
+      code: "backend_projects_output_limit",
+      message: LINE_TOO_LONG_MESSAGE,
+    },
+  });
 
   const chunks = [];
   let current = "";
@@ -208,33 +202,43 @@ function chunkPlanForRedaction(text, maxJsonBytes = MAX_CHUNK_JSON_BYTES) {
   const pushPlain = (plainText) => {
     for (const line of splitLines(plainText)) {
       const lineBytes = jsonEncodedContentBytes(line);
+      if (2 + lineBytes > maxJsonBytes) return lineTooLong();
       if (current.length > 0 && currentBytes + lineBytes > maxJsonBytes) flush();
-      if (2 + lineBytes <= maxJsonBytes) {
-        current += line;
-        currentBytes += lineBytes;
-        continue;
-      }
-      for (const sub of splitOversizedLine(line, maxJsonBytes)) {
-        const subBytes = jsonEncodedContentBytes(sub);
-        if (current.length > 0 && currentBytes + subBytes > maxJsonBytes) flush();
-        current += sub;
-        currentBytes += subBytes;
-      }
+      current += line;
+      currentBytes += lineBytes;
     }
+    return null;
   };
 
   let cursor = 0;
   while (cursor < text.length) {
     const found = findKeyBlockHeader(text, cursor);
     if (!found) {
-      pushPlain(text.slice(cursor));
+      const err = pushPlain(text.slice(cursor));
+      if (err) return err;
       break;
     }
-    if (found.start > cursor) {
-      pushPlain(text.slice(cursor, found.start));
+    // Keep any prefix on the opening line (e.g. `PASSWORD="-----BEGIN ...`)
+    // together with the key block rather than cutting mid-line.
+    const prevNewline = text.lastIndexOf("\n", found.start - 1);
+    const lineStart = prevNewline >= cursor ? prevNewline + 1 : cursor;
+    if (lineStart > cursor) {
+      const err = pushPlain(text.slice(cursor, lineStart));
+      if (err) return err;
     }
     const blockEnd = findKeyBlockEnd(text, found.end);
-    const wholeBlock = text.slice(found.start, blockEnd);
+    const nextNewline = text.indexOf("\n", blockEnd);
+    const closeLineEnd = nextNewline === -1 ? text.length : nextNewline + 1;
+    const blockWithTail = text.slice(lineStart, closeLineEnd);
+    const blockWithTailBytes = jsonEncodedContentBytes(blockWithTail);
+    if (2 + blockWithTailBytes <= maxJsonBytes) {
+      if (current.length > 0 && currentBytes + blockWithTailBytes > maxJsonBytes) flush();
+      current += blockWithTail;
+      currentBytes += blockWithTailBytes;
+      cursor = closeLineEnd;
+      continue;
+    }
+    const wholeBlock = text.slice(lineStart, blockEnd);
     const wholeBytes = jsonEncodedContentBytes(wholeBlock);
     if (2 + wholeBytes <= maxJsonBytes) {
       if (current.length > 0 && currentBytes + wholeBytes > maxJsonBytes) flush();
@@ -243,33 +247,38 @@ function chunkPlanForRedaction(text, maxJsonBytes = MAX_CHUNK_JSON_BYTES) {
       cursor = blockEnd;
       continue;
     }
-    // Oversized or unclosed key block (> maxJsonBytes): flush prior text, then
-    // split ONLY the key block across chunks while tagging continuation chunks
-    // with the exact opening header so the backend redacts every part cleanly.
+    // Oversized or unclosed key block (> maxJsonBytes): the opening prefix +
+    // header must itself fit in one chunk; the body is split with
+    // `continuationHeader` so `Find::KeyBlock` redacts every part cleanly.
+    const openingHeader = text.slice(lineStart, found.end);
+    if (2 + jsonEncodedContentBytes(openingHeader) > maxJsonBytes) {
+      return lineTooLong();
+    }
     flush();
     const headerPrefix = `${found.header}\n`;
     const headerOverhead = jsonEncodedContentBytes(headerPrefix);
-    const contLimit = Math.max(64, maxJsonBytes - headerOverhead);
-    let blockCurrent = "";
-    let blockBytes = 2;
+    if (2 + headerOverhead >= maxJsonBytes) return lineTooLong();
+    const contLimit = maxJsonBytes - headerOverhead;
+    let blockCurrent = openingHeader;
+    let blockBytes = 2 + jsonEncodedContentBytes(openingHeader);
     let firstPart = true;
     const flushBlockPart = () => {
       if (blockCurrent.length === 0) return;
       chunks.push(
         firstPart
-          ? { text: blockCurrent, isKeyBlockPart: true }
-          : { text: blockCurrent, isKeyBlockPart: true, continuationHeader: headerPrefix },
+          ? { text: blockCurrent }
+          : { text: blockCurrent, continuationHeader: headerPrefix },
       );
       blockCurrent = "";
       blockBytes = 2;
       firstPart = false;
     };
-    for (const blockLine of splitLines(wholeBlock)) {
+    for (const blockLine of splitLines(text.slice(found.end, blockEnd))) {
       const limit = firstPart ? maxJsonBytes : contLimit;
       const pieces =
         2 + jsonEncodedContentBytes(blockLine) <= limit
           ? [blockLine]
-          : splitOversizedLine(blockLine, limit);
+          : splitKeyBlockLine(blockLine, limit);
       for (const piece of pieces) {
         const pieceBytes = jsonEncodedContentBytes(piece);
         const curLimit = firstPart ? maxJsonBytes : contLimit;
@@ -284,57 +293,7 @@ function chunkPlanForRedaction(text, maxJsonBytes = MAX_CHUNK_JSON_BYTES) {
     cursor = blockEnd;
   }
   flush();
-  return chunks;
-}
-
-/** Slices at most `maxBytes` UTF-8 bytes from the end of raw `str` without
- * splitting surrogate pairs. */
-function rawTailSlice(str, maxBytes) {
-  if (Buffer.byteLength(str, "utf8") <= maxBytes) return { prefix: "", tail: str };
-  let bytes = 0;
-  let cut = str.length;
-  for (let i = str.length - 1; i >= 0; i -= 1) {
-    let code = str.charCodeAt(i);
-    let stepStart = i;
-    if (code >= 0xdc00 && code <= 0xdfff && i > 0) {
-      const hi = str.charCodeAt(i - 1);
-      if (hi >= 0xd800 && hi <= 0xdbff) {
-        stepStart = i - 1;
-        code = 0x10000 + ((hi - 0xd800) << 10) + (code - 0xdc00);
-        i -= 1;
-      }
-    }
-    const chBytes = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-    if (bytes + chBytes > maxBytes) break;
-    bytes += chBytes;
-    cut = stepStart;
-  }
-  return { prefix: str.slice(0, cut), tail: str.slice(cut) };
-}
-
-/** Slices at most `maxBytes` UTF-8 bytes from the start of raw `str` without
- * splitting surrogate pairs. */
-function rawHeadSlice(str, maxBytes) {
-  if (Buffer.byteLength(str, "utf8") <= maxBytes) return { head: str, suffix: "" };
-  let bytes = 0;
-  let cut = 0;
-  for (let i = 0; i < str.length; i += 1) {
-    let code = str.charCodeAt(i);
-    let stepEnd = i + 1;
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-      const lo = str.charCodeAt(i + 1);
-      if (lo >= 0xdc00 && lo <= 0xdfff) {
-        stepEnd = i + 2;
-        code = 0x10000 + ((code - 0xd800) << 10) + (lo - 0xdc00);
-        i += 1;
-      }
-    }
-    const chBytes = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-    if (bytes + chBytes > maxBytes) break;
-    bytes += chBytes;
-    cut = stepEnd;
-  }
-  return { head: str.slice(0, cut), suffix: str.slice(cut) };
+  return { chunks };
 }
 
 /** Fail-closed project selector lookup via `projects.list` + `selectProject`. */
@@ -440,8 +399,14 @@ export async function resolveOptionalProjectId({
       { ...backend.transportOptions, deadlineMs },
     );
     const resolvedId = response?.result?.project?.id;
+    const displayName = response?.result?.project?.displayName;
     if (typeof resolvedId === "string" && isDureSlugV1(resolvedId)) {
-      return { projectId: resolvedId, unregisteredCwd: false };
+      return {
+        projectId: resolvedId,
+        ...(typeof displayName === "string" ? { projectDisplayName: displayName } : {}),
+        inferredFromCwd: path === undefined,
+        unregisteredCwd: false,
+      };
     }
     if (path !== undefined && !allowUnregisteredPath) {
       return {
@@ -451,7 +416,7 @@ export async function resolveOptionalProjectId({
         },
       };
     }
-    return { projectId: undefined, unregisteredCwd: path === undefined };
+    return { projectId: undefined, inferredFromCwd: false, unregisteredCwd: path === undefined };
   } catch (error) {
     return {
       error: {
@@ -473,7 +438,6 @@ export async function applyRedaction({
   requestBackend = performBackendProfileRequest,
   verbose = false,
   maxChunkJsonBytes = MAX_CHUNK_JSON_BYTES,
-  borderSideBytes = BORDER_SIDE_BYTES,
 } = {}) {
   const startedAt = Date.now();
   if (typeof text !== "string") {
@@ -562,130 +526,8 @@ export async function applyRedaction({
     return { parsed };
   };
 
-  const plan = chunkPlanForRedaction(text, maxChunkJsonBytes);
-  // Each segment stores `{ raw, parsed, continuationHeader }` so border checks
-  // always inspect the unmodified RAW text of both sides, never text already
-  // altered by an earlier rule.
-  const segments = [];
-  for (const item of plan) {
-    const payload = item.continuationHeader ? item.continuationHeader + item.text : item.text;
-    const res = await applyOne(payload);
-    if (res.error) return { ok: false, error: res.error };
-    let redactedText = res.parsed.text;
-    if (item.continuationHeader) {
-      // Collapse the continuation key-block's leading `[redacted]` into the
-      // previous segment's trailing `[redacted]` so one block emits one marker.
-      if (redactedText.startsWith(REDACTED_MARKER)) {
-        redactedText = redactedText.slice(REDACTED_MARKER.length);
-      }
-    }
-    segments.push({
-      raw: item.text,
-      isKeyBlockPart: Boolean(item.isKeyBlockPart),
-      continuationHeader: item.continuationHeader,
-      parsed: { ...res.parsed, text: redactedText },
-    });
-  }
-
-  // Raw-text border check between every pair of non-key-block segments:
-  // detects any rule/secret spanning the chunk boundary even when one side was
-  // partially altered by another rule (e.g. an email or PASSWORD=).
-  for (let i = 1; i < segments.length; i += 1) {
-    if (segments[i - 1].isKeyBlockPart || segments[i].isKeyBlockPart) continue;
-    const leftRaw = rawTailSlice(segments[i - 1].raw, borderSideBytes);
-    const rightRaw = rawHeadSlice(segments[i].raw, borderSideBytes);
-    if (leftRaw.tail.length === 0 || rightRaw.head.length === 0) continue;
-
-    const [leftOnly, rightOnly, joined] = await Promise.all([
-      applyOne(leftRaw.tail),
-      applyOne(rightRaw.head),
-      applyOne(leftRaw.tail + rightRaw.head),
-    ]);
-    if (leftOnly.error) return { ok: false, error: leftOnly.error };
-    if (rightOnly.error) return { ok: false, error: rightOnly.error };
-    if (joined.error) return { ok: false, error: joined.error };
-
-    if (joined.parsed.text === leftOnly.parsed.text + rightOnly.parsed.text) {
-      continue;
-    }
-
-    // Something crossed the chunk boundary in the raw text. Re-redact the
-    // outer prefix/suffix cleanly and splice the raw-redacted border in place.
-    const prefixRes = leftRaw.prefix.length > 0 ? await applyOne(leftRaw.prefix) : null;
-    if (prefixRes?.error) return { ok: false, error: prefixRes.error };
-    const suffixRes = rightRaw.suffix.length > 0 ? await applyOne(rightRaw.suffix) : null;
-    if (suffixRes?.error) return { ok: false, error: suffixRes.error };
-
-    // Verify neither inner cut itself splits another secret; fail closed if a
-    // single unbroken secret spans wider than the border window.
-    if (leftRaw.prefix.length > 0) {
-      const innerLeft = rawTailSlice(leftRaw.prefix, borderSideBytes);
-      const innerRight = rawHeadSlice(leftRaw.tail, borderSideBytes);
-      const [a, b, ab] = await Promise.all([
-        applyOne(innerLeft.tail),
-        applyOne(innerRight.head),
-        applyOne(innerLeft.tail + innerRight.head),
-      ]);
-      if (a.error || b.error || ab.error) {
-        return { ok: false, error: (a.error ?? b.error ?? ab.error) };
-      }
-      if (ab.parsed.text !== a.parsed.text + b.parsed.text) {
-        return {
-          ok: false,
-          error: {
-            code: "backend_projects_output_limit",
-            message: "A continuous secret spans more than the per-request redaction border limit.",
-          },
-        };
-      }
-    }
-    if (rightRaw.suffix.length > 0) {
-      const innerLeft = rawTailSlice(rightRaw.head, borderSideBytes);
-      const innerRight = rawHeadSlice(rightRaw.suffix, borderSideBytes);
-      const [a, b, ab] = await Promise.all([
-        applyOne(innerLeft.tail),
-        applyOne(innerRight.head),
-        applyOne(innerLeft.tail + innerRight.head),
-      ]);
-      if (a.error || b.error || ab.error) {
-        return { ok: false, error: (a.error ?? b.error ?? ab.error) };
-      }
-      if (ab.parsed.text !== a.parsed.text + b.parsed.text) {
-        return {
-          ok: false,
-          error: {
-            code: "backend_projects_output_limit",
-            message: "A continuous secret spans more than the per-request redaction border limit.",
-          },
-        };
-      }
-    }
-
-    const combine = (a, b) => {
-      if (!a) return b;
-      const counts = {};
-      for (const key of Object.keys(b.counts)) counts[key] = a.counts[key] + b.counts[key];
-      return {
-        text: a.text + b.text,
-        redactedCount: a.redactedCount + b.redactedCount,
-        counts,
-        rules: [...new Set([...a.rules, ...b.rules])],
-      };
-    };
-    segments[i - 1] = {
-      raw: leftRaw.prefix + leftRaw.tail + rightRaw.head,
-      parsed: combine(prefixRes?.parsed, joined.parsed),
-    };
-    segments[i] = {
-      raw: rightRaw.suffix,
-      parsed: suffixRes?.parsed ?? {
-        text: "",
-        redactedCount: 0,
-        counts: { homePath: 0, email: 0, login: 0, privateHost: 0, secret: 0, projectPattern: 0 },
-        rules: [],
-      },
-    };
-  }
+  const planned = chunkPlanForRedaction(text, maxChunkJsonBytes);
+  if (planned.error) return { ok: false, error: planned.error };
 
   const totalCounts = {
     homePath: 0,
@@ -696,18 +538,28 @@ export async function applyRedaction({
     projectPattern: 0,
   };
   const rules = new Set();
+  const redactedParts = [];
   let totalRedacted = 0;
-  for (const seg of segments) {
-    totalRedacted += seg.parsed.redactedCount;
-    for (const key of Object.keys(totalCounts)) {
-      totalCounts[key] += seg.parsed.counts[key];
+
+  for (const item of planned.chunks) {
+    const payload = item.continuationHeader ? item.continuationHeader + item.text : item.text;
+    const res = await applyOne(payload);
+    if (res.error) return { ok: false, error: res.error };
+    let redactedText = res.parsed.text;
+    if (item.continuationHeader && redactedText.startsWith(REDACTED_MARKER)) {
+      redactedText = redactedText.slice(REDACTED_MARKER.length);
     }
-    for (const rule of seg.parsed.rules) rules.add(rule);
+    redactedParts.push(redactedText);
+    totalRedacted += res.parsed.redactedCount;
+    for (const key of Object.keys(totalCounts)) {
+      totalCounts[key] += res.parsed.counts[key];
+    }
+    for (const rule of res.parsed.rules) rules.add(rule);
   }
 
   return {
     ok: true,
-    text: segments.map((s) => s.parsed.text).join(""),
+    text: redactedParts.join(""),
     redactedCount: totalRedacted,
     counts: totalCounts,
     rules: [...rules].sort(),
@@ -720,6 +572,37 @@ export async function applyRedaction({
       ...(lastBackendInfo ? { backend: backendSourceSummary(lastBackendInfo, { verbose }) } : {}),
     },
   };
+}
+
+/** Shared helper for `dure runs show --redact`: redacts both successful and
+ * failed reports so an error report never leaks raw private details. */
+export async function redactRunsShowOutput(
+  formatted,
+  { report, backend, opts, resolveBackend, requestBackend = performBackendProfileRequest, fail },
+) {
+  const projectId = report?.runtime?.projectionContext?.project?.projectId ?? report?.run?.projectId;
+  const projectName = report?.agent?.project;
+  const projectPath = report?.runtime?.projectionContext?.project?.rootPath;
+  if (report?.ok || opts?.project || projectId || projectName || projectPath) {
+    return redactCliOutput(formatted, {
+      projectId,
+      projectName,
+      projectPath,
+      opts,
+      backend,
+      resolveBackend,
+      requestBackend,
+      fail,
+    });
+  }
+  const applied = await applyRedaction({
+    text: formatted,
+    projectId: undefined,
+    backend,
+    requestBackend,
+  });
+  if (!applied.ok) fail(`${applied.error.remoteCode ?? applied.error.code}: ${applied.error.message}`);
+  return applied.text;
 }
 
 /** Shared helper for `--redact` on `dure read`, `dure transcript`, and
@@ -793,6 +676,16 @@ export async function redactCliOutput(
   });
   if (!applied.ok) fail(`${applied.error.remoteCode ?? applied.error.code}: ${applied.error.message}`);
   return applied.text;
+}
+
+/** Formats the `dure read --follow` header label, redacting agent/project names
+ * when `--redact` is active so private project or agent names never leak. */
+export async function formatFollowHeaderLabel(readLabel, { shortId, redact, redactText }) {
+  const rawLabel =
+    typeof readLabel === "string"
+      ? shortId(readLabel)
+      : `${readLabel.name} · ${readLabel.project}`;
+  return redact ? await redactText(rawLabel) : rawLabel;
 }
 
 /** Reads a regular strict UTF-8 file up to `maxBytes` without blocking on FIFOs. */

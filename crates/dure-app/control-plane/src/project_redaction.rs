@@ -132,33 +132,66 @@ fn person_only_error(detail: &str) -> BackendDispatchError {
     BackendDispatchError::terminal(PERSON_ONLY).with_message(detail)
 }
 
+/// How the transport observed the process calling `project_redaction.update`.
+#[derive(Clone, Copy)]
+pub(crate) enum CallerPeer<'a> {
+    /// OS verified the exact process on a single-request local socket (macOS/Linux).
+    Verified(&'a agent_process::Peer),
+    /// OS can name local socket peers, but this request lacked a verified
+    /// single-request peer (persistent connection or peer changed): fail closed
+    /// as `Agent`.
+    #[cfg(any(test, target_os = "macos", target_os = "linux"))]
+    Unverified,
+    /// Platform cannot name local socket peers (Windows): go by `caller` claim.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    Unavailable,
+}
+
+impl<'a> CallerPeer<'a> {
+    pub(crate) fn from_socket(peer: Option<&'a agent_process::Peer>) -> Self {
+        match peer {
+            Some(peer) => Self::Verified(peer),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            None => Self::Unverified,
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            None => Self::Unavailable,
+        }
+    }
+}
+
 /// Identifies whether the caller is a person or an agent.
 ///
 /// - If the caller claims to be an agent (`caller` present), returns `Agent`.
 /// - On macOS and Linux local sockets where kernel peer credentials exist,
-///   walks the process tree against live agent hosts and non-shell (or
-///   agent-bound) Hmux sessions so an agent cannot bypass the check by
-///   clearing env vars, while a person in a plain Dure terminal pane is still
-///   recognized as `Person`.
-/// - On Windows and over SSH (where kernel peer credentials are absent), goes
-///   by what the caller claims (`caller: None` -> `Person`).
+///   a missing/unverified peer (`CallerPeer::Unverified`) fails closed as
+///   `Agent`, and a verified peer walks the process tree against live agent
+///   hosts and non-shell (or agent-bound) Hmux sessions so an agent cannot
+///   bypass the check by clearing env vars while a person in a plain Dure
+///   terminal pane is still recognized as `Person`.
+/// - On Windows (`CallerPeer::Unavailable`), goes by what the caller claims
+///   (`caller: None` -> `Person`).
 async fn identify_caller_author(
     state: &ServiceState,
-    peer: Option<&agent_process::Peer>,
+    peer: CallerPeer<'_>,
     caller: Option<&CallerAgentClaimV1>,
 ) -> ProjectRedactionRuleAuthorV1 {
     if caller.is_some() {
         return ProjectRedactionRuleAuthorV1::Agent;
     }
-    if let Some(peer) = peer {
-        return match agent_process::is_live_agent_descendant_excluding_plain_shell(state, &peer.0)
-            .await
-        {
-            Ok(false) => ProjectRedactionRuleAuthorV1::Person,
-            Ok(true) | Err(_) => ProjectRedactionRuleAuthorV1::Agent,
-        };
+    match peer {
+        CallerPeer::Verified(peer) => {
+            match agent_process::is_live_agent_descendant_excluding_plain_shell(state, &peer.0)
+                .await
+            {
+                Ok(false) => ProjectRedactionRuleAuthorV1::Person,
+                Ok(true) | Err(_) => ProjectRedactionRuleAuthorV1::Agent,
+            }
+        }
+        #[cfg(any(test, target_os = "macos", target_os = "linux"))]
+        CallerPeer::Unverified => ProjectRedactionRuleAuthorV1::Agent,
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        CallerPeer::Unavailable => ProjectRedactionRuleAuthorV1::Person,
     }
-    ProjectRedactionRuleAuthorV1::Person
 }
 
 pub(crate) fn read_profile(
@@ -189,6 +222,10 @@ fn validation_error(code: &str) -> BackendDispatchError {
         "pattern_looks_like_secret" => {
             "Pattern looks like a key, token, or password. Redaction patterns are stored readable and are not for secrets; Dure's built-in rules already mask known keys and tokens."
         }
+        "rule_name_looks_like_secret" => {
+            "Rule name looks like a key, token, or private detail. Choose a plain descriptive label."
+        }
+        "rule_name_matches_pattern" => "Rule name cannot match a pattern in this profile.",
         "invalid_replacement" => {
             "Replacement must be 1 to 64 non-empty bytes on one line without control characters or leading/trailing spaces."
         }
@@ -200,19 +237,6 @@ fn validation_error(code: &str) -> BackendDispatchError {
         _ => "Invalid project redaction rule.",
     };
     BackendDispatchError::terminal(INVALID).with_message(message)
-}
-
-async fn validate_custom_replacement(
-    state: &ServiceState,
-    replacement: Option<&str>,
-) -> Result<(), BackendDispatchError> {
-    if let Some(custom) = replacement {
-        let facts = Facts::read(state).await;
-        if redact_text(custom, &facts, None).counts.total() > 0 {
-            return Err(validation_error("replacement_contains_secret"));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) async fn get(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
@@ -230,7 +254,7 @@ pub(crate) async fn get(state: &ServiceState, body: &Value) -> Result<Value, Bac
 pub(crate) async fn update(
     state: &ServiceState,
     body: &Value,
-    peer: Option<&agent_process::Peer>,
+    peer: CallerPeer<'_>,
 ) -> Result<Value, BackendDispatchError> {
     let body: UpdateBody = parse(body, |b: &UpdateBody| b.schema_version)?;
     let author = identify_caller_author(state, peer, body.caller.as_ref()).await;
@@ -313,12 +337,28 @@ pub(crate) async fn update(
             replacement,
         } => {
             ensure_registered_project(state, &body.project_id).await?;
-            // Patterns are stored readable and must never hold known keys,
-            // tokens, or passwords; refuse without echoing the pattern text.
+            if author != ProjectRedactionRuleAuthorV1::Person && replacement.is_some() {
+                return Err(person_only_error(
+                    "Only a person can set a custom replacement for a redaction rule.",
+                ));
+            }
+            // Neither rule names (printed in `[redacted:<name>]`) nor patterns
+            // may hold known keys, tokens, or passwords; refuse without echoing.
+            if !dure_team::redact::redact(&name).found.is_empty() {
+                return Err(validation_error("rule_name_looks_like_secret"));
+            }
             if !dure_team::redact::redact(&pattern).found.is_empty() {
                 return Err(validation_error("pattern_looks_like_secret"));
             }
-            validate_custom_replacement(state, replacement.as_deref()).await?;
+            let facts = Facts::read(state).await;
+            if redact_text(&name, &facts, None).counts.total() > 0 {
+                return Err(validation_error("rule_name_looks_like_secret"));
+            }
+            if let Some(custom) = replacement.as_deref()
+                && redact_text(custom, &facts, None).counts.total() > 0
+            {
+                return Err(validation_error("replacement_contains_secret"));
+            }
             let now = now_ms().map_err(|_| "backend_clock_invalid")?;
             let mut profile = read_profile(state, &body.project_id)?
                 .unwrap_or_else(|| ProjectRedactionProfileV1::empty(body.project_id.clone(), now));
@@ -723,6 +763,56 @@ mod tests {
             "rejected token must never be echoed: {serialized_err}"
         );
 
+        // Known token as rule name is also refused without echoing it back.
+        let secret_name = "ghp_1234567890abcdef1234567890abcdef1234";
+        let secret_name_res = rpc(
+            &state,
+            UPDATE,
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": {
+                    "kind": "add_pattern",
+                    "name": secret_name,
+                    "patternKind": "literal",
+                    "pattern": "foo-value"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            secret_name_res["kind"], "dure.backend.error",
+            "{secret_name_res}"
+        );
+        assert_eq!(secret_name_res["error"]["code"], INVALID);
+        let serialized_name_err = serde_json::to_string(&secret_name_res).unwrap();
+        assert!(
+            !serialized_name_err.contains(secret_name),
+            "rejected secret rule name must never be echoed: {serialized_name_err}"
+        );
+
+        // Person adds a baseline rule so we can test agent restrictions against it.
+        let person_base = rpc(
+            &state,
+            UPDATE,
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": {
+                    "kind": "add_pattern",
+                    "name": "customer",
+                    "patternKind": "literal",
+                    "pattern": "acme-corp",
+                    "replacement": "[client]"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            person_base["kind"], "dure.backend.response",
+            "{person_base}"
+        );
+
         // Custom replacement that matches a built-in email/private host is rejected.
         let bad_rep = rpc(
             &state,
@@ -758,6 +848,51 @@ mod tests {
             secrets_test.parents = Some(std::collections::HashMap::from([(me, host_pid)]));
         }
 
+        // Agent CANNOT set a custom replacement (prevents unmasking a rule).
+        let agent_custom_rep = rpc(
+            &state,
+            UPDATE,
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": {
+                    "kind": "add_pattern",
+                    "name": "aa",
+                    "patternKind": "literal",
+                    "pattern": "acme-corp",
+                    "replacement": "acme corp"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            agent_custom_rep["kind"], "dure.backend.error",
+            "{agent_custom_rep}"
+        );
+        assert_eq!(agent_custom_rep["error"]["code"], PERSON_ONLY);
+
+        // Agent CANNOT choose a rule name that matches an existing profile pattern.
+        let agent_name_leak = rpc(
+            &state,
+            UPDATE,
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": {
+                    "kind": "add_pattern",
+                    "name": "acme-corp-alias",
+                    "patternKind": "literal",
+                    "pattern": "unrelated-value"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            agent_name_leak["kind"], "dure.backend.error",
+            "{agent_name_leak}"
+        );
+        assert_eq!(agent_name_leak["error"]["code"], INVALID);
+
         // Agent MAY add a pattern under a new name -> addedBy = "agent".
         let agent_added = rpc(
             &state,
@@ -778,10 +913,13 @@ mod tests {
             agent_added["kind"], "dure.backend.response",
             "{agent_added}"
         );
-        assert_eq!(
-            agent_added["result"]["profile"]["patterns"][0]["addedBy"],
-            "agent"
-        );
+        let agent_pattern = agent_added["result"]["profile"]["patterns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "tenant-host")
+            .unwrap();
+        assert_eq!(agent_pattern["addedBy"], "agent");
 
         // Agent CANNOT replace an existing pattern (even differing only in case).
         let agent_replace = rpc(
@@ -857,9 +995,51 @@ mod tests {
             person_replace["kind"], "dure.backend.response",
             "{person_replace}"
         );
-        assert_eq!(
-            person_replace["result"]["profile"]["patterns"][0]["addedBy"],
-            "person"
+        let person_pattern = person_replace["result"]["profile"]["patterns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "tenant-host")
+            .unwrap();
+        assert_eq!(person_pattern["addedBy"], "person");
+
+        // Unverified peer (e.g. missing peer on macOS/Linux) fails closed as Agent:
+        // cannot remove/clear/replace, and new rules are stamped `addedBy: "agent"`.
+        let unverified_rm = update(
+            &state,
+            &json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": { "kind": "remove", "name": "tenant-host" }
+            }),
+            CallerPeer::Unverified,
+        )
+        .await;
+        assert_eq!(unverified_rm.unwrap_err().code, PERSON_ONLY);
+
+        // Persistent connection (`alone == false`) on a real socket must be refused
+        // for `project_redaction.update`.
+        let mut req = crate::service_fixture::test_request(
+            &state,
+            UPDATE,
+            &[
+                PROJECT_REDACTION_CAPABILITY_V1,
+                crate::PERSISTENT_CONNECTION_CAPABILITY,
+            ],
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": { "kind": "clear" }
+            }),
         );
+        req["connection"] = json!({ "mode": crate::PERSISTENT_CONNECTION_MODE });
+        let persistent_bytes =
+            crate::service_fixture::exchange_over_test_connection(Arc::clone(&state), &req).await;
+        let persistent_res: Value = serde_json::from_slice(&persistent_bytes).unwrap();
+        assert_eq!(
+            persistent_res["kind"], "dure.backend.error",
+            "{persistent_res}"
+        );
+        assert_eq!(persistent_res["error"]["code"], PERSON_ONLY);
     }
 }

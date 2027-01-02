@@ -196,19 +196,39 @@ pub fn holds_known_key(text: &str) -> bool {
 }
 
 /// Returns non-overlapping `(from, to)` byte spans of every secret recognized
-/// by [`PATTERNS`] in `text`, skipping only existing `[redacted]` markers.
+/// by [`PATTERNS`] in `text`, skipping only existing `[redacted]` markers
+/// outside private key blocks.
 ///
-/// Unlike [`redact`], this does not split on `[redacted:<label>]` markers so
-/// callers that merge built-in secret spans with custom redaction rules scan
-/// the complete unmodified text and cannot be bypassed by embedded markers.
+/// Scans key blocks on the complete unmodified text before splitting remaining
+/// segments on `[redacted]`, so a key block whose header contains `[redacted]`
+/// (for example `Comment: [redacted]`) is still redacted through its closing
+/// `-----END ...-----` line, and `[redacted:<label>]` markers cannot sever
+/// enclosing credentials.
 pub fn find_spans(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
-    let mut offset = 0;
-    for part in text.split(REDACTED) {
-        collect_spans(part, offset, &mut spans);
+    let mut cursor = 0;
+    let mut scan = 0;
+    while let Some(rel) = text[scan..].find(BLOCK) {
+        let at = scan + rel;
+        if let Some((from, to)) = Find::KeyBlock.at(text, at) {
+            collect_non_keyblock_spans(&text[cursor..from], cursor, &mut spans);
+            spans.push((from, to));
+            cursor = to;
+            scan = to;
+        } else {
+            scan = at + BLOCK.len();
+        }
+    }
+    collect_non_keyblock_spans(&text[cursor..], cursor, &mut spans);
+    spans
+}
+
+fn collect_non_keyblock_spans(slice: &str, base: usize, spans: &mut Vec<(usize, usize)>) {
+    let mut offset = base;
+    for part in slice.split(REDACTED) {
+        collect_spans(part, offset, spans);
         offset += part.len() + REDACTED.len();
     }
-    spans
 }
 
 fn collect_spans(part: &str, base: usize, spans: &mut Vec<(usize, usize)>) {
@@ -1017,5 +1037,25 @@ mod tests {
         // What stands for a secret is itself never taken for one.
         assert_eq!(redact(REDACTED).text, REDACTED);
         assert!(redact(REDACTED).found.is_empty());
+    }
+
+    #[test]
+    fn find_spans_covers_key_block_with_embedded_redacted_marker() {
+        let key = concat!(
+            "before\n",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\n",
+            "Comment: [redacted]\n",
+            "\n",
+            "lQOYBGSecretBodyLineOne\n",
+            "lQOYBGSecretBodyLineTwo\n",
+            "-----END PGP PRIVATE KEY BLOCK-----\n",
+            "after\n",
+        );
+        let spans = find_spans(key);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        let covered = &key[spans[0].0..spans[0].1];
+        assert!(covered.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+        assert!(covered.contains("lQOYBGSecretBodyLineOne"));
+        assert!(covered.ends_with("-----END PGP PRIVATE KEY BLOCK-----"));
     }
 }

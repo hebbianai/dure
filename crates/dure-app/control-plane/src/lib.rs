@@ -4923,7 +4923,14 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| project_redaction::get(state, &request.body)).await
         }
         project_redaction::UPDATE => {
-            boxed_operation(|| project_redaction::update(state, &request.body, peer)).await
+            boxed_operation(|| {
+                project_redaction::update(
+                    state,
+                    &request.body,
+                    project_redaction::CallerPeer::from_socket(peer),
+                )
+            })
+            .await
         }
         project_redaction::APPLY => {
             boxed_operation(|| project_redaction::apply(state, &request.body)).await
@@ -5718,11 +5725,23 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                 }
                                 if let Some(body) = redaction_body {
                                     return if request.operation == project_redaction::UPDATE {
+                                        if !alone {
+                                            return Err(BackendDispatchError::terminal(
+                                                "project_redaction_person_only",
+                                            )
+                                            .with_message(
+                                                "project_redaction.update requires a dedicated one-request connection.",
+                                            ));
+                                        }
+                                        let caller_peer =
+                                            project_redaction::CallerPeer::from_socket(
+                                                peer.as_ref(),
+                                            );
                                         boxed_operation(|| {
                                             project_redaction::update(
                                                 &dispatch_state,
                                                 &body.0,
-                                                peer.as_ref(),
+                                                caller_peer,
                                             )
                                         })
                                         .await

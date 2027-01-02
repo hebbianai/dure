@@ -186,10 +186,25 @@ pub(crate) async fn is_any_live_agent_descendant(
     .map_err(|_| "processes_unreadable")?
 }
 
+fn is_plain_shell_provider(provider_id: &str) -> bool {
+    matches!(provider_id, "local-shell" | "shell")
+}
+
+/// Only a shell provider whose store lookup succeeded and confirmed zero bound
+/// agents counts as a plain Dure terminal pane. An unreadable store (`None`)
+/// fails closed (`false`) so an agent's session is never mistaken for a person.
+fn is_plain_shell_session(
+    provider_id: &str,
+    owners: Option<&[dure_app::AgentCheckpointBindingAuthorityV1]>,
+) -> bool {
+    is_plain_shell_provider(provider_id) && matches!(owners, Some([]))
+}
+
 /// Like [`is_any_live_agent_descendant`], except a plain Dure terminal pane
-/// (`provider_id` is `"local-shell"` or `"shell"` with no agent bound to its
-/// session) is treated as the person's terminal rather than an agent session.
-/// Still fails closed if the session catalog or OS process tree cannot be read.
+/// (`provider_id` is `"local-shell"` or `"shell"` with the store confirming no
+/// agent bound to its session) is treated as the person's terminal rather than
+/// an agent session. Still fails closed if the session catalog, store lookup,
+/// or OS process tree cannot be read.
 pub(crate) async fn is_live_agent_descendant_excluding_plain_shell(
     state: &ServiceState,
     peer: &ProcessDescriptor,
@@ -223,14 +238,18 @@ pub(crate) async fn is_live_agent_descendant_excluding_plain_shell(
         if descriptor.lifecycle != hmux_client::SessionLifecycle::Ready {
             continue;
         }
-        let is_plain_shell = matches!(descriptor.provider_id.as_str(), "local-shell" | "shell")
-            && crate::agent_runtime_session_lookup::session_agent(
+        let is_plain_shell = if is_plain_shell_provider(&descriptor.provider_id) {
+            let owners = crate::agent_runtime_session_lookup::session_owners(
                 state,
                 &descriptor.session_id,
-                &descriptor.workspace_id,
+                Some(&descriptor.workspace_id),
+                1,
             )
-            .await
-            .is_none();
+            .await;
+            is_plain_shell_session(&descriptor.provider_id, owners.as_deref())
+        } else {
+            false
+        };
         if !is_plain_shell {
             roots.push(descriptor.host_process);
             roots.push(descriptor.provider_process);
@@ -575,5 +594,14 @@ mod tests {
             ),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn unreadable_store_never_counts_as_plain_shell_session() {
+        assert!(!is_plain_shell_session("local-shell", None));
+        assert!(!is_plain_shell_session("shell", None));
+        assert!(is_plain_shell_session("local-shell", Some(&[])));
+        assert!(is_plain_shell_session("shell", Some(&[])));
+        assert!(!is_plain_shell_session("claude", Some(&[])));
     }
 }
