@@ -447,9 +447,9 @@ if (leftOut)
 	SCENES[scene] = [
 		row(4, { type: "lifecycle", state: "turn_started", detail: null }, "qa-message"),
 		row(5, {
-			type: "message",
-			role: "user",
-			markdown: "[dure send · from tests]\nThe Windows run failed for nara@example.com. The log is in /home/nara/release/windows.log.",
+			type: "notice",
+			notice: { kind: "child_results", parts: [{ agentId: "windows-tests", name: "windows-tests", outcome: "turn_completed" }], revision: "1" },
+			markdown: "The Windows run failed for nara@example.com. The log is in /home/nara/release/windows.log.",
 		}, "qa-message"),
 		row(6, { type: "message", role: "assistant", markdown: "I am looking into the Windows run." }, "qa-message"),
 		row(7, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message"),
