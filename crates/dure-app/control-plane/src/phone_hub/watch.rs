@@ -63,6 +63,7 @@ use super::alerts::{FirstLook, Runtime, WatchPass, now_ms};
 use super::chat_watch::{self, ChatFeed, ChatNews, Conversation, Untold};
 use super::lead_wait::{Asking, lead_answers_until};
 use super::live_states::RowsWriter;
+use super::reconcile_wakes::AgentObservation;
 use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
@@ -560,6 +561,7 @@ impl Watch {
                 self.untold.remove(&agent);
                 if let Some(alerting) = &self.alerting {
                     alerting.owner.chat_left(&agent);
+                    alerting.wakes.observe_chat_left(agent.as_str());
                 }
             }
             ChatNews::Listed(listed) => {
@@ -645,6 +647,28 @@ impl Watch {
         let Some(alerting) = self.alerting.clone() else {
             return true;
         };
+        let (is_chat, interaction_session_id) = match &shown.on {
+            On::Terminal => (false, None),
+            On::Chat(chat) => (true, Some(chat.interaction_session_id.as_str())),
+        };
+        alerting.wakes.observe_agent(&AgentObservation {
+            key: &shown.key,
+            is_chat,
+            interaction_session_id,
+            lifecycle: shown.reading.lifecycle,
+            activity: shown.reading.activity,
+            attention: shown.reading.attention,
+            signed_out: shown.reading.startup_gate
+                == Some(hmux_session_protocol::AgentStartupGate::Login),
+            background_work: shown.reading.background_work,
+            terminal_epoch: &shown.reading.terminal_epoch,
+            attention_id: shown.reading.attention_id.as_deref(),
+            at_limit: limit != L::None
+                || shown
+                    .reading
+                    .turn_failure
+                    .is_some_and(hmux_session_protocol::AgentTurnFailure::is_provider_limit),
+        });
         let runtime = shown.runtime();
         let owner = &alerting.owner;
         // A conversation is heard of once its agent runs. Before that it may

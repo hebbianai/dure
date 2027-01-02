@@ -23,7 +23,7 @@ use registration::ask_v1;
 pub use registration::{Registration, register_again};
 pub(crate) use registration::{answer_registration, answer_subscription};
 pub use sign::SignedRequest;
-use sign::{V2, sign_request};
+use sign::{V2, sign_reconcile, sign_request};
 
 use super::devices::DeviceRegistry;
 use super::identity;
@@ -49,6 +49,9 @@ pub const RECORD_ENV: &str = "DURE_QA_PUSH_RECORD";
 const RECORDED_SERVICE: &str = "https://push.qa.invalid/";
 
 static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+/// At most this many background wakes may be in flight at once, leaving the
+/// remaining transport slots free for user-facing alerts.
+static WAKE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// The signed event is identifiers only: what the agent asked or said stays
 /// on this computer, which the phone asks over its paired channel.
@@ -793,6 +796,118 @@ fn deliver_v2(
     Ok(Some(delivery))
 }
 
+/// What became of one silent background reconcile wake (#5689).
+///
+/// Separate from [`Delivery`]: a wake is not an alert, stays out of `told`, is
+/// never reported as an unsent alert, and carries no retry loop of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WakeOutcome {
+    /// The push service accepted (or deduplicated) the wake.
+    Sent,
+    /// Nothing was sent: phone has no active v2 grant, is revoked/expired, or
+    /// no push service is configured.
+    Skipped,
+    /// The service said this push token is permanently unregistered (410), and
+    /// it was retired.
+    Retired,
+    /// An older push service does not serve `reconcile` (422 `unsupported_kind`).
+    /// The phone's registration stays intact for ordinary alerts.
+    UnsupportedKind,
+    /// The push service rate-limited the wake (429), optionally naming how
+    /// long to wait before the next wake.
+    RateLimited(Option<Duration>),
+    /// Refused or unreachable (403/404, 5xx, and unreachable all leave push
+    /// registration intact; only 410 retires the subscription).
+    Refused,
+}
+
+/// Send one silent v2 background wake to `device_id` asking the phone to check
+/// which alerts from this computer still stand (#5689).
+///
+/// Bypasses `PushSubscription::accepts` because a phone with `Approvals` only
+/// still needs settled approval alerts cleared. Never falls back to v1.
+pub async fn send_reconcile_wake(
+    registry: Arc<DeviceRegistry>,
+    push: Arc<PushService>,
+    device_id: String,
+    event_id: String,
+) -> WakeOutcome {
+    if event_id.is_empty() || event_id.len() > 512 || !push.configured() {
+        return WakeOutcome::Skipped;
+    }
+    let Ok(wake_slot) = WAKE_SLOTS.acquire().await else {
+        return WakeOutcome::Skipped;
+    };
+    let Ok(slot) = SEND_SLOTS.acquire().await else {
+        return WakeOutcome::Skipped;
+    };
+    tokio::task::spawn_blocking(move || {
+        let (_wake_slot, _slot) = (wake_slot, slot);
+        deliver_reconcile_v2(&registry, &push, &device_id, &event_id)
+    })
+    .await
+    .unwrap_or(WakeOutcome::Refused)
+}
+
+fn deliver_reconcile_v2(
+    registry: &DeviceRegistry,
+    push: &PushService,
+    device_id: &str,
+    event_id: &str,
+) -> WakeOutcome {
+    let Ok(service) = push.address.resolve() else {
+        return WakeOutcome::Skipped;
+    };
+    let Ok(devices) = registry.load() else {
+        return WakeOutcome::Refused;
+    };
+    let Some(device) = devices.iter().find(|now| now.device_id == device_id) else {
+        return WakeOutcome::Skipped;
+    };
+    let Some((subscription, AlertRoute::V2(grant))) = device.alert_route() else {
+        return WakeOutcome::Skipped;
+    };
+    let Ok(now) = now_secs() else {
+        return WakeOutcome::Refused;
+    };
+    if record::expires_at(grant).is_some_and(|end| end <= now) {
+        return WakeOutcome::Skipped;
+    }
+    let Ok(certificate) = identity::load_certificate(registry.root()) else {
+        return WakeOutcome::Refused;
+    };
+    let v2 = V2 {
+        audience: service.audience(),
+        grant,
+    };
+    let Ok(request) = sign_reconcile(&certificate, subscription, event_id, now, v2) else {
+        return WakeOutcome::Refused;
+    };
+    let answer = push.http.post(&service.url(Api::V2, Route::Send), &request);
+    match answer {
+        Ok(Answer {
+            status: 200 | 202, ..
+        }) => WakeOutcome::Sent,
+        Ok(Answer { status: 410, .. }) => {
+            let _ = registry.retire_push(device_id, subscription);
+            WakeOutcome::Retired
+        }
+        Ok(Answer {
+            status: 422,
+            said: Some(kind),
+            ..
+        }) if kind == "unsupported_kind" => WakeOutcome::UnsupportedKind,
+        Ok(Answer {
+            status: 429,
+            retry_after,
+            ..
+        }) => WakeOutcome::RateLimited(retry_after),
+        // A wake is not an alert: 403/404 leaves v2 registration intact so real
+        // alerts keep delivering (the next alert checks registration itself).
+        Ok(_) | Err(Unreachable) => WakeOutcome::Refused,
+    }
+}
+
 /// Signed requests appended to a file, one JSON line each, with the path
 /// they were posted to ([`RECORD_ENV`]).
 struct Recorded {
@@ -947,9 +1062,24 @@ mod tests {
             serde_json::to_value(sign_request(&certificate, &wish, event, now, v2).unwrap())
                 .unwrap()
         };
+        let reconcile = serde_json::to_value(
+            sign_reconcile(
+                &certificate,
+                &wish,
+                "reconcile.native0123456789abcdef",
+                now,
+                V2 {
+                    audience,
+                    grant: &grant,
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let input = serde_json::json!({ "v2": {
             "register": sign(None, v2(audience, &grant)),
             "send": sign(Some(&event), v2(audience, &grant)),
+            "reconcile": reconcile,
             "elsewhere": sign(None, v2(audience, &elsewhere)),
             "wrongAudience": sign(None, v2("https://push.elsewhere.invalid/", &grant)),
         }});
@@ -2267,5 +2397,191 @@ mod tests {
             PushRegistrationResult::Saved { expires_at: None }
         );
         assert_eq!(stored(&hub), None);
+    }
+
+    #[tokio::test]
+    async fn reconcile_wake_uses_v2_bypasses_approvals_preference_and_handles_service_answers() {
+        use dure_hub_protocol::push::PushRegistration;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("phone-hub");
+        std::fs::create_dir(&root).unwrap();
+        let hub = identity::load_or_create_certificate(&root)
+            .unwrap()
+            .fingerprint();
+        let registry = Arc::new(DeviceRegistry::new(&root));
+        let v1_phone = registry.register("V1 Phone".into()).unwrap();
+        let v2_phone = registry.register("V2 Phone".into()).unwrap();
+        let service = Arc::new(test_service::Scripted::default());
+        let push = Arc::new(PushService::at(
+            Address::Home(home.path().to_path_buf()),
+            service.clone(),
+        ));
+
+        // v1 phone is never sent a background wake.
+        let v1_sub = subscription("1111");
+        service.answer("/v1/register", Ok(Answer::from(200)));
+        answer_subscription(&registry, Some(&push), &v1_phone, Some(v1_sub));
+        service.take();
+        assert_eq!(
+            send_reconcile_wake(
+                Arc::clone(&registry),
+                Arc::clone(&push),
+                v1_phone.device_id.clone(),
+                "reconcile.v1".into(),
+            )
+            .await,
+            WakeOutcome::Skipped
+        );
+        assert!(service.take().is_empty());
+
+        // v2 phone with `Approvals` preference still receives reconcile wakes.
+        let key = test_grant::TestPhoneKey::default();
+        let mut wish = subscription("2222");
+        wish.preference = PushPreference::Approvals;
+        let grant = key.grant(&hub, &wish, 1, 1, u64::MAX / 2);
+        service.answer("/v2/register", Ok(Answer::saying(200, "registered")));
+        answer_registration(
+            &registry,
+            Some(&push),
+            &v2_phone,
+            Some(PushRegistration {
+                subscription: wish.clone(),
+                grant: grant.clone(),
+            }),
+        );
+        service.take();
+
+        service.answer("/v2/send", Ok(Answer::saying(202, "accepted")));
+        assert_eq!(
+            send_reconcile_wake(
+                Arc::clone(&registry),
+                Arc::clone(&push),
+                v2_phone.device_id.clone(),
+                "reconcile.ok".into(),
+            )
+            .await,
+            WakeOutcome::Sent
+        );
+        let sent = service.take();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "/v2/send");
+        assert_eq!(
+            sent[0].1["event"],
+            serde_json::json!({ "kind": "reconcile", "eventId": "reconcile.ok" })
+        );
+
+        // 422 unsupported_kind keeps registration intact.
+        service.answer("/v2/send", Ok(Answer::saying(422, "unsupported_kind")));
+        assert_eq!(
+            send_reconcile_wake(
+                Arc::clone(&registry),
+                Arc::clone(&push),
+                v2_phone.device_id.clone(),
+                "reconcile.old".into(),
+            )
+            .await,
+            WakeOutcome::UnsupportedKind
+        );
+        assert!(
+            registry
+                .load()
+                .unwrap()
+                .iter()
+                .find(|d| d.device_id == v2_phone.device_id)
+                .unwrap()
+                .alert_route()
+                .is_some()
+        );
+
+        // 429 passes retry_after through and keeps registration intact.
+        service.answer(
+            "/v2/send",
+            Ok(Answer {
+                retry_after: Some(Duration::from_secs(1800)),
+                ..Answer::saying(429, "rate_limited")
+            }),
+        );
+        assert_eq!(
+            send_reconcile_wake(
+                Arc::clone(&registry),
+                Arc::clone(&push),
+                v2_phone.device_id.clone(),
+                "reconcile.429".into(),
+            )
+            .await,
+            WakeOutcome::RateLimited(Some(Duration::from_secs(1800)))
+        );
+
+        // 502 keeps registration intact.
+        service.answer("/v2/send", Ok(Answer::saying(502, "unavailable")));
+        assert_eq!(
+            send_reconcile_wake(
+                Arc::clone(&registry),
+                Arc::clone(&push),
+                v2_phone.device_id.clone(),
+                "reconcile.502".into(),
+            )
+            .await,
+            WakeOutcome::Refused
+        );
+        assert!(
+            registry
+                .load()
+                .unwrap()
+                .iter()
+                .find(|d| d.device_id == v2_phone.device_id)
+                .unwrap()
+                .alert_route()
+                .is_some()
+        );
+
+        // 403 and 404 refuse the wake but leave v2 registration intact so real alerts still go out.
+        for (status, event_id) in [(403, "reconcile.403"), (404, "reconcile.404")] {
+            service.answer("/v2/send", Ok(Answer::saying(status, "refused")));
+            assert_eq!(
+                send_reconcile_wake(
+                    Arc::clone(&registry),
+                    Arc::clone(&push),
+                    v2_phone.device_id.clone(),
+                    event_id.into(),
+                )
+                .await,
+                WakeOutcome::Refused
+            );
+            assert!(
+                registry
+                    .load()
+                    .unwrap()
+                    .iter()
+                    .find(|d| d.device_id == v2_phone.device_id)
+                    .unwrap()
+                    .alert_route()
+                    .is_some()
+            );
+        }
+
+        // 410 speaks about the APNs token itself and retires the push subscription.
+        service.answer("/v2/send", Ok(Answer::saying(410, "unregistered")));
+        assert_eq!(
+            send_reconcile_wake(
+                Arc::clone(&registry),
+                Arc::clone(&push),
+                v2_phone.device_id.clone(),
+                "reconcile.410".into(),
+            )
+            .await,
+            WakeOutcome::Retired
+        );
+        assert!(
+            registry
+                .load()
+                .unwrap()
+                .iter()
+                .find(|d| d.device_id == v2_phone.device_id)
+                .unwrap()
+                .push
+                .is_none()
+        );
     }
 }

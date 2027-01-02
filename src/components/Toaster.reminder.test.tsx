@@ -452,3 +452,102 @@ it("leaves provider updates in the mark", () => {
 	expect(document.querySelector('[data-slot="alert"]')).toBeNull();
 	expect(prefs()?.shownAt).toBeUndefined();
 });
+
+const offerWithList = (whatsNew: unknown, run = vi.fn()) => {
+	const update = new AppUpdate({ rid: 1, currentVersion: version, version: "0.3.78", whatsNew });
+	new AppUpdateSession("dure.app", update, run).publish();
+};
+const change = { version: "0.3.78", pr: 5747, area: "work", text: "A change that is not here yet" };
+const whatsNewButton = () => screen.queryByRole("button", { name: "What's new" });
+
+it("shows what the newer version brings, and stays for the decision (#5714)", async () => {
+	const run = vi.fn(async () => {});
+	offerWithList([change, { ...change, version, pr: 1, text: "Here already" }], run);
+	render(<Toaster />);
+	fireEvent.click(whatsNewButton() as HTMLElement);
+	const list = screen.getByRole("dialog", { name: "What's new" });
+	expect(list.textContent).toContain(`Since ${version}`);
+	expect(list.textContent).toContain(change.text);
+	expect(list.textContent).not.toContain("Here already");
+	fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(line()).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: "Install and restart" }));
+	await act(async () => {});
+	expect(run).toHaveBeenCalledOnce();
+});
+
+it("keeps its list open behind a pull request, and closes it for what comes first", () => {
+	offerWithList([change]);
+	render(<Toaster />);
+	fireEvent.click(whatsNewButton() as HTMLElement);
+	const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+	fireEvent(document, new Event("visibilitychange"));
+	expect(screen.getByRole("dialog")).toBeTruthy();
+	visibility.mockReturnValue("visible");
+	fireEvent(document, new Event("visibilitychange"));
+	let close = () => {};
+	act(() => {
+		close = registerOpenModal();
+	});
+	expect(screen.queryByRole("dialog")).toBeNull();
+	act(() => close());
+	expect(line()).toBeTruthy();
+	expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("returns to the button after the keyboard, and to the text after a click", () => {
+	offerWithList([change]);
+	render(<><input /><Toaster /></>);
+	const input = screen.getByRole("textbox");
+	const button = whatsNewButton() as HTMLElement;
+	const pressEscape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+	input.focus();
+	button.focus();
+	fireEvent.keyDown(button, { key: "Enter" });
+	fireEvent.click(button);
+	pressEscape();
+	act(() => vi.advanceTimersByTime(1));
+	expect(document.activeElement).toBe(button);
+	input.focus();
+	// WebKit leaves the focus where it is when a button is pressed.
+	fireEvent.pointerDown(button);
+	fireEvent.click(button, { detail: 1 });
+	pressEscape();
+	act(() => vi.advanceTimersByTime(1));
+	expect(document.activeElement).toBe(input);
+});
+
+it("doesn't open its list again after an offer without one", () => {
+	offerWithList([change]);
+	render(<Toaster />);
+	fireEvent.click(whatsNewButton() as HTMLElement);
+	act(() => offer("0.3.79"));
+	expect(screen.queryByRole("dialog")).toBeNull();
+	act(() => offerWithList([change]));
+	expect(whatsNewButton()).toBeTruthy();
+	expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("says so when a newer version has only internal changes, and nothing when the feed doesn't tell", () => {
+	offerWithList([{ ...change, version }]);
+	const view = render(<Toaster />);
+	fireEvent.click(whatsNewButton() as HTMLElement);
+	expect(screen.getByRole("dialog").textContent).toBe(`Only internal changes since ${version}.`);
+	view.unmount();
+	act(() => resetUpdateNotices());
+	offer();
+	render(<Toaster />);
+	expect(line()).toBeTruthy();
+	expect(whatsNewButton()).toBeNull();
+});
+
+it("has the same list in the update card", () => {
+	offerWithList([change]);
+	render(<Toaster />);
+	act(() => openUpdateCard());
+	const list = screen.getByText("What's new").closest("details");
+	expect(list?.open).toBe(true);
+	expect(list?.textContent).toContain(change.text);
+	expect(screen.queryByText("Details")).toBeNull();
+});

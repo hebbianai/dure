@@ -2,7 +2,7 @@
 
 use dure_app::{
     AgentClientMessageIdV1, AgentGoalPutRequestV1, AgentGoalRecordV1, AgentGoalStore,
-    AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1, AgentStartTurnIntentV1,
+    AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1, AgentScopeStore, AgentStartTurnIntentV1,
     AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
     AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnIdV1,
 };
@@ -161,6 +161,11 @@ pub(crate) async fn advance(
             .map_err(|_| "agent_goal_request_invalid")?
         )
     );
+    let scope = state
+        .store
+        .agent_scope(&goal.agent_id, None)
+        .await
+        .map_err(|_| "agent_goal_store_failed")?;
     let request = AgentGoalTurnRequestV1 {
         agent_id: goal.agent_id.clone(),
         goal_revision: goal.revision,
@@ -172,7 +177,10 @@ pub(crate) async fn advance(
             turn_id: AgentTurnIdV1::new(key.clone()).map_err(|_| "agent_goal_request_invalid")?,
             client_message_id: AgentClientMessageIdV1::new(key)
                 .map_err(|_| "agent_goal_request_invalid")?,
-            input: crate::structured_provider_runtime::goal::continuation_input(goal),
+            input: crate::structured_provider_runtime::goal::continuation_input(
+                goal,
+                scope.as_ref(),
+            ),
             requested_at_ms: now_ms().map_err(|_| "agent_goal_clock_unavailable")?,
         },
     };

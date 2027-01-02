@@ -9,6 +9,62 @@ use crate::push::PushEvent;
 use dure_hub_protocol::push::{PushApproval, PushChatApproval, PushId, PushKind, PushReply};
 use serde::{Deserialize, Serialize};
 
+/// Observes paired-phone reads and answers so the host can cancel planned
+/// background wakes once a phone checks which alerts still stand, and avoid
+/// waking the phone that just answered an alert (#5689).
+pub trait AlertWakeObserver: Send + Sync {
+    /// The phone `device_id` received a catalog whose read began at `asked_at`
+    /// (before the snapshot was taken), from the app or notification extension.
+    fn phone_read_catalog(&self, _device_id: &str, _asked_at: std::time::Instant) {}
+
+    /// The phone `device_id` received this computer's own personal workspace
+    /// first-page DM `recent` list whose read began at `asked_at`.
+    fn phone_read_personal(&self, _device_id: &str, _asked_at: std::time::Instant) {}
+
+    /// Marks that `device_id` is answering a terminal approval or question
+    /// before the write reaches the PTY so a concurrent watch transition does
+    /// not schedule a self-wake.
+    fn begin_terminal_answer(
+        &self,
+        _device_id: &str,
+        _session_id: &str,
+        _attention_id: &str,
+        _is_approval: bool,
+    ) {
+    }
+
+    /// Completes an in-flight terminal answer from `device_id`. When `applied`
+    /// is true (`WrittenToPty`), removes the matching open alert from
+    /// `device_id`; when false, lifts suppression so later settlements still
+    /// wake `device_id`.
+    fn finish_terminal_answer(
+        &self,
+        _device_id: &str,
+        _session_id: &str,
+        _attention_id: &str,
+        _is_approval: bool,
+        _applied: bool,
+    ) {
+    }
+
+    /// Marks that `device_id` is answering a Chat permission or question
+    /// before the write hits the backend so a concurrent feed notification
+    /// does not schedule a self-wake.
+    fn begin_chat_answer(&self, _device_id: &str, _agent_id: &str, _request_id: &str) {}
+
+    /// Completes an in-flight Chat answer from `device_id`. When `applied` is
+    /// true (`Done`), removes the matching open alert from `device_id`; when
+    /// false, lifts suppression.
+    fn finish_chat_answer(
+        &self,
+        _device_id: &str,
+        _agent_id: &str,
+        _request_id: &str,
+        _applied: bool,
+    ) {
+    }
+}
+
 /// The longest event id an alert may have, as the push service takes it.
 pub const MAX_EVENT_ID_BYTES: usize = 512;
 

@@ -24,6 +24,7 @@ mod digest;
 mod host_watch;
 mod person;
 mod unread;
+pub(crate) mod unread_alert;
 pub(crate) mod work;
 
 pub(crate) use host_watch::{QueuedWakeWatch, SessionWatchKey};

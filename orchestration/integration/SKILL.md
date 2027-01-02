@@ -415,6 +415,29 @@ yourself, you can lift. Dure tells your route from a person's by the route,
 not an authenticated identity, so any process of the same user can still act
 as the person.
 
+## Agent scope cards
+
+`agent_scope_get` and `agent_scope_history` (or `dure runs scope` / `dure runs scope history`)
+read the versioned scope card for a Run: its objective, what it may decide on
+its own, what it must not do, owner's words as recorded on this card
+(`ownerQuotes`), and its revision history. Scope cards work for both terminal
+Runs and Chat agents on macOS and Linux.
+
+```jsonc
+// agent_scope_get — omit agentId to read your own scope card, or pass a peer's
+{ "body": { "schemaVersion": 1 } }
+{ "body": { "schemaVersion": 1, "agentId": "…", "revision": 2 } }
+
+// agent_scope_history — newest-first change history
+{ "body": { "schemaVersion": 1, "agentId": "…", "limit": 20 } }
+```
+
+Scope cards are read-only for agents: only a local owner on the backend's
+computer edits them (with `dure runs scope set <agent> ...`; edits over SSH or
+from an agent are refused). A scope card is no approval for money, limits,
+credentials, or wider permissions. When a scope card exists, read it before
+turning down reassigned work or acting on older briefs.
+
 ## If a tool named here is missing
 
 This file installs with the integration, so it can be older or newer than the

@@ -81,12 +81,25 @@ impl PersonalBackend for PersonalPhones {
         within: Duration,
         asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
+        self.request_for("", operation, body, within, asks)
+    }
+
+    fn request_for(
+        &self,
+        device_id: &str,
+        operation: &str,
+        body: Value,
+        within: Duration,
+        asks: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
         let (workspace, asked) = (Arc::clone(&self.workspace), operation.to_string());
+        let acting_phone = (!device_id.is_empty()).then(|| device_id.to_owned());
         self.phones
             .run(operation, within, asks, |state| async move {
-                personal_ops::serve(
+                personal_ops::serve_for(
                     &state,
                     Some(&workspace),
+                    acting_phone.as_deref(),
                     Some(dure_team::conversation::PersonOrigin::Phone),
                     &asked,
                     &body,

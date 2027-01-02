@@ -17,12 +17,14 @@ function usedDure({ projects, agents, sshHosts, uiPrefs }: ReturnType<typeof use
 
 /** "Dure {version} is ready", at most once a day. What the running version
  * brought comes first: this line waits until that one was on screen, for its
- * first minutes, and while its list is open. */
+ * first minutes, and while its list is open. Its own list, what the newer
+ * version brings, leaves the line in place, and stays open while the window
+ * is out of sight behind a pull request. */
 export function useAppUpdateReminder(
 	main: boolean,
 	updates: UpdateNoticeSnapshot,
 	installed: InstalledLine,
-	covered: boolean,
+	{ visible, covered }: { visible: boolean; covered: boolean },
 ) {
 	const version = useBackendCompatibilityStore((s) => main && s.compatibility?.backend?.packageVersion);
 	const saved = useStore((s) => s.uiPrefs.appUpdateReminder);
@@ -34,6 +36,7 @@ export function useAppUpdateReminder(
 	// Only the first uninterrupted appearance is live. Restoring the same
 	// line after a question, a hidden window or a reload stays silent.
 	const [announcing, setAnnouncing] = useState(false);
+	const [listOpen, setListOpen] = useState(false);
 	const notice = updates.notices.find((item) => item.importance === "application");
 	const release = notice?.appRelease;
 	const waiting = notice && notice.phase !== "running" && !notice.primaryAction.disabled;
@@ -41,7 +44,7 @@ export function useAppUpdateReminder(
 	const plan = version ? planAppReminder(saved, version, waiting ? release?.version : undefined, now, performance.now() - installed.saidAt, usedBefore) : null;
 	const continuing = open === version && saved?.version === version && saved.shownAt !== undefined;
 	const record = plan?.record;
-	const held = useInstalledLineComes(record?.unsaid) || installed.listOpen || covered;
+	const held = useInstalledLineComes(record?.unsaid) || installed.listOpen || covered || (!visible && !listOpen);
 
 	function remember(value: string | null) {
 		setOpen(value);
@@ -96,7 +99,13 @@ export function useAppUpdateReminder(
 		};
 	}, [deadline, now]);
 
-	if (held || !plan || plan.dueAt === null || !(continuing || plan.due) || !notice || !release) return null;
+	const shows = !held && (continuing || plan?.due === true) && !!release;
+	const listed = shows && !!release?.whatsNew;
+	useEffect(() => {
+		if (!listed) setListOpen(false);
+	}, [listed]);
+
+	if (!shows || !plan || plan.dueAt === null || !notice) return null;
 	const shown = () => stamp(plan.record, true);
 	const dismiss = () => stamp(plan.record, false);
 	const [before, after] = tAround(appReleaseMessageKey(release), "version");
@@ -108,6 +117,8 @@ export function useAppUpdateReminder(
 		after,
 		label: t(release.installed ? "platform.updater.restart" : "platform.updater.installRestart"),
 		dismiss,
+		/** Absent when the feed doesn't say what the version brings. */
+		list: release.whatsNew && { ...release.whatsNew, open: listOpen, onOpenChange: setListOpen },
 		run: () => {
 			dismiss();
 			void performUpdateNoticeAction(notice.sourceRef);
