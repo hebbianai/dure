@@ -387,6 +387,8 @@ pub enum PersonalOutcome {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubPersonalAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_kinds: Option<Vec<String>>,
     pub hub_personal_version: u16,
     #[serde(flatten)]
     pub outcome: PersonalOutcome,
@@ -405,6 +407,7 @@ impl HubPersonalAnswer {
 
     fn of(outcome: PersonalOutcome) -> Self {
         Self {
+            private_kinds: None,
             hub_personal_version: HUB_PERSONAL_VERSION,
             outcome,
         }

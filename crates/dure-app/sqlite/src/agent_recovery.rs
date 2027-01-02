@@ -1468,11 +1468,13 @@ async fn prepare_turn_on(
     // What the attempt gives again is read now, as its preparation read it:
     // a follow-up still on its way to the provider then is not the failed
     // turn's message once that provider refused it (#4399).
+    let mut original_id = None;
     if stands && let Some(binding) = &binding {
         let cause = record.failure.reason.account_recovery_cause();
-        record.failure.user_input =
+        (record.failure.user_input, original_id) =
             crate::agent_timeline::failed_input_of_on(connection, binding, &record.failure.item_id)
-                .await?;
+                .await?
+                .map_or((None, None), |(text, id)| (Some(text), id));
         (record.input, record.is_goal_continuation) =
             input_on(connection, binding, &record.failure, cause).await?;
     }
@@ -1541,6 +1543,18 @@ async fn prepare_turn_on(
         if let Some(receipt) =
             prepare_continuation_with_body_on(checks, connection, &request, body).await?
         {
+            // A recovery gets a new ID. Carry only the authority of the exact
+            // message the failed turn took, never a generated continuation.
+            if let Some(original) = original_id
+                && record.failure.user_input.as_deref() == Some(request.intent.input.as_str())
+            {
+                crate::agent_person_inputs::carry_cloud_check(
+                    connection,
+                    &request.intent,
+                    &original,
+                )
+                .await?;
+            }
             record.continuation = Some(request);
             save_on(
                 connection,

@@ -693,6 +693,12 @@ fn open_service(
         agent_conversation_service,
         Arc::clone(&agent_conversation_runtimes),
     ));
+    crate::cloud_task::later::install(
+        &agent_conversations,
+        &store,
+        &context.agent_providers,
+        Default::default(),
+    );
     let credential_profiles = Arc::new(
         provider_credential_profile::ProviderCredentialProfileRegistry::new(
             root.to_path_buf(),
@@ -752,6 +758,7 @@ fn open_service(
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
         cloud_tasks: Default::default(),
+        work_presses: Default::default(),
         provider_suggestions: Default::default(),
         start_queue: Default::default(),
         resume_choices: Default::default(),

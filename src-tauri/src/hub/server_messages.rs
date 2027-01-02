@@ -136,6 +136,7 @@ impl<R: PhoneHubRequests> Server<R> {
             && !offers(&personal, CONVERSATIONS_ASK)
         {
             return Err(BackendFailure {
+                private_kinds: None,
                 code: "team_request_invalid".to_string(),
                 message: "The server does not take answers".to_string(),
             });
@@ -265,6 +266,7 @@ fn why(error: TeamError) -> BackendFailure {
         _ => return unreachable(),
     };
     BackendFailure {
+        private_kinds: None,
         code: code.to_string(),
         message: "The server did not do it".to_string(),
     }

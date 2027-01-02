@@ -2127,6 +2127,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_goals::CREATE_MUTATIONS,
     crate::agent_goals::CREATE_PAUSERS,
     crate::agent_person_inputs::CREATE_PERSON_INPUTS,
+    crate::agent_person_inputs::CREATE_CLOUD_INPUTS,
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_queue::context::CREATE,
@@ -4696,6 +4697,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     133,
                     &statements,
                     "migrate_v132_to_v133",
+                )
+                .await?;
+            }
+            133 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    133,
+                    134,
+                    &[crate::agent_person_inputs::CREATE_CLOUD_INPUTS],
+                    "migrate_v133_to_v134",
                 )
                 .await?;
             }

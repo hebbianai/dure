@@ -430,3 +430,14 @@ describe("chat input to a backend that delivers it", () => {
     });
   });
 });
+
+it("refuses private cloud input without retrying or echoing it", async () => {
+  const error = refusal("cloud_task_private");
+  error.details.findings = [{ kind: "email", line: 2, value: "hidden-marker" }];
+  const f = delivering({ answers: { [DELIVER]: error } });
+  await expect(sender(f).send()).rejects.toMatchObject({
+    code: "chat_input_refused", deliveryState: "not_sent",
+    message: "This message wasn't sent to Claude's cloud. Line 2 has an email address. Change it and send it again. Only a person can send it as it is, in Dure.",
+  });
+  expect(f.writes()).toHaveLength(1);
+});

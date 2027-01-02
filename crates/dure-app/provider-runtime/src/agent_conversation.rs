@@ -381,9 +381,27 @@ pub struct AgentConversationNotificationV1 {
 
 type AcceptedInput = Box<dyn Fn(&dure_app::AgentIdV1) + Send + Sync>;
 
+pub trait CloudMessages: Send + Sync {
+    fn accept<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<(), crate::agent_conversation_api::AgentConversationApiErrorV1>,
+    >;
+    fn outbound<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        intent: &'a AgentStartTurnIntentV1,
+        handovers: &'a [String],
+    ) -> futures_util::future::BoxFuture<'a, String>;
+}
+
 /// Detached provider-neutral conversation authority. Broadcast messages are
 /// invalidation hints only; reconnect always fetches the durable store first.
 pub struct AgentConversationService<S> {
+    pub(crate) cloud_messages: Arc<std::sync::OnceLock<Arc<dyn CloudMessages>>>,
     store: Arc<S>,
     notifications: broadcast::Sender<AgentConversationNotificationV1>,
     /// Carries only non-`LiveText` announcements so state followers (activity
@@ -400,6 +418,7 @@ impl<S> Clone for AgentConversationService<S> {
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
+            cloud_messages: self.cloud_messages.clone(),
             notifications: self.notifications.clone(),
             state_notifications: self.state_notifications.clone(),
             backend_home: self.backend_home.clone(),
@@ -420,8 +439,13 @@ where
             notifications,
             state_notifications,
             backend_home: None,
+            cloud_messages: Default::default(),
             accepted_inputs: Default::default(),
         }
+    }
+
+    pub fn install_cloud_messages(&self, check: Arc<dyn CloudMessages>) {
+        assert!(self.cloud_messages.set(check).is_ok());
     }
 
     pub fn with_backend_home(mut self, home: impl Into<std::path::PathBuf>) -> Self {
@@ -1209,15 +1233,11 @@ where
         let probing = admission.and_then(Admission::quiet).is_some();
         // The first turn after a move carries the move's handover, unless a
         // turn of its own was read (#2857). The record keeps the message as it was sent.
-        let given = match command {
+        let unread = match command {
             Start(_) => self
                 .store
                 .unread_handovers(&intent.interaction_session_id, &intent.input)
                 .await
-                .map(|unread| AgentStartTurnIntentV1 {
-                    input: handover::with_message(&unread, &intent.input),
-                    ..intent.clone()
-                })
                 .map_err(|_| {
                     AgentProviderCommandErrorV1::new(
                         "agent_handover_unreadable",
@@ -1225,7 +1245,20 @@ where
                     )
                     .never_sent()
                 }),
-            Steer(_) => Ok(intent.clone()),
+            Steer(_) => Ok(Vec::new()),
+        };
+        let given = match unread {
+            Ok(unread) => {
+                let input = match self.cloud_messages.get() {
+                    Some(check) => check.outbound(binding, intent, &unread).await,
+                    None => handover::with_message(&unread, &intent.input),
+                };
+                Ok(AgentStartTurnIntentV1 {
+                    input,
+                    ..intent.clone()
+                })
+            }
+            Err(e) => Err(e),
         };
         let (deadline, turn_end) = match detached {
             Some(DetachedWait { deadline, turn_end }) => (Some(deadline), turn_end),

@@ -1087,6 +1087,8 @@ pub enum AgentChatRefusalReason {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubAgentChatActionResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_kinds: Option<Vec<String>>,
     pub hub_agent_chat_version: u16,
     pub state: AgentChatActionState,
     /// Set for a done send.
@@ -1104,6 +1106,7 @@ impl HubAgentChatActionResult {
     #[must_use]
     pub fn done(delivery: Option<AgentChatDelivery>) -> Self {
         Self {
+            private_kinds: None,
             hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
             state: AgentChatActionState::Done,
             delivery,
@@ -1116,6 +1119,7 @@ impl HubAgentChatActionResult {
     #[must_use]
     pub fn refused(code: AgentChatRefusal, detail: impl Into<String>) -> Self {
         Self {
+            private_kinds: None,
             hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
             state: AgentChatActionState::Refused,
             delivery: None,
@@ -1135,6 +1139,7 @@ impl HubAgentChatActionResult {
     #[must_use]
     pub fn unknown(detail: impl Into<String>) -> Self {
         Self {
+            private_kinds: None,
             hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
             state: AgentChatActionState::Unknown,
             delivery: None,

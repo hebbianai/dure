@@ -194,6 +194,9 @@ pub(super) async fn serve(
             if let (Who::Agent(_), Command::Post { ask: Some(ask), .. }) = (&who, &mut command) {
                 ask.project = None;
             }
+            if let Some(refusal) = check_cloud_post(state, &opened, &home, &who, &command).await? {
+                return Ok(refusal);
+            }
             let posting = match &command {
                 Command::Post { conversation, .. } => Some(conversation.clone()),
                 _ => None,
@@ -392,6 +395,76 @@ async fn suggest_replies(opened: &Opened, answer: &mut Answer) {
             message.choices.clear();
         }
     }
+}
+
+/// A Work post is durable before its deliveries are planned. All cloud
+/// members must already know a detail for it to be exempt.
+async fn check_cloud_post(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    who: &Who,
+    command: &Command,
+) -> Result<Option<Value>, BackendDispatchError> {
+    if let Command::Post {
+        conversation,
+        client_id,
+        body,
+        ..
+    } = command
+    {
+        let mut after = None;
+        let mut cloud = Vec::new();
+        loop {
+            let query = Query::ChannelMembers {
+                conversation: conversation.clone(),
+                after,
+                limit: 64,
+            };
+            let answer = opened
+                .ask(home, who.clone(), query)
+                .await
+                .map_err(personal_error)?;
+            let Decided::Done(Answer::ChannelMembers(page)) = answer else {
+                // Preserve the workspace's own refusal, including an agent
+                // speaking before it was registered or for a stale delivery.
+                return Ok(Some(decided(answer, |_| {
+                    unreachable!("channel members query")
+                })));
+            };
+            for member in page.members {
+                if let Some(agent) = opened
+                    .agent_of(home, &member.principal)
+                    .await
+                    .map_err(personal_error)?
+                    && let Ok(id) = AgentIdV1::new(agent.as_str())
+                    && state
+                        .store
+                        .agent_runs_in_cloud(&id)
+                        .await
+                        .map_err(|_| BackendDispatchError::terminal("team_storage_failed"))?
+                {
+                    cloud.push(id);
+                }
+            }
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        if !cloud.is_empty() {
+            crate::cloud_task::later::post(
+                state,
+                &cloud,
+                conversation.as_str(),
+                client_id.as_str(),
+                body,
+                matches!(who, Who::Person { .. }),
+            )
+            .await?;
+        }
+    }
+    Ok(None)
 }
 
 /// The phone names a notification reply `alert-<seq>-<time>` (push.rs).

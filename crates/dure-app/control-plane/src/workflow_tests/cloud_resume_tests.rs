@@ -271,3 +271,238 @@ async fn pr_review_a_cloud_agent_cannot_be_the_project_reader() {
             .is_none()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn private_messages_are_refused_before_the_phone_or_work_can_keep_them() {
+    use crate::workflow_tests::{
+        phone_hub_chat_tests::{hosted, send_to},
+        team_personal_tests as personal,
+    };
+    use dure_hub_protocol::agent_chat::{AgentChatActionState, AgentChatRefusal};
+    let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let _repo = register_child_project(&state).await;
+    let service = install_codex_chat(
+        &root,
+        &mut state,
+        &CODEX.replace("$CODEX_HOME", "${CODEX_HOME:-}"),
+    );
+    let (state, phone) = hosted(state).await;
+    let child = apply_registered_child(
+        &state,
+        json!({"agentName":"finch","worktree":{"kind":"cloud","environmentId":"ws~asenvcfg_saved"},"interactionPreference":null}),
+        Some("First"),
+    )
+    .await;
+    let agent = &child.plan.agent_id;
+    let binding = service.binding_for_agent(agent).await.unwrap().unwrap();
+    let text = "Write to madeupmarker@fictionalmail.dev";
+    for press in ["a", "a"] {
+        let result = send_to(&phone, agent.as_str(), press, text).await;
+        assert_eq!(result.code, Some(AgentChatRefusal::Rejected));
+        assert_eq!(result.private_kinds, Some(vec!["email".to_string()]));
+        assert!(!format!("{result:?}").contains("madeupmarker"));
+    }
+    for id in ["agent-first", "agent-second"] {
+        let body = json!({"schemaVersion":1,"interactionSessionId":binding.interaction_session_id,"turnId":id,"clientMessageId":id,"input":text,"requestedAtMs":now_ms().unwrap()});
+        let failure = state
+            .agent_conversations
+            .dispatch(
+                crate::agent_conversation_api::DELIVER_INPUT_OPERATION,
+                &body,
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(failure.code(), "cloud_task_private");
+        assert!(!format!("{failure:?}").contains("madeupmarker"));
+    }
+    assert!(
+        !serde_json::to_string(&newest_page(&service, &binding).await)
+            .unwrap()
+            .contains("madeupmarker")
+    );
+    assert_eq!(
+        send_to(&phone, agent.as_str(), "b", text).await.state,
+        AgentChatActionState::Done
+    );
+    let notes = personal::notes(&state).await;
+    personal::add(&state, agent.as_str(), &notes).await;
+    use crate::workflow_tests::team_personal_phone_tests::personal_request;
+    use dure_hub_protocol::personal::{PersonalFailure, PersonalOutcome};
+    let post = |id: &str| json!({"do":"post","conversation":notes,"body":"Use /Users/othermarker/app","clientId":id,"readThrough":0});
+    for _ in 0..2 {
+        let outcome = personal_request(&phone, post("post1")).await;
+        assert_eq!(
+            outcome,
+            PersonalOutcome::Failed(PersonalFailure::InvalidRequest)
+        );
+    }
+    let read = personal::query(&state, None, &personal::latest(&notes))
+        .await
+        .unwrap();
+    assert!(!read.to_string().contains("othermarker"));
+    assert!(matches!(
+        personal_request(&phone, post("post2")).await,
+        PersonalOutcome::Result(_)
+    ));
+    let read = personal::query(&state, None, &personal::latest(&notes))
+        .await
+        .unwrap();
+    assert!(read.to_string().contains("othermarker"));
+}
+
+#[tokio::test]
+async fn automatic_turns_omit_repeated_details_but_keep_the_local_words() {
+    let (root, mut state, _, _) = backend().await;
+    let _repo = register_child_project(&state).await;
+    let service = install_codex_chat(
+        &root,
+        &mut state,
+        &CODEX.replace("$CODEX_HOME", "${CODEX_HOME:-}"),
+    );
+    let child=apply_registered_child(&state,json!({"agentName":"finch","worktree":{"kind":"cloud","environmentId":"ws~asenvcfg_saved"},"interactionPreference":null}),Some("First")).await;
+    let binding = service
+        .binding_for_agent(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let wait = || async {
+        eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+            .await
+            .unwrap()
+    };
+    wait().await;
+    for id in [
+        "result-one",
+        "result-two",
+        "schedule",
+        "goal",
+        "pull-request",
+        "remote",
+    ] {
+        let intent = crate::agent_inbox::input_intent(
+            &binding,
+            id.to_owned(),
+            format!("{id} /Users/fictionalmarker/src"),
+        )
+        .unwrap();
+        state
+            .agent_conversations
+            .start_turn_intent(&intent, None)
+            .await
+            .unwrap();
+        wait().await;
+        let wire = fs::read_to_string(root.path().join("codex.input")).unwrap();
+        assert!(!wire.contains("fictionalmarker"));
+        assert!(wire.contains(&format!("{id} [home folder]/src")));
+    }
+    let page = newest_page(&service, &binding).await;
+    assert!(
+        serde_json::to_string(&page)
+            .unwrap()
+            .contains("fictionalmarker")
+    );
+    let omitted = state
+        .store
+        .cloud_omissions(binding.interaction_session_id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(omitted.len(), 6);
+    assert!(omitted.iter().all(|(_, count)| *count == 1));
+
+    use crate::agent_conversation_api::{DELIVER_INPUT_OPERATION, ReadForm};
+    use dure_app::{
+        AgentInputOriginV1::Person, AgentNoticeV1, AgentQueuedTurnStore as _, ProviderIdV1,
+    };
+    let handover = crate::agent_inbox::input_intent(
+        &binding,
+        "moved".into(),
+        "Earlier: /Users/movedmarker/work".into(),
+    )
+    .unwrap();
+    let moved = AgentNoticeV1::provider_move(
+        ProviderIdV1::new("claude").unwrap(),
+        ProviderIdV1::new("codex").unwrap(),
+        None,
+    );
+    state
+        .store
+        .enqueue_agent_turn_from(&handover, None, Some(&moved))
+        .await
+        .unwrap();
+    assert!(
+        state
+            .store
+            .take_resting_handover(
+                &binding.interaction_session_id,
+                &binding.runtime,
+                now_ms().unwrap()
+            )
+            .await
+            .unwrap()
+    );
+    let send = async |id: &str, text: &str| {
+        let body = json!({"schemaVersion":1,"interactionSessionId":binding.interaction_session_id,"turnId":id,"clientMessageId":id,"input":text,"requestedAtMs":now_ms().unwrap()});
+        state
+            .agent_conversations
+            .dispatch_as(DELIVER_INPUT_OPERATION, &body, ReadForm::V7, Some(Person))
+            .await
+            .unwrap()
+    };
+    let words = "Now open /Users/chosenmarker/file";
+    assert_eq!(
+        send("ask", words).await.unwrap_err().code(),
+        "cloud_task_private"
+    );
+    send("confirm", words).await.unwrap();
+    wait().await;
+    let wire = fs::read_to_string(root.path().join("codex.input")).unwrap();
+    assert!(wire.contains("Earlier: [home folder]/work"));
+    assert!(wire.contains(words));
+    assert!(!wire.contains("movedmarker"));
+
+    // A legacy personal input already in the queue has no check mark.
+    let legacy = crate::agent_inbox::input_intent(
+        &binding,
+        "legacy".into(),
+        "Keep /Users/legacymarker/file".into(),
+    )
+    .unwrap();
+    service
+        .enqueue_turn(
+            &legacy,
+            Some(Person),
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+    crate::agent_conversation::continuation::advance(&state, &binding.agent_id, None)
+        .await
+        .unwrap();
+    wait().await;
+    let wire = fs::read_to_string(root.path().join("codex.input")).unwrap();
+    assert!(wire.contains(&legacy.input));
+
+    let next = "Read /Users/sharedmarker/notes";
+    assert_eq!(
+        send("ask-next", next).await.unwrap_err().code(),
+        "cloud_task_private"
+    );
+    send("allow-next", next).await.unwrap();
+    wait().await;
+    send("repeat", "Review /Users/sharedmarker/notes")
+        .await
+        .unwrap();
+    wait().await;
+    let key = "-----BEGIN PRIVATE KEY-----\nfictionalmarker\n-----END PRIVATE KEY-----";
+    assert_eq!(
+        send("key-first", key).await.unwrap_err().code(),
+        "cloud_task_private"
+    );
+    send("key-second", key).await.unwrap();
+    wait().await;
+    assert_eq!(
+        send("key-third", key).await.unwrap_err().code(),
+        "cloud_task_private"
+    );
+}

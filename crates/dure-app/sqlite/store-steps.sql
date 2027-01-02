@@ -2718,3 +2718,14 @@ CREATE TABLE IF NOT EXISTS agent_history_index (
 
 -- step 132 -> 133 (oldest reader 53, oldest writer 53)
 ALTER TABLE client_outbox_clients ADD COLUMN accepts_json TEXT;
+
+-- step 133 -> 134 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_cloud_inputs (
+    interaction_session_id TEXT NOT NULL
+        REFERENCES agent_interaction_sessions(interaction_session_id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL,
+    base_commit TEXT,
+    checked_digest BLOB,
+    omitted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (interaction_session_id, client_message_id)
+);

@@ -721,6 +721,7 @@ impl ChatBackend for Backend {
         asked.push(format!("{profile_id} {operation}"));
         if operation == "refused" {
             return Err(BackendFailure {
+                private_kinds: None,
                 code: "agent_conversation_not_found".into(),
                 message: "no such agent".into(),
             });

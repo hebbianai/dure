@@ -62,6 +62,12 @@ fn serve_codex_chat(
         service.clone(),
         state.agent_conversation_runtimes.clone(),
     ));
+    crate::cloud_task::later::install(
+        &state.agent_conversations,
+        &state.store,
+        &state.agent_providers,
+        Default::default(),
+    );
     let manager = ManagedStructuredRuntimeManager::new(
         configuration,
         state.credential_profiles.clone(),

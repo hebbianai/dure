@@ -162,6 +162,7 @@ impl BackendChats {
 
     pub(super) fn backend(&self) -> Result<Arc<ServiceState>, BackendFailure> {
         self.backend.upgrade().ok_or_else(|| BackendFailure {
+            private_kinds: None,
             code: "recovering".to_string(),
             message: "This computer's backend is closing".to_string(),
         })
@@ -452,6 +453,9 @@ impl Drop for Forwarding {
 
 pub(super) fn failure(error: BackendDispatchError) -> BackendFailure {
     BackendFailure {
+        private_kinds: error
+            .details
+            .and_then(|v| serde_json::from_value(v["private_kinds"].clone()).ok()),
         code: error.code,
         message: error.message,
     }

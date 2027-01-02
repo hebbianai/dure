@@ -264,6 +264,7 @@ mod tests {
 
     fn refused(code: &str) -> Outcome {
         Outcome::WriteFailed(BackendFailure {
+            private_kinds: None,
             code: code.to_string(),
             message: "refused".to_string(),
         })

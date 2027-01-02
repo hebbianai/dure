@@ -117,7 +117,11 @@ pub(super) fn unanswered(why: Unanswered) -> BackendFailure {
 pub(super) fn result(answer: ChatAnswer) -> Result<Value, BackendFailure> {
     match answer {
         ChatAnswer::Result { result } => Ok(result),
-        ChatAnswer::Failed { code, message } => Err(BackendFailure { code, message }),
+        ChatAnswer::Failed { code, message } => Err(BackendFailure {
+            code,
+            message,
+            private_kinds: None,
+        }),
     }
 }
 
@@ -292,7 +296,7 @@ pub(super) fn tell(
 ) -> io::Result<()> {
     let answer = match answered {
         Ok(result) => ChatAnswer::Result { result },
-        Err(BackendFailure { code, message }) => ChatAnswer::Failed { code, message },
+        Err(BackendFailure { code, message, .. }) => ChatAnswer::Failed { code, message },
     };
     dure_hub_protocol::watch::tell(stream, frame::encode(&answer, wire::MAX_CHAT_ANSWER_BYTES))
 }

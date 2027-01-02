@@ -548,3 +548,7 @@ VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_timeline_row
 -- step 132 -> 133
 INSERT INTO client_outbox_clients (client_id, label, last_seen_at_ms, accepts_json)
 VALUES ('client-outbox-accepts-133', 'this computer 0123', 1699999980000, '["message","child_result","relay","recipient_words"]');
+
+-- step 133 -> 134
+INSERT INTO agent_cloud_inputs (interaction_session_id, client_message_id, base_commit, checked_digest, omitted)
+VALUES ('agent_interaction_sessions.interaction_session_id', 'cloud-input-134', '0000000000000000000000000000000000000000', zeroblob(32), 2);

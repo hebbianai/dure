@@ -6034,3 +6034,37 @@ async fn agents_with_recovery_skips_closed_parked_hibernated_and_native_chats() 
         "a native_cli agent's historical chat session must not be scanned for conversation recovery"
     );
 }
+
+#[tokio::test]
+async fn recovery_carries_the_private_input_check_only_for_the_original_words() {
+    use sha2::{Digest as _, Sha256};
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("recovery.sqlite")).await;
+    let original = start_turn();
+    let session = original.interaction_session_id.as_str();
+    let digest = Sha256::digest(original.input.as_bytes()).to_vec();
+    store
+        .mark_cloud_input(
+            session,
+            original.client_message_id.as_str(),
+            Some(&digest),
+            0,
+        )
+        .await
+        .unwrap();
+    let record = prepare(&store).await;
+    switch(&store, &record, &record.attempt_id).await;
+    let retry = store
+        .prepare_agent_recovery_turn(&record.attempt_id, 400)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.intent.input, original.input);
+    assert_eq!(
+        store
+            .cloud_input_mark(session, retry.intent.client_message_id.as_str())
+            .await
+            .unwrap(),
+        Some(digest)
+    );
+}

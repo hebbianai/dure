@@ -181,16 +181,21 @@ pub fn redact(text: &str) -> Redacted {
 /// stop anyone (#2877). Nor is a variable that stands where a secret would:
 /// `Bearer $TOKEN`, `https://me:$PASSWORD@host`.
 pub fn holds_known_key(text: &str) -> bool {
+    known_keys(text).next().is_some()
+}
+
+/// The same recognized credentials, for removing whole blocks from outbound text.
+pub fn known_keys(text: &str) -> impl Iterator<Item = &str> {
     let bytes = text.as_bytes();
     let known = PATTERNS
         .iter()
         .filter(|pattern| !matches!(pattern.find, Find::Assigned));
     (0..bytes.len())
-        .filter(|at| text.is_char_boundary(*at) && may_begin(bytes, *at))
-        .any(|at| {
-            known.clone().any(|pattern| {
-                let found = pattern.find.at(text, at);
-                found.is_some_and(|(from, _)| bytes[from] != b'$')
+        .filter(move |at| text.is_char_boundary(*at) && may_begin(bytes, *at))
+        .filter_map(move |at| {
+            known.clone().find_map(|pattern| {
+                let (from, to) = pattern.find.at(text, at)?;
+                (bytes[from] != b'$').then(|| &text[from..to])
             })
         })
 }

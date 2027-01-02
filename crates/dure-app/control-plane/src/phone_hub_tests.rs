@@ -1102,6 +1102,7 @@ impl ChatBackend for Reaching {
     ) -> Result<Value, BackendFailure> {
         self.0.lock().unwrap().push(profile_id.to_string());
         Err(BackendFailure {
+            private_kinds: None,
             code: "agent_conversation_not_found".into(),
             message: "no such agent".into(),
         })

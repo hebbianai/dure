@@ -858,6 +858,7 @@ struct ServiceState {
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
     cloud_tasks: cloud_task::Clean,
+    work_presses: std::sync::Mutex<cloud_task::later::Presses>,
     provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
@@ -5203,6 +5204,9 @@ fn agent_conversation_api_error(
 ) -> BackendDispatchError {
     use agent_conversation_api::AgentConversationApiErrorV1;
 
+    if let AgentConversationApiErrorV1::PrivateMessage(refusal) = error {
+        return refusal;
+    }
     let disposition = agent_conversation_disposition(&error);
     BackendDispatchError {
         code: error.code().into(),
@@ -5237,7 +5241,8 @@ fn agent_conversation_disposition(
     use agent_conversation_api::AgentConversationApiErrorV1;
 
     match error {
-        AgentConversationApiErrorV1::RequestInvalid
+        AgentConversationApiErrorV1::PrivateMessage(_)
+        | AgentConversationApiErrorV1::RequestInvalid
         | AgentConversationApiErrorV1::WorkspaceUnavailable
         | AgentConversationApiErrorV1::NotFound
         | AgentConversationApiErrorV1::SteerUnsupported

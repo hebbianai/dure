@@ -57,21 +57,23 @@ impl Facts {
         }
     }
 
-    async fn read(state: &ServiceState) -> Self {
+    async fn read(
+        store: &crate::SqliteDomainStore,
+        providers: &dure_app::AgentProviderRegistry,
+    ) -> Self {
         let mut facts = Self {
             home: std::env::home_dir().and_then(|p| p.into_os_string().into_string().ok()),
             host: computer_name(),
             ..Self::default()
         };
-        for provider in state.agent_providers.provider_ids() {
-            let Ok(profiles) = state.store.provider_credential_profiles(provider).await else {
+        for provider in providers.provider_ids() {
+            let Ok(profiles) = store.provider_credential_profiles(provider).await else {
                 continue;
             };
             if profiles.is_empty() {
                 continue;
             }
-            let names = state
-                .store
+            let names = store
                 .provider_account_names(provider)
                 .await
                 .unwrap_or_default();
@@ -356,13 +358,26 @@ fn candidates<'a>(text: &'a str, facts: &Facts) -> Vec<(Finding, Option<&'a str>
 }
 
 fn findings(text: &str, facts: &Facts, published: &HashSet<&str>) -> Vec<Finding> {
-    candidates(text, facts)
-        .into_iter()
-        .filter_map(|(finding, value)| {
-            (!value.is_some_and(|v| published.contains(v))).then_some(finding)
-        })
-        .take(MAX)
-        .collect()
+    let mut found = Vec::<Finding>::new();
+    for (finding, value) in candidates(text, facts) {
+        if value.is_some_and(|v| published.contains(v)) {
+            continue;
+        }
+        if found.len() == MAX {
+            if found.iter().any(|f| f.kind == finding.kind) {
+                continue;
+            }
+            // Keep the first line of every kind even in a long list of repeats.
+            if let Some(i) = (1..MAX)
+                .rev()
+                .find(|&i| found[..i].iter().any(|f| f.kind == found[i].kind))
+            {
+                found.remove(i);
+            }
+        }
+        found.push(finding);
+    }
+    found
 }
 
 // Never pass a match in argv, capture matching lines, invoke a textconv
@@ -474,26 +489,40 @@ async fn check(
     provider: &str,
     text: &str,
 ) -> Vec<Finding> {
-    let facts = Facts::read(state).await;
+    let facts = Facts::read(&state.store, &state.agent_providers).await;
     against_repository(text, &facts, root, provider, LIMIT).await
 }
 
 pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchError {
+    let mut message = explain("task", provider, findings);
+    message.push_str(" Change the text or start here on this computer.");
+    BackendDispatchError::terminal(CODE)
+        .with_message(&message)
+        .with_details(json!({"findings":findings}))
+}
+
+impl Kind {
+    fn words(self) -> &'static str {
+        match self {
+            Kind::HomePath => "a home folder path",
+            Kind::Email => "an email address",
+            Kind::Login => "a Dure login",
+            Kind::PrivateHost => "a private host",
+            Kind::Key => "a key or token",
+        }
+    }
+}
+
+fn explain(subject: &str, provider: &str, findings: &[Finding]) -> String {
     let cloud = match provider {
         "codex" => "Codex Cloud",
         "claude" => "Claude's cloud",
         "antigravity" => "Antigravity Remote",
         _ => "the cloud",
     };
-    let mut message = format!("This task wasn't sent to {cloud}.");
+    let mut message = format!("This {subject} wasn't sent to {cloud}.");
     for (i, finding) in findings.iter().enumerate() {
-        let what = match finding.kind {
-            Kind::HomePath => "a home folder path",
-            Kind::Email => "an email address",
-            Kind::Login => "a Dure login",
-            Kind::PrivateHost => "a private host",
-            Kind::Key => "a key or token",
-        };
+        let what = finding.kind.words();
         let line = finding.line;
         message.push_str(&if i == 0 {
             format!(" Line {line} has {what}")
@@ -501,10 +530,8 @@ pub(crate) fn refusal(provider: &str, findings: &[Finding]) -> BackendDispatchEr
             format!(", line {line} {what}")
         });
     }
-    message.push_str(". Change the text or start here on this computer.");
-    BackendDispatchError::terminal(CODE)
-        .with_message(&message)
-        .with_details(json!({"findings":findings}))
+    message.push('.');
+    message
 }
 
 /// Passed only within one start, never read from a request or a journal.
@@ -652,3 +679,5 @@ pub(crate) async fn guard_apply(
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod later;
