@@ -1,6 +1,6 @@
 // Proves on a Mac what the system does with the release's keychain
 // entitlement (#1441), with throwaway bundles of
-// scripts/native/keychain-access-probe.m. The launch checks are read-only.
+// scripts/native/keychain-access-probe.c. The launch checks are read-only.
 // - Before an entitled release is built, a bundle with the release's
 //   identifier, profile, entitlements and signing identity must start and get
 //   its access group. The shipped app has the same four inputs, which the
@@ -17,6 +17,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PROBE_SOURCE = fileURLToPath(
+	new URL("../native/keychain-access-probe.c", import.meta.url),
+);
+const ITEM_SOURCE = fileURLToPath(
 	new URL("../native/keychain-access-probe.m", import.meta.url),
 );
 const EXECUTABLE = "keychain-access-probe";
@@ -84,8 +87,8 @@ export function probeProblem(probeCase, run) {
 	return `expected ${probeCase.expected} where ${probeCase.means}, got ${status}`;
 }
 
-function run(command, args, timeout) {
-	const result = spawnSync(command, args, { encoding: "utf8", timeout });
+function run(spawn, command, args, timeout) {
+	const result = spawn(command, args, { encoding: "utf8", timeout });
 	if (result.error || result.status !== 0) {
 		throw new Error(
 			`macos_keychain_probe_${path.basename(command)}_failed: ${result.error?.message ?? result.stderr}`,
@@ -108,21 +111,21 @@ function infoPlist(bundleIdentifier) {
 /** Builds the bundles `cases` need in `workDir`, runs every case and returns
  * the problems: empty means this Mac answered as expected. `identity` signs
  * the release-identity builds; `profilePath` is embedded where a build has one. */
-export function runProbeCases(cases, { workDir, bundleIdentifier, identity, profilePath, entitlementsPath, reportItem }) {
+export function runProbeCases(cases, { workDir, bundleIdentifier, identity, profilePath, entitlementsPath, reportItem, spawn = spawnSync }) {
 	fs.mkdirSync(workDir, { recursive: true });
 	const binary = path.join(workDir, EXECUTABLE);
-	run("xcrun", [
-		"clang", "-fobjc-arc", "-O2", "-Wall", "-Werror", "-o", binary, PROBE_SOURCE,
-		"-framework", "Security", "-framework", "Foundation", "-framework", "LocalAuthentication",
+	run(spawn, "xcrun", [
+		"clang", "-O2", "-Wall", "-Werror", "-o", binary, PROBE_SOURCE,
+		"-framework", "Security", "-framework", "CoreFoundation",
 	]);
-	function sign(name, timeout) {
+	function sign(name, source = binary, timeout) {
 		const build = BUILDS[name];
-		const bundle = path.join(workDir, name, "Probe.app");
+		const bundle = path.join(path.dirname(source), name, "Probe.app");
 		fs.mkdirSync(path.join(bundle, "Contents", "MacOS"), { recursive: true });
 		fs.writeFileSync(path.join(bundle, "Contents", "Info.plist"), infoPlist(bundleIdentifier));
 		if (build.profile) fs.copyFileSync(profilePath, path.join(bundle, "Contents", "embedded.provisionprofile"));
-		fs.copyFileSync(binary, path.join(bundle, "Contents", "MacOS", EXECUTABLE));
-		run("codesign", [
+		fs.copyFileSync(source, path.join(bundle, "Contents", "MacOS", EXECUTABLE));
+		run(spawn, "codesign", [
 			"--force", "--sign", build.identity === "adhoc" ? "-" : identity, "--options", "runtime",
 			...(build.entitlements ? ["--entitlements", entitlementsPath] : []),
 			bundle,
@@ -134,7 +137,7 @@ export function runProbeCases(cases, { workDir, bundleIdentifier, identity, prof
 		executables[build] ??= sign(build);
 	}
 	const problems = cases.flatMap((probeCase) => {
-		const result = spawnSync(executables[probeCase.build], [probeCase.group], {
+		const result = spawn(executables[probeCase.build], [probeCase.group], {
 			encoding: "utf8",
 			timeout: 30_000,
 		});
@@ -145,8 +148,17 @@ export function runProbeCases(cases, { workDir, bundleIdentifier, identity, prof
 	if (reportItem && group && !problems.length && hostedRunner(process.env)) {
 		let report;
 		try {
-			executables.unentitled = sign("unentitled", 30_000);
-			report = checkTemporaryItem(group, executables);
+			const item = path.join(workDir, "item", EXECUTABLE);
+			fs.mkdirSync(path.dirname(item));
+			run(spawn, "xcrun", [
+				"clang", "-fobjc-arc", "-O2", "-Wall", "-Werror", "-o", item, ITEM_SOURCE,
+				"-framework", "Security", "-framework", "Foundation", "-framework", "LocalAuthentication",
+			], 30_000);
+			report = checkTemporaryItem(group, {
+				entitled: sign("entitled", item, 30_000),
+				adhoc: sign("adhoc", item, 30_000),
+				unentitled: sign("unentitled", item, 30_000),
+			}, spawn);
 		} catch {
 			report = { passed: false, lines: ["could not run the temporary item check"] };
 		}
@@ -170,16 +182,20 @@ export function checkTemporaryItem(group, executables, spawn = spawnSync) {
 		const ok = status === expected && comparison !== "different";
 		if (!ok) passed = false;
 		lines.push(`${label}: ${status}${comparison ? " " + comparison : ""}${ok ? "" : " (unexpected)"}`);
-		return ok;
 	}
 	function probe(build, action, expected) {
 		const run = spawn(executables[build], [group, action, account], { input, encoding: "utf8", timeout: 30_000 });
 		const answer = run.status === 0 && /^(?:(same|different)\n)?status=(-?\d+)\n?$/.exec(run.stdout);
 		const status = answer ? Number(answer[2]) : "no status";
 		const comparison = action === "read" && status === 0 ? answer[1] ?? "different" : "";
-		return check(`${build} ${action}`, status, expected, comparison);
+		check(`${build} ${action}`, status, expected, comparison);
+		return status;
 	}
-	if (probe("entitled", "add", 0)) {
+	const added = probe("entitled", "add", 0);
+	if (added === "no status") {
+		// A timeout can arrive after the write. A definite duplicate is left alone.
+		probe("entitled", "delete", 0);
+	} else if (added === 0) {
 		try {
 			probe("entitled", "read", 0);
 			// Attributes only. The command exits with the low byte of errSecItemNotFound.

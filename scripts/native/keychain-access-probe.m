@@ -1,5 +1,5 @@
-// A group alone probes an absent item. On a disposable runner the caller
-// can also test a temporary item, supplying the expected bytes on stdin.
+// Tests one temporary item on a disposable runner. The caller supplies
+// the expected bytes on stdin. Only the status and equality are printed.
 #import <Foundation/Foundation.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
@@ -24,11 +24,11 @@ static OSStatus probe(NSString *group, NSString *action, NSString *account, NSDa
   if ([action isEqualToString:@"delete"]) {
     return SecItemDelete((__bridge CFDictionaryRef)query);
   }
-  query[value ? (id)kSecReturnData : (id)kSecReturnAttributes] = @YES;
+  query[(id)kSecReturnData] = @YES;
   CFTypeRef found = NULL;
   OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &found);
   id result = CFBridgingRelease(found);
-  if (value && status == errSecSuccess) {
+  if (status == errSecSuccess) {
     puts([value isEqualToData:result] ? "same" : "different");
   }
   return status;
@@ -36,21 +36,15 @@ static OSStatus probe(NSString *group, NSString *action, NSString *account, NSDa
 
 int main(int argc, char **argv) {
   @autoreleasepool {
-    if (argc != 2 && argc != 4) return 2;
-    NSString *account = @"never-made";
-    NSString *action = @"read";
-    NSData *value = nil;
-    if (argc == 4) {
-      NSDictionary *env = NSProcessInfo.processInfo.environment;
-      if (![env[@"GITHUB_ACTIONS"] isEqual:@"true"] ||
-          ![env[@"RUNNER_ENVIRONMENT"] isEqual:@"github-hosted"]) return 2;
-      action = @(argv[2]);
-      account = @(argv[3]);
-      if (![[NSUUID alloc] initWithUUIDString:account]) return 2;
-      value = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
-      if (value.length != 32) return 2;
-    }
-    printf("status=%d\n", (int)probe(@(argv[1]), action, account, value));
+    if (argc != 4) return 2;
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    if (![env[@"GITHUB_ACTIONS"] isEqual:@"true"] ||
+        ![env[@"RUNNER_ENVIRONMENT"] isEqual:@"github-hosted"]) return 2;
+    NSString *account = @(argv[3]);
+    if (![[NSUUID alloc] initWithUUIDString:account]) return 2;
+    NSData *value = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
+    if (value.length != 32) return 2;
+    printf("status=%d\n", (int)probe(@(argv[1]), @(argv[2]), account, value));
     return 0;
   }
 }

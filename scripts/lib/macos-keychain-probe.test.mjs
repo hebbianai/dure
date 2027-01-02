@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	ALLOWED,
 	checkTemporaryItem,
@@ -68,6 +68,40 @@ describe("the hosted temporary item", () => {
 		expect(hostedRunner({})).toBe(false);
 	});
 
+	test("the launch checks still pass when the extra probe cannot compile", () => {
+		const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "dure-probe-test-"));
+		const reportItem = vi.fn();
+		vi.stubEnv("GITHUB_ACTIONS", "true");
+		vi.stubEnv("RUNNER_ENVIRONMENT", "github-hosted");
+		const compiles = [];
+		try {
+			const problems = runProbeCases(releaseCases(group), {
+				workDir, bundleIdentifier: "test", profilePath: import.meta.filename, reportItem,
+				spawn(command, args, options) {
+					if (command === "xcrun") {
+						const output = args.indexOf("-o") + 1;
+						const source = args[output + 1];
+						compiles.push([path.extname(source), options.timeout]);
+						if (source.endsWith(".m")) return { status: 1, stderr: "did not compile" };
+						fs.writeFileSync(args[output], "");
+					} else if (command !== "codesign") {
+						const build = path.relative(workDir, command).split(path.sep)[0];
+						if (build === "unprofiled") return killed;
+						if (build === "entitled" && args[0] === group) return answer("status=-25300");
+						return answer("status=-34018");
+					}
+					return answer("");
+				},
+			});
+			expect(problems).toEqual([]);
+			expect(compiles).toEqual([[".c", undefined], [".m", 30_000]]);
+			expect(reportItem).toHaveBeenCalledWith(expect.objectContaining({ passed: false }));
+		} finally {
+			vi.unstubAllEnvs();
+			fs.rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
 	const builds = { entitled: "owner", adhoc: "adhoc", unentitled: "signed" };
 	function fixture(wrong = {}) {
 		const calls = [];
@@ -128,6 +162,12 @@ describe("the hosted temporary item", () => {
 			expect(calls.at(-2)).toEqual(["owner", "delete"]);
 		},
 	);
+
+	test("an unanswered add may have written the item and still gets cleanup", () => {
+		const { report, calls } = fixture({ add: "no answer" });
+		expect(report.passed).toBe(false);
+		expect(calls).toEqual([["owner", "add"], ["owner", "delete"]]);
+	});
 
 	test("a duplicate is never deleted", () => {
 		const { report, calls } = fixture({ add: "status=-25299" });
