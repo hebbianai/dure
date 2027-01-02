@@ -1,6 +1,9 @@
+use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
+use std::sync::LazyLock;
 
 const ERROR_REPORT_KIND: &str = "dure.error-report";
 const ERROR_REPORT_SCHEMA_VERSION: u64 = 1;
@@ -40,6 +43,22 @@ const EXCLUDED_BY_DEFAULT: &[&str] = &[
     "absolute_paths",
     "attachments",
 ];
+
+/// The boundaries, surfaces and diagnostic kinds a report may name, from the
+/// list that `errorIncident.ts` takes its types from.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReportValues {
+    /// Each with the surface it is usually reported from.
+    boundaries: BTreeMap<String, String>,
+    surfaces: BTreeMap<String, String>,
+    diagnostic_kinds: BTreeMap<String, String>,
+}
+
+static REPORT_VALUES: LazyLock<ReportValues> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../src/lib/platform/errorReportValues.json"))
+        .expect("errorReportValues.json is three objects of names")
+});
 
 /// Persist one user-reviewed diagnostic bundle. Collection and redaction are
 /// frontend presentation concerns; this adapter only validates the versioned
@@ -113,11 +132,11 @@ fn validate_incident(value: &Value) -> Result<(), String> {
     let incident = object_with_fields(value, INCIDENT_FIELDS, "incident")?;
     required_string(incident.get("fingerprint"), "fingerprint")?;
     let boundary = required_string(incident.get("boundary"), "boundary")?;
-    if !matches!(boundary, "app" | "diff-window" | "entry") {
+    if !REPORT_VALUES.boundaries.contains_key(boundary) {
         return Err("Error report boundary is unsupported".into());
     }
     let surface = required_string(incident.get("surface"), "surface")?;
-    if !matches!(surface, "main" | "diff-window") {
+    if !REPORT_VALUES.surfaces.contains_key(surface) {
         return Err("Error report surface is unsupported".into());
     }
     required_string(incident.get("occurredAt"), "occurredAt")?;
@@ -145,7 +164,7 @@ fn validate_diagnostics(value: &Value) -> Result<(), String> {
         let diagnostic =
             object_with_fields(diagnostic, DIAGNOSTIC_FIELDS, "diagnostic reference")?;
         let kind = required_string(diagnostic.get("kind"), "diagnostic kind")?;
-        if !matches!(kind, "backend_receipt" | "hmux_connection" | "render") {
+        if !REPORT_VALUES.diagnostic_kinds.contains_key(kind) {
             return Err("Error report diagnostic kind is unsupported".into());
         }
         required_string(diagnostic.get("code"), "diagnostic code")?;
@@ -366,6 +385,80 @@ mod tests {
         assert!(save_bundle(&directory.path().join("large.json"), &oversized)
             .unwrap_err()
             .contains("size"));
+    }
+
+    /// Saves with the real check and reads the file back.
+    fn assert_saves(report: &Value) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.json");
+        save_bundle(&path, report).unwrap_or_else(|error| panic!("{error}: {report}"));
+        let stored = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(&serde_json::from_str::<Value>(&stored).unwrap(), report);
+    }
+
+    /// A report with every optional field, as `buildErrorReportBundle` makes
+    /// it: `errorIncident.test.ts` writes and compares the file.
+    fn frontend_report() -> Value {
+        serde_json::from_str(include_str!("../testdata/error-report-v1.json")).unwrap()
+    }
+
+    #[test]
+    fn saves_the_report_the_frontend_builds() {
+        assert_saves(&frontend_report());
+    }
+
+    #[test]
+    fn saves_every_listed_boundary_with_its_surface() {
+        for (boundary, surface) in &REPORT_VALUES.boundaries {
+            let mut report = frontend_report();
+            report["incident"]["boundary"] = Value::from(boundary.as_str());
+            report["incident"]["surface"] = Value::from(surface.as_str());
+            assert_saves(&report);
+        }
+    }
+
+    #[test]
+    fn saves_every_listed_surface() {
+        for surface in REPORT_VALUES.surfaces.keys() {
+            let mut report = frontend_report();
+            // Any window can fail before its root loads.
+            report["incident"]["boundary"] = Value::from("entry");
+            report["incident"]["surface"] = Value::from(surface.as_str());
+            assert_saves(&report);
+        }
+    }
+
+    #[test]
+    fn saves_every_listed_diagnostic_kind() {
+        for kind in REPORT_VALUES.diagnostic_kinds.keys() {
+            let mut report = frontend_report();
+            report["diagnostics"] = serde_json::json!([
+                { "kind": kind, "code": "sample" },
+                { "kind": kind, "code": "sample", "reference": "sample-1" }
+            ]);
+            assert_saves(&report);
+        }
+    }
+
+    #[test]
+    fn refuses_unlisted_values_and_writes_no_file() {
+        for (pointer, refusal) in [
+            ("/incident/boundary", "Error report boundary is unsupported"),
+            ("/incident/surface", "Error report surface is unsupported"),
+            (
+                "/diagnostics/0/kind",
+                "Error report diagnostic kind is unsupported",
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut report = frontend_report();
+            *report.pointer_mut(pointer).unwrap() = Value::from("unlisted");
+            assert_eq!(
+                save_bundle(&directory.path().join("report.json"), &report).unwrap_err(),
+                refusal
+            );
+            assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+        }
     }
 
     #[cfg(unix)]
