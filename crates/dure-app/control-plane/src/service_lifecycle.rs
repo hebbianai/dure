@@ -959,6 +959,7 @@ async fn prepare_control_plane(
         agent_start_names: tokio::sync::Mutex::new(()),
         cloud_tasks: Default::default(),
         work_presses: Default::default(),
+        project_redaction_lock: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
         start_queue: Default::default(),
@@ -1017,6 +1018,7 @@ async fn prepare_control_plane(
         &state.agent_conversations,
         &state.store,
         &state.agent_providers,
+        state.home.clone(),
         Arc::downgrade(&state),
     );
     Ok(PreparedControlPlane {

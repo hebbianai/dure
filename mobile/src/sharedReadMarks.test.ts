@@ -1,8 +1,29 @@
 import { describe, expect, it, vi } from "vitest";
+
+const invoke = vi.hoisted(() =>
+	vi.fn(
+		async (
+			_command?: string,
+			_args?: { input?: { readThrough?: number } },
+		): Promise<{
+			applied: boolean;
+			readThrough: number | null;
+			code: string | null;
+		}> => ({ applied: true, readThrough: 3, code: null }),
+	),
+);
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
 import type { CensusModel } from "./censusView";
 import { homeRows, markedAgentId, readMarkKey } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
-import { createReadMarkWriter, readMarkTarget, readMarkTargetOf } from "./sharedReadMarks";
+import { SHOWN_SETTLE_MS } from "./seenResults";
+import {
+	createReadMarkWriter,
+	createSharedSeenResults,
+	readMarkTarget,
+	readMarkTargetOf,
+} from "./sharedReadMarks";
 
 const now = 1_700_000_000_000;
 
@@ -171,5 +192,133 @@ describe("createReadMarkWriter", () => {
 		write({ ...target, readThrough: 5 });
 		write({ ...target, terminalEpoch: "u" });
 		expect(send).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("createSharedSeenResults", () => {
+	it("never raises read marks while the document is hidden (#5689)", () => {
+		invoke.mockClear();
+		localStorage.clear();
+		const listed = rows([session("a", {}, { terminalEpoch: "terminal-1", turns: 3, readThrough: 1 })]);
+		localStorage.setItem("dure.homeSeenResults.v1", JSON.stringify([[key("a"), Date.now()]]));
+		let visibility: DocumentVisibilityState = "hidden";
+		const visibilitySpy = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockImplementation(() => visibility);
+		const shared = createSharedSeenResults(() => listed);
+		try {
+			shared.readMarks();
+			expect(invoke).not.toHaveBeenCalled();
+
+			visibility = "visible";
+			shared.readMarks();
+			expect(invoke).toHaveBeenCalledTimes(1);
+			expect(invoke).toHaveBeenCalledWith("hub_mark_agent_read", {
+				id: "qa-hub",
+				input: { agentId: "agent-a", terminalEpoch: "terminal-1", readThrough: 3 },
+			});
+		} finally {
+			shared.dispose();
+			localStorage.clear();
+			visibilitySpy.mockRestore();
+		}
+	});
+
+	it("sends the read mark when the settle window finishes before the phone locks, and marks nothing when hidden inside it (#5689)", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(now);
+		localStorage.clear();
+		let visibility: DocumentVisibilityState = "visible";
+		const visibilitySpy = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockImplementation(() => visibility);
+		const setVisibility = (next: DocumentVisibilityState) => {
+			visibility = next;
+			document.dispatchEvent(new Event("visibilitychange"));
+		};
+		const calledWhile: DocumentVisibilityState[] = [];
+		invoke.mockReset();
+		invoke.mockImplementation(async (_command, args) => {
+			calledWhile.push(document.visibilityState);
+			if (document.visibilityState === "hidden") {
+				return { applied: false, readThrough: null, code: "unavailable" };
+			}
+			return {
+				applied: true,
+				readThrough: args?.input?.readThrough ?? null,
+				code: null,
+			};
+		});
+
+		const agentScreen = {
+			kind: "agent-chat",
+			source: { kind: "hub", id: "qa-hub", boxId: "this-laptop" },
+			session: { session_id: "a", workspace_id: "qa" },
+		};
+		let currentRows = rows([
+			session("a", { presentation: { activityAt: now - 60_000 } }, { terminalEpoch: "terminal-1", turns: 1, readThrough: 1 }),
+		]);
+		const shared = createSharedSeenResults(() => currentRows);
+		try {
+			shared.look(agentScreen);
+			setVisibility("hidden");
+
+			// A new turn finishes while locked; the person unlocks back onto the same chat.
+			vi.advanceTimersByTime(30_000);
+			setVisibility("visible");
+
+			// The catalog lands inside SHOWN_SETTLE_MS, and no further catalog arrives.
+			vi.advanceTimersByTime(500);
+			currentRows = rows([
+				session(
+					"a",
+					{ presentation: { activityAt: now + 10_000 } },
+					{ terminalEpoch: "terminal-1", turns: 2, readThrough: 1 },
+				),
+			]);
+			shared.readMarks();
+			shared.look(agentScreen);
+			expect(invoke).not.toHaveBeenCalled();
+
+			// When SHOWN_SETTLE_MS finishes, the mark goes out while the app is still visible.
+			await vi.advanceTimersByTimeAsync(SHOWN_SETTLE_MS - 500);
+			expect(invoke).toHaveBeenCalledTimes(1);
+			expect(invoke).toHaveBeenCalledWith("hub_mark_agent_read", {
+				id: "qa-hub",
+				input: { agentId: "agent-a", terminalEpoch: "terminal-1", readThrough: 2 },
+			});
+			expect(calledWhile).toEqual(["visible"]);
+
+			// Locking a couple of seconds later does not need a hidden mark.
+			vi.advanceTimersByTime(2_000);
+			setVisibility("hidden");
+			expect(invoke).toHaveBeenCalledTimes(1);
+
+			// Locking inside SHOWN_SETTLE_MS still marks nothing.
+			const turnThreeAt = Date.now() + 10_000;
+			vi.advanceTimersByTime(30_000);
+			setVisibility("visible");
+			vi.advanceTimersByTime(500);
+			currentRows = rows([
+				session(
+					"a",
+					{ presentation: { activityAt: turnThreeAt } },
+					{ terminalEpoch: "terminal-1", turns: 3, readThrough: 2 },
+				),
+			]);
+			shared.readMarks();
+			shared.look(agentScreen);
+			vi.advanceTimersByTime(500);
+			setVisibility("hidden");
+			await vi.advanceTimersByTimeAsync(SHOWN_SETTLE_MS * 2);
+			expect(invoke).toHaveBeenCalledTimes(1);
+		} finally {
+			shared.dispose();
+			localStorage.clear();
+			visibilitySpy.mockRestore();
+			invoke.mockReset();
+			invoke.mockResolvedValue({ applied: true, readThrough: 3, code: null });
+			vi.useRealTimers();
+		}
 	});
 });

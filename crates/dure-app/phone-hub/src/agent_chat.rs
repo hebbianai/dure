@@ -1948,9 +1948,11 @@ fn backend_refusal(code: &str) -> Option<AgentChatRefusal> {
         "agent_conversation_request_invalid" => Some(AgentChatRefusal::InvalidRequest),
         "agent_conversation_runtime_unavailable" => Some(AgentChatRefusal::RuntimeUnavailable),
         // Refused before anything was done: the backend is handing over to its
-        // replacement or has no room, or no screen was there to ask. The same
-        // press may be sent again.
-        "recovering" | "backend_busy" | SCREEN_UNREACHABLE => Some(AgentChatRefusal::Unavailable),
+        // replacement or has no room, the project's redaction rules can't be
+        // read, or no screen was there to ask. The same press may be sent again.
+        "recovering" | "backend_busy" | "project_redaction_unreadable" | SCREEN_UNREACHABLE => {
+            Some(AgentChatRefusal::Unavailable)
+        }
         "cloud_task_private"
         | "agent_conversation_provider_failed"
         | "agent_conversation_steer_unsupported" => Some(AgentChatRefusal::Rejected),

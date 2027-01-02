@@ -4792,3 +4792,11 @@ fn private_message_is_definitely_refused_with_the_sentence_alone() {
     assert_eq!(answer["code"], "rejected");
     assert_eq!(answer["detail"], "Change it, or send it again as it is.");
 }
+
+#[test]
+fn a_message_held_up_by_unreadable_project_rules_was_not_sent() {
+    let backend = deciding(false, |_| Err(failure("project_redaction_unreadable")));
+    let answer = send(&chats(&backend), "press-1", "Go on");
+    assert_eq!(answer.state, AgentChatActionState::Refused);
+    assert_eq!(answer.code, Some(AgentChatRefusal::Unavailable));
+}

@@ -35,10 +35,14 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const REFUSALS = new Set(["agent_conversation_not_found", "agent_conversation_request_invalid",
   ...BACKEND_ADMISSION_REFUSALS]);
 
+/** What the check of a message for a cloud agent refuses, before the backend
+ * keeps any of it. */
+const NOT_KEPT = ["cloud_task_private", "project_redaction_unreadable"];
+
 /** The refusals of `deliver_input` that follow a look at what the
  * conversation keeps under the input's ID: other text, or nothing and no way
  * to take it now. They say what became of an earlier attempt as well. */
-const LOOKED_UP = new Set(["cloud_task_private", "agent_conversation_conflict", "agent_conversation_runtime_unavailable"]);
+const LOOKED_UP = new Set([...NOT_KEPT, "agent_conversation_conflict", "agent_conversation_runtime_unavailable"]);
 
 /** A request to the backend that owns a conversation, as every read and
  * write of one makes it: `(operation, body, capability?)` → its result. */
@@ -233,6 +237,10 @@ function notSent(code, reason, error, providerId) {
     return new SendFailure(code, `This message wasn't sent to ${name}.${lines ? ` ${lines}.` : ""}` +
       " Change it and send it again. Only a person can send it as it is, in Dure.");
   }
+  if (refusal === "project_redaction_unreadable") {
+    return new SendFailure(code, "This project's redaction rules can't be read. Nothing was sent. " +
+      "Repair or clear them, then send it again.", { cause: error });
+  }
   const message = BACKEND_ADMISSION_REFUSALS.has(refusal) || refusedForNow(error)
     ? "The backend is busy or starting. Nothing was sent. Sending again won't deliver it twice."
     : `${reason} (${refusal ?? error?.code ?? "request_failed"}). Nothing was sent.`;
@@ -421,7 +429,7 @@ async function deliverToOlderBackend({ call, kept, currentTail, beforeFirstWrite
       return delivery({ kind, receipt }, messageIds);
     } catch (error) {
       const code = backendRefusalCode(error);
-      if (code === "cloud_task_private" || REFUSALS.has(code) || isTurnBoundaryRefusal(code)) return { refused: code, error };
+      if (NOT_KEPT.includes(code) || REFUSALS.has(code) || isTurnBoundaryRefusal(code)) return { refused: code, error };
       throw unconfirmed(error);
     }
   };

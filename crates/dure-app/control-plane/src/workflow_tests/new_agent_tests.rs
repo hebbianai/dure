@@ -66,6 +66,7 @@ fn serve_codex_chat(
         &state.agent_conversations,
         &state.store,
         &state.agent_providers,
+        state.home.clone(),
         Default::default(),
     );
     let manager = ManagedStructuredRuntimeManager::new(

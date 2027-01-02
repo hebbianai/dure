@@ -244,6 +244,84 @@ async fn descends_from_live_sessions(
         .map_err(|_| "processes_unreadable")?
 }
 
+fn is_plain_shell_provider(provider_id: &str) -> bool {
+    matches!(provider_id, "local-shell" | "shell")
+}
+
+/// Only a shell provider whose store lookup succeeded and confirmed zero bound
+/// agents counts as a plain Dure terminal pane. An unreadable store (`None`)
+/// fails closed (`false`) so an agent's session is never mistaken for a person.
+fn is_plain_shell_session(
+    provider_id: &str,
+    owners: Option<&[dure_app::AgentCheckpointBindingAuthorityV1]>,
+) -> bool {
+    is_plain_shell_provider(provider_id) && matches!(owners, Some([]))
+}
+
+/// Like [`is_any_live_agent_descendant`], except a plain Dure terminal pane
+/// (`provider_id` is `"local-shell"` or `"shell"` with the store confirming no
+/// agent bound to its session) is treated as the person's terminal rather than
+/// an agent session. Still fails closed if the session catalog, store lookup,
+/// or OS process tree cannot be read.
+pub(crate) async fn is_live_agent_descendant_excluding_plain_shell(
+    state: &ServiceState,
+    peer: &ProcessDescriptor,
+) -> Result<bool, &'static str> {
+    let mut roots: Vec<ProcessDescriptor> = state
+        .credential_aware_workflow_launcher
+        .started_hosts_to_carry()
+        .into_iter()
+        .map(|carried| carried.process())
+        .collect();
+    #[cfg(test)]
+    {
+        let fixture = state.phone_hub.secrets.test();
+        roots.extend(fixture.roots.values().cloned());
+        if let Some(parents) = fixture.parents.as_ref() {
+            return Ok(roots
+                .iter()
+                .any(|root| descends(peer.process_id, root.process_id, parents)));
+        }
+    }
+    let discovery_root = state.hmux_identity.discovery_root.clone();
+    let descriptors = tokio::task::spawn_blocking(move || {
+        hmux_client::LocalSessionCatalog::new(&discovery_root)
+            .list()
+            .map_err(|_| "hmux_unreadable")
+    })
+    .await
+    .map_err(|_| "processes_unreadable")??;
+
+    for descriptor in descriptors {
+        if descriptor.lifecycle != hmux_client::SessionLifecycle::Ready {
+            continue;
+        }
+        let is_plain_shell = if is_plain_shell_provider(&descriptor.provider_id) {
+            let owners = crate::agent_runtime_session_lookup::session_owners(
+                state,
+                &descriptor.session_id,
+                Some(&descriptor.workspace_id),
+                1,
+            )
+            .await;
+            is_plain_shell_session(&descriptor.provider_id, owners.as_deref())
+        } else {
+            false
+        };
+        if !is_plain_shell {
+            roots.push(descriptor.host_process);
+            roots.push(descriptor.provider_process);
+        }
+    }
+    if roots.is_empty() {
+        return Ok(false);
+    }
+    let peer = peer.clone();
+    tokio::task::spawn_blocking(move || walk_parents_to_roots(&peer, &roots, true))
+        .await
+        .map_err(|_| "processes_unreadable")?
+}
+
 /// Returns the verified `(workspace_id, session_id)` chain (innermost first) of
 /// live, standalone Hmux sessions whose host or provider process is `peer` or
 /// an exact ancestor of `peer`. Walks the full ancestor chain up to the root
@@ -667,6 +745,15 @@ mod tests {
             ),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn unreadable_store_never_counts_as_plain_shell_session() {
+        assert!(!is_plain_shell_session("local-shell", None));
+        assert!(!is_plain_shell_session("shell", None));
+        assert!(is_plain_shell_session("local-shell", Some(&[])));
+        assert!(is_plain_shell_session("shell", Some(&[])));
+        assert!(!is_plain_shell_session("claude", Some(&[])));
     }
 
     #[test]

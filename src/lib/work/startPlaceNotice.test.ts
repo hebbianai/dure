@@ -42,6 +42,7 @@ describe("the line about where Dure started an agent", () => {
 		expect(why({ reason: "unpublished", files: 0, commits: 2 })).toBe(here("work.place.why.commits", { commits: 2 }));
 		expect(why({ reason: "unpublished", files: 1, commits: 2 })).toBe(here("work.place.why.filesAndCommits"));
 		expect(why({ reason: "cloud_task_private", kind: "email", line: 3 })).toBe(here("work.place.why.email", { line: 3 }));
+		expect(why({ reason: "cloud_task_private", kind: "project_rule", line: 5 })).toBe(here("work.place.why.project_rule", { line: 5 }));
 		expect(why({ reason: "cloud_task_private", kind: "unknown", line: 3 })).toBe(t("work.place.hereOnly"));
 		expect(why({ reason: "room" })).toBe(here("work.place.why.room", { cloud }));
 		const picked = why({ reason: "picked", picked: ["model", "branch"] });

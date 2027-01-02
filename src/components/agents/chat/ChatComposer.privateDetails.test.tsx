@@ -220,6 +220,11 @@ describe("a private detail in a message for a cloud", () => {
 		write(`${TEXT}!`);
 		await send();
 		expect(sentence()).toContain("메시지에 키 또는 토큰이 있어");
+		cleanup();
+		await cloudChat({ kinds: ["project_rule"] });
+		write(`${TEXT}!!`);
+		await send();
+		expect(sentence()).toContain("메시지에 프로젝트 비공개 규칙 일치 항목이 있어");
 	});
 
 	it("goes once the text is changed, also where it is written back", async () => {

@@ -1885,6 +1885,17 @@ struct MarkAgentReadInput {
     read_through: u64,
 }
 
+/// Raising an agent's read mark requires the app to be active in the foreground
+/// and unlocked so a background launch or lock race cannot clear unread state
+/// (#5689). Returns a retryable `Unavailable` refusal when not in front.
+fn background_read_refusal(app_in_front: bool) -> Option<AgentReadOutcome> {
+    (!app_in_front).then_some(AgentReadOutcome {
+        applied: false,
+        read_through: None,
+        code: Some(dure_hub_protocol::agent_read::AgentReadRefusal::Unavailable),
+    })
+}
+
 /// Raise an agent's read mark on the paired computer, where its row says
 /// `mark_read`: the person read its results here (#2056).
 #[tauri::command]
@@ -1893,6 +1904,11 @@ async fn hub_mark_agent_read(
     id: String,
     input: MarkAgentReadInput,
 ) -> Result<AgentReadOutcome, CommandError> {
+    if let Some(refused) =
+        background_read_refusal(foreground::wait_until_active_for_mark(&app).await)
+    {
+        return Ok(refused);
+    }
     let MarkAgentReadInput {
         agent_id,
         terminal_epoch,
@@ -2757,6 +2773,24 @@ fn connect_to(entry: &hub_store::HubEntry) -> Result<HubProbe, CommandError> {
         .map_err(|error| hub_conversation::client_error(&error))
 }
 
+/// Like [`connect_to`], bounding the entire dial, handshake, and catalog read
+/// by `deadline` (used by iOS alert reconciliation and background wakes).
+#[cfg(any(target_os = "ios", test))]
+fn connect_to_within(
+    entry: &hub_store::HubEntry,
+    deadline: std::time::Instant,
+) -> Result<HubProbe, CommandError> {
+    let left = deadline
+        .checked_duration_since(std::time::Instant::now())
+        .ok_or_else(|| CommandError {
+            code: "hub_unreachable".to_string(),
+            message: "The connection budget elapsed before dialing.".to_string(),
+        })?;
+    hub_client::fetch_catalog_within(catalog_relay(entry), &entry.fingerprint, &entry.token, left)
+        .map(|(ack, catalog)| probe_for(entry, ack, &catalog))
+        .map_err(|error| hub_conversation::client_error(&error))
+}
+
 fn catalog_relay(entry: &hub_store::HubEntry) -> Option<(&str, &str)> {
     entry
         .relay_endpoint
@@ -3599,14 +3633,8 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_biometric::init());
 
-    builder
-        // Runs inside launch, after the notification plugin set its delegate:
-        // a tap that launched the app reaches `push_activations`.
+    let app = builder
         .setup(|app| {
-            #[cfg(target_os = "ios")]
-            if let Err(error) = push_ios::install_response_delegate(app.handle()) {
-                eprintln!("Alert taps will open the app without their agent: {error}");
-            }
             received_file::clear(app);
             // At every start: nothing this phone keeps goes into a device
             // backup, and credentials an older build kept in files move into
@@ -3725,8 +3753,24 @@ pub fn run() {
             device_identity_status,
             client_runtime_info,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Dure mobile");
+        .build(tauri::generate_context!())
+        .expect("error while building Dure mobile");
+    // Register both iOS push delegates before `UIApplicationMain` runs: with
+    // `UIApplicationSceneManifest`, a cold background wake never connects a
+    // scene, so `.setup` does not run until the person opens the app. Installing
+    // `PushResponses` here too (after `tauri_plugin_notification` initialized in
+    // `build()`) keeps lock-screen actions and taps working if the app stays
+    // suspended after a silent wake (#5689).
+    #[cfg(target_os = "ios")]
+    {
+        if let Err(error) = push_ios::install_response_delegate(app.handle()) {
+            eprintln!("Alert taps will open the app without their agent: {error}");
+        }
+        if let Err(error) = push_ios::install_background_push_callback(app.handle()) {
+            eprintln!("Silent alert wakes will not run in the background: {error}");
+        }
+    }
+    app.run(|_, _| {});
 }
 
 #[cfg(test)]
@@ -4687,5 +4731,47 @@ mod tests {
         host_probe.teach(&mut document);
         assert_eq!(host_probe.box_label, "Prod Box");
         assert_eq!(host_probe.sessions[0].box_label, "Prod Box");
+    }
+
+    #[test]
+    fn background_agent_read_returns_retryable_unavailable_refusal() {
+        assert!(background_read_refusal(true).is_none());
+        let refused = background_read_refusal(false).expect("refused in background");
+        assert!(!refused.applied);
+        assert_eq!(refused.read_through, None);
+        assert_eq!(
+            refused.code,
+            Some(dure_hub_protocol::agent_read::AgentReadRefusal::Unavailable)
+        );
+    }
+
+    #[test]
+    fn connect_to_within_fails_without_dialing_when_deadline_elapsed() {
+        let entry = hub_store::HubEntry {
+            id: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            box_label: "Laptop".into(),
+            endpoint: "127.0.0.1:0".into(),
+            fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            token: "tok".into(),
+            relay_endpoint: None,
+            server_id: None,
+            push_registration: None,
+            account: None,
+            device_id: None,
+            boxes: Vec::new(),
+            held_hosts: false,
+            told_hosts: Vec::new(),
+            direct_hosts: None,
+            offline_since_unix_ms: None,
+        };
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let error = connect_to_within(&entry, past).expect_err("elapsed budget fails");
+        assert_eq!(error.code, "hub_unreachable");
+
+        // Live future deadline with missing relay exercises `fetch_catalog_within`
+        // and fails cleanly before opening a socket.
+        let future = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let error = connect_to_within(&entry, future).expect_err("missing relay fails");
+        assert!(!error.code.is_empty());
     }
 }

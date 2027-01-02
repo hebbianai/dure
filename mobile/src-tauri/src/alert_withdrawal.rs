@@ -309,6 +309,49 @@ pub fn read_alert_matter(payload: &[u8]) -> Option<AlertMatter> {
     serde_json::from_value(matter.clone()).ok()
 }
 
+/// The `dure.kind` value carried by a silent APNs background wake (#5689).
+pub const RECONCILE_KIND: &str = "reconcile";
+
+/// Outcome of one silent APNs background wake, mapping directly to iOS
+/// `UIBackgroundFetchResult`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundWakeOutcome {
+    /// Fresh state from the paired computer proved at least one delivered alert
+    /// settled and it was removed from Notification Center.
+    NewData,
+    /// Nothing stood to check for this computer, the computer is not paired, or
+    /// fresh state was read cleanly and all standing alerts remain open.
+    NoData,
+    /// The paired computer could not be reached, timed out, or a required
+    /// follow-up read failed with nothing settled.
+    Failed,
+}
+
+/// Extracts the paired computer fingerprint from a silent APNs `reconcile`
+/// wake payload (`{"dure":{"hub":"SHA256:...","kind":"reconcile"}}`).
+/// Returns `None` for ordinary alert notifications, malformed JSON, or invalid
+/// hub fingerprints.
+pub fn reconcile_hub_from_payload(payload: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    let dure = value
+        .get(dure_hub_protocol::push::PUSH_ALERT_CONTEXT_KEY)?
+        .as_object()?;
+    if dure.get("kind")?.as_str()? != RECONCILE_KIND {
+        return None;
+    }
+    let hub = dure.get("hub")?.as_str()?;
+    dure_hub_protocol::fingerprint::is_fingerprint(hub).then(|| hub.to_owned())
+}
+
+/// Whether Notification Center currently holds at least one remote alert for
+/// `hub_id` (excluding local failure notices `dure.notice.*`).
+pub fn has_delivered_for_hub(delivered: &[DeliveredAlert], hub_id: &str) -> bool {
+    delivered.iter().any(|item| {
+        !item.identifier.starts_with("dure.notice.")
+            && PushAlertContext::from_payload(&item.payload).hub.as_deref() == Some(hub_id)
+    })
+}
+
 /// Unique hub identifiers across `delivered` that belong to remote alerts.
 pub fn hubs_with_delivered(delivered: &[DeliveredAlert]) -> Vec<String> {
     let mut hubs = BTreeSet::new();
@@ -1011,24 +1054,158 @@ pub(crate) async fn reconcile_all_delivered(app: &tauri::AppHandle) {
     let _ = app;
 }
 
+/// Result of reconciling one paired computer's delivered alerts.
+#[cfg(any(target_os = "ios", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReconcileOutcome {
+    pub(crate) settled: Vec<String>,
+    /// True when a required follow-up fetch (personal inbox or Chat timeline
+    /// page for a still-blocked `chatApproval`) failed or timed out.
+    pub(crate) incomplete: bool,
+}
+
+#[cfg(any(target_os = "ios", test))]
+impl ReconcileOutcome {
+    pub(crate) fn wake_outcome(&self) -> BackgroundWakeOutcome {
+        if !self.settled.is_empty() {
+            BackgroundWakeOutcome::NewData
+        } else if self.incomplete {
+            BackgroundWakeOutcome::Failed
+        } else {
+            BackgroundWakeOutcome::NoData
+        }
+    }
+}
+
+/// How lookup of a paired computer turned out for a background wake.
+#[cfg(any(target_os = "ios", test))]
+enum WakeTarget<T> {
+    Paired(T),
+    Unknown,
+    StoreFailed,
+}
+
+/// Pure orchestration for a silent APNs `kind: "reconcile"` wake (#5689):
+/// checks Notification Center first (zero network I/O when no alerts stand for
+/// `hub_id`), reconciles only `hub_id` within `network_deadline`, awaits the
+/// removal barrier when anything settled, and never touches the WebView or
+/// marks anything read/seen.
+#[cfg(any(target_os = "ios", test))]
+async fn reconcile_background_wake_with<T, FD, FT, FR, RM, FutD, FutT, FutR, FutM>(
+    hub_id: &str,
+    total_budget: std::time::Duration,
+    network_budget: std::time::Duration,
+    list_delivered: FD,
+    lookup_target: FT,
+    reconcile_hub: FR,
+    remove_and_wait: RM,
+) -> BackgroundWakeOutcome
+where
+    FD: FnOnce() -> FutD,
+    FutD: std::future::Future<Output = Vec<DeliveredAlert>>,
+    FT: FnOnce(&str) -> FutT,
+    FutT: std::future::Future<Output = WakeTarget<T>>,
+    FR: FnOnce(T, Vec<DeliveredAlert>, std::time::Instant) -> FutR,
+    FutR: std::future::Future<Output = Option<ReconcileOutcome>>,
+    RM: FnOnce(Vec<String>) -> FutM,
+    FutM: std::future::Future<Output = ()>,
+{
+    tokio::time::timeout(total_budget, async move {
+        let network_deadline = std::time::Instant::now() + network_budget;
+        let delivered = list_delivered().await;
+        if !has_delivered_for_hub(&delivered, hub_id) {
+            return BackgroundWakeOutcome::NoData;
+        }
+        let target = match lookup_target(hub_id).await {
+            WakeTarget::Paired(target) => target,
+            WakeTarget::Unknown => return BackgroundWakeOutcome::NoData,
+            WakeTarget::StoreFailed => return BackgroundWakeOutcome::Failed,
+        };
+        let Some(outcome) = reconcile_hub(target, delivered, network_deadline).await else {
+            return BackgroundWakeOutcome::Failed;
+        };
+        let wake = outcome.wake_outcome();
+        if !outcome.settled.is_empty() {
+            remove_and_wait(outcome.settled).await;
+        }
+        wake
+    })
+    .await
+    .unwrap_or(BackgroundWakeOutcome::Failed)
+}
+
+/// Handles one silent APNs `kind: "reconcile"` wake natively without touching
+/// the WebView or marking anything read/seen (#5689). Bounded under iOS's
+/// ~30 s background execution limit so `fetchCompletionHandler` always runs.
+#[cfg(target_os = "ios")]
+pub(crate) async fn reconcile_background_wake(
+    app: &tauri::AppHandle,
+    hub_id: &str,
+) -> BackgroundWakeOutcome {
+    const TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+    const NETWORK_BUDGET: std::time::Duration = std::time::Duration::from_secs(18);
+    reconcile_background_wake_with(
+        hub_id,
+        TOTAL_BUDGET,
+        NETWORK_BUDGET,
+        crate::push_ios::delivered_remote_alerts,
+        |id| {
+            let app = app.clone();
+            let id = id.to_owned();
+            async move {
+                tauri::async_runtime::spawn_blocking(move || match crate::hub_target(&app, &id) {
+                    Ok(entry) => WakeTarget::Paired(entry),
+                    Err(error) if error.code == "hub_unknown" => WakeTarget::Unknown,
+                    Err(_) => WakeTarget::StoreFailed,
+                })
+                .await
+                .unwrap_or(WakeTarget::StoreFailed)
+            }
+        },
+        |entry, delivered, deadline| async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                reconcile_hub_blocking_outcome(&entry, &delivered, deadline)
+            })
+            .await
+            .ok()
+            .flatten()
+        },
+        |settled| async move {
+            crate::push_ios::remove_delivered_alerts_and_wait(&settled).await;
+        },
+    )
+    .await
+}
+
 /// Blocking reconciliation for ONE paired computer, used by foreground
-/// reconciliation (and reused by Slice 3 background wakes).
+/// reconciliation and Slice 3 background wakes.
 #[cfg(target_os = "ios")]
 pub(crate) fn reconcile_hub_blocking(
     entry: &crate::hub_store::HubEntry,
     delivered: &[DeliveredAlert],
     deadline: std::time::Instant,
 ) -> Vec<String> {
-    if std::time::Instant::now() >= deadline {
-        return Vec::new();
-    }
-    let probe = crate::connect_to(entry)
+    reconcile_hub_blocking_outcome(entry, delivered, deadline)
+        .map(|outcome| outcome.settled)
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "ios")]
+fn reconcile_hub_blocking_outcome(
+    entry: &crate::hub_store::HubEntry,
+    delivered: &[DeliveredAlert],
+    deadline: std::time::Instant,
+) -> Option<ReconcileOutcome> {
+    let probe = crate::connect_to_within(entry, deadline)
         .ok()
-        .and_then(|probe| ProbeSnapshot::from_probe(&probe));
-    let Some(probe) = probe else {
-        return Vec::new();
-    };
-    reconcile_hub_with_probe(entry, &probe, delivered, HashMap::new(), deadline)
+        .and_then(|probe| ProbeSnapshot::from_probe(&probe))?;
+    Some(reconcile_hub_with_probe_outcome(
+        entry,
+        &probe,
+        delivered,
+        HashMap::new(),
+        deadline,
+    ))
 }
 
 /// Like [`reconcile_hub_blocking`], reusing an already-fetched [`ProbeSnapshot`]
@@ -1039,19 +1216,40 @@ pub(crate) fn reconcile_hub_with_probe(
     entry: &crate::hub_store::HubEntry,
     probe: &ProbeSnapshot,
     delivered: &[DeliveredAlert],
-    mut chat_pages: HashMap<String, AgentChatTimeline>,
+    chat_pages: HashMap<String, AgentChatTimeline>,
     deadline: std::time::Instant,
 ) -> Vec<String> {
+    reconcile_hub_with_probe_outcome(entry, probe, delivered, chat_pages, deadline).settled
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn reconcile_hub_with_probe_outcome(
+    entry: &crate::hub_store::HubEntry,
+    probe: &ProbeSnapshot,
+    delivered: &[DeliveredAlert],
+    mut chat_pages: HashMap<String, AgentChatTimeline>,
+    deadline: std::time::Instant,
+) -> ReconcileOutcome {
     let hub_id = &entry.id;
-    let personal = (probe.personal && needs_personal_for_hub(delivered, hub_id))
-        .then(|| fetch_personal_recent_within(entry, deadline))
-        .flatten();
+    let mut incomplete = false;
+    let personal = if probe.personal && needs_personal_for_hub(delivered, hub_id) {
+        let fetched = fetch_personal_recent_within(entry, deadline);
+        if fetched.is_none() {
+            incomplete = true;
+        }
+        fetched
+    } else {
+        None
+    };
     for (box_id, session_id) in chat_approval_sessions_for_hub(delivered, hub_id, probe, None) {
         if chat_pages.contains_key(&session_id) {
             continue;
         }
-        if let Some(page) = fetch_chat_page_within(entry, &box_id, &session_id, deadline) {
-            chat_pages.insert(session_id, page);
+        match fetch_chat_page_within(entry, &box_id, &session_id, deadline) {
+            Some(page) => {
+                chat_pages.insert(session_id, page);
+            }
+            None => incomplete = true,
         }
     }
     let local = LocalSettlement::default();
@@ -1063,7 +1261,10 @@ pub(crate) fn reconcile_hub_with_probe(
         local: &local,
         state_asked_at_ms: None,
     };
-    settled_identifiers(delivered, &facts)
+    ReconcileOutcome {
+        settled: settled_identifiers(delivered, &facts),
+        incomplete,
+    }
 }
 
 #[cfg(test)]
@@ -1946,5 +2147,287 @@ mod tests {
             settled,
             vec!["older-summary", "older-unannotated-msg", "newer-kept"]
         );
+    }
+
+    #[test]
+    fn reconcile_hub_from_payload_accepts_only_valid_reconcile_wakes() {
+        let valid = serde_json::to_vec(&json!({
+            "aps": { "content-available": 1 },
+            "dure": { "hub": HUB_A, "kind": "reconcile" }
+        }))
+        .unwrap();
+        assert_eq!(reconcile_hub_from_payload(&valid).as_deref(), Some(HUB_A));
+
+        for invalid in [
+            json!({ "aps": { "alert": "hi" }, "dure": { "hub": HUB_A, "kind": "approval" } }),
+            json!({ "aps": { "content-available": 1 }, "dure": { "hub": "not-a-fp", "kind": "reconcile" } }),
+            json!({ "aps": { "content-available": 1 }, "dure": { "kind": "reconcile" } }),
+            json!({ "aps": { "content-available": 1 } }),
+        ] {
+            let bytes = serde_json::to_vec(&invalid).unwrap();
+            assert_eq!(reconcile_hub_from_payload(&bytes), None, "{invalid}");
+        }
+        assert_eq!(reconcile_hub_from_payload(b"not json"), None);
+    }
+
+    #[test]
+    fn has_delivered_for_hub_ignores_other_hubs_and_local_notices() {
+        let items = vec![
+            delivered(
+                "dure.notice.1",
+                json!({ "dure": { "hub": HUB_A, "kind": "message" } }),
+            ),
+            delivered(
+                "alert-b",
+                json!({ "dure": { "hub": HUB_B, "kind": "approval" } }),
+            ),
+        ];
+        assert!(!has_delivered_for_hub(&items, HUB_A));
+        assert!(has_delivered_for_hub(&items, HUB_B));
+    }
+
+    #[test]
+    fn background_wake_skips_network_when_no_alerts_stand_for_hub() {
+        let budget = std::time::Duration::from_secs(5);
+        let items = vec![
+            delivered(
+                "dure.notice.1",
+                json!({ "dure": { "hub": HUB_A, "kind": "message" } }),
+            ),
+            delivered(
+                "alert-b",
+                json!({ "dure": { "hub": HUB_B, "kind": "approval" } }),
+            ),
+        ];
+        let outcome = tauri::async_runtime::block_on(reconcile_background_wake_with(
+            HUB_A,
+            budget,
+            budget,
+            move || std::future::ready(items),
+            |_| -> std::future::Ready<WakeTarget<()>> {
+                panic!("must not read hub store when no alerts stand")
+            },
+            |_, _, _| async { panic!("must not dial computer when no alerts stand") },
+            |_| async { panic!("must not remove anything when no alerts stand") },
+        ));
+        assert_eq!(outcome, BackgroundWakeOutcome::NoData);
+    }
+
+    #[test]
+    fn background_wake_maps_unpaired_unreachable_settled_unsettled_and_incomplete_outcomes() {
+        let budget = std::time::Duration::from_secs(5);
+        let alert_a = || {
+            vec![delivered(
+                "alert-a",
+                json!({ "dure": { "hub": HUB_A, "session": "s-1", "kind": "approval" } }),
+            )]
+        };
+
+        // Unpaired hub -> NoData with zero dial.
+        assert_eq!(
+            tauri::async_runtime::block_on(reconcile_background_wake_with(
+                HUB_A,
+                budget,
+                budget,
+                || std::future::ready(alert_a()),
+                |_| std::future::ready(WakeTarget::<()>::Unknown),
+                |_, _, _| async { panic!("unpaired hub must not dial") },
+                |_| async { panic!("nothing to remove") },
+            )),
+            BackgroundWakeOutcome::NoData
+        );
+
+        // Hub store error -> Failed with zero dial.
+        assert_eq!(
+            tauri::async_runtime::block_on(reconcile_background_wake_with(
+                HUB_A,
+                budget,
+                budget,
+                || std::future::ready(alert_a()),
+                |_| std::future::ready(WakeTarget::<()>::StoreFailed),
+                |_, _, _| async { panic!("store error must not dial") },
+                |_| async { panic!("nothing to remove") },
+            )),
+            BackgroundWakeOutcome::Failed
+        );
+
+        // Computer unreachable / probe error -> Failed.
+        assert_eq!(
+            tauri::async_runtime::block_on(reconcile_background_wake_with(
+                HUB_A,
+                budget,
+                budget,
+                || std::future::ready(alert_a()),
+                |_| std::future::ready(WakeTarget::Paired(())),
+                |_, _, _| async { None },
+                |_| async { panic!("nothing to remove") },
+            )),
+            BackgroundWakeOutcome::Failed
+        );
+
+        // Computer reached, all standing alerts still open -> NoData.
+        assert_eq!(
+            tauri::async_runtime::block_on(reconcile_background_wake_with(
+                HUB_A,
+                budget,
+                budget,
+                || std::future::ready(alert_a()),
+                |_| std::future::ready(WakeTarget::Paired(())),
+                |_, _, _| async {
+                    Some(ReconcileOutcome {
+                        settled: Vec::new(),
+                        incomplete: false,
+                    })
+                },
+                |_| async { panic!("nothing to remove") },
+            )),
+            BackgroundWakeOutcome::NoData
+        );
+
+        // Follow-up read failed and nothing settled -> Failed.
+        assert_eq!(
+            tauri::async_runtime::block_on(reconcile_background_wake_with(
+                HUB_A,
+                budget,
+                budget,
+                || std::future::ready(alert_a()),
+                |_| std::future::ready(WakeTarget::Paired(())),
+                |_, _, _| async {
+                    Some(ReconcileOutcome {
+                        settled: Vec::new(),
+                        incomplete: true,
+                    })
+                },
+                |_| async { panic!("nothing to remove") },
+            )),
+            BackgroundWakeOutcome::Failed
+        );
+
+        // Settled alert -> awaited removal barrier + NewData (even if another follow-up failed).
+        let removed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let removed_ref = std::sync::Arc::clone(&removed);
+        assert_eq!(
+            tauri::async_runtime::block_on(reconcile_background_wake_with(
+                HUB_A,
+                budget,
+                budget,
+                || std::future::ready(alert_a()),
+                |_| std::future::ready(WakeTarget::Paired(())),
+                |_, _, _| async {
+                    Some(ReconcileOutcome {
+                        settled: vec!["alert-a".into()],
+                        incomplete: true,
+                    })
+                },
+                move |ids| {
+                    let removed_ref = std::sync::Arc::clone(&removed_ref);
+                    async move {
+                        *removed_ref.lock().unwrap() = ids;
+                    }
+                },
+            )),
+            BackgroundWakeOutcome::NewData
+        );
+        assert_eq!(*removed.lock().unwrap(), vec!["alert-a".to_string()]);
+
+        // Overall budget timeout -> Failed.
+        assert_eq!(
+            tauri::async_runtime::block_on(reconcile_background_wake_with(
+                HUB_A,
+                std::time::Duration::from_millis(20),
+                std::time::Duration::from_millis(10),
+                || std::future::ready(alert_a()),
+                |_| std::future::ready(WakeTarget::Paired(())),
+                |_, _, _| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    Some(ReconcileOutcome {
+                        settled: vec!["alert-a".into()],
+                        incomplete: false,
+                    })
+                },
+                |_| async { panic!("timed out before removal") },
+            )),
+            BackgroundWakeOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn reconcile_hub_with_probe_outcome_marks_incomplete_when_followup_budget_expires() {
+        let entry = crate::hub_store::HubEntry {
+            id: HUB_A.into(),
+            box_label: "Laptop".into(),
+            endpoint: "127.0.0.1:0".into(),
+            fingerprint: HUB_A.into(),
+            token: "tok".into(),
+            relay_endpoint: None,
+            server_id: None,
+            push_registration: None,
+            account: None,
+            device_id: None,
+            boxes: Vec::new(),
+            held_hosts: false,
+            told_hosts: Vec::new(),
+            direct_hosts: None,
+            offline_since_unix_ms: None,
+        };
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+
+        // No follow-up needed: unsettled approval stays NoData (`incomplete == false`).
+        let mut blocked = session("agent-1", Some("blocked"));
+        blocked.approval_attention_id = Some("att-1".into());
+        let p = probe(HUB_A, vec![blocked]);
+        let open_approval = vec![delivered(
+            "appr-1",
+            json!({
+                "dure": {
+                    "hub": HUB_A, "session": "agent-1", "kind": "approval",
+                    "approval": { "attentionId": "att-1", "terminalEpoch": "epoch-1" }
+                }
+            }),
+        )];
+        let complete =
+            reconcile_hub_with_probe_outcome(&entry, &p, &open_approval, HashMap::new(), past);
+        assert!(complete.settled.is_empty());
+        assert!(!complete.incomplete);
+        assert_eq!(complete.wake_outcome(), BackgroundWakeOutcome::NoData);
+
+        // Kept message requires personal workspace follow-up; expired deadline marks incomplete.
+        let kept_msg = vec![delivered(
+            "msg-1",
+            json!({
+                "dure": { "hub": HUB_A, "session": "agent-1", "kind": "message", "notice": "cnv-1:4" },
+                "alertMatter": { "kind": "kept", "conversation": "cnv-1", "seq": 4 }
+            }),
+        )];
+        let failed_personal =
+            reconcile_hub_with_probe_outcome(&entry, &p, &kept_msg, HashMap::new(), past);
+        assert!(failed_personal.settled.is_empty());
+        assert!(failed_personal.incomplete);
+        assert_eq!(
+            failed_personal.wake_outcome(),
+            BackgroundWakeOutcome::Failed
+        );
+
+        // Still-blocked chatApproval requires Chat timeline page; expired deadline marks incomplete.
+        let mut chat = session("chat-1", Some("blocked"));
+        chat.agent_chat = true;
+        let p_chat = probe(HUB_A, vec![chat]);
+        let chat_appr = vec![delivered(
+            "chat-appr-1",
+            json!({
+                "dure": {
+                    "hub": HUB_A, "session": "chat-1", "kind": "approval",
+                    "chatApproval": {
+                        "interactionSessionId": "is-1",
+                        "requestId": "req-1"
+                    }
+                }
+            }),
+        )];
+        let failed_chat =
+            reconcile_hub_with_probe_outcome(&entry, &p_chat, &chat_appr, HashMap::new(), past);
+        assert!(failed_chat.settled.is_empty());
+        assert!(failed_chat.incomplete);
+        assert_eq!(failed_chat.wake_outcome(), BackgroundWakeOutcome::Failed);
     }
 }

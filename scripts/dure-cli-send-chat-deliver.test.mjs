@@ -441,3 +441,12 @@ it("refuses private cloud input without retrying or echoing it", async () => {
   });
   expect(f.writes()).toHaveLength(1);
 });
+
+it("says nothing was sent while the project's redaction rules can't be read", async () => {
+  const f = delivering({ answers: { [DELIVER]: refusal("project_redaction_unreadable") } });
+  await expect(sender(f).send()).rejects.toMatchObject({
+    code: "chat_input_refused", deliveryState: "not_sent",
+    message: "This project's redaction rules can't be read. Nothing was sent. Repair or clear them, then send it again.",
+  });
+  expect(f.writes()).toHaveLength(1);
+});
