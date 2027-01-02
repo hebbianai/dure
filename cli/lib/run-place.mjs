@@ -7,7 +7,8 @@ import { startPlace } from "./agent-start-query.mjs";
 import { cloudStartRefused, cloudStep, taskLimit } from "./cloud-steps.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { hostName } from "./run-host-check.mjs";
-import { CHOOSE_PLACE, CLOUD_CHOICE, chosenPlace } from "./contracts/start-place.mjs";
+import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { CHOOSE_PLACE, CLOUD_CHOICE, PRIVATE_TASK, chosenPlace, privateFinding } from "./contracts/start-place.mjs";
 import { validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 
@@ -50,6 +51,7 @@ const SETUP = {
 function whyHere(why, { providerId, executionProfile, backend }) {
   const cloud = CLOUDS[providerId];
   switch (why.reason) {
+    case "cloud_task_private": return privateFinding(why) && `${privateFinding(why)}.`;
     case "provider": return `Dure can't start ${providerId} agents in the cloud.`;
     case "repository": return "the project isn't a repository on GitHub, where the cloud takes it from.";
     case "unreadable": return "Dure couldn't tell in time what the cloud would see of this project.";
@@ -153,20 +155,25 @@ export async function placeForRun(opts, context) {
 }
 
 export function askPlace({ backend, requestBackend = performBackendProfileRequest, deadlineMs, onlyIfChosen, parentClaim },
-  { idempotencyKey, providerId, executionProfile, accountFixed, place }) {
+  { idempotencyKey, providerId, executionProfile, accountFixed, place, note }) {
+  const check = note !== undefined && backend.profile.expected.capabilities.includes(PRIVATE_TASK);
   return requestBackend(backend.profile, {
-    operation: "agent_spawn.choose_place", requiredCapabilities: [CHOOSE_PLACE, ...(onlyIfChosen ? [CLOUD_CHOICE] : [])],
+    operation: "agent_spawn.choose_place", requiredCapabilities: [CHOOSE_PLACE, ...(check ? [PRIVATE_TASK] : []), ...(onlyIfChosen ? [CLOUD_CHOICE] : [])],
     body: { schemaVersion: 1, idempotencyKey, providerId, executionProfile, accountFixed,
       // A caller on another computer is no parent this backend can look up.
       ...(validSpawnParentClaim(parentClaim) ? { parentClaim } : {}),
+      ...(check ? { note } : {}),
       ...(onlyIfChosen ? { onlyIfChosen } : {}),
       place },
-  }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) }).then(({ result }) => result, () => undefined);
+  }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) }).then(({ result }) => result, (error) => {
+    const refusal = backendRequestFailure(error, backend.profile);
+    return refusal.remoteCode === "cloud_task_private" ? { refusal } : undefined;
+  });
 }
 
 /** Asks once, before anything starts, and turns `opts` into the start with
  * --cloud where the cloud can run it. */
-export async function chooseRunPlace(opts, { requestBackend = performBackendProfileRequest, ...context }) {
+export async function chooseRunPlace(opts, { requestBackend = performBackendProfileRequest, note, ...context }) {
   const { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim, onlyIfChosen } = context;
   let ask;
   // The login the start takes: another one only where the backend found that this one can't run the task there.
@@ -180,9 +187,13 @@ export async function chooseRunPlace(opts, { requestBackend = performBackendProf
   const place = startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified });
   const accountFixed = opts.account !== undefined || opts.noRecovery === true;
   // A check that fails is no reason not to start: the task runs here.
-  ask = (key = idempotencyKey) => askPlace({ backend, requestBackend, deadlineMs, onlyIfChosen, parentClaim },
-    { idempotencyKey: key, providerId, executionProfile, accountFixed, place });
-  const result = await ask();
+  ask = (key = idempotencyKey, text) => askPlace({ backend, requestBackend, deadlineMs, onlyIfChosen, parentClaim },
+    { idempotencyKey: key, providerId, executionProfile, accountFixed, place, note: text });
+  const result = await ask(idempotencyKey, note);
+  if (result?.refusal) {
+    opts.cloud = true;
+    return { ...choice({ kind: "cloud" }), refusal: result.refusal };
+  }
   if (result === undefined) return choice(here({ reason: "unchecked" }));
   const destination = chosenPlace(result);
   if (!destination) return choice(here({ reason: "backend" }));

@@ -566,6 +566,19 @@ describe("automatic short-memory waiting (#4858 slice 4)", () => {
     expect(start).not.toHaveProperty("worktree");
   });
 
+  it("says why a private task stays here when it must also wait for memory", async () => {
+    const backend = queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY]);
+    const requestBackend = vi.fn(async () => ({ result: { queued: true, item: { position: 1, queueId: "queued", title: "Fix" } } }));
+    const why = { reason: "cloud_task_private", kind: "home_path", line: 12 };
+    const report = await enqueueAgentRunWhenMemoryShort({
+      backend, requestBackend, projectPath: "/repo", providerId: "codex", why,
+      startedByAgent: true, prompt: "Fix", idempotencyKey: "queued-here",
+    });
+    expect(report.message).toContain("It stays here: line 12 has a home folder path.");
+    expect(report.placeNotice).toEqual({ kind: "here", why });
+    expect(requestBackend.mock.calls[0][1].body.start).not.toHaveProperty("worktree");
+  });
+
   it("queues the resolved workers only with support for moving their notices", async () => {
     const caps = [AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY];
     const workers = ["agent-one", "agent-two"];
