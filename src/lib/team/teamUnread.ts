@@ -9,8 +9,11 @@
 // message (#4301) waits in Work's list unless it is stopped, and counts once
 // with those. The Channels list shows each row's own unread and mentions,
 // whatever was chosen there.
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { alertsByChoice, linkedQuestionChannel } from "@/lib/team/chatAlerts";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { recentAgent } from "@/lib/team/recentConversations";
 import { conversationKey, type ConversationKey, type TeamListedConversation } from "@/lib/team/teamModel";
 
 type Counted = Pick<
@@ -56,7 +59,7 @@ export interface TeamUnread {
  * read mark is independent of what the owner has answered or dismissed.
  * Its sequence includes the owner's replies, so it can signal a wait but
  * cannot tell how many questions there are. */
-export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnread {
+export function teamUnreadCount(state: TeamClientState, nowMs: number, rows: readonly DirectConversation[] = []): TeamUnread {
 	let channels = 0;
 	let agents = 0;
 	const unreadFrom = new Set<string>();
@@ -68,7 +71,12 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 		for (const listed of conversations.values()) {
 			if (workspace.personal === true && listed.conversation.kind !== "dm") continue;
 			const unread = unreadForPerson(listed, nowMs);
-			if (link?.conversation === listed.conversation.id) {
+			// Only an explicit removal returns the channel to ordinary mentions.
+			// The agent may just be outside the current page or unreachable.
+			if (link?.conversation === listed.conversation.id && !rows.some((row) => {
+				const agent = recentAgent(row);
+				return row.source.profile === LOCAL_BACKEND_PROFILE && agent?.here === false && agent.agentId === link.agentId;
+			})) {
 				if (listed.conversation.lastSeq > (link.through ?? 0) &&
 					(alertsByChoice("direct", listed.notifications, nowMs) || unread > 0)) {
 					unreadFrom.add(link.agentId);
