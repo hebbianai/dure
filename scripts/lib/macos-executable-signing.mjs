@@ -26,7 +26,7 @@ export function isDeveloperIdSigned(file) {
 	}
 }
 
-function isMachOExecutable(file) {
+function isMachOOfType(file, expectedFiletype, { requireAllSlices = false } = {}) {
 	const descriptor = fs.openSync(file, "r");
 	try {
 		const size = fs.fstatSync(descriptor).size;
@@ -40,8 +40,8 @@ function isMachOExecutable(file) {
 		const thin = (offset) => {
 			const header = read(offset, 16);
 			const magic = header.readUInt32BE(0);
-			if (magic === 0xfeedface || magic === 0xfeedfacf) return header.readUInt32BE(12) === 2;
-			if (magic === 0xcefaedfe || magic === 0xcffaedfe) return header.readUInt32LE(12) === 2;
+			if (magic === 0xfeedface || magic === 0xfeedfacf) return header.readUInt32BE(12) === expectedFiletype;
+			if (magic === 0xcefaedfe || magic === 0xcffaedfe) return header.readUInt32LE(12) === expectedFiletype;
 			throw new Error(`macos_executable_architecture_invalid: ${file}`);
 		};
 		const magic = read(0, 4).readUInt32BE(0);
@@ -52,18 +52,29 @@ function isMachOExecutable(file) {
 		const header = read(0, 8);
 		const count = little ? header.readUInt32LE(4) : header.readUInt32BE(4);
 		if (count < 1 || count > 128) throw new Error(`macos_executable_architecture_count_invalid: ${file}`);
-		let executable = false;
+		let matched = requireAllSlices;
 		for (let index = 0; index < count; index++) {
 			const architecture = read(8 + index * (wide ? 32 : 20), wide ? 32 : 20);
 			const offset = wide
 				? Number(little ? architecture.readBigUInt64LE(8) : architecture.readBigUInt64BE(8))
 				: little ? architecture.readUInt32LE(8) : architecture.readUInt32BE(8);
-			executable = thin(offset) || executable;
+			const sliceMatches = thin(offset);
+			matched = requireAllSlices ? matched && sliceMatches : sliceMatches || matched;
 		}
-		return executable;
+		return matched;
 	} finally {
 		fs.closeSync(descriptor);
 	}
+}
+
+/** Whether `file` is a Mach-O executable (`MH_EXECUTE`). */
+export function isMachOExecutable(file) {
+	return isMachOOfType(file, 2);
+}
+
+/** Whether `file` is a Mach-O dynamic library (`MH_DYLIB`) across every slice. */
+export function isMachODylib(file) {
+	return isMachOOfType(file, 6, { requireAllSlices: true });
 }
 
 function requireProtection(description, label) {
@@ -72,13 +83,47 @@ function requireProtection(description, label) {
 	if (!/^Timestamp=.+$/m.test(description)) throw new Error(`macos_distribution_${label}_secure_timestamp_required`);
 }
 
-/** Resource executables are sealed as data by the outer app signature. */
+/** Resource executables are sealed as data by the outer app signature.
+ * When the app uses the shared executable layout (`Contents/Frameworks/libdure_app.dylib`),
+ * that library must be a regular Mach-O dylib signed by the same Developer ID team
+ * with hardened runtime and a secure timestamp. */
 export function verifyMacosAppCode(app, identity, check) {
 	const team = developerIdTeam(identity);
 	if (!team) throw new Error("macos_distribution_developer_id_required");
-	check("app_signature", "codesign", ["--verify", "--deep", "--strict", "--test-requirement", `${developerId} and certificate leaf[subject.OU] = "${team}"`, app]);
+	const teamRequirement = `${developerId} and certificate leaf[subject.OU] = "${team}"`;
+	check("app_signature", "codesign", ["--verify", "--deep", "--strict", "--test-requirement", teamRequirement, app]);
 	requireProtection(check("app_identity", "codesign", ["--display", "--verbose=4", app]), "app");
+	verifyMacosAppLibrary(app, teamRequirement, check);
 	verifyMacosExecutables(machOExecutablesUnder(path.join(app, "Contents", "Resources")), check);
+}
+
+/** When `Contents/Frameworks/libdure_app.dylib` is present, proves it is a
+ * regular Mach-O dylib signed by `teamRequirement` with hardened runtime and
+ * secure timestamp. */
+export function verifyMacosAppLibrary(app, teamRequirement, check) {
+	const frameworksDir = path.join(app, "Contents", "Frameworks");
+	let frameworksStat;
+	try {
+		frameworksStat = fs.lstatSync(frameworksDir);
+	} catch {
+		return false;
+	}
+	if (!frameworksStat.isDirectory()) {
+		throw new Error(`macos_distribution_app_library_invalid: ${frameworksDir} is not a real directory`);
+	}
+	const library = path.join(frameworksDir, "libdure_app.dylib");
+	let stat;
+	try {
+		stat = fs.lstatSync(library);
+	} catch {
+		return false;
+	}
+	if (!stat.isFile() || !isMachODylib(library)) {
+		throw new Error(`macos_distribution_app_library_invalid: ${library}`);
+	}
+	check("app_library_signature", "codesign", ["--verify", "--strict", "--all-architectures", "--test-requirement", teamRequirement, library]);
+	requireProtection(check("app_library_identity", "codesign", ["--display", "--verbose=4", library]), "app_library");
+	return true;
 }
 
 /** Programs that no app signature vouches for: each has a Developer ID, the

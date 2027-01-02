@@ -224,6 +224,137 @@ describe("the keychain entitlement in the bundle (#1441)", () => {
 		embed("checked profile bytes");
 		expect(() => verifyReleaseEntitlements(bundle, null, reading({}))).toThrow("macos_distribution_profile_unexpected");
 	});
+
+	test("refuses disable-library-validation on main or nested executables and checks libdure_app.dylib (#4060)", () => {
+		const dylibHeader = Buffer.alloc(32);
+		dylibHeader.writeUInt32LE(0xfeedfacf, 0);
+		dylibHeader.writeUInt32LE(6, 12); // MH_DYLIB
+		const appLib = path.join(assets.app, "Contents/Frameworks/libdure_app.dylib");
+		fs.mkdirSync(path.dirname(appLib), { recursive: true });
+		fs.writeFileSync(appLib, dylibHeader);
+
+		embed("checked profile bytes");
+		verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, reading({ "Contents/MacOS/dure": keychain }));
+
+		// Main executable claiming disable-library-validation is always refused.
+		expect(() =>
+			verifyReleaseEntitlements(
+				bundle,
+				{ entitlements: keychain, profilePath },
+				reading({
+					"Contents/MacOS/dure": { ...keychain, "com.apple.security.cs.disable-library-validation": true },
+				}),
+			),
+		).toThrow("macos_distribution_library_validation_disabled");
+
+		// Nested executable claiming disable-library-validation is refused.
+		expect(() =>
+			verifyReleaseEntitlements(
+				bundle,
+				{ entitlements: keychain, profilePath },
+				reading({
+					"Contents/MacOS/dure": keychain,
+					"Contents/MacOS/hmux-runtime": { "com.apple.security.cs.disable-library-validation": true },
+				}),
+			),
+		).toThrow("macos_distribution_library_validation_disabled");
+
+		// Official vendor-signed Node claims disable-library-validation for native addons;
+		// it is allowed there, while leaking keychain entitlements is still refused.
+		const vendorNodeEntitlements = {
+			"com.apple.security.cs.allow-jit": true,
+			"com.apple.security.cs.allow-unsigned-executable-memory": true,
+			"com.apple.security.cs.disable-library-validation": true,
+		};
+		expect(() =>
+			verifyReleaseEntitlements(
+				bundle,
+				{ entitlements: keychain, profilePath },
+				reading({
+					"Contents/MacOS/dure": keychain,
+					"Contents/Resources/resources/dure-cli/bin/node": vendorNodeEntitlements,
+				}),
+			),
+		).not.toThrow();
+		expect(() =>
+			verifyReleaseEntitlements(
+				bundle,
+				{ entitlements: keychain, profilePath },
+				reading({
+					"Contents/MacOS/dure": keychain,
+					"Contents/Resources/resources/dure-cli/bin/node": { ...vendorNodeEntitlements, ...keychain },
+				}),
+			),
+		).toThrow("macos_distribution_entitlement_leak");
+
+		// Unentitled releases (expected === null) still refuse disable-library-validation
+		// on Dure's own nested executables, and still allow vendor Node's.
+		fs.rmSync(path.join(assets.app, "Contents/embedded.provisionprofile"));
+		expect(() =>
+			verifyReleaseEntitlements(
+				bundle,
+				null,
+				reading({
+					"Contents/Resources/resources/dure-cli/bin/node": vendorNodeEntitlements,
+				}),
+			),
+		).not.toThrow();
+		expect(() =>
+			verifyReleaseEntitlements(
+				bundle,
+				null,
+				reading({
+					"Contents/MacOS/hmux-runtime": { "com.apple.security.cs.disable-library-validation": true },
+				}),
+			),
+		).toThrow("macos_distribution_library_validation_disabled");
+		embed("checked profile bytes");
+
+		// Bundled libdure_app.dylib claiming any entitlement is refused.
+		expect(() =>
+			verifyReleaseEntitlements(
+				bundle,
+				{ entitlements: keychain, profilePath },
+				reading({
+					"Contents/MacOS/dure": keychain,
+					"Contents/Frameworks/libdure_app.dylib": { "com.apple.security.cs.allow-jit": true },
+				}),
+			),
+		).toThrow("macos_distribution_entitlement_leak");
+
+		// verifyMacosDistribution checks libdure_app.dylib's signature, hardened runtime, and timestamp.
+		const check = vi.fn(() => hardened);
+		expect(verifyMacosDistribution(assets, identity, check).appSignature).toBe(true);
+		expect(check.mock.calls.map(([stage]) => stage)).toEqual([
+			"app_signature",
+			"app_identity",
+			"app_library_signature",
+			"app_library_identity",
+			"resource_signature",
+			"resource_identity",
+			"app_ticket",
+			"app_gatekeeper",
+			"dmg_signature",
+		]);
+		const libSigCall = check.mock.calls.find(([stage]) => stage === "app_library_signature");
+		expect(libSigCall[2]).toContain(appLib);
+		expect(libSigCall[2].join(" ")).toContain('certificate leaf[subject.OU] = "TEAM123456"');
+
+		// Symlinked Contents/Frameworks directory is refused.
+		const outsideFw = path.join(root, "outside-frameworks");
+		fs.mkdirSync(outsideFw);
+		fs.writeFileSync(path.join(outsideFw, "libdure_app.dylib"), dylibHeader);
+		fs.rmSync(path.join(assets.app, "Contents/Frameworks"), { recursive: true });
+		fs.symlinkSync(outsideFw, path.join(assets.app, "Contents/Frameworks"));
+		expect(() =>
+			verifyReleaseEntitlements(
+				bundle,
+				{ entitlements: keychain, profilePath },
+				reading({ "Contents/MacOS/dure": keychain }),
+			),
+		).toThrow("macos_distribution_app_library_invalid");
+		expect(() => verifyMacosDistribution(assets, identity, check)).toThrow("macos_distribution_app_library_invalid");
+	});
 });
 
 describe("the copies people receive (#1441)", () => {

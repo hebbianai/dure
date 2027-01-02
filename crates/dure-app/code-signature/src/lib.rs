@@ -130,9 +130,25 @@ pub fn meets_hardened_without_entitlements(
     requirement: &SecRequirement,
     expected_code_hash: &str,
 ) -> bool {
-    let Some(code) = running(token) else {
-        return false;
-    };
+    running(token).is_some_and(|code| {
+        code_meets_hardened_without_entitlements(&code, requirement, Some(expected_code_hash))
+    })
+}
+
+/// Whether this running process itself satisfies `requirement`, is valid and
+/// running under the hardened runtime without a debugger, and claims no
+/// entitlements — all checked against one `SecCodeCopySelf` handle.
+pub fn self_meets_hardened_without_entitlements(requirement: &SecRequirement) -> bool {
+    SecCode::for_self(Flags::NONE)
+        .ok()
+        .is_some_and(|code| code_meets_hardened_without_entitlements(&code, requirement, None))
+}
+
+fn code_meets_hardened_without_entitlements(
+    code: &SecCode,
+    requirement: &SecRequirement,
+    expected_code_hash: Option<&str>,
+) -> bool {
     if code.check_validity(Flags::NONE, requirement).is_err() {
         return false;
     }
@@ -146,10 +162,9 @@ pub fn meets_hardened_without_entitlements(
         .is_some_and(|status| {
             status & VALID != 0 && status & RUNTIME != 0 && status & DEBUGGED == 0
         });
-    is_signed(&found)
-        && status_ok
-        && entitlements_empty(&found)
-        && code_hash(&found).as_deref() == Some(expected_code_hash)
+    let hash_ok =
+        expected_code_hash.is_none_or(|expected| code_hash(&found).as_deref() == Some(expected));
+    is_signed(&found) && status_ok && entitlements_empty(&found) && hash_ok
 }
 
 /// The code hash of the bundle at `path`, in lowercase hex, when every file
@@ -400,6 +415,9 @@ mod tests {
             &[0; 8],
             &ours,
             &"0".repeat(40),
+        ));
+        assert!(!self_meets_hardened_without_entitlements(
+            &released_starter!().parse().unwrap(),
         ));
     }
 }

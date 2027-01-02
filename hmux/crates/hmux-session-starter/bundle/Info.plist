@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   The app around the session starter (#4060). It has the identifier of Dure,
-  whose permissions its sessions use, and Dure's name and icon for wherever
-  macOS lists it. The sentence in macOS's local network question comes from the
-  installed Dure, not from here. Its version is below every release, so that
-  macOS opens the real Dure when something asks for that identifier.
+  whose permissions its sessions use, and Dure's name, icon and local network
+  usage description for wherever macOS lists or prompts for it. Its version is
+  below every release, so that macOS opens the real Dure when something asks
+  for that identifier.
 -->
 <plist version="1.0">
 <dict>
@@ -30,8 +30,10 @@
 	<key>CFBundleVersion</key>
 	<string>0</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>15.0</string>
+	<string>11.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Lets agents and terminals in Dure reach other devices on your local network.</string>
 </dict>
 </plist>

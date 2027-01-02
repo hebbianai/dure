@@ -626,6 +626,7 @@ describe("hosted macOS turn wiring", () => {
       "control-plane-macos-artifact.yml build",
       "full-verification-of-main.yml macos",
       "macos-provisioning-check.yml check",
+      "macos-shared-app.yml build",
       "public-repository.yml desktop",
       "public-repository.yml hmux",
       "public-repository.yml mobile-rust",
