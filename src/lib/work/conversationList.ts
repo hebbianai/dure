@@ -6,7 +6,7 @@ import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { agentManagerCandidateDetails } from "@/lib/agents/relations/agentManagerOptions";
 import { pathBasename } from "@/lib/files/paths";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
-import { readerMessageUnconfirmed, recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
+import { liveDirectAgentId, readerMessageUnconfirmed, recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
 import type { TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
 import { daysBefore, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 import type { WorkOpening } from "@/lib/work/workConversationStore";
@@ -62,6 +62,8 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	 * of theirs of which nobody knows whether the agent has it (#4301),
 	 * unless that agent is stopped (`unconfirmedWaits`). */
 	waits: boolean;
+	/** Unread in linked channels, separate from the agent's own questions. */
+	teammateQuestions?: number;
 	/** Its agent has not started: the person's message waits for another try
 	 * (#3532), or the start for their answer about its folder (#3460). Never
 	 * one whose folder they declined (`folderDeclined`). */
@@ -149,6 +151,7 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	starts?: ReadonlyMap<string, { readonly folderDeclined?: true; readonly startFailedAtMs?: number }>,
 	/** Unlisted direct conversations whose backend chat activity waits on a person, by row key. */
 	unlistedWaits?: ReadonlySet<string>,
+	teammateQuestions?: ReadonlyMap<string, number>,
 ): WorkConversationList<A, D> {
 	const byAgent = new Map<string, D>();
 	const unmatched: D[] = [];
@@ -190,11 +193,25 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	for (const [key, { child, sinceMs }] of failedStarts ?? []) {
 		if (child && !known.has(key)) rows.push({ key, child, startWaits: true, waits: true, atMs: sinceMs });
 	}
+	if (teammateQuestions) {
+		for (const row of rows) {
+			const count = teammateQuestions.get(row.key);
+			if (!count || !row.direct || !liveDirectAgentId(row.direct)) continue;
+			row.teammateQuestions = count;
+			row.waits = true;
+		}
+	}
 	rows.sort((a, b) => compareRows(a, b, startedKey));
 	return {
 		rows,
 		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort((a, b) => compareRows(a, b, startedKey)),
 	};
+}
+
+/** The row shows both kinds together. Only the agent's own questions
+ * belong in the direct conversation's picker. */
+export function rowQuestions(row: WorkConversationRow): number {
+	return (row.direct?.asking ?? 0) + (row.teammateQuestions ?? 0);
 }
 
 /** What the app shows of a row's agent, for search to read. */

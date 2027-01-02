@@ -4,6 +4,7 @@
 import { installChatAlerts } from "@/lib/team/chatAlertService";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { publishTeamUnread } from "@/lib/team/teamUnreadStore";
 
@@ -14,7 +15,7 @@ export function attachTeamWindowServices(
 	const stops = [
 		installChatAlerts(store, client),
 		shareReadMarks(store),
-		publishTeamUnread(store),
+		publishTeamUnread(store, directConversations()),
 	];
 	return () => {
 		for (const stop of stops) stop();

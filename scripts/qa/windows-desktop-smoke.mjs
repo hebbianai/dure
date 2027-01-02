@@ -1,5 +1,5 @@
 // Goes a person's way with the Windows installer, on a hosted Windows machine:
-// installs it without choices, starts the app, opens a terminal, closes the app,
+// installs it without choices, starts the app and its backend, opens a terminal, closes the app,
 // installs it again over that terminal and finds it still running, sees that Dure
 // keeps its folder closed to other accounts, and uninstalls it with terminals
 // open, first cancelling at the warning about them (#1954).
@@ -141,6 +141,18 @@ function install() {
   fs.appendFileSync(hostProgram, MARK);
 }
 
+/** At its first start the app installs its package, and starts the backend from it.
+ * Terminals work without them, so nothing else here notices when it refuses. */
+async function backendRuns() {
+  const [build] = fs.readdirSync(path.join(installFolder, "resources", "dure-cli", "versions"));
+  const installed = path.join(process.env.USERPROFILE, ".local", "share", "hebbian-ide-cli", "versions", build);
+  await eventually(
+    `the backend runs from ${installed}`,
+    () => powershell(`(Get-CimInstance Win32_Process -Filter "Name='dure-control-plane.exe'" | Where-Object { $_.ExecutablePath -like '${installed}\\*' }).ProcessId`) !== "",
+    60,
+  );
+}
+
 async function openTerminal(app) {
   await newTerminal(app);
   const { page, terminal, screen, type } = app;
@@ -183,6 +195,7 @@ let app;
 try {
   await step(`Installed Dure ${version}`, install);
   app = await step("Started", start);
+  await step("Installed its command line and started the backend from it", backendRuns);
   await step("Opened a terminal, ran a command and opened a dropped file", () => openTerminal(app));
   await step("Closed", app.close);
   expect(terminalHosts().length === 1, "Closing the app ended the terminal");

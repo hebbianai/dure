@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { forgetAgentChannel, rememberAgentChannel } from "@/lib/team/agentChannels";
 import type {
 	TeamClientState,
 	TeamClientStore,
 } from "@/lib/team/client/teamClientStore";
 import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
+import type { DirectConversationsState } from "@/lib/team/direct/directConversations";
 import { conversationKey } from "@/lib/team/teamModel";
 import { publishTeamUnread, useTeamUnread } from "@/lib/team/teamUnreadStore";
 
@@ -66,6 +68,59 @@ afterEach(() => {
 });
 
 describe("publishTeamUnread", () => {
+	it("moves mentions between Channels and Work as the owner links or unlinks an agent", async () => {
+		const held = withAnswer(
+			emptyWorkspace({ id: "studio", principal: "mina", manages: true, founded: true }),
+			{ answer: "conversations", items: [{
+				conversation: { id: "room", kind: "channel", name: "design", visibility: "private", lastSeq: 2 },
+				unread: 2, mentions: 1, lastReadSeq: 0,
+			}] },
+			{ read: "conversations", replace: true },
+		);
+		const pair = withAnswer(held, { answer: "people", people: [
+			{ kind: "person", role: "owner", id: "mina", name: "Mina", handle: "mina" },
+			{ kind: "person", role: "member", id: "ray", name: "Ray", handle: "ray" },
+		] }, { read: "people" });
+		const { store } = storeHolding({ workspaces: new Map([["studio", pair]]), read: true });
+		let rows: DirectConversationsState["rows"] = [];
+		let update: () => void = () => {};
+		const stop = publishTeamUnread(store, {
+			getState: () => ({ rows, sources: [], unread: 0, asking: 0, more: false }),
+			subscribe(listener) {
+				update = listener;
+				return () => {};
+			},
+		});
+		try {
+			expect(useTeamUnread.getState()).toMatchObject({ channels: 1, agents: 0 });
+			const link = { organization: "studio", conversation: "room", agentName: "design", agentId: "a" };
+			await rememberAgentChannel(link);
+			expect(useTeamUnread.getState()).toMatchObject({ channels: 0, agents: 1, unreadFrom: ["a"] });
+			// A server can have a different agent with the same id.
+			const removed = (profile: string): DirectConversationsState["rows"][number] => ({
+				key: `${profile} dm`, conversation: "dm", kind: "dm", source: { profile },
+				with: [{ principal: "bot", kind: "agent", agentId: "a", here: false }],
+				unread: 0, lastReadSeq: 1, notSent: false,
+				newest: { seq: 1, atMs: 1, author: "bot", text: "hello", files: 0 },
+			});
+			rows = [removed("server")];
+			update();
+			expect(useTeamUnread.getState().agents).toBe(1);
+			rows = [removed("local")];
+			update();
+			expect(useTeamUnread.getState()).toEqual({ channels: 1, agents: 0, unreadFrom: [] });
+			rows = [];
+			update();
+			await rememberAgentChannel({ ...link, through: 2 });
+			expect(useTeamUnread.getState()).toEqual({ channels: 0, agents: 0, unreadFrom: [] });
+			forgetAgentChannel("studio");
+			expect(useTeamUnread.getState()).toEqual({ channels: 1, agents: 0, unreadFrom: [] });
+		} finally {
+			stop();
+			forgetAgentChannel("studio");
+		}
+	});
+
 	it("publishes a move between local conversations even when the total stays the same", () => {
 		const personal = (id: string, unread: number, lastSeq = 2): TeamClientState => ({
 			workspaces: new Map([["here", withAnswer(
