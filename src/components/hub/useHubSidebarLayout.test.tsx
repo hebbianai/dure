@@ -342,7 +342,15 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 	});
 
 	it("publishes updated pinOrder to the phone when pinned agents are reordered (#5685)", () => {
-		const second = { ...agent, id: "agent-2", name: "second", sessionId: "hmux-2" };
+		const second = managedAgentFixture({
+			id: "agent-2",
+			name: "second",
+			provider: "claude",
+			projectId: project.id,
+			worktreePath: "/repo/.worktrees/second",
+			branch: "agent/second",
+			runtimeBinding: managedBindingFixture({ sessionId: "hmux-2" }),
+		});
 		useStore.setState({ agents: [agent, second] });
 		const send = vi.fn();
 		renderHook(() => useHubSidebarLayout(send));

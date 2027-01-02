@@ -45,7 +45,7 @@ vi.mock("@/components/work/useWorkConversations", () => ({
 		};
 		return { ...list, ...organizeWorkRows(list, choices, projectOf), choices, projectOf, selected: undefined };
 	},
-	useRowName: (row: WorkRow | undefined) => row?.agent?.id ?? "",
+	useRowName: (row: WorkRow | undefined) => row?.agent?.id ?? row?.key ?? "",
 	workRowKeyOf: (agent: { id: string }) => `local\n${agent.id}`,
 }));
 
@@ -322,13 +322,14 @@ describe("reordering and pinning in the Pinned group (#5685)", () => {
 		type: "dragstart" | "dragenter" | "dragover" | "dragleave" | "drop" | "dragend",
 		target: Element,
 		dataTransfer: unknown,
-		coords: { clientX?: number; clientY?: number } = {},
+		coords: { clientX?: number; clientY?: number; relatedTarget?: EventTarget | null } = {},
 	) {
 		const event = new MouseEvent(type, {
 			bubbles: true,
 			cancelable: true,
 			clientX: coords.clientX ?? 50,
 			clientY: coords.clientY ?? 0,
+			relatedTarget: coords.relatedTarget ?? null,
 		});
 		Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
 		await act(async () => void fireEvent(target, event));
@@ -447,12 +448,13 @@ describe("reordering and pinning in the Pinned group (#5685)", () => {
 		// Fold Pinned, then drop unpinned "plain" onto it -> pins at end.
 		fireEvent.click(heading(t("spaces.pane.pinned")));
 		const pinnedEl = group(t("spaces.pane.pinned"));
+		const plainBtn = rowButton("plain");
 		const heldPlain = holding();
-		await drag("dragstart", rowButton("plain"), heldPlain);
+		await drag("dragstart", plainBtn, heldPlain);
 		expect(await drag("dragover", pinnedEl, heldPlain)).toBe(true);
 		expect(pinnedEl.getAttribute("data-drop")).toBe("true");
 		expect(await drag("drop", pinnedEl, heldPlain)).toBe(true);
-		await drag("dragend", rowButton("plain"), heldPlain);
+		await drag("dragend", plainBtn, heldPlain);
 		fireEvent.click(heading(t("spaces.pane.pinned")));
 		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "a", "b", "c", "plain"]);
 
@@ -552,5 +554,114 @@ describe("reordering and pinning in the Pinned group (#5685)", () => {
 			vi.advanceTimersByTime(100);
 		});
 		expect(viewport.scrollTop).toBe(afterDown);
+
+		// Upward scroll near top edge (including 120Hz sub-pixel accumulation) and dragleave cleanup.
+		const heldUp = holding();
+		await drag("dragstart", rowButton("c"), heldUp);
+		// Hover barely inside the 40px edge (speed ~100 px/s; 8ms frames produce <1px per frame without carry).
+		await drag("dragover", viewport, heldUp, { clientY: 36 });
+		await act(async () => {
+			vi.advanceTimersByTime(120);
+		});
+		expect(viewport.scrollTop).toBeLessThan(afterDown);
+		const afterUp = viewport.scrollTop;
+
+		// Leaving to an external node stops scrolling immediately even with inside coordinates.
+		await drag("dragleave", viewport, heldUp, {
+			clientX: 50,
+			clientY: 36,
+			relatedTarget: document.body,
+		});
+		await act(async () => {
+			vi.advanceTimersByTime(100);
+		});
+		expect(viewport.scrollTop).toBe(afterUp);
+		await drag("dragend", rowButton("c"), heldUp);
+	});
+
+	it("clears the drop line on external dragleave and when Pinned scrolls out from under the pointer", async () => {
+		vi.useFakeTimers();
+		setupPinnedList();
+		const pinnedEl = measurePinnedRows(100, 40);
+		const viewport = document.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+		Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 800 });
+		Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 200 });
+		viewport.scrollTop = 0;
+		viewport.getBoundingClientRect = () =>
+			({
+				left: 0,
+				right: 240,
+				top: 0,
+				bottom: 200,
+				width: 240,
+				height: 200,
+				x: 0,
+				y: 0,
+				toJSON: () => ({}),
+			}) as DOMRect;
+
+		const held = holding();
+		await drag("dragstart", rowButton("c"), held);
+		await drag("dragover", pinnedEl, held, { clientY: 110 });
+		expect(document.querySelector('[data-slot="work-pin-drop-line"]')).not.toBeNull();
+
+		// Moving to a child inside Pinned keeps the drop line.
+		await drag("dragleave", pinnedEl, held, {
+			clientY: 110,
+			relatedTarget: rowButton("a"),
+		});
+		expect(document.querySelector('[data-slot="work-pin-drop-line"]')).not.toBeNull();
+
+		// Moving to an external element clears immediately even if coordinates are still inside box.
+		await drag("dragleave", pinnedEl, held, {
+			clientY: 110,
+			relatedTarget: document.body,
+		});
+		expect(document.querySelector('[data-slot="work-pin-drop-line"]')).toBeNull();
+
+		// Scrolling Pinned up and out of clientY clears the drop line via scroll refresh.
+		await drag("dragover", pinnedEl, held, { clientY: 190 });
+		// Move pinned group rect above the pointer as if scrolled off-screen.
+		pinnedEl.getBoundingClientRect = () =>
+			({
+				left: 0,
+				right: 240,
+				top: -150,
+				bottom: -20,
+				width: 240,
+				height: 130,
+				x: 0,
+				y: -150,
+				toJSON: () => ({}),
+			}) as DOMRect;
+		await drag("dragover", viewport, held, { clientY: 190 });
+		await act(async () => {
+			vi.advanceTimersByTime(60);
+		});
+		expect(document.querySelector('[data-slot="work-pin-drop-line"]')).toBeNull();
+		await drag("dragend", rowButton("c"), held);
+	});
+
+	it("keeps offline and truncated pinned agents in place during drag and keyboard moves", async () => {
+		listed.useStorePins = true;
+		listed.rows = [agent("a", "web"), agent("b", "web"), agent("c", "data")];
+		const { setAgentPinned } = useStore.getState();
+		setAgentPinned("local", "a", true);
+		setAgentPinned("offline-host", "ghost", true);
+		setAgentPinned("local", "b", true);
+		setAgentPinned("local", "c", true);
+		render(<WorkConversationList />);
+
+		// Move C up past B via keyboard shortcut: offline "ghost" stays between A and C/B.
+		const btnC = rowButton("c");
+		btnC.focus();
+		fireEvent.keyDown(btnC, { key: "ArrowUp", altKey: true });
+		expect(Object.keys(useStore.getState().pinnedPanes)).toEqual([
+			"@agent:local\na",
+			"@agent:offline-host\nghost",
+			"@agent:local\nc",
+			"@agent:local\nb",
+		]);
+		expect(groups()[0]).toEqual([t("spaces.pane.pinned"), "a", "c", "b"]);
 	});
 });

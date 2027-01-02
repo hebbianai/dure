@@ -35,6 +35,22 @@ export function dragLeftArea(event: {
 	return !(event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom);
 }
 
+/** Whether a `dragleave` truly left `currentTarget`: trusts `relatedTarget`
+ * when the browser supplies a destination node (clearing immediately when
+ * moving onto an external element), and falls back to bounding-box hit-testing
+ * when WebKit leaves `relatedTarget` null. */
+export function dragLeftElement(event: {
+	readonly clientX: number;
+	readonly clientY: number;
+	readonly relatedTarget: EventTarget | null;
+	readonly currentTarget: Element;
+}): boolean {
+	if (event.relatedTarget instanceof Node) {
+		return !event.currentTarget.contains(event.relatedTarget);
+	}
+	return dragLeftArea(event);
+}
+
 /** The row a drop brings; undefined for anything else. */
 export function droppedWorkConversation(
 	dataTransfer: Pick<DataTransfer, "getData"> | null | undefined,

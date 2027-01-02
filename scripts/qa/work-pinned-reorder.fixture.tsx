@@ -164,14 +164,12 @@ function SceneDriver() {
 				const pinnedGroup = document.querySelector<HTMLElement>(
 					'[data-slot="work-group"][data-group-kind="pinned"]',
 				);
-				const rowButton = (id: string) =>
-					document.querySelector<HTMLButtonElement>(
-						`li[data-work-row-key="local\\n${id}"] button`,
-					);
 				const rowItem = (id: string) =>
-					document.querySelector<HTMLElement>(
-						`li[data-work-row-key="local\\n${id}"]`,
+					[...document.querySelectorAll<HTMLElement>("li[data-work-row-key]")].find(
+						(element) => element.dataset.workRowKey === `local\n${id}`,
 					);
+				const rowButton = (id: string) =>
+					rowItem(id)?.querySelector<HTMLButtonElement>("button") ?? null;
 
 				if (scene === "menu") {
 					const button = rowButton("agent-search");

@@ -8,7 +8,14 @@ import {
 	Server,
 	X,
 } from "lucide-react";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import {
+	type ReactNode,
+	type RefObject,
+	useCallback,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+} from "react";
 import { sidebarSectionLabelTone } from "@/components/sidebar/SidebarItems";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { IconButton } from "@/components/ui/icon-button";
@@ -144,14 +151,20 @@ export function WorkListGroup({
 	const sectionRef = useRef<HTMLElement>(null);
 	const listRef = useRef<HTMLUListElement>(null);
 	const pendingFocusKeyRef = useRef<string | null>(null);
-	const shown = all ? group.rows : group.rows.slice(0, RESTING_SHOWN);
+	const shown = useMemo(
+		() => (all ? group.rows : group.rows.slice(0, RESTING_SHOWN)),
+		[all, group.rows],
+	);
+	const shownOrderKey = shown.map((row) => row.key).join("\0");
 	const pinnedActive = Boolean(pinnedReorder && !folded && shown.length > 0);
 	const groupDrop = useWorkGroupDrop(dropOf);
 	const pinnedDrop = useWorkPinnedDrop({
 		enabled: pinnedActive,
+		sectionRef,
 		listRef,
 		shown,
 		reorder: pinnedReorder,
+		onExpandTruncated: shown.length < group.rows.length ? showAll : undefined,
 	});
 	const over = pinnedActive ? pinnedDrop.headingOver : groupDrop.over;
 	const drop = pinnedActive
@@ -169,11 +182,18 @@ export function WorkListGroup({
 			};
 
 	// Reordering a focused DOM node earlier in its parent blurs it in WebKit
-	// and Chromium; restore focus to the moved row so repeated key presses work.
+	// and Chromium; restore focus to the moved row once the order updates,
+	// without ever stealing focus from an unrelated surface.
 	useLayoutEffect(() => {
 		const key = pendingFocusKeyRef.current;
 		if (!key) return;
 		pendingFocusKeyRef.current = null;
+		const section = sectionRef.current;
+		const doc = section?.ownerDocument;
+		const active = doc?.activeElement;
+		if (active && active !== doc.body && !section?.contains(active)) {
+			return;
+		}
 		const rowEl = [...(listRef.current?.children ?? [])].find(
 			(element): element is HTMLElement =>
 				element instanceof HTMLElement && element.dataset.workRowKey === key,
@@ -182,24 +202,38 @@ export function WorkListGroup({
 		if (!button) return;
 		button.focus({ preventScroll: true });
 		button.scrollIntoView?.({ block: "nearest" });
-	});
+	}, [shownOrderKey]);
 
-	const movePinned = (
-		index: number,
-		direction: "up" | "down",
-		restoreFocus = false,
-	) => {
-		if (!pinnedReorder) return;
-		const row = shown[index];
-		const neighbor = direction === "up" ? shown[index - 1] : shown[index + 1];
-		if (!row || !neighbor) return;
-		if (restoreFocus) pendingFocusKeyRef.current = row.key;
-		pinnedReorder.onPlace(
-			row,
-			neighbor,
-			direction === "up" ? "before" : "after",
-		);
-	};
+	const movePinned = useCallback(
+		(index: number, direction: "up" | "down", restoreFocus = false) => {
+			if (!pinnedReorder) return;
+			const row = shown[index];
+			const neighbor = direction === "up" ? shown[index - 1] : shown[index + 1];
+			if (!row || !neighbor) return;
+			if (restoreFocus) pendingFocusKeyRef.current = row.key;
+			pinnedReorder.onPlace(
+				row,
+				neighbor,
+				direction === "up" ? "before" : "after",
+			);
+		},
+		[pinnedReorder, shown],
+	);
+
+	const pinMoves = useMemo(
+		() =>
+			pinnedReorder
+				? shown.map(
+						(_row, index): WorkRowPinMove => ({
+							up: index > 0,
+							down: index < shown.length - 1,
+							moveUp: () => movePinned(index, "up"),
+							moveDown: () => movePinned(index, "down"),
+						}),
+					)
+				: undefined,
+		[pinnedReorder, shown, movePinned],
+	);
 
 	const name = group.pinned
 		? t("spaces.pane.pinned")
@@ -291,14 +325,9 @@ export function WorkListGroup({
 							row,
 							group.under.has(row.key),
 							indented,
-							pinnedReorder
+							pinMoves
 								? {
-										pinMove: {
-											up: index > 0,
-											down: index < shown.length - 1,
-											moveUp: () => movePinned(index, "up"),
-											moveDown: () => movePinned(index, "down"),
-										},
+										pinMove: pinMoves[index],
 										dropLine:
 											pinnedDrop.target?.anchorKey === row.key
 												? pinnedDrop.target.position

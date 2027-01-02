@@ -9,7 +9,7 @@ import {
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import type { AgentPinPosition } from "@/lib/agents/agentPin";
 import {
-	dragLeftArea,
+	dragLeftElement,
 	droppedWorkConversation,
 	isWorkConversationDrag,
 	type PinnedDropTarget,
@@ -42,14 +42,18 @@ function sameDropTarget(
  * release-time coordinate resolution. */
 export function useWorkPinnedDrop({
 	enabled,
+	sectionRef,
 	listRef,
 	shown,
 	reorder,
+	onExpandTruncated,
 }: {
 	readonly enabled: boolean;
+	readonly sectionRef: RefObject<HTMLElement | null>;
 	readonly listRef: RefObject<HTMLUListElement | null>;
 	readonly shown: readonly WorkRow[];
 	readonly reorder: WorkPinnedReorder | undefined;
+	readonly onExpandTruncated?: () => void;
 }) {
 	const [target, setTarget] = useState<PinnedDropTarget | null>(null);
 	const dragged = useWorkConversationStore((state) => state.dragged);
@@ -96,12 +100,17 @@ export function useWorkPinnedDrop({
 		}
 		reorder.registerScrollRefresh((clientY) => {
 			if (!hoveringRef.current) return;
+			const box = sectionRef.current?.getBoundingClientRect();
+			if (box && (clientY < box.top || clientY >= box.bottom)) {
+				clear();
+				return;
+			}
 			const key = useWorkConversationStore.getState().dragged;
 			const next = resolveAt(clientY, key);
 			setTarget((current) => (sameDropTarget(current, next) ? current : next));
 		});
 		return () => reorder.registerScrollRefresh?.(null);
-	}, [enabled, reorder, resolveAt]);
+	}, [enabled, reorder, resolveAt, sectionRef, clear]);
 
 	const handleDragOver = (event: DragEvent<HTMLElement>) => {
 		if (!enabled || !reorder || !isWorkConversationDrag(event.nativeEvent)) {
@@ -130,13 +139,7 @@ export function useWorkPinnedDrop({
 		onDragOver: handleDragOver,
 		onDragLeave(event: DragEvent<HTMLElement>) {
 			if (!enabled) return;
-			if (
-				event.relatedTarget instanceof Node &&
-				event.currentTarget.contains(event.relatedTarget)
-			) {
-				return;
-			}
-			if (dragLeftArea(event)) clear();
+			if (dragLeftElement(event)) clear();
 		},
 		onDrop(event: DragEvent<HTMLElement>) {
 			if (!enabled || !reorder) return;
@@ -149,7 +152,10 @@ export function useWorkPinnedDrop({
 			const anchor = shown.find((row) => row.key === resolved.anchorKey);
 			if (!source?.agent || !anchor?.agent) return;
 			event.preventDefault();
+			const droppedUnpinnedAtTail =
+				source.agent.pinned === undefined && resolved.slot === shown.length;
 			reorder.onPlace(source, anchor, resolved.position);
+			if (droppedUnpinnedAtTail) onExpandTruncated?.();
 		},
 	};
 }

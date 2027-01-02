@@ -1,5 +1,5 @@
 import { type DragEvent, useEffect, useState } from "react";
-import { dragLeftArea, droppedWorkConversation, isWorkConversationDrag } from "@/lib/work/workConversationDrag";
+import { dragLeftElement, droppedWorkConversation, isWorkConversationDrag } from "@/lib/work/workConversationDrag";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 /** A row of this window's list dragged over one of its groups (#2651):
@@ -28,13 +28,7 @@ export function useWorkGroupDrop(dropOf: (key: string) => (() => void) | undefin
 		onDragEnter: handleDragOver,
 		onDragOver: handleDragOver,
 		onDragLeave(event: DragEvent<HTMLElement>) {
-			if (
-				event.relatedTarget instanceof Node &&
-				event.currentTarget.contains(event.relatedTarget)
-			) {
-				return;
-			}
-			if (dragLeftArea(event)) setOver(false);
+			if (dragLeftElement(event)) setOver(false);
 		},
 		onDrop(event: DragEvent<HTMLElement>) {
 			setOver(false);

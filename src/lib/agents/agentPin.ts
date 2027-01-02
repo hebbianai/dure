@@ -117,47 +117,54 @@ export function withAgentPinPlaced(
 		sourceKey,
 		true,
 	]);
-	const previousKeys = Object.keys(pinned);
-	if (
-		pinned[sourceKey] === true &&
-		entries.length === previousKeys.length &&
-		entries.every(([key], index) => key === previousKeys[index])
-	) {
-		return pinned as Record<string, boolean>;
+	const next = Object.fromEntries(entries);
+	if (pinned[sourceKey] === true) {
+		const previousOrder = pinnedAgentKeys(pinned);
+		const nextOrder = pinnedAgentKeys(next);
+		if (
+			previousOrder.length === nextOrder.length &&
+			previousOrder.every((key, index) => key === nextOrder[index])
+		) {
+			return pinned as Record<string, boolean>;
+		}
 	}
-	return Object.fromEntries(entries);
+	return next;
 }
 
-/** Reorders `pinned`'s agent-pin entries to follow `orderedAgentKeys`, keeping
- * non-agent pane pins untouched and never adding or resurrecting removed keys. */
+/** Reorders `pinned`'s agent-pin entries in place to follow `orderedAgentKeys`,
+ * keeping non-agent pane pins in their original slots and never adding or
+ * resurrecting removed keys. Returns `pinned` unchanged when order already matches. */
 export function withAgentPinsOrdered(
 	pinned: PinnedPanes,
 	orderedAgentKeys: readonly string[],
 ): Record<string, boolean> {
-	const paneEntries: [string, boolean][] = [];
-	const agentSet = new Set<string>();
-	const fallbackAgents: string[] = [];
-	for (const [key, on] of Object.entries(pinned)) {
-		if (on !== true) continue;
-		if (isAgentPinKey(key)) {
-			agentSet.add(key);
-			fallbackAgents.push(key);
-		} else {
-			paneEntries.push([key, true]);
-		}
-	}
-	if (agentSet.size === 0) return pinned as Record<string, boolean>;
+	const currentAgents = pinnedAgentKeys(pinned);
+	if (currentAgents.length === 0) return pinned as Record<string, boolean>;
+	const agentSet = new Set(currentAgents);
 	const placed = new Set<string>();
-	const agentEntries: [string, boolean][] = [];
+	const nextAgents: string[] = [];
 	for (const key of orderedAgentKeys) {
 		if (!agentSet.has(key) || placed.has(key)) continue;
 		placed.add(key);
-		agentEntries.push([key, true]);
+		nextAgents.push(key);
 	}
-	for (const key of fallbackAgents) {
-		if (!placed.has(key)) agentEntries.push([key, true]);
+	for (const key of currentAgents) {
+		if (!placed.has(key)) nextAgents.push(key);
 	}
-	return Object.fromEntries([...paneEntries, ...agentEntries]);
+	if (nextAgents.every((key, index) => key === currentAgents[index])) {
+		return pinned as Record<string, boolean>;
+	}
+	let agentIndex = 0;
+	const entries: [string, boolean][] = [];
+	for (const [key, on] of Object.entries(pinned)) {
+		if (on !== true) continue;
+		if (isAgentPinKey(key)) {
+			entries.push([nextAgents[agentIndex++], true]);
+		} else {
+			entries.push([key, true]);
+		}
+	}
+	return Object.fromEntries(entries);
 }
 
 /** `pinned` after an agent's record changed: when another backend runs the

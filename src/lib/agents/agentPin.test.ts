@@ -334,8 +334,9 @@ describe("reordering and placing agent pins (#5685)", () => {
 		expect(pinnedAgents(appended).map(({ agentId }) => agentId)).toEqual(["a", "b", "u"]);
 	});
 
-	it("orders only surviving agent pins while leaving pane pins intact", () => {
+	it("orders only surviving agent pins in place while keeping pane pins in their slots", () => {
 		const pane = panePinKey("desk-1", "term:1");
+		const pane2 = panePinKey("desk-1", "term:2");
 		const a = agentPinKey("local", "a");
 		const b = agentPinKey("local", "b");
 		const c = agentPinKey("local", "c");
@@ -343,11 +344,24 @@ describe("reordering and placing agent pins (#5685)", () => {
 
 		expect(isAgentPinKey(a)).toBe(true);
 		expect(isAgentPinKey(pane)).toBe(false);
-		const pins = { [pane]: true, [a]: true, [b]: true, [c]: true };
+		const pins = { [a]: true, [pane]: true, [b]: true, [pane2]: true, [c]: true };
 		expect(pinnedAgentKeys(pins)).toEqual([a, b, c]);
 
+		// Already matching order returns the exact same reference (no churn).
+		expect(withAgentPinsOrdered(pins, [a, b, c])).toBe(pins);
+
+		// Pane pins stay in their slots while agent-pin slots take the new order.
 		const ordered = withAgentPinsOrdered(pins, [c, gone, a]);
-		expect(Object.keys(ordered)).toEqual([pane, c, a, b]);
+		expect(Object.keys(ordered)).toEqual([c, pane, a, pane2, b]);
 		expect(ordered[gone]).toBeUndefined();
+
+		// Placing A before B when only a pane pin sits between them is a no-op.
+		expect(
+			withAgentPinPlaced(pins, "local", "a", {
+				profile: "local",
+				agentId: "b",
+				position: "before",
+			}),
+		).toBe(pins);
 	});
 });

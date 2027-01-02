@@ -109,9 +109,27 @@ describe("an agent's pin in the store", () => {
 			"e",
 		]);
 
-		// Survives flush + rehydrate (restart / other window reload).
+		// Survives flush + rehydrate (restart / cross-window sync).
 		await durableAppStorage.flush();
-		useStore.setState({ pinnedPanes: {} });
+		const rawSaved = localStorage.getItem(DURABLE_APP_STORE_NAME);
+		expect(rawSaved).toBeTruthy();
+		const persisted = JSON.parse(rawSaved as string) as {
+			state: ReturnType<typeof normalizePersistedState>;
+			version: number;
+		};
+		expect(
+			pinnedAgents(normalizePersistedState(persisted.state).pinnedPanes).map(
+				({ agentId }) => agentId,
+			),
+		).toEqual(["c", "a", "d", "b", "e"]);
+
+		// Simulate another window holding an older order and rehydrating the saved snapshot.
+		useStore.setState({ pinnedPanes: { [agentPinKey("local", "a")]: true } });
+		await durableAppStorage.flush();
+		await durableAppStorage.transact(DURABLE_APP_STORE_NAME, () => ({
+			value: persisted,
+			result: undefined,
+		}));
 		await rehydrateAppStoreFromDurableStorage();
 		expect(pinnedAgents(useStore.getState().pinnedPanes)).toEqual([
 			{ profile: "office", agentId: "c" },
