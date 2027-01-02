@@ -3,7 +3,7 @@ export const platform: Record<string, string> = {
 	"platform.updater.reminder": "Dure {version} 준비됨",
 	"platform.whatsNew.title": "변경 사항",
 	"platform.whatsNew.since": "{version} 이후",
-	"platform.whatsNew.showAll": "{count}개 모두 보기",
+	"platform.whatsNew.more": "{count}개 더 보기",
 	"platform.whatsNew.onlyInternalSince": "{version} 이후에는 내부 변경만 있습니다.",
 	"platform.whatsNew.onlyInternal": "{version}에는 내부 변경만 있습니다.",
 	"platform.whatsNew.area.commandLine": "명령줄",

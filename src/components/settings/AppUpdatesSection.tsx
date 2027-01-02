@@ -9,7 +9,7 @@ import {
 	SettingsSection,
 } from "@/components/settings/SettingsSection";
 import { useGeneralPageState } from "@/components/settings/useGeneralPageState";
-import { WhatsNewDialog } from "@/components/settings/WhatsNewDialog";
+import { WhatsNewList } from "@/components/settings/WhatsNewList";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/lib/i18n";
@@ -23,7 +23,6 @@ import {
 } from "@/lib/platform/updater";
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
-import { useWhatsNew } from "@/lib/updates/useWhatsNew";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 
 export function AppUpdatesSection() {
@@ -36,8 +35,6 @@ export function AppUpdatesSection() {
 	const notice = useUpdateNoticeSnapshot().notices.find(
 		(entry) => entry.sourceRef === APP_UPDATE_SOURCE_REF,
 	);
-	const whatsNew = useWhatsNew(version, true);
-	const [whatsNewOpen, setWhatsNewOpen] = useState(false);
 	// Whether the person takes every version from the Beta feed (#2865).
 	const { ui, setUi } = useGeneralPageState();
 	const beta = getsBetaVersions(ui);
@@ -66,11 +63,6 @@ export function AppUpdatesSection() {
 				}
 				align="center"
 			>
-				{whatsNew?.listed && (
-					<Button type="button" variant="ghost" onClick={() => setWhatsNewOpen(true)}>
-						{t("platform.whatsNew.title")}
-					</Button>
-				)}
 				{!worktreeRelease && (
 					<Button
 						type="button"
@@ -86,7 +78,7 @@ export function AppUpdatesSection() {
 					</Button>
 				)}
 			</SettingRow>
-			<WhatsNewDialog version={version} open={whatsNewOpen} onOpenChange={setWhatsNewOpen} />
+			{version && <WhatsNewList version={version} />}
 			{worktreeRelease && (
 				<p className="text-xs text-muted-foreground">
 					{t("settings.general.appUpdates.worktreeRebuild")}

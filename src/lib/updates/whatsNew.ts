@@ -10,8 +10,6 @@ export interface WhatsNewEntry {
 	pr: number;
 	area: WhatsNewArea;
 	text: string;
-	/** A fix or a speed-up. New things come before these. */
-	fix?: true;
 }
 
 /** What changed from the version a person had, `since`, up to the `installed`
@@ -31,10 +29,8 @@ export function whatsNewSince(
 	});
 }
 
-/** The areas that have entries, each with its new things before its fixes. */
+/** The areas that have entries, each newest first as the build lists them. */
 export function whatsNewByArea(entries: readonly WhatsNewEntry[]) {
-	return WHATS_NEW_AREAS.map((area) => {
-		const here = entries.filter((entry) => entry.area === area);
-		return { area, entries: [...here.filter((entry) => !entry.fix), ...here.filter((entry) => entry.fix)] };
-	}).filter((group) => group.entries.length > 0);
+	return WHATS_NEW_AREAS.map((area) => ({ area, entries: entries.filter((entry) => entry.area === area) }))
+		.filter((group) => group.entries.length > 0);
 }

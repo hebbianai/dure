@@ -70,7 +70,7 @@ describe("what an entry says", () => {
       text: "A paired phone gets its servers, and Settings shows how far it is",
     });
     expect(read("fix(agents): tell the parent once when a child goes quiet for an hour (#5640) (#5699)")).toEqual({
-      version: "0.3.2", pr: 5699, area: "work", fix: true,
+      version: "0.3.2", pr: 5699, area: "work",
       text: "Tell the parent once when a child goes quiet for an hour",
     });
   });
@@ -103,6 +103,7 @@ describe("what stays out", () => {
   it.each([
     ["chore(release): reconcile versions through v0.3.179 (#5705)", "type"],
     ["refactor(phone): the phone's unused Git actions are gone from phone and computer (#5634) (#5672)", "type"],
+    ["perf(chat): long conversations open faster (#12)", "type"],
     ["Keep Agent lists responsive while large Chats reconnect (#5523)", "type"],
     ["macOS: opt-in AssociatedBundleIdentifiers for session starter (#5571)", "type"],
     ["Managed hook reporter: report error class, not the message (#2195)", "type"],
@@ -161,7 +162,7 @@ describe("the author's line", () => {
       read("chore(hmux): cut the idle wake (#12)", { body: "Why.\n\nWhat's new: terminals use less battery.\n\nMore.", files: ["scripts/a.mjs"] }),
     ).toEqual({ version: "0.3.2", pr: 12, area: "elsewhere", text: "Terminals use less battery" });
     expect(read("fix(chat): x (#12)", { body: "**What’s new:** Long conversations open at once." })).toMatchObject({
-      area: "work", fix: true, text: "Long conversations open at once",
+      area: "work", text: "Long conversations open at once",
     });
   });
 
@@ -259,11 +260,11 @@ describe("it never stops anything", () => {
 });
 
 describe("the release page", () => {
-  const entry = (pr, text, more) => ({ version: "0.3.2", pr, area: "work", text, ...more });
+  const entry = (pr, text) => ({ version: "0.3.2", pr, area: "work", text });
 
-  it("lists new things before fixes, each with its pull request", () => {
-    expect(releasePageLines([entry(3, "A fix", { fix: true }), entry(2, "Something new")])).toBe(
-      "- Something new ([#2](https://github.com/hebbianai/dure/pull/2))\n- A fix ([#3](https://github.com/hebbianai/dure/pull/3))\n",
+  it("lists the entries as they come, newest first, each with its pull request", () => {
+    expect(releasePageLines([entry(3, "A fix"), entry(2, "Something new")])).toBe(
+      "- A fix ([#3](https://github.com/hebbianai/dure/pull/3))\n- Something new ([#2](https://github.com/hebbianai/dure/pull/2))\n",
     );
     expect(releasePageLines([])).toBe("");
   });

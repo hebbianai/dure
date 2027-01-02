@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { Popover } from "radix-ui";
+import { type ReactNode, useEffect, useState } from "react";
 import { AgentUpdateDialog } from "@/components/agents/AgentUpdateDialog";
 import {
   AgentUpdateAutomatic,
@@ -20,7 +21,7 @@ import {
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { LocalNetworkNotice } from "@/components/settings/LocalNetworkNotice";
 import { SignInExpiryNotice } from "@/components/settings/SignInExpiryNotice";
-import { WhatsNewDialog } from "@/components/settings/WhatsNewDialog";
+import { WhatsNewPopoverContent } from "@/components/settings/WhatsNewList";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { useLocalNetworkNotice } from "@/lib/settings/useLocalNetworkNotice";
 import { useSignInExpiryNotice } from "@/lib/usage/useSignInExpiryNotice";
@@ -172,6 +173,41 @@ function SecretEndNotice({ notice }: { notice: SecretEnd }) {
   );
 }
 
+const VERSION_ACTION_CLASS = "text-meta font-normal";
+
+/** One small line about Dure's own version: a newer one is ready, or this one
+ * was installed. */
+function VersionLine({
+  line,
+  action,
+  anchor: Anchor = "div",
+}: {
+  line: Pick<
+    NonNullable<ReturnType<typeof useAppUpdateReminder>>,
+    "observe" | "before" | "version" | "after" | "dismiss"
+  >;
+  action?: ReactNode;
+  /** What holds the list that the line opens. */
+  anchor?: typeof Popover.Anchor | "div";
+}) {
+  return (
+    <CornerNotice className="w-fit max-w-[min(24rem,calc(100vw-2.5rem))]">
+      <Anchor>
+        <Alert
+          ref={line.observe}
+          surface="toast"
+          tone="neutral"
+          className="gap-2"
+          dismiss={{ label: t("common.close"), onClick: line.dismiss }}
+          action={action}
+        >
+          {line.before}<span className="font-medium">{line.version}</span>{line.after}
+        </Alert>
+      </Anchor>
+    </CornerNotice>
+  );
+}
+
 /** Render one update action at bottom-right, the restart band, and — unless
  * the window places BriefToasts itself — the brief toasts at bottom-centre.
  * Each window root mounts one instance; only the main window publishes updates.
@@ -223,11 +259,11 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // Disk pressure, older agents and ending sign-ins can affect work in progress.
   // The optional telemetry question can wait until the person puts them away.
   const visible = useDocumentVisible();
-  const held = !visible || modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk || signInExpiry;
+  const covered = modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk || signInExpiry;
+  const held = !visible || covered;
   const reminder = useAppUpdateReminder(mainWindow, updates, held);
-  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   // What an update brought, unless a newer version is ready.
-  const installed = useInstalledUpdate(mainWindow, held, reminder !== null, () => setWhatsNewOpen(true));
+  const installed = useInstalledUpdate(mainWindow, { visible, covered, ready: reminder !== null });
   const versionLine = reminder ?? installed.line;
   const versionLineHere = reminder !== null || installed.takesCorner;
   return (
@@ -305,25 +341,34 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       ) : null}
       {mainWindow && (
         <div aria-live={versionLine?.silent ? "off" : "polite"} aria-relevant="additions">
-          {versionLine && (
-            <CornerNotice key={reminder ? "ready" : "installed"} className="w-fit max-w-[min(24rem,calc(100vw-2.5rem))]">
-              <Alert
-                ref={versionLine.observe}
-                surface="toast"
-                tone="neutral"
-                className="gap-2"
-                dismiss={{ label: t("common.close"), onClick: versionLine.dismiss }}
+          {reminder ? (
+            <VersionLine
+              key="ready"
+              line={reminder}
+              action={
+                <Button size="xs" variant="ghost" className={VERSION_ACTION_CLASS} onClick={reminder.run}>
+                  {reminder.label}
+                </Button>
+              }
+            />
+          ) : installed.line?.list ? (
+            <Popover.Root {...installed.line.list}>
+              <VersionLine
+                key="installed"
+                line={installed.line}
+                anchor={Popover.Anchor}
                 action={
-                  versionLine.label && (
-                    <Button size="xs" variant="ghost" className="text-meta font-normal" onClick={versionLine.run}>
-                      {versionLine.label}
+                  <Popover.Trigger asChild>
+                    <Button size="xs" variant="ghost" className={VERSION_ACTION_CLASS}>
+                      {installed.line.label}
                     </Button>
-                  )
+                  </Popover.Trigger>
                 }
-              >
-                {versionLine.before}<span className="font-medium">{versionLine.version}</span>{versionLine.after}
-              </Alert>
-            </CornerNotice>
+              />
+              <WhatsNewPopoverContent version={installed.line.version} />
+            </Popover.Root>
+          ) : (
+            installed.line && <VersionLine key="installed" line={installed.line} />
           )}
         </div>
       )}
@@ -333,9 +378,6 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
           hidden={held || versionLineHere}
         />
       ) : null}
-      {mainWindow && (
-        <WhatsNewDialog version={installed.version} open={whatsNewOpen} onOpenChange={setWhatsNewOpen} />
-      )}
       {mainWindow && <TelemetryNotice hidden={held || versionLineHere || localNetwork} />}
       {brief ? <BriefToasts className="fixed inset-x-0 bottom-4" /> : null}
     </>

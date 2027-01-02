@@ -29,7 +29,7 @@ export const platformEnglishTranslations: Record<string, string> = {
 	"platform.updater.installed": "Dure {version} is installed",
 	"platform.whatsNew.title": "What's new",
 	"platform.whatsNew.since": "Since {version}",
-	"platform.whatsNew.showAll": "Show all {count}",
+	"platform.whatsNew.more": "{count} more",
 	"platform.whatsNew.onlyInternalSince": "Only internal changes since {version}.",
 	"platform.whatsNew.onlyInternal": "Only internal changes in {version}.",
 	"platform.whatsNew.area.commandLine": "Command line",

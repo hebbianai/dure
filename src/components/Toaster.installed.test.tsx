@@ -28,6 +28,10 @@ const prefs = () => useStore.getState().uiPrefs.appUpdateReminder;
 const line = () => screen.queryByText((_, element) =>
 	element?.getAttribute("data-slot") === "alert-description" && /^Dure /.test(element.textContent ?? ""))?.textContent ?? null;
 const button = (name: string) => screen.queryByRole("button", { name });
+const QUESTION: folderEvents.FolderQuestion = {
+	operationId: "run", folder: "/repo", provider: "claude", account: null, agentName: "review",
+	askedBy: null, askedAtMs: 1, accountGone: false, schedule: null,
+};
 const settle = () => act(async () => {
 	await vi.dynamicImportSettled();
 	await vi.advanceTimersByTimeAsync(0);
@@ -94,12 +98,14 @@ it("says once what is installed and shows what changed since the version before,
 	expect(screen.getByText("0.3.179").closest("[aria-live]")?.getAttribute("aria-live")).toBe("polite");
 	fireEvent.click(button("What's new")!);
 	await settle();
+	// The line stays as long as its list does.
+	expect(line()).toBe("Dure 0.3.179 is installed");
 	const dialog = screen.getByRole("dialog", { name: "What's new" });
 	expect(within(dialog).getByText("Since 0.3.176")).toBeTruthy();
 	expect(within(dialog).getAllByRole("link").map((link) => link.textContent)).toEqual(
 		built.whatsNewEntries.slice(0, 3).map(({ text }) => text),
 	);
-	fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+	fireEvent.keyDown(dialog, { key: "Escape" });
 	await settle();
 	expect(screen.queryByRole("dialog")).toBeNull();
 	expect(line()).toBeNull();
@@ -131,6 +137,37 @@ it("comes back silently after a reload of the window while it was open", async (
 	expect(screen.getByText("0.3.179").closest("[aria-live]")?.getAttribute("aria-live")).toBe("off");
 });
 
+it("is over once its list was opened, also after a reload", async () => {
+	const view = await start("0.3.179");
+	fireEvent.click(button("What's new")!);
+	await settle();
+	view.unmount();
+	render(<Toaster />);
+	await settle();
+	expect(line()).toBeNull();
+});
+
+it("keeps its list behind another window and gives the corner to an agent's question for good", async () => {
+	const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+	const questions = vi.mocked(folders.useFolderQuestions);
+	const view = await start("0.3.179");
+	fireEvent.click(button("What's new")!);
+	await settle();
+	visibility.mockReturnValue("hidden");
+	act(() => void document.dispatchEvent(new Event("visibilitychange")));
+	expect(screen.getByRole("dialog", { name: "What's new" })).toBeTruthy();
+	visibility.mockReturnValue("visible");
+	act(() => void document.dispatchEvent(new Event("visibilitychange")));
+	questions.mockReturnValue([QUESTION]);
+	view.rerender(<Toaster />);
+	await settle();
+	expect(screen.queryByRole("dialog", { name: "What's new" })).toBeNull();
+	questions.mockReturnValue([]);
+	view.rerender(<Toaster />);
+	await settle();
+	expect(line()).toBeNull();
+});
+
 it("survives a restart before it was seen", async () => {
 	await start("0.3.179", { loading: true });
 	expect(line()).toBeNull();
@@ -150,10 +187,7 @@ it("shows in the main window only, and another window spends nothing", async () 
 });
 
 it("waits behind an agent's question without being spent", async () => {
-	const questions = vi.mocked(folders.useFolderQuestions).mockReturnValue([{
-		operationId: "run", folder: "/repo", provider: "claude", account: null, agentName: "review",
-		askedBy: null, askedAtMs: 1, accountGone: false, schedule: null,
-	}]);
+	const questions = vi.mocked(folders.useFolderQuestions).mockReturnValue([QUESTION]);
 	const view = await start("0.3.179");
 	expect(line()).toBeNull();
 	expect(prefs()?.unsaid).toBe(true);
@@ -211,11 +245,13 @@ it("shows an existing user with nothing remembered the installed version only", 
 	expect(screen.getAllByRole("link")).toHaveLength(1);
 });
 
-it("still says what is installed when nothing in it is for the person, or the build has no list", async () => {
+it("says so in the list when nothing in it is for the person, and offers none in a build without", async () => {
 	built.whatsNewEntries = built.whatsNewEntries.slice(3);
 	await start("0.3.179");
 	expect(line()).toBe("Dure 0.3.179 is installed");
-	expect(button("What's new")).toBeNull();
+	fireEvent.click(button("What's new")!);
+	await settle();
+	expect(screen.getByText("Only internal changes since 0.3.176.")).toBeTruthy();
 	built.whatsNewEntries = [];
 	await start("0.3.180");
 	expect(line()).toBe("Dure 0.3.180 is installed");

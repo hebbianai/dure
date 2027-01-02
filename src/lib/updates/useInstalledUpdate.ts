@@ -10,14 +10,21 @@ const OPEN = "dure:open-installed-update";
 
 /** "Dure {version} is installed", once after each update. The line counts as
  * said when it was on screen; until somebody closes it, it only steps aside
- * for what comes first. `ready`, the line about a newer version, ends it. */
-export function useInstalledUpdate(main: boolean, held: boolean, ready: boolean, openWhatsNew: () => void) {
+ * for what comes first, `covered`. `ready`, the line about a newer version,
+ * ends it, and so does opening its list: the line then stays only to hold the
+ * list, also while the window is out of sight behind a pull request. */
+export function useInstalledUpdate(
+	main: boolean,
+	{ visible, covered, ready }: { visible: boolean; covered: boolean; ready: boolean },
+) {
 	const version = useBackendCompatibilityStore((s) => main && s.compatibility?.backend?.packageVersion);
 	const saved = useStore((s) => s.uiPrefs.appUpdateReminder);
 	const [open, setOpen] = useState(() => (main ? readOpenLine(OPEN) : null));
 	const [announcing, setAnnouncing] = useState(false);
+	const [listOpen, setListOpen] = useState(false);
 	const record = version && saved?.version === version && !worktreeReleaseProfile() ? saved : undefined;
 	const due = !!record && (record.unsaid === true || open === version);
+	const held = covered || (!visible && !listOpen);
 	const takesCorner = due && !held && !ready;
 	const whatsNew = useWhatsNew(version || null, takesCorner);
 
@@ -32,16 +39,16 @@ export function useInstalledUpdate(main: boolean, held: boolean, ready: boolean,
 
 	useEffect(() => {
 		if (held) setAnnouncing(false);
-		if (!ready || !open) return;
+		if (!(ready && open) && !(covered && listOpen)) return;
 		setOpen(null);
+		setListOpen(false);
 		keepOpenLine(OPEN, null);
-	}, [held, ready, open]);
+	}, [held, covered, ready, open, listOpen]);
 
 	// The corner is taken while the list loads, so nothing flashes before it.
-	if (!takesCorner || !whatsNew) return { version: version || null, takesCorner, line: null };
+	if (!takesCorner || !whatsNew) return { takesCorner, line: null };
 	const [before, after] = tAround("platform.updater.installed", "version");
 	return {
-		version: record.version,
 		takesCorner,
 		line: {
 			silent: open === version && !announcing,
@@ -49,12 +56,19 @@ export function useInstalledUpdate(main: boolean, held: boolean, ready: boolean,
 			before,
 			version: record.version,
 			after,
-			label: whatsNew.entries.length > 0 ? t("platform.whatsNew.title") : undefined,
+			label: t("platform.whatsNew.title"),
 			dismiss: () => say(false),
-			run: () => {
-				say(false);
-				openWhatsNew();
-			},
+			/** Absent in a build without a list. */
+			list: whatsNew.listed
+				? {
+						open: listOpen,
+						onOpenChange: (next: boolean) => {
+							say(next);
+							setListOpen(next);
+							if (next) keepOpenLine(OPEN, null);
+						},
+					}
+				: undefined,
 		},
 	};
 }

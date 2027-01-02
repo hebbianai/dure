@@ -105,24 +105,22 @@ describe("General app updates", () => {
 		expect(mocks.relaunch).not.toHaveBeenCalled();
 	});
 
-	it("offers What's new beside the version, with the list that began at the last update", async () => {
+	it("shows under the version what changed since the one before", async () => {
 		const entry = (version: string, pr: number): WhatsNewEntry => ({ version, pr, area: "work", text: `Change ${pr}` });
 		built.whatsNewEntries = [entry("91.2.3", 3), entry("91.2.2", 2), entry("91.2.1", 1)];
 		useStore.getState().setUiPrefs({ appUpdateReminder: { version: "91.2.3", firstSeenAt: 1, since: "91.2.1" } });
 		render(<AppUpdatesSection />);
 		await act(() => vi.dynamicImportSettled());
-		fireEvent.click(screen.getByRole("button", { name: "What's new" }));
-		await act(() => vi.dynamicImportSettled());
-		const dialog = screen.getByRole("dialog", { name: "What's new" });
-		expect(within(dialog).getAllByRole("link").map((link) => link.textContent)).toEqual(["Change 3", "Change 2"]);
+		expect(screen.getByText("Since 91.2.1")).toBeTruthy();
+		expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Change 3", "Change 2"]);
 		useStore.getState().setUiPrefs({ appUpdateReminder: undefined });
 	});
 
-	it("offers no What's new in a build without a list", async () => {
+	it("shows no list in a build without one", async () => {
 		render(<AppUpdatesSection />);
 		await act(() => vi.dynamicImportSettled());
 		expect(screen.getByText("91.2.3")).toBeTruthy();
-		expect(screen.queryByRole("button", { name: "What's new" })).toBeNull();
+		expect(screen.queryByText(/internal|Since/)).toBeNull();
 	});
 
 	it("keeps a failed check local and retries without claiming the 404 feed is current", async () => {

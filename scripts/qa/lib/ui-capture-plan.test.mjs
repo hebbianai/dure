@@ -24,7 +24,7 @@ describe("ui:capture arguments", () => {
 
   it("shows what an update brought in both languages and themes", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["whats-new"]);
-    for (const scene of ["line", "short", "long", "narrow", "settings"]) {
+    for (const scene of ["line", "three", "internal", "narrow", "settings"]) {
       for (const lang of ["", "-ko"]) {
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: scene + lang, theme });
       }

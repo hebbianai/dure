@@ -101,7 +101,7 @@ function readChange({ title, body, files }, version) {
   if (said !== undefined) {
     if (/^\W*none\W*$/i.test(said)) return { out: "author" };
   } else {
-    if (!["feat", "fix", "perf"].includes(type)) return { out: "type" };
+    if (!["feat", "fix"].includes(type)) return { out: "type" };
     if (files.every((file) => DEVELOPER_FILE.some((pattern) => pattern.test(file)))) return { out: "files" };
     if (!areaOf(scope)) return { out: "scope" };
   }
@@ -113,8 +113,6 @@ function readChange({ title, body, files }, version) {
       pr: Number(number[1]),
       area: areaOf(scope) ?? "elsewhere",
       text: words,
-      // New things come before these where the list is shown.
-      ...(type === "fix" || type === "perf" ? { fix: true } : {}),
     },
   };
 }
@@ -235,12 +233,11 @@ function literal(text) {
     .replace(/^(\d+)([.)])|^([-+=])/, (_, number, mark, bullet) => (bullet ? `\\${bullet}` : `${number}\\${mark}`));
 }
 
-/** The release page's list of `entries`, or "". */
+/** The release page's list of `entries`, newest first, or "". */
 export function releasePageLines(entries) {
-  const ordered = [...entries.filter((entry) => !entry.fix), ...entries.filter((entry) => entry.fix)];
-  const lines = ordered
+  const lines = entries
     .slice(0, PAGE_ENTRIES)
     .map(({ pr, text }) => `- ${literal(text.replace(/\s+/g, " "))} ([#${pr}](https://github.com/${RELEASE_REPOSITORY}/pull/${pr}))\n`);
-  const more = ordered.length - lines.length;
+  const more = entries.length - lines.length;
   return lines.join("") + (more > 0 ? `- And ${more} more ${more === 1 ? "change" : "changes"}\n` : "");
 }

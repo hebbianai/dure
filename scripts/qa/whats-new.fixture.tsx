@@ -1,9 +1,8 @@
 // What an update brought (#5714), over the canned backend of `pnpm ui:capture`:
-// the line in the corner, the What's new dialog and its place in Settings.
+// the line in the corner, the list that it opens and the same list in Settings.
 // `?scene=` picks the state (`-ko` renders in Korean).
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { WhatsNewDialog } from "@/components/settings/WhatsNewDialog";
 import { AppUpdatesSection } from "@/components/settings/AppUpdatesSection";
 import { Toaster } from "@/components/Toaster";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
@@ -20,19 +19,28 @@ const asked = new URLSearchParams(location.search).get("scene") ?? "line";
 const lang = asked.endsWith("-ko") ? "ko" : "en";
 const scene = asked.replace(/-ko$/, "");
 const version = "0.3.179";
-const since = scene === "short" ? "0.3.176" : scene === "internal" ? "0.3.178" : "0.3.161";
+/** "three" is three versions with two groups, the other scenes eighteen versions. */
+const since = scene === "three" ? "0.3.176" : scene === "internal" ? "0.3.178" : "0.3.161";
+const entries =
+	scene === "three"
+		? ENTRIES.filter(({ area }) => area === "work" || area === "phone").map((entry, at) => ({ ...entry, version: `0.3.${179 - Math.min(2, Math.floor(at / 6))}` }))
+		: scene === "internal"
+			? ENTRIES.filter((entry) => entry.version !== version)
+			: ENTRIES;
 
-/** Presses Show all, as a person does. */
-function ShowAll() {
+/** Opens the line's list as a person does, and then each group's rest. */
+function Press({ unfold }: { unfold: boolean }) {
 	useEffect(() => {
 		const timer = setInterval(() => {
-			const button = document.querySelector<HTMLElement>('[role="dialog"] > button[data-variant="outline"]');
+			const button = document.querySelector<HTMLElement>(
+				'[aria-haspopup="dialog"][data-state="closed"], [role="dialog"] section button[data-variant="ghost"]',
+			);
 			if (!button) return;
-			clearInterval(timer);
+			if (!unfold) clearInterval(timer);
 			button.click();
 		}, 50);
 		return () => clearInterval(timer);
-	}, []);
+	}, [unfold]);
 	return null;
 }
 
@@ -53,7 +61,7 @@ async function render() {
 	setLang(lang);
 	document.documentElement.lang = lang;
 	// A page served from the checkout has an empty list: fill it as a build does.
-	(whatsNewEntries as WhatsNewEntry[]).push(...(scene === "internal" ? [] : ENTRIES));
+	(whatsNewEntries as WhatsNewEntry[]).push(...entries);
 	useStore.getState().setUiPrefs({
 		onboardingDismissed: true,
 		appUpdateReminder: { version, since, firstSeenAt: Date.now(), unsaid: true },
@@ -65,14 +73,8 @@ async function render() {
 	});
 	createRoot(document.getElementById("root") as HTMLElement).render(
 		<main className="min-h-screen bg-background p-6 text-foreground">
-			{scene.endsWith("line") ? (
-				<Toaster />
-			) : scene === "settings" ? (
-				<AppUpdatesSection />
-			) : (
-				<WhatsNewDialog version={version} open onOpenChange={() => {}} />
-			)}
-			{scene === "all" && <ShowAll />}
+			{scene === "settings" ? <AppUpdatesSection /> : <Toaster />}
+			{scene !== "settings" && !scene.endsWith("line") && <Press unfold={scene === "all"} />}
 		</main>,
 	);
 }
