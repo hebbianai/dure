@@ -107,23 +107,16 @@ fn clean(text: &str, facts: &Facts, known: &HashSet<Search<'_>>) -> (String, i64
                 } else {
                     9
                 };
-                let len = facts
+                // This computer's own home can hold more folders, and its drive can be written in other ways.
+                let from = facts
                     .home
                     .as_deref()
-                    .filter(|h| {
-                        value
-                            .strip_prefix(*h)
-                            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['/', '\\']))
-                    })
-                    .map_or_else(
-                        || {
-                            value
-                                .get(prefix..)
-                                .and_then(|s| s.find(['/', '\\']))
-                                .map_or(value.len(), |i| i + prefix)
-                        },
-                        str::len,
-                    );
+                    .and_then(|home| own_home(value, home))
+                    .unwrap_or(prefix);
+                let len = value
+                    .get(from..)
+                    .and_then(|rest| rest.find(['/', '\\']))
+                    .map_or(value.len(), |i| from + i);
                 add(value, len, "[home folder]");
                 continue;
             }
@@ -584,6 +577,25 @@ mod tests {
             clean("/home/fakemarker/app", &facts, &HashSet::new()).0,
             "[home folder]/app"
         );
+    }
+
+    #[test]
+    fn this_computers_home_is_removed_however_its_drive_is_written() {
+        let facts = Facts {
+            home: Some("C:\\Users\\Fake Marker".into()),
+            ..Facts::default()
+        };
+        for home in [
+            "C:\\Users\\Fake Marker",
+            "/c/Users/Fake Marker",
+            "/cygdrive/c/Users/Fake Marker",
+            "/mnt/c/Users/Fake Marker",
+        ] {
+            let (output, count) = clean(&format!("See {home}/app"), &facts, &HashSet::new());
+            assert_eq!((output.as_str(), count), ("See [home folder]/app", 1));
+            let (output, _) = clean(&format!("See {home}.old/app"), &facts, &HashSet::new());
+            assert_eq!(output, "See [home folder]/app");
+        }
     }
 
     #[test]
