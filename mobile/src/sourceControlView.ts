@@ -4,12 +4,8 @@
  *
  * # One screen: the changes, and a commit
  *
- * The owner cut this surface down to two things (2026-09-04): see what changed,
- * and commit some of it. The tabs, the commit list and its detail, the branch
- * switcher, push and the pull-request form are gone — a branch is switched
- * and pushed from a laptop, where the consequences are visible. What is left
- * is the frame above, drawn as it stands: the branch card, the rows, and the
- * commit button.
+ * The phone shows changes and commits selected files. Branch management stays
+ * on the laptop where the consequences are visible.
  *
  * # Why the list sits on the pane
  *
@@ -239,10 +235,7 @@ function header(model: SourceControlModel, actions: SourceControlActions): HTMLE
  * The branch card. Figma 3042:80841 — the owner's pick over the blocked-banner
  * variant in 81248.
  *
- * The mockup fills it with five facts. Four now arrive; the fifth (the PR row)
- * is drawn but inert. A slot whose value has not come back stays empty rather
- * than holding a plausible number — "0 behind" and "14 changed" are each a
- * claim about a repository, and a wrong one is worse here than a missing one.
+ * Show counts only when the repository supplied them.
  */
 function branchCard(model: SourceControlModel): HTMLElement {
   const card = element("div", "scm__card");
