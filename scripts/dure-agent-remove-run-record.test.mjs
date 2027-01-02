@@ -37,35 +37,74 @@ function stopWith(results, runs = [run]) {
       resolveBackend: async () => backend, requestBackend, environment: {} }) };
 }
 
-describe("removing a Run the app has not opened", () => {
-  it("reads an unopened Run on the selected backend for a named removal preview", async () => {
-    const f = stopWith({});
-    const requestApp = vi.fn();
-    const report = await collectAgentRemoval({
-      selector: run.name, preview: true, backendId: "remote", registry: { state: "available", agents: [] },
-      appServer: { port: 1, token: "t", capabilities: ["hmux.stop.preview_v1"] }, requestApp,
-      resolveBackend: async () => ({ profile: { id: "remote" } }), requestBackend: f.requestBackend,
+describe("removing only on the selected backend", () => {
+  const appServer = { port: 1, token: "t", capabilities: ["hmux.stop.preview_v1"] };
+  const remote = { profile: { id: "remote", transport: { kind: "ssh" } } };
+  const local = { name: run.name, id: "agent-here", sessionId: "session-here" };
+
+  it.each([{ state: "invalid" }, { state: "available", agents: [] }])(
+    "never sends a bare name with a $state list missing the local namesake", async (registry) => {
+      const f = stopWith({ "dispatch.stop.status": stopResult({ status: "workspace_preserved", runtime: {} }, 3) });
+      const requestApp = vi.fn(async () => Response.json(appReceipt, { status: 409 }));
+      const request = { selector: run.name, backendId: "remote", registry, appServer, requestApp,
+        resolveBackend: async () => remote, requestBackend: f.requestBackend, environment: {} };
+      const preview = await collectAgentRemoval({ ...request, preview: true });
+      expect(preview).toMatchObject({ ok: true, preview: { agentId: run.agentId, backendProfileId: "remote" } });
+      expect(await collectAgentRemoval({ ...request, expected: preview.preview })).toMatchObject({ ok: true });
+      const exact = { agentId: run.agentId, backendProfileId: "remote" };
+      expect(requestApp.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+        exact, { ...exact, confirm: true, expected: preview.preview },
+      ]);
     });
-    expect(report).toMatchObject({ ok: true, preview: { agentId: run.agentId, backendProfileId: "remote" } });
+
+  it.each([local.id, local.sessionId, local.name])("refuses %s on another backend and names the right one", async (selector) => {
+    const f = stopWith({}, []);
+    const requestApp = vi.fn();
+    const result = await collectAgentRemoval({ selector, backendId: "remote", registry: { state: "available", agents: [local] },
+      appServer, requestApp, resolveBackend: async () => remote, requestBackend: f.requestBackend });
+    expect(result).toMatchObject({ ok: false, error: { code: "agent_on_other_backend" } });
+    expect(result.error.message).toContain("--backend local");
+    expect(requestApp).not.toHaveBeenCalled();
+    expect(f.operations().every((operation) => operation === "agent_spawn.list")).toBe(true);
+  });
+
+  it("uses the exact listed Agent and backend even with an older app", async () => {
+    const f = stopWith({});
+    const requestApp = vi.fn(async () => Response.json({ ok: true, agent: { id: local.id }, stop: {} }));
+    const report = await collectAgentRemoval({
+      selector: local.sessionId, backendId: "local", registry: { state: "available", agents: [local] },
+      appServer: { port: 1, token: "t" }, requestApp, environment: {},
+      resolveBackend: async () => backend, requestBackend: f.requestBackend,
+    });
+    expect(report.ok).toBe(true);
+    expect(JSON.parse(requestApp.mock.calls[0][1].body)).toEqual({ agentId: local.id, backendProfileId: "local", confirm: true });
+  });
+
+  it("also rejects an exact ID in a batch on the wrong backend", async () => {
+    const requestApp = vi.fn();
+    const result = await collectAgentRemoval({ agentId: local.id, backendId: "remote", appServer, requestApp,
+      loadRegistry: () => ({ state: "available", agents: [local] }) });
+    expect(result).toMatchObject({ ok: false, error: { code: "agent_on_other_backend" } });
     expect(requestApp).not.toHaveBeenCalled();
   });
 
-  it("includes an open draft when previewing by Run operation ID", async () => {
+  it.each([run.operationId, run.agentId])("includes an open draft when previewing by %s", async (selector) => {
     const f = stopWith({});
     const requestApp = vi.fn(async (_url, init) => {
       const body = JSON.parse(init.body);
       return Response.json({ ok: true, preview: { ...body, source: "app" }, unsent: { queued: 0, draft: true } });
     });
     const report = await collectAgentRemoval({
-      selector: run.operationId, preview: true, backendId: "local", registry: { state: "available", agents: [] },
-      appServer: { port: 1, token: "t", capabilities: ["hmux.stop.preview_v1"] }, requestApp,
+      selector, preview: true, backendId: "local", registry: { state: "available", agents: [] }, appServer, requestApp,
       resolveBackend: async () => backend, requestBackend: f.requestBackend,
     });
     expect(report).toMatchObject({ ok: true, unsent: { draft: true },
       preview: { source: "app", agentId: run.agentId, backendProfileId: "local" } });
     expect(f.operations()).toEqual(["agent_spawn.list"]);
   });
+});
 
+describe("removing a Run the app has not opened", () => {
   it("previews without confirming or discarding a Run that might never have started", async () => {
     const f = stopWith({}, [{ ...run, launchState: "failed" }]);
     const sent = [];

@@ -893,7 +893,9 @@ describe("Dure Hmux IDE CLI", () => {
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, agent: { id: "agent-scheduled-1" },
       dispatchStop: { status: "workspace_preserved", workspaceDisposition: "preserve" } });
-    expect(appRequests).toEqual([{ url: "/hmux/stop", body: { name: "agent-scheduled-1", confirm: true } }]);
+    // The app has no preview capability. A name alone could match a local
+    // Agent, so the unlisted Run stays on the selected backend throughout.
+    expect(appRequests).toEqual([]);
     expect(readFileSync(root.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation))
       .toEqual(["agent_spawn.list", "dispatch.stop.status", "dispatch.stop.preview", "dispatch.stop.apply"]);
   });

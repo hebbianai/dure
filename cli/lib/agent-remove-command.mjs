@@ -124,6 +124,12 @@ export function agentEndRequest(options) {
     ...(options.targetPanelId ? { targetPanelId: options.targetPanelId } : {}) };
 }
 
+export function onOtherBackend(agent, backendId) {
+  const placed = agentNamedBackend(agent);
+  return { code: "agent_on_other_backend", message: `${agentDisplayName(agent) ?? agent.id} doesn't run on backend ${backendId}. ` +
+    `Repeat the command ${placed ? `with --backend ${placed}` : "without --backend"}.` };
+}
+
 const NO_APP_PRESENTATION = new Set(["pane_not_found", "app_server_not_found"]);
 
 /** Stands in for the app's answer on a host that runs no Dure app, such as a
@@ -175,11 +181,20 @@ async function requestAppStop(appServer, { selector, targetPanelId, agentId, bac
  * through its Run record on the backend `resolveBackend` selects. `dure
  * remove` and every bulk removal go through here. */
 export async function collectAgentRemoval(options) {
-  if (options.agentId) return removeSelectedAgent(options);
   const { selector: typed, targetPanelId, resolveBackend: selectBackend, registry, backendId,
     requestBackend = performBackendProfileRequest } = options;
+  const onBackend = (agent) => backendId === undefined || (agentPlacement(agent) ?? "local") === backendId;
+  if (options.agentId) {
+    if (backendId !== undefined && !options.cleanup) {
+      const listed = (registry ?? options.loadRegistry?.())?.agents?.filter((agent) => agent.id === options.agentId);
+      if (listed?.length === 1 && !onBackend(listed[0])) {
+        return agentStopReport({ ok: false, error: onOtherBackend(listed[0], backendId) }, true);
+      }
+    }
+    return removeSelectedAgent(options);
+  }
   const selected = new Map();
-  const resolveBackend = (id) => {
+  const resolveBackend = (id = backendId) => {
     if (!selected.has(id)) selected.set(id, Promise.resolve().then(() => selectBackend(id)));
     return selected.get(id);
   };
@@ -202,12 +217,17 @@ export async function collectAgentRemoval(options) {
     selector: typed, registry: now, backend, requestBackend, retry }))
     .catch(() => ({}));
   if (whole.error) return agentStopReport({ ok: false, error: whole.error }, true);
-  const onScoped = (agent) => backendId === undefined || (agentPlacement(agent) ?? "local") === backendId;
-  const named = whole.agentId || (targetPanelId && backendId === undefined) ? [] : matchingAgents(now, typed).filter(onScoped);
-  if (targetPanelId && backendId !== undefined) {
-    if (named.length !== 1) return agentStopReport(removalChanged(), true);
-    return removeSelectedAgent({ ...options, resolveBackend, agentId: named[0].id });
+  const listed = matchingAgents(now, whole.agentId ?? typed);
+  const here = listed.filter(onBackend);
+  const elsewhere = here.length === 0 && listed.length === 1 ? listed[0] : undefined;
+  if (elsewhere && (targetPanelId || whole.agentId || typed === elsewhere.id || typed === elsewhere.sessionId)) {
+    return agentStopReport({ ok: false, error: onOtherBackend(elsewhere, backendId) }, true);
   }
+  if (targetPanelId && backendId !== undefined) {
+    if (here.length !== 1) return agentStopReport(removalChanged(), true);
+    return removeSelectedAgent({ ...options, resolveBackend, agentId: here[0].id });
+  }
+  const named = whole.agentId || targetPanelId ? [] : here;
   const choice = named.length === 1
     ? await checkedChoice({ selector: typed, agent: named[0], registry: now,
       backend: backendId !== undefined ? await resolveBackend(backendId).catch(() => undefined) : undefined,
@@ -215,12 +235,6 @@ export async function collectAgentRemoval(options) {
     : named.length > 1
       ? { error: await listedAgentsAmbiguity({ selector: typed, registry: now, agents: named, retry, backendOf, requestBackend }) } : null;
   if (choice?.error) return agentStopReport({ ok: false, error: choice.error }, true);
-  // Another Agent's exact ID, where the app knows only the Agent named that.
-  if (choice && !choice.agent) {
-    return agentStopReport(await collectRunRecordRemoval({ selector: typed, appReceipt: appServerMissingReceipt(),
-      resolveBackend: () => backendOf(named[0]), requestBackend,
-      environment: options.environment, identify: options.identify, preview: options.preview, expected: options.expected }), true, options.preview);
-  }
   const runFallback = {
     appServer: options.appServer,
     requestApp: options.requestApp,
@@ -232,16 +246,18 @@ export async function collectAgentRemoval(options) {
     preview: options.preview,
     expected: options.expected,
   };
-  // An old name that the stale list still holds, whose Agent was renamed away
-  // on its backend, must never reach the app (which could still find the
-  // renamed Agent by it); check only backend Run records for an unlisted match.
-  if (!whole.agentId && !targetPanelId && named.length === 0 && (backendId !== undefined || staleListMatches(now, typed))) {
+  // A name can be stale, scoped to another backend, or another Agent's ID.
+  // Resolve it on the backend before asking the app about that exact Agent.
+  const collision = choice && !choice.agent;
+  const unlisted = !whole.agentId && !targetPanelId && !named.length;
+  if (collision || (unlisted && (backendId !== undefined || staleListMatches(now, typed)))) {
     const appReceipt = options.appServer
       ? { ok: false, error: { code: "pane_not_found", message: `No Agent named ${typed} exists.` } }
       : appServerMissingReceipt();
-    return agentStopReport(await collectRunRecordRemoval({
-      selector: typed, appReceipt, resolveBackend, requestBackend, ...runFallback,
-    }), true, options.preview);
+    const result = await collectRunRecordRemoval({ ...runFallback, selector: typed, appReceipt, requestBackend,
+      resolveBackend: collision ? () => backendOf(named[0]) : resolveBackend });
+    if (elsewhere && removesRunRecord(result, {})) return agentStopReport({ ok: false, error: onOtherBackend(elsewhere, backendId) }, true);
+    return agentStopReport(result, true, options.preview);
   }
   // When any listed name changed, pass the selected Agent's exact ID so the
   // app cannot interpret the word for another Agent.
@@ -451,10 +467,8 @@ export async function collectRunRecordRemoval({
     if (cleanup && (run.operationId !== cleanup.operationId || run.agentId !== agentId || run.launchState !== "succeeded")) {
       return { ok: false, error: { code: "agent_dispatch_stop_conflict", message: "The scheduled Run changed." } };
     }
-    // An operation ID identifies a Run on the backend. Its Agent can
-    // still be open in the app with a draft only that app can report.
-    if (!agentId && appServer?.capabilities?.includes("hmux.stop.preview_v1") &&
-      (selector === run.operationId || registry?.agents?.some((item) => item.id === run.agentId))) {
+    // Even when the list missed this Run, the app can hold a draft.
+    if (!agentId && appServer?.capabilities?.includes("hmux.stop.preview_v1")) {
       const { receipt, httpOk } = await appRemoval({ appServer, requestApp, environment, identify,
         agentId: run.agentId, backendId: backend.profile.id, expected, preview: previewOnly });
       if (!removesRunRecord(receipt, {})) return agentStopReport(receipt, httpOk, previewOnly);
