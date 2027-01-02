@@ -99,11 +99,17 @@ export function agentInviteTarget(
 	const empty = channel && !channel.placeNotice && channel.conversation.visibility === "private" &&
 		channel.conversation.name === agentName && channel.conversation.lastSeq === 0;
 	// Once the sole channel exists, the host withdraws channel creation.
-	const ready = workspace?.members.length === 1 && workspace.members[0].you &&
+	const ready = isQuestionWorkspace(flows, organization) && workspace?.members.length === 1 && workspace.members[0].you &&
 		grants.invite && !flows.invites.get(organization)?.length && !flows.waiting.get(organization)?.length &&
 		(listed.length === 0 ? grants.createChannel : empty);
 	const target = ready && empty && channel.key === key ? channel.conversation.id : undefined;
 	return { ready, target };
+}
+
+/** Only the host knows whether the single guest rule is enforced.
+ * A shortcut left by an older version doesn't change an ordinary team. */
+export function isQuestionWorkspace(flows: TeamFlowsSnapshot, organization: string): boolean {
+	return flows.hosted.some((entry) => entry.id === organization && entry.agentQuestions);
 }
 
 /** Joins ready to admit first, then the ones still answering, each by the
@@ -222,13 +228,14 @@ export function workspaceControls(row: WorkspaceSettingsRow) {
 	// Its people not read yet, nobody is known to be its only owner: neither
 	// Leave nor what stands in for it shows until they are.
 	const read = (joined?.members.length ?? 0) > 0;
+	const needsOwner = read && soleOwner && !frozen && !hosted?.agentQuestions;
 	return {
 		removeMembers: manages && !frozen,
 		leave: joined !== undefined && read && !soleOwner && !frozen,
 		/** Why Leave is not offered to this person: no other owner remains. */
-		soleOwner: read && soleOwner && !frozen,
+		soleOwner: needsOwner,
 		/** The remedy beside it, where this app can sign an invite. */
-		inviteOwner: read && soleOwner && !frozen && manages,
+		inviteOwner: needsOwner && manages,
 		freeze: hosted?.state === "active",
 		unfreeze: frozen && manages,
 		delete: hosted !== undefined,

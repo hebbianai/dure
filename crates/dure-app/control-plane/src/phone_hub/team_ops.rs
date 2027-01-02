@@ -178,6 +178,9 @@ fn listed_json(listed: &Listed, failed: &[String]) -> Value {
         "detail": detail,
         "storeFailed": failed.iter().any(|id| id == listed.organization.as_str()),
     });
+    if listed.agent_questions {
+        row["agentQuestions"] = json!(true);
+    }
     // The freeze an owner's unfreeze answers.
     if let State::Frozen { freeze } = listed.state {
         row["freeze"] = json!(freeze);
@@ -292,13 +295,26 @@ mod tests {
         let listed = |id: &str| Listed {
             organization: OrgId::new(id).unwrap(),
             name: Some("Harbor".to_string()),
+            agent_questions: false,
             state: State::Active,
         };
         let failed = vec!["org-harbor".to_string(), "org-gone".to_string()];
         let harbor = listed_json(&listed("org-harbor"), &failed);
+        assert!(harbor.get("agentQuestions").is_none());
         assert_eq!(harbor["storeFailed"], json!(true));
         assert_eq!(harbor["state"], json!("active"));
         let fine = listed_json(&listed("org-cove"), &failed);
         assert_eq!(fine["storeFailed"], json!(false));
+    }
+
+    #[test]
+    fn the_owner_is_told_when_the_host_limits_invitations() {
+        let listed = Listed {
+            organization: OrgId::new("org-questions").unwrap(),
+            name: Some("Harbor".to_string()),
+            agent_questions: true,
+            state: State::Active,
+        };
+        assert_eq!(listed_json(&listed, &[])["agentQuestions"], true);
     }
 }

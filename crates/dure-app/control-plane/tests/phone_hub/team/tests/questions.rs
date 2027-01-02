@@ -52,6 +52,7 @@ async fn only_one_channel_one_invitation_and_one_join_can_win() {
     // The restriction survives reopening, even with ordinary channel and
     // invitation frames. No guest has to understand a new capability.
     let host = host(home.path(), fixed(NOW)).await;
+    assert!(host.list().await.unwrap()[0].agent_questions);
     let invite_keys = [keys.make(25), keys.make(26)];
     let owner = |cmd| signed_command(&made, cmd, &keys, &founder.root.device_key, true);
     let create = |name: &str| {

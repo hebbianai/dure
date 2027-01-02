@@ -110,6 +110,7 @@ export function readHosted(value: unknown): TeamHostedWorkspace[] {
 			name: text(doc.name) ? doc.name : t("team.workspace.unnamed"),
 			state,
 			created: doc.founded === true,
+			...(doc.agentQuestions === true && { agentQuestions: true as const }),
 		};
 	});
 }

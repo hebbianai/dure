@@ -83,6 +83,7 @@ pub(crate) struct Created {
 pub(crate) struct Listed {
     pub(crate) organization: OrgId,
     pub(crate) name: Option<String>,
+    pub(crate) agent_questions: bool,
     pub(crate) state: State,
 }
 
@@ -689,18 +690,17 @@ impl TeamHost {
         let kept = self.home.kept().map_err(TeamHostError::Storage)?;
         let mut listed = Vec::with_capacity(kept.len());
         for organization in kept {
-            let state = match self.store_held(&organization).await {
+            let (charter, state) = match self.store_held(&organization).await {
                 Ok(store) => {
                     let seen = look(&store, |facts| {
                         let sealed = facts.head().seq > 0;
-                        let name = facts.charter().map(|charter| charter.name);
                         let frozen = facts.frozen().then(|| facts.freezes());
-                        (name, sealed, frozen)
+                        (facts.charter(), sealed, frozen)
                     });
                     match seen.await {
-                        Ok((name, _, Some(freeze))) => (name, State::Frozen { freeze }),
-                        Ok((name, true, None)) => (name, State::Active),
-                        Ok((name, false, None)) => (name, State::Unsealed),
+                        Ok((charter, _, Some(freeze))) => (charter, State::Frozen { freeze }),
+                        Ok((charter, true, None)) => (charter, State::Active),
+                        Ok((charter, false, None)) => (charter, State::Unsealed),
                         Err(error) => (None, State::Unavailable(error.to_string())),
                     }
                 }
@@ -708,8 +708,11 @@ impl TeamHost {
             };
             listed.push(Listed {
                 organization,
-                name: state.0,
-                state: state.1,
+                agent_questions: charter
+                    .as_ref()
+                    .is_some_and(|it| it.kind == OrganizationKind::AgentQuestions),
+                name: charter.map(|it| it.name),
+                state,
             });
         }
         Ok(listed)

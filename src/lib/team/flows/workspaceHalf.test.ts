@@ -38,6 +38,17 @@ function calls(
 const draft = { name: "Harbor", displayName: "Ada", clientId: "c-1" };
 
 describe("readHosted", () => {
+	it("marks only an explicit restriction from the host, even for identical names", () => {
+		const workspace = { organization: "org-a", name: "Harbor", state: "active", founded: true };
+		const ordinary = { id: "org-a", name: "Harbor", state: "active", created: true };
+		expect(readHosted([{ ...workspace, agentQuestions: true }])).toEqual([
+			{ ...ordinary, agentQuestions: true },
+		]);
+		for (const agentQuestions of [undefined, false, 1, "true"]) {
+			expect(readHosted([{ ...workspace, agentQuestions }])).toEqual([ordinary]);
+		}
+	});
+
 	it("reads the hub's list, by what this device founded, and leaves out what does not read", () => {
 		expect(
 			readHosted([

@@ -153,6 +153,8 @@ export type TeamStranded = { because: "hosted_elsewhere" } | { because: "silent"
 export interface TeamHostedWorkspace {
 	id: OrganizationId;
 	name: string;
+	/** The host restricts this workspace to one guest and one private channel. */
+	agentQuestions?: true;
 	/** `unavailable`: the hub can't open it now. It can still be deleted. */
 	state: "active" | "frozen" | "unavailable";
 	/** This app created it. One it did not is shown as such, since another
