@@ -268,6 +268,7 @@ fn clean_cache_ignores_stale_revision_after_forget() {
         digest: dure_app::AgentSpawnPromptDigestV1::sha256("hello"),
         provider: "codex".into(),
         project: "proj-a".into(),
+        confirmed: false,
     };
     clean.keep_if_revision(checked.clone(), rev_before);
     assert!(
@@ -278,4 +279,25 @@ fn clean_cache_ignores_stale_revision_after_forget() {
     let rev_now = clean.revision();
     clean.keep_if_revision(checked.clone(), rev_now);
     assert!(clean.holds(&checked));
+}
+
+#[test]
+fn new_confirms_the_exact_utf8_prompt() {
+    let example: Value = serde_json::from_str(include_str!("digest.json")).unwrap();
+    let prompt = example["note"].as_str().unwrap();
+    assert_eq!(
+        dure_app::AgentSpawnPromptDigestV1::sha256(prompt).as_str(),
+        example["digest"]
+    );
+}
+
+#[test]
+fn full_list_fits_the_backend_transport() {
+    let findings = [Finding {
+        kind: Kind::HomePath,
+        line: 12,
+    }; MAX];
+    let error = refusal("claude", &findings);
+    assert!(error.message.len() <= 512);
+    assert_eq!(error.details.unwrap()["findings"], json!(findings));
 }

@@ -31,6 +31,11 @@ pub struct Warning {
     pub visibility: Visibility,
     pub count: usize,
     pub commits: Vec<String>,
+    #[serde(
+        rename = "historyUnchecked",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub history_unchecked: bool,
 }
 
 pub fn local_git(
@@ -80,6 +85,7 @@ pub fn inspect(
     }
     let plan = run(&args, None)?;
     let mut commits = Vec::new();
+    let mut history_unchecked = false;
     let mut visibility = Visibility::Internal;
     let mut remotes = None;
     for destination in plan.strip_prefix("To ")?.split("\nTo ") {
@@ -111,7 +117,7 @@ pub fn inspect(
         }
         let urls = remotes.get_or_insert_with(|| run(&["remote", "-v"], None).unwrap_or_default());
         let url = ssh_url(shown, urls);
-        let found = review(url, &same_remotes(shown, urls), updates, &mut run);
+        let (found, unchecked) = review(url, &same_remotes(shown, urls), updates, &mut run);
         if found.is_empty() {
             continue;
         }
@@ -131,6 +137,7 @@ pub fn inspect(
             _ => Visibility::Unknown,
         };
         visibility = visibility.max(audience);
+        history_unchecked |= unchecked;
         commits.extend(found);
     }
     let mut seen = HashSet::new();
@@ -139,6 +146,7 @@ pub fn inspect(
         visibility,
         count: commits.len(),
         commits,
+        history_unchecked,
     })
 }
 
@@ -213,6 +221,7 @@ fn oid(value: &str) -> bool {
 struct Tips {
     refs: HashMap<String, String>,
     missing: HashSet<String>,
+    stale: bool,
 }
 
 impl Tips {
@@ -233,6 +242,7 @@ impl Tips {
             ],
             None,
         );
+        let stale = advertised.is_none();
         let refs = match advertised {
             Some(advertised) => advertised
                 .lines()
@@ -256,7 +266,11 @@ impl Tips {
                 }
             }
         }
-        Self { refs, missing }
+        Self {
+            refs,
+            missing,
+            stale,
+        }
     }
 
     /// A failure is not an empty repository. What this clone last saw there,
@@ -324,9 +338,11 @@ fn review(
     remotes: &[&str],
     mut updates: Vec<Update<'_>>,
     git: &mut impl FnMut(&[&str], Option<&str>) -> Option<String>,
-) -> Vec<String> {
+) -> (Vec<String>, bool) {
     let mut tips = Tips::read(git, url, remotes, &updates);
+    let mut history_unchecked;
     loop {
+        history_unchecked = tips.stale;
         let mut exclusions = String::new();
         for id in tips.refs.values().filter(|id| !tips.missing.contains(*id)) {
             exclusions.push('^');
@@ -357,6 +373,13 @@ fn review(
                     update.commits = ids;
                 }
             }
+            // A later successful read replaces both the warning and its reason.
+            if !update.commits.is_empty() {
+                history_unchecked |= failed
+                    || ["HEAD", update.target]
+                        .iter()
+                        .any(|name| tips.refs.contains_key(*name) && tips.here(name).is_none());
+            }
         }
         updates.retain(|update| !update.commits.is_empty());
         if updates.is_empty() || tips.missing.is_empty() {
@@ -378,10 +401,11 @@ fn review(
             break;
         }
     }
-    updates
+    let commits = updates
         .into_iter()
         .flat_map(|update| update.commits)
-        .collect()
+        .collect();
+    (commits, history_unchecked)
 }
 
 fn refresh(

@@ -1,3 +1,4 @@
+import { privateFindings } from "../../../cli/lib/contracts/start-place.mjs";
 import { firstSetupLogin } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { notePageRead } from "@/lib/workspace/performance/pageWork";
 import { invoke } from "@tauri-apps/api/core";
@@ -164,6 +165,7 @@ export type DureRequestFailureV1 =
  * `failedJumpHostOf` does, for Settings → Servers (#2458). */
 export class DureBackendRequestError extends Error {
 	readonly details?: Record<string, unknown>;
+	readonly findings?: ReturnType<typeof privateFindings>;
 
 	constructor(
 		readonly code: string,
@@ -171,13 +173,15 @@ export class DureBackendRequestError extends Error {
 		readonly failure: DureRequestFailureV1,
 		details?: Record<string, unknown>,
 	) {
+		const findings = code === "cloud_task_private" ? privateFindings(details?.findings) : undefined;
 		super(
-			failedJumpHostIn(details)
+			findings ? code : failedJumpHostIn(details)
 				? t("ipc.dureBackend.stoppedOnTheWay", { page: t("settings.nav.servers") })
 				: message,
 		);
 		this.name = "DureBackendRequestError";
-		this.details = detailsWithoutJumpHost(this, details);
+		this.findings = findings;
+		this.details = findings ? { findings } : detailsWithoutJumpHost(this, details);
 	}
 }
 

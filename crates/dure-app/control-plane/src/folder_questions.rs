@@ -618,6 +618,7 @@ pub(crate) async fn settle(
         state.folder_questions.changes.announce(agent);
         return Ok(ended);
     }
+    let checked = crate::cloud_task::Checked::after_wait(state, &receipt);
     let apply = agent_spawn_apply::AgentSpawnApplyBody {
         schema_version: 1,
         operation_id: receipt.operation_id,
@@ -635,7 +636,7 @@ pub(crate) async fn settle(
         UntrustedFolder::AskFromStart,
         cause,
         Attendance::Recorded,
-        None,
+        checked,
     )
     .await
 }
