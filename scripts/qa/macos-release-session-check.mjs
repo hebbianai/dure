@@ -399,7 +399,9 @@ function isolatedEnv(paths, cliBin) {
 		"DURE_CONTROL_PLANE_BIN",
 		"DURE_HMUX_BIN",
 		"DURE_HMUX_RUNTIME_BIN",
+		"HEBBIAN_HMUX_BIN",
 		"HMUX_RUNTIME",
+		"HMUX_RUNTIME_DIAGNOSTICS",
 		"HEBBIAN_HMUX_RUNTIME",
 		"HMUX_INSTALL_DIR",
 	]) {
@@ -552,11 +554,9 @@ function listBackendSessions(paths, cli) {
 async function waitForAllHealthySessions(paths, cli, targets) {
 	const deadline = Date.now() + SESSION_POLL_TIMEOUT_MS;
 	let lastSnapshot = [];
-	let lastCapabilities = [];
 	while (Date.now() < deadline) {
 		const { capabilities, sessions } = listBackendSessions(paths, cli);
 		lastSnapshot = sessions;
-		lastCapabilities = capabilities;
 		const matched = targets.map(({ label, target }) => ({
 			label,
 			row: findSessionRow(sessions, target),

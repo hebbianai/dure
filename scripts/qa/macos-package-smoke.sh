@@ -47,9 +47,9 @@ stop_owned() {
   # Stop child processes (backend, Hmux hosts, agents) before their session
   # starter parents so starters exit and boot out their own launchd jobs
   # cleanly instead of leaving orphaned launchd entries behind.
-  starters=$(owned_listing "$1" | grep -F 'session-starter/' | awk '{ print $1 }' || true)
+  starters=$(owned_listing "$1" | grep -F 'session-starter/' | awk '{ printf "%s ", $1 }' || true)
   for pid in $(owned_processes "$1"); do
-    case " $starters " in
+    case " $starters" in
       *" $pid "*) continue ;;
     esac
     kill -TERM "$pid" 2>/dev/null || true
@@ -146,43 +146,17 @@ has_cli() {
 }
 has_backend() { owned_listing "$root" | grep -Fq "$cli_install/versions/$build/bin/dure-control-plane serve"; }
 find_launched_app_pid() {
-  owned_listing "$root" | awk -v exe="$real_exe" '$2 == exe { print $1; exit }'
+  owned_listing "$root" | awk -v exe="$real_exe" '
+    {
+      pid = $1
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+      if ($0 == exe || substr($0, 1, length(exe) + 1) == exe " ") {
+        print pid
+        exit
+      }
+    }
+  '
 }
-
-if [ "$launch_services" = 1 ]; then
-  # Clear quarantine on this disposable copy so Launch Services opens it without
-  # waiting on a first-open sheet, while still making the app bundle its own
-  # responsible process for macOS code-signature checks (#4060).
-  xattr -dr com.apple.quarantine "$app" 2>/dev/null || true
-  : >"$log"
-  if ! env -u HMUX_SESSION_ID -u HMUX_WORKSPACE_ID /usr/bin/open -n -F \
-    -o "$log" --stderr "$log" \
-    --env "HOME=$root/home" \
-    --env "DURE_HOME=$root/dure" \
-    --env "HMUX_DISCOVERY_ROOT=$root/discovery" \
-    --env "TMPDIR=$root/tmp" \
-    --env "PATH=$PATH" \
-    "$app" 2>>"$log"; then
-    fail "Launch Services failed to open $app"
-  fi
-  find_elapsed=0
-  while [ -z "$app_pid" ]; do
-    app_pid=$(find_launched_app_pid || true)
-    [ -n "$app_pid" ] && break
-    [ "$find_elapsed" -lt 30 ] || fail "the app launched via Launch Services did not appear within 30s"
-    sleep 1
-    find_elapsed=$((find_elapsed + 1))
-  done
-else
-  # The subshell becomes the app in a session of its own, so its process ID is
-  # the app's process group.
-  (
-    unset HMUX_SESSION_ID HMUX_WORKSPACE_ID
-    export HOME="$root/home" DURE_HOME="$root/dure" HMUX_DISCOVERY_ROOT="$root/discovery" TMPDIR="$root/tmp"
-    exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or die "exec: $!\n"' -- "$executable"
-  ) >"$log" 2>&1 &
-  app_pid=$!
-fi
 
 # How the app ended, once it has, into $ended: its exit status or the signal
 # that stopped it, and the app's last output. When SIGKILL stopped it, also
@@ -213,6 +187,45 @@ app_ended() {
   last=$(tail -n 3 "$log" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//' || true)
   [ -z "$last" ] || ended="$ended; its last output: $last"
 }
+
+if [ "$launch_services" = 1 ]; then
+  # Clear quarantine on this disposable copy so Launch Services opens it without
+  # waiting on a first-open sheet, while still making the app bundle its own
+  # responsible process for macOS code-signature checks (#4060).
+  xattr -dr com.apple.quarantine "$app" 2>/dev/null || true
+  : >"$log"
+  if ! env -u HMUX_SESSION_ID -u HMUX_WORKSPACE_ID /usr/bin/open -n -F \
+    -o "$log" --stderr "$log" \
+    --env "HOME=$root/home" \
+    --env "DURE_HOME=$root/dure" \
+    --env "HMUX_DISCOVERY_ROOT=$root/discovery" \
+    --env "TMPDIR=$root/tmp" \
+    --env "PATH=$PATH" \
+    "$app" 2>>"$log"; then
+    app_ended
+    fail "Launch Services failed to open $app: $ended"
+  fi
+  find_elapsed=0
+  while [ -z "$app_pid" ]; do
+    app_pid=$(find_launched_app_pid || true)
+    [ -n "$app_pid" ] && break
+    if [ "$find_elapsed" -ge 30 ]; then
+      app_ended
+      fail "the app launched via Launch Services did not appear within 30s: $ended"
+    fi
+    sleep 1
+    find_elapsed=$((find_elapsed + 1))
+  done
+else
+  # The subshell becomes the app in a session of its own, so its process ID is
+  # the app's process group.
+  (
+    unset HMUX_SESSION_ID HMUX_WORKSPACE_ID
+    export HOME="$root/home" DURE_HOME="$root/dure" HMUX_DISCOVERY_ROOT="$root/discovery" TMPDIR="$root/tmp"
+    exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or die "exec: $!\n"' -- "$executable"
+  ) >"$log" 2>&1 &
+  app_pid=$!
+fi
 
 wait_for() {
   description=$1
