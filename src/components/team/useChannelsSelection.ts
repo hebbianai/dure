@@ -1,6 +1,18 @@
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
+import { isQuestionWorkspace } from "@/lib/team/flows/workspaceFlows";
+import { organizationControls } from "@/lib/team/grantedControls";
 import type { ConversationKey, TeamPlaceNotice } from "@/lib/team/teamModel";
+
+/** Work creates the sole private channel and its invitation together.
+ * Never offer the general channel and role pickers for that workspace,
+ * even while the window still holds grants from before creation. */
+export function useChannelMenuControls(organization?: { id: string; granted: readonly string[] }) {
+	const flows = useOptionalTeamFlows();
+	const questions = organization && flows && isQuestionWorkspace(flows.snapshot, organization.id);
+	return organizationControls(questions ? [] : (organization?.granted ?? []));
+}
 
 /** What the Channels view shows now, shared by its sidebar column and its
  * main area: the team workspace, its conversations,

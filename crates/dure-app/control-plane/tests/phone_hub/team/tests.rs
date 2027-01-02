@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
-use dure_team::host::{Command, FEATURES, Founding, Newcomer, Query, Refusal, Route};
+use dure_team::host::{Command, FEATURES, Founding, FoundingName, Newcomer, Query, Refusal, Route};
 use dure_team::id::{ClientId, DeviceKind, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::PublicKey;
 use dure_team::memory::{MemoryHost, NoKeys, PlainCursors};
@@ -22,6 +22,7 @@ use crate::phone_hub::HostLock;
 use crate::phone_hub::home::host_lock;
 
 mod gate;
+mod questions;
 
 const NOW: i64 = 1_700_000_000_000;
 
@@ -39,7 +40,7 @@ fn key(of: u8) -> PublicKey {
 /// What Mina's app sends to found an organization.
 fn founding() -> Founding {
     Founding {
-        name: "Harbor".to_string(),
+        name: FoundingName::Team("Harbor".to_string()),
         root: Newcomer {
             display_name: "Mina".to_string(),
             person_key: key(1),
@@ -703,7 +704,7 @@ fn signed_command(
         "document": command,
     }))
     .unwrap();
-    let client_id = client();
+    let client_id = command.client_id().cloned().unwrap_or_else(client);
     let sent = SentCommand {
         organization,
         client_id: &client_id,

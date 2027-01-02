@@ -295,6 +295,17 @@ describe("Settings → Workspaces", () => {
 		});
 	});
 
+	it("keeps management but offers no owner invitation in a Work question workspace", () => {
+		show(snapshot({
+			workspaces: [{ ...HARBOR, members: [member("mina", "Mina", "owner", true)] }],
+			hosted: [{ ...snapshot().hosted[0], agentQuestions: true }],
+		}));
+		expect(screen.queryByText(t("team.flows.settings.soleOwner"))).toBeNull();
+		expect(screen.queryByRole("button", { name: t("team.flows.created.inviteOwner") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("team.flows.settings.leave") })).toBeNull();
+		expect(screen.getByRole("button", { name: t("team.flows.settings.freeze") })).toBeTruthy();
+	});
+
 	it("offers no owner invite where this app cannot sign it", () => {
 		show(
 			snapshot({

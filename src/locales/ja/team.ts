@@ -334,7 +334,7 @@ export const team: Record<string, string> = {
 	"team.flows.inviteAgent.name": "相手に表示するエージェント名",
 	"team.flows.inviteAgent.workspace": "{owner} を通じて {agent} に質問",
 	"team.flows.inviteAgent.mac": "参加には Mac 版の Dure が必要です。",
-	"team.flows.inviteAgent.member": "相手は非公開チャンネル「{agent}」で質問し、このワークスペースにチャンネルを作成できます。エージェントの他の会話は見られません。",
+	"team.flows.inviteAgent.member": "相手は非公開チャンネル「{agent}」で質問できます。あなたとエージェントの他の会話は見られません。",
 	"team.flows.inviteAgent.checking": "非公開チャンネルを確認しています…",
 	"team.flows.inviteAgent.active": "{name} さんは {agent} に質問できます",
 	"team.flows.inviteAgent.stop": "{name} さんのアクセスを終了",

@@ -538,7 +538,7 @@ async fn a_change_that_does_not_fit_keeps_nothing_of_its_transition() {
 async fn an_organization_is_founded_whole_or_not_at_all() {
     let directory = tempfile::tempdir().expect("a directory");
     let founding = |name: &str| Founding {
-        name: name.to_string(),
+        name: dure_team::host::FoundingName::Team(name.to_string()),
         root: Newcomer {
             display_name: "Mina".to_string(),
             person_key: key(1),

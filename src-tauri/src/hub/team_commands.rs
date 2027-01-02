@@ -22,7 +22,7 @@ use crate::team::commands::{
 pub async fn hub_team_create(
     app: tauri::AppHandle,
     webview: tauri::Webview,
-    name: String,
+    name: dure_team::host::FoundingName,
     display_name: String,
 ) -> Result<TeamFounded, TeamError> {
     caller(&webview)?;
@@ -46,6 +46,9 @@ pub struct HubHostedWorkspace {
     pub state: &'static str,
     /// This device founded it. One it did not may be another program's.
     pub founded: bool,
+    /// The host reserves this workspace for one guest and one private channel.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agent_questions: bool,
 }
 
 /// The team organizations this computer's backend hosts: each sealed one,
@@ -131,6 +134,7 @@ pub(super) fn hosted_of(listed: &[Value], founded: &HashSet<String>) -> Vec<HubH
                 .to_owned();
             Some(HubHostedWorkspace {
                 founded: founded.contains(&organization),
+                agent_questions: entry.get("agentQuestions").and_then(Value::as_bool) == Some(true),
                 organization,
                 name,
                 state,
@@ -354,7 +358,7 @@ mod tests {
     #[test]
     fn settings_lists_each_sealed_organization_by_what_this_device_founded() {
         let listed = [
-            json!({ "organizationId": "org-a", "name": "Harbor", "state": "active" }),
+            json!({ "organizationId": "org-a", "name": "Harbor", "state": "active", "agentQuestions": true }),
             json!({ "organizationId": "org-b", "name": "Dock", "state": "frozen", "freeze": 2 }),
             json!({ "organizationId": "org-c", "name": "Pier", "state": "unavailable", "detail": "store" }),
             // Still being founded: not listed.
@@ -366,6 +370,8 @@ mod tests {
         ];
         let founded = ["org-a".to_owned()].into_iter().collect();
         let shown = hosted_of(&listed, &founded);
+        assert_eq!(json!(&shown[0])["agentQuestions"], true);
+        assert!(json!(&shown[1]).get("agentQuestions").is_none());
         let rows: Vec<_> = shown
             .iter()
             .map(|row| {

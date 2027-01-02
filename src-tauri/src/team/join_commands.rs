@@ -209,14 +209,25 @@ pub(super) async fn invites<R: Runtime>(
             kept.joined().invites.iter().filter(|invite| {
                 invite.state != InviteState::Decided && invite.expires_at_ms > now
             });
-        Ok(open
+        let mut listed: Vec<_> = open
             .map(|invite| TeamOpenInvite {
                 key: invite.key.to_string(),
                 role: role_word(&invite.role),
                 conversations: invite.conversations.clone(),
                 expires_at_ms: invite.expires_at_ms,
             })
-            .collect())
+            .collect();
+        if listed.is_empty() {
+            if let Ok(Some(invite)) = join_record::withdrawable(&device.client, &kept, now) {
+                listed.push(TeamOpenInvite {
+                    key: invite.key.to_string(),
+                    role: role_word(&invite.role),
+                    conversations: invite.conversations,
+                    expires_at_ms: invite.expires_at_ms,
+                });
+            }
+        }
+        Ok(listed)
     })
     .await
 }
@@ -239,7 +250,7 @@ pub(super) async fn cancel_invite<R: Runtime>(
         let client = &device.client;
         followed(client, &kept)?;
         client.with_sealed_state(&kept, |state| {
-            join_record::cancel(client, &kept, state, &key)
+            join_record::cancel(client, &kept, state, &key, now_ms())
         })??;
         Ok(())
     })

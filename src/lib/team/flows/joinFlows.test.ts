@@ -272,6 +272,29 @@ describe("the join half of the workspace flows", () => {
 		expect(flows.getSnapshot().joins.map((join) => join.id)).toEqual(["j-2"]);
 	});
 
+	it("checks a link again at expiry while Work is open and accepts a replacement from the host", async () => {
+		const clock = manualTimers();
+		const now = vi.spyOn(Date, "now").mockReturnValue(100);
+		const first = { key: "a", role: "member", conversations: ["c"], expiresAtMs: 150 };
+		const other = { ...first, key: "b", expiresAtMs: 250 };
+		const invites = vi.fn().mockResolvedValueOnce([first]).mockResolvedValueOnce([other]);
+		const flows = createJoinFlows(scripted({ invites }), clock.timers);
+		try {
+			await flows.refreshWorkspace("o");
+			flows.followWaiting("o");
+			await settle();
+			expect(invites).toHaveBeenCalledTimes(1);
+			now.mockReturnValue(150);
+			await clock.tick();
+			expect(flows.getSnapshot().invites.get("o")).toEqual([other]);
+			await clock.tick();
+			expect(invites).toHaveBeenCalledTimes(2);
+		} finally {
+			flows.dispose();
+			now.mockRestore();
+		}
+	});
+
 	it("follows who waits while a window shows it, once however many follow, until the last stops", async () => {
 		const calls = scripted();
 		const clock = manualTimers();
