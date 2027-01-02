@@ -203,15 +203,29 @@ under `src-tauri/resources/session-starter/` and copied unchanged into
 [`src-tauri/tauri.macos.conf.json`](../../src-tauri/tauri.macos.conf.json). No
 release builds or re-signs it.
 
-When the starter itself must change, a maintainer reads its code on `main`,
+The shared executable (`hmux/crates/hmux-session-starter`) is built for the
+app's oldest supported macOS (`minimumSystemVersion` in
+`src-tauri/tauri.macos.conf.json`) and every released architecture so `Dure.app`
+and its session starter can share one main executable and macOS lists Dure once
+(once the newly signed executable is committed and releases switch to it). Keep
+this executable minimal: **every change to it requires a new signing run and
+triggers a new macOS Local Network prompt for every user.** In the
+shared-executable layout, the app's own code (`agent_ide_lib`) lives in
+`Contents/Frameworks/libdure_app.dylib` and updates on every release without
+changing the main executable's build UUID.
+
+When the shared executable must change, a maintainer reads its code on `main`,
 dispatches [`.github/workflows/session-starter.yml`](../../.github/workflows/session-starter.yml)
-for that exact `main` commit (which builds, Developer ID signs with the hardened
-runtime and no entitlements, notarizes, and staples it via
-`scripts/sign-session-starter.mjs`), and commits the resulting archive and
-receipt in a pull request. `validate-release-assets.mjs` refuses a release when
-the bundled archive or receipt is missing, differs from the committed bytes,
-fails Developer ID / hardened-runtime / notarization checks, claims any
-entitlement, or has a build UUID that differs from `session-starter.json`.
+for that exact `main` commit (which builds for `minimumSystemVersion`, Developer
+ID signs with the hardened runtime and no entitlements, notarizes, and staples
+it via `scripts/sign-session-starter.mjs`), and commits the resulting archive
+and receipt in a pull request. `validate-release-assets.mjs` refuses a release
+when the bundled archive or receipt is missing, differs from the committed
+bytes, fails Developer ID / hardened-runtime / notarization checks, claims any
+entitlement, disables library validation, mismatches the app's minimum macOS
+version or architectures, or has a build UUID that differs from
+`session-starter.json` (or from `Dure.app`'s main executable when bundled with
+`Contents/Frameworks/libdure_app.dylib`).
 
 ## Reconcile versions after each release
 

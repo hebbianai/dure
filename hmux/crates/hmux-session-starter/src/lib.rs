@@ -13,6 +13,8 @@
 #![cfg(unix)]
 
 #[cfg(target_os = "macos")]
+pub mod app_loader;
+#[cfg(target_os = "macos")]
 pub mod caller;
 #[cfg(target_os = "macos")]
 pub mod client;
@@ -22,5 +24,7 @@ pub mod order;
 #[cfg(target_os = "macos")]
 mod program;
 
+#[cfg(target_os = "macos")]
+pub use caller::is_released_starter_self;
 #[cfg(target_os = "macos")]
 pub use program::{drop_inherited_files, serve};

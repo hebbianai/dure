@@ -8,12 +8,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { signedEntitlements } from "./macos-distribution-verification.mjs";
-import { machOExecutablesUnder, verifyMacosExecutables } from "./macos-executable-signing.mjs";
+import { isMachODylib, machOExecutablesUnder, verifyMacosExecutables } from "./macos-executable-signing.mjs";
 import { developerIdTeam } from "./macos-signing-readiness.mjs";
 
 export const SESSION_STARTER_RESOURCE_DIR = "resources/session-starter";
 export const SESSION_STARTER_ARCHIVE = "session-starter.tar";
 export const SESSION_STARTER_RECEIPT = "session-starter.json";
+export const APP_LIBRARY_RELATIVE_PATH = "Contents/Frameworks/libdure_app.dylib";
+const DISABLE_LIBRARY_VALIDATION = "com.apple.security.cs.disable-library-validation";
 
 const STARTER_APP = "Dure.app";
 const STARTER_PROGRAM = "Dure";
@@ -38,16 +40,66 @@ function systemCheck(stage, command, args) {
 	return `${result.stdout}\n${result.stderr}`;
 }
 
-function readInfo(app) {
+export function readBundleInfo(app) {
 	const file = path.join(app, "Contents", "Info.plist");
 	return JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", file], { encoding: "utf8" }));
 }
 
-function readBuildUuid(program) {
+export function readBuildUuid(program) {
 	const out = execFileSync("xcrun", ["dwarfdump", "--uuid", program], { encoding: "utf8" });
 	const matches = [...out.matchAll(/^UUID: ([\dA-F-]{36})\b/gm)];
 	if (matches.length !== 1) throw new Error(`macos_session_starter_uuid_unreadable: ${program}`);
 	return matches[0][1];
+}
+
+/** Reads the highest macOS minimum deployment target (`minos`) across every
+ * slice in a Mach-O binary's `LC_BUILD_VERSION` or `LC_VERSION_MIN_MACOSX`
+ * load commands. */
+export function readMachoMinos(program, check = systemCheck) {
+	const out = check("minos", "otool", ["-l", program]);
+	const versions = [
+		...[...out.matchAll(/^\s*minos\s+(\d+(?:\.\d+)*)\s*$/gm)].map((match) => match[1]),
+		...[...out.matchAll(/LC_VERSION_MIN_MACOSX[\s\S]*?^\s*version\s+(\d+(?:\.\d+)*)\s*$/gm)].map(
+			(match) => match[1],
+		),
+	];
+	if (versions.length === 0) throw new Error(`macos_session_starter_minos_unreadable: ${program}`);
+	let highest = versions[0];
+	for (const version of versions.slice(1)) {
+		if (!macosVersionAtMost(version, highest)) highest = version;
+	}
+	return highest;
+}
+
+/** Reads the sorted architecture slices in a Mach-O binary (`lipo -archs`). */
+export function readMachoArchs(program, check = systemCheck) {
+	const out = check("archs", "lipo", ["-archs", program]).trim();
+	const archs = out.split(/\s+/).filter(Boolean).sort();
+	if (archs.length === 0) throw new Error(`macos_session_starter_archs_unreadable: ${program}`);
+	return archs;
+}
+
+/** Compares dotted macOS version strings numerically (`"11.0" <= "15.0"`). */
+export function macosVersionAtMost(actual, maximum) {
+	const parse = (value) => value.split(".").map((part) => Number.parseInt(part, 10));
+	const a = parse(actual);
+	const b = parse(maximum);
+	if (a.some(Number.isNaN) || b.some(Number.isNaN)) return false;
+	const len = Math.max(a.length, b.length);
+	for (let i = 0; i < len; i++) {
+		const av = a[i] ?? 0;
+		const bv = b[i] ?? 0;
+		if (av !== bv) return av < bv;
+	}
+	return true;
+}
+
+/** Minimum macOS version declared by the app (`src-tauri/tauri.macos.conf.json`). */
+export function readAppMinimumSystemVersion(sourceRoot) {
+	const configPath = path.join(sourceRoot, "src-tauri", "tauri.macos.conf.json");
+	if (!fs.existsSync(configPath)) return "11.0";
+	const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+	return config?.bundle?.macOS?.minimumSystemVersion || "11.0";
 }
 
 function validateArchivePaths(archive) {
@@ -150,12 +202,15 @@ export function verifySessionStarter(
 	app,
 	{
 		expected = true,
+		sharedExecutable = null,
 		sourceRoot,
 		identity,
 		check = systemCheck,
 		readEntitlements = signedEntitlements,
-		info = readInfo,
+		info = readBundleInfo,
 		readUuid = readBuildUuid,
+		readMinos = (file) => readMachoMinos(file, check),
+		readArchs = (file) => readMachoArchs(file, check),
 		unpack = unpackArchive,
 	} = {},
 ) {
@@ -254,6 +309,81 @@ export function verifySessionStarter(
 		const uuid = readUuid(program);
 		if (uuid !== receipt.build) {
 			throw new Error(`macos_session_starter_build_drift: expected ${receipt.build}, got ${uuid}`);
+		}
+		const frameworksDir = path.join(app, "Contents", "Frameworks");
+		let frameworksStat = null;
+		try {
+			frameworksStat = fs.lstatSync(frameworksDir);
+		} catch {}
+		if (frameworksStat && !frameworksStat.isDirectory()) {
+			throw new Error("macos_shared_executable_library_invalid: Contents/Frameworks is not a real directory");
+		}
+		const appLibrary = path.join(app, APP_LIBRARY_RELATIVE_PATH);
+		let libStat = null;
+		try {
+			libStat = fs.lstatSync(appLibrary);
+		} catch {}
+		const usesSharedExecutable = sharedExecutable ?? libStat !== null;
+		if (usesSharedExecutable) {
+			if (!libStat) {
+				throw new Error(`macos_shared_executable_library_missing: ${APP_LIBRARY_RELATIVE_PATH}`);
+			}
+			if (!libStat.isFile() || !isMachODylib(appLibrary)) {
+				throw new Error(`macos_shared_executable_library_invalid: ${APP_LIBRARY_RELATIVE_PATH}`);
+			}
+			const libEntitlements = Object.keys(readEntitlements(appLibrary));
+			if (libEntitlements.length > 0) {
+				throw new Error(
+					`macos_shared_executable_library_claims_entitlements: ${libEntitlements.join(", ")}`,
+				);
+			}
+			const appPlist = info(app);
+			const appExeName = appPlist.CFBundleExecutable || "dure";
+			const appProgram = path.join(app, "Contents", "MacOS", appExeName);
+			requireRegularFile(appProgram, "macos_shared_executable_app_program_missing");
+			const appMainEntitlements = readEntitlements(appProgram);
+			if (DISABLE_LIBRARY_VALIDATION in appMainEntitlements) {
+				throw new Error(
+					`macos_distribution_library_validation_disabled: ${appExeName} claims ${DISABLE_LIBRARY_VALIDATION}`,
+				);
+			}
+			const appUuid = readUuid(appProgram);
+			if (appUuid !== receipt.build) {
+				throw new Error(
+					`macos_shared_executable_uuid_mismatch: app ${appUuid} differs from starter ${receipt.build}`,
+				);
+			}
+			const maxMinos = appPlist.LSMinimumSystemVersion || readAppMinimumSystemVersion(sourceRoot);
+			const starterMinos = readMinos(program);
+			if (!macosVersionAtMost(starterMinos, maxMinos)) {
+				throw new Error(
+					`macos_shared_executable_minos_too_new: starter minos ${starterMinos} exceeds app minimum ${maxMinos}`,
+				);
+			}
+			const libraryMinos = readMinos(appLibrary);
+			if (!macosVersionAtMost(libraryMinos, maxMinos)) {
+				throw new Error(
+					`macos_shared_executable_library_minos_too_new: library minos ${libraryMinos} exceeds app minimum ${maxMinos}`,
+				);
+			}
+			if (plist.LSMinimumSystemVersion && !macosVersionAtMost(plist.LSMinimumSystemVersion, maxMinos)) {
+				throw new Error(
+					`macos_shared_executable_plist_minos_too_new: starter LSMinimumSystemVersion ${plist.LSMinimumSystemVersion} exceeds app minimum ${maxMinos}`,
+				);
+			}
+			const starterArchs = readArchs(program);
+			const appArchs = readArchs(appProgram);
+			if (starterArchs.join(",") !== appArchs.join(",")) {
+				throw new Error(
+					`macos_shared_executable_archs_mismatch: starter [${starterArchs.join(",")}] differs from app [${appArchs.join(",")}]`,
+				);
+			}
+			const libraryArchs = readArchs(appLibrary);
+			if (libraryArchs.join(",") !== appArchs.join(",")) {
+				throw new Error(
+					`macos_shared_executable_library_archs_mismatch: library [${libraryArchs.join(",")}] differs from app [${appArchs.join(",")}]`,
+				);
+			}
 		}
 	} finally {
 		fs.rmSync(temp, { recursive: true, force: true });

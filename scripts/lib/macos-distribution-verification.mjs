@@ -5,7 +5,19 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { developerIdTeam } from "./macos-signing-readiness.mjs";
 import { HOST_TOOLS, HOST_TOOLS_ROOT } from "./host-tools.mjs";
-import { machOExecutablesUnder, verifyMacosAppCode, verifyMacosExecutables } from "./macos-executable-signing.mjs";
+import { isMachODylib, machOExecutablesUnder, verifyMacosAppCode, verifyMacosExecutables } from "./macos-executable-signing.mjs";
+
+const DISABLE_LIBRARY_VALIDATION = "com.apple.security.cs.disable-library-validation";
+const APP_LIBRARY_RELATIVE = path.join("Contents", "Frameworks", "libdure_app.dylib");
+const PACKAGED_VENDOR_NODE_RE = /^Contents\/Resources\/resources\/dure-cli\/(?:versions\/[^/]+|current|bin)\/(?:bin\/)?node$/;
+
+/** OpenJS Foundation's official macOS `node` runtime ships with its own
+ * vendor signature and `disable-library-validation` for native addons. It is
+ * still checked for leaked Dure entitlements (`keychain-access-groups`, etc.). */
+function isPackagedVendorNode(app, file) {
+	const relative = path.relative(app, file).split(path.sep).join("/");
+	return PACKAGED_VENDOR_NODE_RE.test(relative);
+}
 
 function systemCheck(stage, command, args) {
 	const result = spawnSync(command, args, { encoding: "utf8" });
@@ -125,33 +137,73 @@ export function verifyMacosHostTools(archive, check = systemCheck, readEntitleme
 /** The keychain entitlement (#1441) is on the main executable and nowhere
  * else in the bundle, with the profile the release checked embedded beside
  * it. A release without it carries no entitlements and no profile, as before.
+ * Library validation may never be disabled on the app or its bundled library,
+ * and `Contents/Frameworks/libdure_app.dylib` (when present) must claim no
+ * entitlements (#4060).
  * `expected` is `{ entitlements, profilePath }`, or null for that release. */
 export function verifyReleaseEntitlements(assets, expected, readEntitlements = signedEntitlements) {
 	const claimed = expected?.entitlements ?? {};
 	const main = readEntitlements(assets.executable);
+	if (DISABLE_LIBRARY_VALIDATION in main) {
+		throw new Error(
+			`macos_distribution_library_validation_disabled: ${path.relative(assets.app, assets.executable)} claims ${DISABLE_LIBRARY_VALIDATION}`,
+		);
+	}
 	if (!isDeepStrictEqual(main, claimed)) {
 		throw new Error(
 			`macos_distribution_entitlements_drift: the main executable claims ${JSON.stringify(main)}, expected ${JSON.stringify(claimed)}`,
 		);
+	}
+	const frameworksDir = path.join(assets.app, "Contents", "Frameworks");
+	let frameworksStat = null;
+	try {
+		frameworksStat = fs.lstatSync(frameworksDir);
+	} catch {}
+	if (frameworksStat) {
+		if (!frameworksStat.isDirectory()) {
+			throw new Error("macos_distribution_app_library_invalid: Contents/Frameworks is not a real directory");
+		}
+		const appLibrary = path.join(assets.app, APP_LIBRARY_RELATIVE);
+		let appLibraryStat = null;
+		try {
+			appLibraryStat = fs.lstatSync(appLibrary);
+		} catch {}
+		if (appLibraryStat) {
+			if (!appLibraryStat.isFile() || !isMachODylib(appLibrary)) {
+				throw new Error(`macos_distribution_app_library_invalid: ${APP_LIBRARY_RELATIVE}`);
+			}
+			const libraryEntitlements = Object.keys(readEntitlements(appLibrary));
+			if (libraryEntitlements.length > 0) {
+				throw new Error(
+					`macos_distribution_entitlement_leak: ${APP_LIBRARY_RELATIVE} claims ${libraryEntitlements.join(", ")}; bundled app library may claim none`,
+				);
+			}
+		}
 	}
 	const embedded = path.join(assets.app, "Contents", "embedded.provisionprofile");
 	if (!expected) {
 		if (fs.existsSync(embedded)) {
 			throw new Error("macos_distribution_profile_unexpected: a release without the entitlement embeds a provisioning profile");
 		}
-		return;
-	}
-	if (!fs.existsSync(embedded) || !fs.readFileSync(embedded).equals(fs.readFileSync(expected.profilePath))) {
+	} else if (!fs.existsSync(embedded) || !fs.readFileSync(embedded).equals(fs.readFileSync(expected.profilePath))) {
 		throw new Error("macos_distribution_profile_drift: Contents/embedded.provisionprofile is not the profile the release checked");
 	}
 	const keys = Object.keys(claimed);
 	for (const file of machOExecutablesUnder(path.join(assets.app, "Contents"))) {
 		if (file === assets.executable) continue;
-		const leaked = Object.keys(readEntitlements(file)).filter((key) => keys.includes(key));
-		if (leaked.length > 0) {
+		const nested = readEntitlements(file);
+		if (!isPackagedVendorNode(assets.app, file) && DISABLE_LIBRARY_VALIDATION in nested) {
 			throw new Error(
-				`macos_distribution_entitlement_leak: ${path.relative(assets.app, file)} claims ${leaked.join(", ")}; only the main executable may`,
+				`macos_distribution_library_validation_disabled: ${path.relative(assets.app, file)} claims ${DISABLE_LIBRARY_VALIDATION}`,
 			);
+		}
+		if (keys.length > 0) {
+			const leaked = Object.keys(nested).filter((key) => keys.includes(key));
+			if (leaked.length > 0) {
+				throw new Error(
+					`macos_distribution_entitlement_leak: ${path.relative(assets.app, file)} claims ${leaked.join(", ")}; only the main executable may`,
+				);
+			}
 		}
 	}
 }

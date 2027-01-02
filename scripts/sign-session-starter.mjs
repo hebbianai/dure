@@ -15,13 +15,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { signedEntitlements } from "./lib/macos-distribution-verification.mjs";
 import { verifyMacosExecutables } from "./lib/macos-executable-signing.mjs";
+import {
+	macosVersionAtMost,
+	readAppMinimumSystemVersion,
+	readMachoArchs,
+	readMachoMinos,
+} from "./lib/macos-session-starter.mjs";
 import { notarizeAndStaple, withoutNotarization } from "./lib/macos-notarization.mjs";
 import { developerIdTeam } from "./lib/macos-signing-readiness.mjs";
 
 const TARGET = "aarch64-apple-darwin";
+const EXPECTED_ARCHS = ["arm64"];
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const source = path.join(root, "hmux/crates/hmux-session-starter");
 const env = withoutNotarization(process.env);
+const minSystemVersion = readAppMinimumSystemVersion(root);
 
 function run(command, args, options = {}) {
 	return execFileSync(command, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], env, ...options });
@@ -30,7 +38,7 @@ function run(command, args, options = {}) {
 function build() {
 	run("cargo", ["build", "--release", "--locked", "--manifest-path", "hmux/Cargo.toml", "-p", "hmux-session-starter", "--target", TARGET], {
 		stdio: "inherit",
-		env: { ...env, MACOSX_DEPLOYMENT_TARGET: "15.0", CARGO_PROFILE_RELEASE_STRIP: "symbols" },
+		env: { ...env, MACOSX_DEPLOYMENT_TARGET: minSystemVersion, CARGO_PROFILE_RELEASE_STRIP: "symbols" },
 	});
 	return path.join(process.env.CARGO_TARGET_DIR || path.join(root, "hmux/target"), TARGET, "release/hmux-session-starter");
 }
@@ -65,6 +73,14 @@ function verify(app) {
 		return `${result.stdout}\n${result.stderr}`;
 	});
 	if (Object.keys(signedEntitlements(program)).length > 0) throw new Error("session_starter_claims_entitlements");
+	const minos = readMachoMinos(program);
+	if (!macosVersionAtMost(minos, minSystemVersion)) {
+		throw new Error(`session_starter_minos_too_new: built minos ${minos} exceeds app minimum ${minSystemVersion}`);
+	}
+	const archs = readMachoArchs(program);
+	if (archs.join(",") !== EXPECTED_ARCHS.join(",")) {
+		throw new Error(`session_starter_archs_unexpected: got [${archs.join(",")}], expected [${EXPECTED_ARCHS.join(",")}]`);
+	}
 	const { status, signal } = spawnSync(program, ["io.hebbian.ade.session-starter.none"], { env });
 	if (status !== 1) throw new Error(`session_starter_does_not_run: status ${status}, signal ${signal}`);
 }

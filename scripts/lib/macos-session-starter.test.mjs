@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
+	APP_LIBRARY_RELATIVE_PATH,
 	carriesSessionStarter,
+	macosVersionAtMost,
+	readMachoArchs,
+	readMachoMinos,
 	readSessionStarterReceipt,
 	SESSION_STARTER_ARCHIVE,
 	SESSION_STARTER_RECEIPT,
@@ -256,4 +260,123 @@ test("this repository commits a valid pre-signed session starter and receipt", (
 	expect(entries).toContain("Dure.app/Contents/Resources/icon.icns");
 	expect(entries).toContain("Dure.app/Contents/_CodeSignature/CodeResources");
 	expect(entries).toContain("Dure.app/Contents/CodeResources");
+});
+
+test("parses Mach-O minos and architectures and compares macOS versions numerically", () => {
+	expect(macosVersionAtMost("11.0", "11.0")).toBe(true);
+	expect(macosVersionAtMost("10.15", "11.0")).toBe(true);
+	expect(macosVersionAtMost("11.0", "15.0")).toBe(true);
+	expect(macosVersionAtMost("11.0.1", "11.0")).toBe(false);
+	expect(macosVersionAtMost("15.0", "11.0")).toBe(false);
+	expect(macosVersionAtMost("bad", "11.0")).toBe(false);
+
+	expect(
+		readMachoMinos("/tmp/bin", () => "cmd LC_BUILD_VERSION\n  platform 1\n  minos 11.0\n  sdk 15.2\n"),
+	).toBe("11.0");
+	expect(
+		readMachoMinos(
+			"/tmp/bin",
+			() => "cmd LC_BUILD_VERSION\n  minos 11.0\ncmd LC_BUILD_VERSION\n  minos 14.2\n",
+		),
+	).toBe("14.2");
+	expect(
+		readMachoMinos("/tmp/bin", () => "cmd LC_VERSION_MIN_MACOSX\n  version 10.15\n  sdk 11.0\n"),
+	).toBe("10.15");
+	expect(() => readMachoMinos("/tmp/bin", () => "no version here")).toThrow("macos_session_starter_minos_unreadable");
+
+	expect(readMachoArchs("/tmp/bin", () => "x86_64 arm64\n")).toEqual(["arm64", "x86_64"]);
+	expect(() => readMachoArchs("/tmp/bin", () => "   \n")).toThrow("macos_session_starter_archs_unreadable");
+});
+
+test("verifies shared-executable UUID, minos, archs, dylib entitlements, and library validation when libdure_app.dylib is present", () => {
+	seedCommittedAndBundled();
+	const writeDylib = (file) => {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		const header = Buffer.alloc(32);
+		header.writeUInt32LE(0xfeedfacf, 0);
+		header.writeUInt32LE(6, 12); // MH_DYLIB
+		fs.writeFileSync(file, header);
+	};
+	writeMachO(path.join(app, "Contents/MacOS/dure"), "shared");
+	writeDylib(path.join(app, APP_LIBRARY_RELATIVE_PATH));
+
+	const sharedInfo = (target) =>
+		target === app
+			? { CFBundleExecutable: "dure", LSMinimumSystemVersion: "11.0" }
+			: { ...VALID_PLIST, LSMinimumSystemVersion: "11.0" };
+	const sharedVerify = (overrides = {}) =>
+		verify({
+			info: sharedInfo,
+			readMinos: () => "11.0",
+			readArchs: () => ["arm64"],
+			...overrides,
+		});
+
+	expect(() => sharedVerify()).not.toThrow();
+
+	// Main executable UUID mismatch.
+	expect(() =>
+		sharedVerify({
+			readUuid: (file) => (file.endsWith("/dure") ? "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE" : BUILD_UUID),
+		}),
+	).toThrow("macos_shared_executable_uuid_mismatch");
+
+	// Starter minos newer than app's LSMinimumSystemVersion.
+	expect(() => sharedVerify({ readMinos: () => "15.0" })).toThrow("macos_shared_executable_minos_too_new");
+
+	// Bundled app library minos newer than app's LSMinimumSystemVersion.
+	expect(() =>
+		sharedVerify({ readMinos: (file) => (file.endsWith("libdure_app.dylib") ? "15.0" : "11.0") }),
+	).toThrow("macos_shared_executable_library_minos_too_new");
+
+	// Starter plist LSMinimumSystemVersion newer than app's.
+	expect(() =>
+		sharedVerify({
+			info: (target) =>
+				target === app
+					? { CFBundleExecutable: "dure", LSMinimumSystemVersion: "11.0" }
+					: { ...VALID_PLIST, LSMinimumSystemVersion: "15.0" },
+		}),
+	).toThrow("macos_shared_executable_plist_minos_too_new");
+
+	// Architecture mismatch between starter and app executable, or between app library and app executable.
+	expect(() =>
+		sharedVerify({ readArchs: (file) => (file.endsWith("/dure") ? ["arm64", "x86_64"] : ["arm64"]) }),
+	).toThrow("macos_shared_executable_archs_mismatch");
+	expect(() =>
+		sharedVerify({ readArchs: (file) => (file.endsWith("libdure_app.dylib") ? ["x86_64"] : ["arm64"]) }),
+	).toThrow("macos_shared_executable_library_archs_mismatch");
+
+	// Bundled app library claims entitlements.
+	expect(() =>
+		sharedVerify({
+			readEntitlements: (file) =>
+				file.endsWith("libdure_app.dylib") ? { "com.apple.security.cs.allow-jit": true } : {},
+		}),
+	).toThrow("macos_shared_executable_library_claims_entitlements");
+
+	// Main executable disables library validation.
+	expect(() =>
+		sharedVerify({
+			readEntitlements: (file) =>
+				file.endsWith("/dure") ? { "com.apple.security.cs.disable-library-validation": true } : {},
+		}),
+	).toThrow("macos_distribution_library_validation_disabled");
+
+	// Bundled app library is a dangling symlink or non-dylib.
+	const libPath = path.join(app, APP_LIBRARY_RELATIVE_PATH);
+	fs.rmSync(libPath);
+	fs.symlinkSync("/nonexistent/libdure_app.dylib", libPath);
+	expect(() => sharedVerify()).toThrow("macos_shared_executable_library_invalid");
+	fs.rmSync(libPath);
+	fs.writeFileSync(libPath, "not a dylib");
+	expect(() => sharedVerify()).toThrow("macos_shared_executable_library_invalid");
+
+	// Symlinked Contents/Frameworks directory is refused.
+	const outsideFw = path.join(root, "outside-fw");
+	fs.mkdirSync(outsideFw);
+	writeDylib(path.join(outsideFw, "libdure_app.dylib"));
+	fs.rmSync(path.join(app, "Contents/Frameworks"), { recursive: true });
+	fs.symlinkSync(outsideFw, path.join(app, "Contents/Frameworks"));
+	expect(() => sharedVerify()).toThrow("macos_shared_executable_library_invalid");
 });
