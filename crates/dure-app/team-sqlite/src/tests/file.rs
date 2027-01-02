@@ -70,6 +70,24 @@ fn before_13(directory: &TempDir, sql: &str) {
 }
 
 #[tokio::test]
+async fn a_sealed_name_reads_only_this_organization_and_leaves_the_store_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = harbor(&directory).await;
+    let read = |id| crate::sealed_name(directory.path(), &org(id));
+    assert!(matches!(read(HARBOR), Err(StoreError::InUse)));
+    store.close().await.unwrap();
+    before_13(&directory, "");
+    let before = files(&directory);
+    assert_eq!(read(HARBOR).unwrap().as_deref(), Some("Harbor"));
+    assert!(matches!(
+        read("org-other"),
+        Err(StoreError::WrongOrganization { .. })
+    ));
+    let after = files(&directory);
+    assert!(after == before, "files after lookup: {:?}", after.keys());
+}
+
+#[tokio::test]
 async fn a_file_is_one_organization_s_and_opens_as_no_other() {
     let directory = tempfile::tempdir().expect("a directory");
     create(&directory, HARBOR)

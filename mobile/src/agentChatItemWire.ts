@@ -4,6 +4,8 @@
  * oldest first.
  */
 
+type BranchSeenBy = "private" | "internal" | "public" | "unknown";
+
 /**
  * One row. `held`: a person's message the agent has not taken up yet (newest
  * page only). `client_message_id`: the prompt a person's message or a
@@ -87,7 +89,9 @@ export type AgentChatItem =
       sequence: number;
       place: "waiting" | "here" | "not_fetched" | "different" | "checked_out" | "own_commits" | "unknown";
       branch: string;
-      seen_by?: "private" | "internal" | "public" | "unknown" | null;
+      seen_by?: BranchSeenBy | null;
+      /** Only full commit IDs cross, up to three. Older computers omit this. */
+      address_warning?: { repository: BranchSeenBy; count: number; commits: readonly string[] };
     }
   /**
    * The person deleted the message `client_message_id`. It draws nothing of

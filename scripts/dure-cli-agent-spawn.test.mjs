@@ -309,6 +309,37 @@ describe("agent spawn query contract", () => {
     expect((await read()).receipt).toBeUndefined();
   });
 
+  it.each(["--cloud", "--cloud-if-possible"])("refuses private text with %s without echoing it", async (option) => {
+    const root = temporaryRoot();
+    const { profile, socketPath } = managedLocalCatalog(root, ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1",
+      "agent_spawn.cloud.v1", "agent_spawn.choose_place.v1", "agent_spawn.cloud_task_private.v1"], { backendId: "fixture" });
+    const findings = [{ kind: "home_path", line: 12 }];
+    const backend = localBackendServer(profile, () => {
+      throw new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "cloud_task_private", disposition: "terminal", details: { findings } },
+      });
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const run = (...flags) => runCliAsync(root, ["run", option, "--provider", "codex", "--project", "dure",
+        "--no-parent", ...flags, "Read /home/lunarbird"], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+      const first = await run();
+      expect(first.status).not.toBe(0);
+      expect(first.stdout + first.stderr).toContain(`This task wasn't sent to Codex Cloud. Line 12 has a home folder path. Change the text and run the command again, or use --here instead of ${option} to run it on this computer.`);
+      findings.push({ kind: "email", line: 30 });
+      const second = await run("--idempotency-key", "supplied");
+      expect(second.stdout + second.stderr).toContain("Line 12 has a home folder path, line 30 an email address.");
+      expect(second.stdout + second.stderr).toContain("new --idempotency-key");
+      const json = await run("--json");
+      expect(JSON.parse(json.stdout).error).toMatchObject({ remoteCode: "cloud_task_private", findings });
+      for (const result of [first, second, json]) expect(result.stdout + result.stderr).not.toContain("lunarbird");
+      if (option === "--cloud-if-possible") {
+        expect(backend.requests.map(({ operation }) => operation)).toEqual(Array(3).fill("agent_spawn.choose_place"));
+        expect(backend.requests[0].body.note).toBe("Read /home/lunarbird");
+      }
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
   it.each([["cloud_cli_missing", "Install"], ["cloud_cli_old", "Update to"]])(
     "explains the required Cloud CLI for %s", async (code, action) => {
       const report = await collectAgentSpawnQuery({

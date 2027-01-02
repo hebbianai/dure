@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { workConversationList } from "@/lib/work/conversationList";
-import { unreadAsCounted } from "@/lib/work/unreadAsCounted";
+import { conversationKey } from "@/lib/team/teamModel";
+import { rowQuestions, workConversationList } from "@/lib/work/conversationList";
+import { teammateQuestionsByRow, unreadAsCounted } from "@/lib/work/unreadAsCounted";
+import { noChoices, rowChoices } from "@/lib/work/workSections";
 
 describe("unreadAsCounted", () => {
 	const direct = (agentId: string, more: Partial<DirectConversation> & { profile?: string } = {}): DirectConversation => {
@@ -51,6 +53,19 @@ describe("unreadAsCounted", () => {
 		const counted = unreadAsCounted([direct("lead", { unread: 1, asking: 1 })], []);
 		expect(counted[0]).toMatchObject({ unread: 0, asking: 1 });
 		expect(waiting(counted)).toEqual(["local\nlead"]);
+	});
+
+	it("surfaces a teammate's questions on the local row only, leaving the agent's own questions alone", () => {
+		const local = direct("lead");
+		const remote = direct("lead", { profile: "server" });
+		const questions = teammateQuestionsByRow(new Map([[conversationKey("workspace", "room"), "lead"]]));
+		const list = workConversationList([], [remote, local], undefined, undefined, undefined, undefined, questions);
+		expect(list.rows.map((row) => [row.key, row.waits, rowQuestions(row)])).toEqual([
+			["local\nlead", true, 1], ["server\nlead", false, 0],
+		]);
+		expect(rowChoices(list.rows[0], noChoices).canHide).toBe(false);
+		expect(local.asking).toBeUndefined();
+		expect(local.unread).toBe(0);
 	});
 
 	it("orders the rows it marks as the list orders those that wait", () => {

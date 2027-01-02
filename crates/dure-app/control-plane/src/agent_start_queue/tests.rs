@@ -3792,3 +3792,69 @@ async fn scheduled_run_waits_for_short_memory_while_manual_run_now_starts_immedi
         .unwrap();
     assert_eq!(empty["items"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn private_cloud_queue_entry_is_local_before_waiting() {
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let mut start = start_body("queued-local", "claude", "Check example.lan");
+    start["worktree"] = json!({"kind":"cloud"});
+    let queued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion":1,"idempotencyKey":"queued-local","start":start
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        queued["placeNotice"]["why"],
+        json!({"reason":"cloud_task_private","line":1,"kind":"private_host"})
+    );
+    let queued = state.store.queued_agent_starts().await.unwrap();
+    let dure_app::QueuedStartEntryV1::Ready(entry) = &queued[0] else {
+        panic!("unreadable queued start")
+    };
+    assert!(entry.request.start_body.get("worktree").is_none());
+    assert_next_tick_starts(&state, &launcher).await;
+}
+
+#[tokio::test]
+async fn private_cloud_legacy_queue_entry_stays_here_and_a_fixed_environment_fails_closed() {
+    use dure_app::QueuedStartHost as _;
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let mut start = start_body("legacy-cloud", "codex", "Check example.lan");
+    start["worktree"] = json!({"kind":"cloud","environmentId":"fixed"});
+    let failure = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion":1,"idempotencyKey":"legacy-cloud","start":start
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure.code, "cloud_task_private");
+    assert!(state.store.queued_agent_starts().await.unwrap().is_empty());
+    assert!(launcher.requests().is_empty());
+
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let host = super::QueueHost {
+        state: &state,
+        authority: &authority,
+    };
+    start["worktree"] = json!({"kind":"cloud"});
+    let result = host
+        .start_agent(dure_app::QueuedStartSourceV1::DesktopOrCli, start)
+        .await
+        .unwrap();
+    assert_eq!(result["placeNotice"]["why"]["reason"], "cloud_task_private");
+    assert_eq!(
+        result["receipt"]["plan"]["request"]["worktree"]["kind"],
+        "project_root"
+    );
+    assert_eq!(launcher.requests().len(), 1);
+}

@@ -14,6 +14,8 @@ import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
 import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import { listOf, t } from "@/lib/i18n";
+import type { TrialWorkspace } from "@/lib/ipc/teamClient";
+import type { TeamSpaceStatus } from "@/lib/team/teamSpaceSource";
 import type {
 	TeamFlowsActions,
 	TeamFlowsSnapshot,
@@ -24,9 +26,11 @@ import type {
 vi.mock("@/lib/ipc", () => ({ hubHostAct: vi.fn(async () => {}) }));
 
 const space = vi.hoisted(() => ({
-	says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
+	says: undefined as TeamSpaceStatus | undefined,
+	trials: vi.fn(async (): Promise<TrialWorkspace[]> => []),
 	turn: vi.fn(async (_on: boolean): Promise<unknown> => ({ taken: true })),
 }));
+vi.mock("@/lib/ipc/teamClient", () => ({ hubTeamTrialWorkspaces: space.trials }));
 vi.mock("@/components/team/TeamSpaceRoot", () => ({
 	useTeamSpace: () => space.says,
 }));
@@ -637,6 +641,42 @@ describe("team chat's switch", () => {
 			t("team.flows.settings.freeze"),
 			t("team.flows.settings.delete"),
 		]);
+	});
+});
+
+describe("workspaces created in the trial", () => {
+	afterEach(() => localStorage.clear());
+
+	it("does not ask for trial names unless team chat is offered", () => {
+		const { rerender } = render(<TeamWorkspacesSettings onClose={onClose} />);
+		space.says = { offered: false, link: false, hosted: 0 };
+		rerender(<TeamWorkspacesSettings onClose={onClose} />);
+		expect(space.trials).not.toHaveBeenCalled();
+	});
+
+	it("explains each one on its first visit, even before the link is on, without offering actions", async () => {
+		const pier = { organizationId: "org-pier", name: "Pier" };
+		const line = t("team.flows.settings.trialWorkspace", { name: pier.name });
+		space.says = { offered: true, link: false, hosted: 0 };
+		space.trials.mockResolvedValueOnce([pier]);
+		const { rerender, unmount } = render(<TeamWorkspacesSettings onClose={onClose} />);
+		expect(await screen.findByText(line)).toBeTruthy();
+		expect(screen.queryByRole("region")).toBeNull();
+		expect(screen.queryByRole("button")).toBeNull();
+		space.says = { ...space.says, link: true };
+		rerender(<TeamWorkspacesSettings onClose={onClose} />);
+		expect(space.trials).toHaveBeenCalledOnce();
+		expect(screen.getByText(line)).toBeTruthy();
+		unmount();
+
+		space.says = { ...space.says, hosted: 1 };
+		space.trials.mockResolvedValueOnce([pier, { organizationId: "org-bay", name: null }]);
+		show();
+		const unnamed = t("team.flows.settings.trialWorkspace", { name: t("team.workspace.unnamed") });
+		expect(await screen.findByText(unnamed)).toBeTruthy();
+		expect(screen.queryByText(line)).toBeNull();
+		expect(document.body.textContent).not.toContain("org-bay");
+		expect(screen.getAllByRole("region")).toEqual([section("Harbor")]);
 	});
 });
 

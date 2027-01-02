@@ -291,9 +291,12 @@ fails for a release without Linux packages (`DURE_RELEASE_LINUX` off).
 
 Signing is prepared and off. The job `sign` takes the tested installer, has
 Microsoft's Azure Artifact Signing sign every program in it and the installer
-itself, and checks each signature. It uploads the result for 3 days and publishes
-nothing. Before the repository variable `WINDOWS_SIGNING` is set to `on`, a
-maintainer creates, in this order:
+itself, and checks each signature. Only Node.js keeps its maker's signature, by
+that maker's exact name and as the file that was tested. The check finds programs by their content, and
+refuses an archive, because Windows judges what is unpacked from it too. The job
+uploads the result for 3 days and publishes nothing. The signed installer is then
+installed, used, uninstalled and updated to like the unsigned one. Before the repository
+variable `WINDOWS_SIGNING` is set to `on`, a maintainer creates, in this order:
 
 1. in this repository, the environment `windows-release`, as `macos-release` is set
    up: open to `main` only, with a required reviewer and without administrator
@@ -309,7 +312,8 @@ maintainer creates, in this order:
    `AZURE_TENANT_ID`. None of them is a secret.
 
 Approve a signing within 3 days: the installer is gone after that, and the Windows
-builds of later releases wait until then.
+builds of later releases wait until then. A release from before the signing scripts
+can't be signed: the job says so.
 
 ## Dependency advisories
 

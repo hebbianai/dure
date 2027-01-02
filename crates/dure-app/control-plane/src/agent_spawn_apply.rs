@@ -53,7 +53,7 @@ use workspace::{
     record_checkout_registration, resolve_workspace, validate_workspace_handle, workspace_request,
 };
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentSpawnApplyBody {
     pub(crate) schema_version: u16,

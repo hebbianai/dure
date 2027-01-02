@@ -7,6 +7,7 @@ import { accountFolderSentence, firstSetupLogin } from "./contracts/account-prep
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
+import { privateFinding } from "./contracts/start-place.mjs";
 import { heldWake } from "./contracts/conversation-writer-reasons.mjs";
 
 export const GIT_FOR_WINDOWS_MISSING = "Git for Windows is missing, so install it to run this command.";
@@ -224,6 +225,8 @@ function moveRefusal({ code, details }) {
 export function refusalReasonDetails(details) {
   const { reasonCode, reasonCheck, accountId, alternative, reasonLogin, keptCause, pendingCheck } = details ?? {};
   return {
+    ...(Array.isArray(details?.findings) ? { findings: details.findings.slice(0, 20)
+      .filter((finding) => finding && privateFinding(finding)).map(({ kind, line }) => ({ kind, line })) } : {}),
     ...(validTransportToken(reasonCode) ? { reasonCode } : {}),
     // The check of an account's folder a refused login failed, beside the
     // code: a reader words only a check it knows (#2662).

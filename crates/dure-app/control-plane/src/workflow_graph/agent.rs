@@ -136,6 +136,7 @@ pub(super) async fn execute(
                 crate::folder_questions::UntrustedFolder::Launch,
                 cause,
                 crate::start_attendance::Attendance::Nobody,
+                None,
             )
             .await
             .map_err(|error| spawn_failure(error, "agent_launch_unavailable", true))?;
@@ -167,6 +168,9 @@ fn spawn_failure(
     code: &'static str,
     uncertain: bool,
 ) -> ActionFailure {
+    if error.code == crate::cloud_task::CODE {
+        return failure(crate::cloud_task::CODE, false);
+    }
     if crate::agent_spawn_preview::service_ended(&error) {
         return failure("provider_service_ended", false);
     }

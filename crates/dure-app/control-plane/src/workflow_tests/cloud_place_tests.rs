@@ -2,6 +2,7 @@ use super::*;
 use crate::workflow_tests::child_result_delivery_tests::{
     apply_registered_child, register_child_project,
 };
+use dure_app::AgentSpawnJournalStore as _;
 
 const CODEX: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then echo codex-cli 0.179.0; exit; fi
@@ -281,6 +282,41 @@ async fn a_start_from_the_phone_follows_the_choice() {
     let here = json!({ "kind": "here", "why": why });
     assert_eq!(follow(body.clone()).await, (Some(here), None));
     fs::remove_file(folder.join("changed")).unwrap();
+
+    let mut private = body.clone();
+    private["note"] = json!("First\n/home/lunarbird/work");
+    let why = json!({"reason":"cloud_task_private","kind":"home_path","line":2});
+    assert_eq!(
+        follow(private).await,
+        (Some(json!({"kind":"here","why":why})), None)
+    );
+
+    // Git knows at the first look that the repository has the path, and can't
+    // tell at the second. The start goes by the first.
+    fs::write(folder.join("paths"), "/home/lunarbird/work").unwrap();
+    git(folder, &["add", "paths"]);
+    git(folder, &["commit", "-qm", "paths"]);
+    publish_main(folder);
+    let mut known = body.clone();
+    known["idempotencyKey"] = json!("press-known");
+    known["note"] = json!("Read /home/lunarbird/work");
+    let place = crate::agent_start::follow_choice(&state, &mut known).await;
+    assert_eq!(place.unwrap()["kind"], "cloud");
+    git(folder, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let phone = crate::agent_start::Source::Phone;
+    let sent = crate::agent_start::start(&state, &authority, phone, &known).await;
+    assert_eq!(sent.unwrap()["receipt"]["state"], "succeeded");
+    let mut unseen = known.clone();
+    unseen["idempotencyKey"] = json!("press-unseen");
+    unseen["note"] = json!("List /home/lunarbird/work");
+    let phone = crate::agent_start::Source::Phone;
+    let refused = crate::agent_start::start(&state, &authority, phone, &unseen).await;
+    assert_eq!(refused.unwrap_err().code, "cloud_task_private");
+    publish_main(folder);
 
     let mut next = body.clone();
     let started = ask(Ask::Start, body).await.unwrap();
@@ -564,4 +600,333 @@ async fn a_start_learns_whether_the_person_chose_the_cloud_for_its_repository() 
     assert_eq!(choice().await, answer(json!("owner/name"), &["codex"]));
     dure_provider_profile::take_back_cloud_use(home, "owner/name").unwrap();
     assert_eq!(choice().await, answer(json!("owner/name"), &[]));
+}
+
+#[tokio::test]
+async fn private_cloud_note_never_reaches_the_plan_chat_or_provider() {
+    let (root, mut state, _, _) = backend().await;
+    let repository = register_child_project(&state).await;
+    publish_main(repository.path());
+    let script = CODEX.replace("cat > /dev/null", "touch \"$0.called\"\ncat > /dev/null");
+    install_codex_chat(&root, &mut state, &script);
+    let key = "fada1234-1234-4123-8123-123456789abc";
+    let note = "lunarbird-marker@moonbird.dev";
+    let mut wire = orchestration_backend_request(&state, "private", "", Value::Null);
+    wire.operation = "agent_spawn.start".into();
+    wire.expected.required_capabilities = vec!["agent_spawn.cloud.v1".into()];
+    wire.body = json!({"schemaVersion":1,"idempotencyKey":key,"note":note,
+        "providerId":"codex","worktree":{"kind":"cloud"},
+        "place":{"kind":"project","projectId":"child-result-project"}});
+    let names = state.store.occupied_agent_names().await.unwrap();
+    let worktrees = || {
+        std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(repository.path())
+            .output()
+            .unwrap()
+            .stdout
+    };
+    let before = worktrees();
+    let failure = dispatch(&state, &wire).await.unwrap_err();
+    let recent = crate::workflow_tests::kept_notice_tests::recent(&state).await;
+    assert_eq!(
+        recent["items"].as_array().unwrap().len(),
+        0,
+        "no chat after refusal"
+    );
+    assert_eq!(failure.code, "cloud_task_private");
+    assert_eq!(
+        failure.details,
+        Some(json!({"findings":[{"line":1,"kind":"email"}]}))
+    );
+    assert!(!format!("{failure:?}").contains("lunarbird"));
+    assert!(!root.path().join("codex.called").exists());
+    assert!(
+        state
+            .store
+            .agent_spawn_receipt_by_idempotency_key(key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    fn no_trace(path: &Path) {
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let ty = entry.file_type().unwrap();
+            if ty.is_dir() {
+                no_trace(&entry.path());
+            } else if ty.is_file() {
+                assert!(
+                    !fs::read(entry.path())
+                        .unwrap()
+                        .windows(9)
+                        .any(|w| w == b"lunarbird")
+                );
+            }
+        }
+    }
+    assert_eq!(names, state.store.occupied_agent_names().await.unwrap());
+    assert!(!before.is_empty());
+    assert_eq!(before, worktrees());
+    no_trace(root.path());
+    wire.body["idempotencyKey"] = json!("clean");
+    wire.body["note"] = json!("check formatting");
+    let started = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(started["receipt"]["state"], "succeeded");
+    assert!(root.path().join("codex.called").exists());
+}
+
+#[tokio::test]
+async fn private_cloud_override_needs_the_person_and_the_same_text() {
+    let (root, mut state, _, _) = backend().await;
+    let _repository = register_child_project(&state).await;
+    install_codex_chat(&root, &mut state, CODEX);
+    let note = "connect to windmill.lan";
+    let mut wire = orchestration_backend_request(&state, "confirmed", "", Value::Null);
+    wire.operation = "agent_spawn.start".into();
+    wire.expected.required_capabilities = vec![
+        "agent_spawn.start.v1".into(),
+        "agent_spawn.cloud_task_private.v1".into(),
+    ];
+    wire.body = json!({"schemaVersion":1,"idempotencyKey":"fbad1234-1234-4123-8123-123456789abc",
+        "note":note,"confirmedPromptDigest":dure_app::AgentSpawnPromptDigestV1::sha256(note),
+        "providerId":"codex","worktree":{"kind":"cloud"},
+        "place":{"kind":"project","projectId":"child-result-project"}});
+    assert_eq!(
+        dispatch(&state, &wire).await.unwrap_err().code,
+        "cloud_task_private"
+    );
+    wire.input_origin = Some(dure_app::AgentInputOriginV1::Person);
+    wire.expected
+        .required_capabilities
+        .push(dure_app::AGENT_PERSON_INPUT_CAPABILITY_V1.into());
+    wire.body["note"] = json!("connect to windmill.lan too");
+    assert_eq!(
+        dispatch(&state, &wire).await.unwrap_err().code,
+        "cloud_task_private"
+    );
+    wire.body["note"] = json!(note);
+    wire.body["startedByAgent"] = json!(true);
+    wire.expected
+        .required_capabilities
+        .push("agent_spawn.started_by_agent.v1".into());
+    assert_eq!(
+        dispatch(&state, &wire).await.unwrap_err().code,
+        "cloud_task_private"
+    );
+    wire.body.as_object_mut().unwrap().remove("startedByAgent");
+    let result = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(result["receipt"]["state"], "succeeded");
+    assert!(
+        result["receipt"]["plan"]["request"]
+            .get("confirmedPromptDigest")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn private_cloud_apply_discards_before_any_step_on_every_route() {
+    use crate::folder_questions::{FolderHold, UntrustedFolder};
+    use crate::start_attendance::Attendance;
+    let (root, mut state, _, _) = backend().await;
+    let _repository = register_child_project(&state).await;
+    install_codex_chat(&root, &mut state, CODEX);
+    let auth = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    for (key, folder, cause, attendance) in [
+        (
+            "cli",
+            UntrustedFolder::Ask,
+            dure_app::AgentStartCauseV1::Request,
+            Attendance::Recorded,
+        ),
+        (
+            "schedule",
+            UntrustedFolder::Decided(FolderHold::Nowhere),
+            dure_app::AgentStartCauseV1::Schedule,
+            Attendance::Recorded,
+        ),
+        (
+            "workflow",
+            UntrustedFolder::Launch,
+            dure_app::AgentStartCauseV1::Request,
+            Attendance::Nobody,
+        ),
+        (
+            "folder",
+            UntrustedFolder::AskFromStart,
+            dure_app::AgentStartCauseV1::Request,
+            Attendance::Recorded,
+        ),
+    ] {
+        let note = "Go to 192.168.2.12";
+        let plan = preview_agent_spawn(
+            &state,
+            &auth,
+            &json!({
+                "schemaVersion":1,"idempotencyKey":key,"projectId":"child-result-project",
+                "providerId":"codex","agentName":key,"worktree":{"kind":"cloud"},
+                "promptDigest":dure_app::AgentSpawnPromptDigestV1::sha256(note)
+            }),
+        )
+        .await
+        .unwrap();
+        let receipt: dure_app::AgentSpawnJournalReceiptV1 =
+            serde_json::from_value(plan["receipt"].clone()).unwrap();
+        let apply = agent_spawn_apply::AgentSpawnApplyBody {
+            schema_version: 1,
+            operation_id: receipt.operation_id.clone(),
+            plan_token: receipt.plan.plan_token,
+            expected_last_sequence: receipt.last_sequence,
+            prompt: Some(note.into()),
+        };
+        let error = apply_agent_spawn_in(&state, &auth, apply, folder, cause, attendance, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "cloud_task_private", "{key}");
+        let ended = state
+            .store
+            .agent_spawn_receipt(&receipt.operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ended.state, dure_app::AgentSpawnJournalStateV1::Failed);
+        assert!(ended.completed.is_empty());
+        assert!(!agent_start::note_exists(&state, &ended).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn private_cloud_login_in_a_saved_choice_starts_in_a_local_worktree() {
+    let (root, state, launcher, _) = backend().await;
+    let repository = register_child_project(&state).await;
+    git(
+        repository.path(),
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/moonlight/starlight",
+        ],
+    );
+    publish_main(repository.path());
+    register_legacy_test_credential(&root, &state).await;
+    state
+        .store
+        .rename_provider_account(
+            &ProviderIdV1::new("codex").unwrap(),
+            "acc-test",
+            &dure_app::ProviderAccountNameInputV1::new("Moonlight").unwrap(),
+        )
+        .await
+        .unwrap();
+    dure_provider_profile::allow_cloud_use(
+        state.credential_profiles.dure_home(),
+        dure_provider_profile::CloudUseGrant {
+            repository: "moonlight/starlight".into(),
+            clouds: vec!["codex".into()],
+            at_ms: 1,
+        },
+    )
+    .unwrap();
+    let mut body = json!({"schemaVersion":1,"idempotencyKey":"press-local","providerId":"codex",
+        "place":{"kind":"project","projectId":"child-result-project"},"cloudIfChosen":true,
+        "interactionPreference":"native_cli","note":"Use Moonlight"});
+    let place = agent_start::follow_choice(&state, &mut body).await.unwrap();
+    assert_eq!(
+        place,
+        json!({"kind":"here","why":{"reason":"cloud_task_private","line":1,"kind":"login"}})
+    );
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let result = agent_start::start(&state, &authority, agent_start::Source::Phone, &body)
+        .await
+        .unwrap();
+    assert_eq!(
+        result["receipt"]["plan"]["request"]["worktree"]["kind"],
+        "dedicated"
+    );
+    assert_eq!(launcher.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn private_cloud_choice_is_capability_gated_and_does_not_write_the_task() {
+    let (_root, state, _, _) = backend().await;
+    let _repo = register_child_project(&state).await;
+    let mut wire = orchestration_backend_request(&state, "read-only", "", Value::Null);
+    wire.operation = "agent_spawn.choose_place".into();
+    wire.expected.required_capabilities = vec!["agent_spawn.choose_place.v1".into()];
+    wire.body = place_body("read-only", "codex", &json!({"kind":"provider_default"}));
+    wire.body["note"] = json!("See /Users/lunarbird/secret");
+    assert_eq!(
+        dispatch(&state, &wire).await.unwrap_err().code,
+        "backend_capability_required"
+    );
+    wire.expected
+        .required_capabilities
+        .push("agent_spawn.cloud_task_private.v1".into());
+    let refusal = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(refusal.code, "cloud_task_private");
+    assert!(!format!("{refusal:?}").contains("lunarbird"));
+    assert!(
+        state
+            .store
+            .agent_spawn_receipt_by_idempotency_key("read-only")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// The task went out and its answer got lost. Sent again, the start must not
+/// say that nothing was sent; before its task went out, it is still checked.
+#[tokio::test]
+async fn a_cloud_start_sent_again_is_refused_only_before_its_task_went_out() {
+    let (root, mut state, _, _) = backend().await;
+    let repository = register_child_project(&state).await;
+    let folder = repository.path();
+    fs::write(folder.join("hosts"), "windmill.lan").unwrap();
+    git(folder, &["add", "hosts"]);
+    git(folder, &["commit", "-qm", "hosts"]);
+    publish_main(folder);
+    install_codex_chat(
+        &root,
+        &mut state,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo codex-cli 0.179.0; exit; fi\ncat > /dev/null\necho sent >> \"$0.sent\"\n",
+    );
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let body = json!({ "schemaVersion": 1, "idempotencyKey": "sent-again",
+        "note": "Connect to windmill.lan", "providerId": "codex",
+        "worktree": { "kind": "cloud" },
+        "place": { "kind": "project", "projectId": "child-result-project" } });
+    let start = async || {
+        let source = crate::agent_start::Source::DesktopOrCli;
+        crate::agent_start::start(&state, &authority, source, &body).await
+    };
+    let first = start().await.unwrap();
+    assert_eq!(first["receipt"]["state"], "retry_required", "{first}");
+    // From now on the same text has a finding.
+    git(folder, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+    state.cloud_tasks.forget();
+    start().await.unwrap();
+    let count = root.path().canonicalize().unwrap().join("codex.sent");
+    assert_eq!(fs::read_to_string(&count).unwrap(), "sent\n");
+
+    // The launch alone sends nothing: the conversation has no such message yet.
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::query("DELETE FROM agent_turn_effects")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    assert_eq!(start().await.unwrap_err().code, "cloud_task_private");
+    assert_eq!(fs::read_to_string(&count).unwrap(), "sent\n");
 }

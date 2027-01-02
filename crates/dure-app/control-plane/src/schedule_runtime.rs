@@ -1044,6 +1044,7 @@ async fn go_on_with_occurrence(
         UntrustedFolder::Decided(hold),
         cause,
         crate::start_attendance::Attendance::Recorded,
+        None,
     )
     .await;
     let applied = match applied {

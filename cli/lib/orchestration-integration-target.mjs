@@ -96,13 +96,21 @@ export function closeMadeFolder(folder, file) {
   throw new Error(`${file} wasn't changed: Dure couldn't keep other accounts out of ${folder}, where it keeps a copy meanwhile`);
 }
 
+/** Whether `target` is in the person's own folder of the provider, as an install
+ * for the workspace is when that is the home folder. */
+function isInTheHome({ providerRoot, adapter }, homeDirectory) {
+  const real = (folder) => fs.existsSync(folder) ? fs.realpathSync.native(folder) : path.resolve(folder);
+  return real(providerRoot) === real(path.join(homeDirectory, adapter.directory));
+}
+
 /**
- * Refuses a global install on Windows over settings that other accounts of the
- * computer may change. The install saves them as new files, which would hide
+ * Refuses an install into the person's own settings on Windows that other
+ * accounts of the computer may change. The install saves them as new files, which would hide
  * that, and what others wrote would pass for the person's own.
  */
-export function refuseSettingsOthersMayChange(targets) {
-  for (const file of targets.filter(({ staged }) => !staged).flatMap((target) => [target.nativeConfigPath, target.hookPath])) {
+export function refuseSettingsOthersMayChange(targets, homeDirectory) {
+  const own = targets.filter((target) => !target.staged && isInTheHome(target, homeDirectory));
+  for (const file of own.flatMap((target) => [target.nativeConfigPath, target.hookPath])) {
     if (!othersMayChange(file)) continue;
     throw new Error(`Other accounts on this computer may change ${file}, so Dure didn't change its agent integration. ` +
       "Take their access away under its Properties, Security. Check the settings there for anything you didn't add, " +

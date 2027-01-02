@@ -285,7 +285,7 @@ function rowMatchesFilter(
 			return state === "working" || state === "connecting";
 		}
 		case "unread":
-			return (row.direct?.unread ?? 0) > 0 || markedUnread;
+			return (row.direct?.unread ?? 0) > 0 || (row.teammateQuestions ?? 0) > 0 || markedUnread;
 	}
 }
 

@@ -4,6 +4,7 @@ import * as backend from "@/lib/ipc/dureBackend";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
+	checkCloudTask,
 	cloudProblem,
 	cloudProvider,
 	cloudWriter,
@@ -102,4 +103,23 @@ it("falls back to recent runs when the backend only accepts the previous read", 
 	expect(choices.recent).toEqual([entry]);
 	expect(choices.catalog).toBeUndefined();
 	expect(request.mock.calls[1][1]).not.toHaveProperty("place");
+});
+
+it("stops a start in the cloud only for what the task has", async () => {
+	const failed = (code: string) =>
+		new backend.DureBackendRequestError(code, code, { kind: "operation", disposition: "terminal" });
+	const request = vi.fn();
+	const create = vi.spyOn(backend, "createDureBackendRequester").mockReturnValue(request);
+	try {
+		const body = { note: "Look at the cache", onlyIfChosen: true };
+		request.mockRejectedValueOnce(failed("cloud_task_private"));
+		await expect(checkCloudTask(body)).rejects.toThrow("cloud_task_private");
+		expect(request).toHaveBeenCalledWith("agent_spawn.choose_place", { ...body, checkOnly: true, onlyIfChosen: false });
+		for (const cause of [failed("backend_capability_required"), new Error("Response lost")]) {
+			request.mockRejectedValueOnce(cause);
+			await expect(checkCloudTask(body)).resolves.toBeUndefined();
+		}
+	} finally {
+		create.mockRestore();
+	}
 });

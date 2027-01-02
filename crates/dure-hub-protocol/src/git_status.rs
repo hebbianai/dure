@@ -9,12 +9,6 @@
 //!
 //! 그래서 이건 **화면을 열었을 때만** 오가는 요청이다.
 //!
-//! # 왜 문서가 얇은가
-//!
-//! 브랜치명을 여기 다시 싣지 않는다. 카탈로그가 이미 말했고, 두 사본을 두면
-//! 갈리는 날이 온다 — 그때 폰은 어느 쪽을 믿어야 하는지 모른다. 이 문서는
-//! **그 순간의 변경 목록** 하나만 말한다.
-//!
 //! # 왜 패치 본문이 없는가
 //!
 //! 파일별 통계는 프레임 한도 안에 든다. 패치 본문은 아니다 — 한 번의 리팩터가
@@ -87,93 +81,6 @@ pub struct BranchFacts {
     pub base_ref: Option<String>,
 }
 
-/// 커밋 하나. 화면이 한 줄로 그린다.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GitCommit {
-    /// 짧은 sha. 사람이 알아보는 자리이고, 긴 것은 화면에 안 들어간다.
-    pub short_sha: String,
-    /// 커밋 메시지의 첫 줄.
-    pub subject: String,
-    pub author: String,
-    /// 사람이 읽는 상대 시각(`git log --date=relative`). 폰이 시계 차이를
-    /// 계산하지 않아도 되도록 노트북이 이미 사람 말로 만든 값이다.
-    pub when: String,
-}
-
-/// 리뷰를 부탁할 수 있는 사람 하나.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GitReviewer {
-    /// 호스트에서의 로그인. 이것이 신원이다.
-    pub login: String,
-    /// 사람이 쓰는 이름. 로그인과 다를 수 있고, 없을 수도 있다 — 그때는
-    /// 화면이 로그인만 그린다.
-    #[serde(default)]
-    pub name: String,
-}
-
-/// 브랜치 하나. 전환 시트가 한 줄로 그린다.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GitBranch {
-    pub name: String,
-    /// 이 워크트리가 지금 올라앉은 브랜치.
-    #[serde(default)]
-    pub current: bool,
-    /// 다른 워크트리가 이 브랜치를 쓰고 있으면 그 경로.
-    ///
-    /// git 은 같은 브랜치의 두 번째 체크아웃을 거절한다. 화면이 미리 알아야
-    /// 누를 수 없게 그릴 수 있고, 어느 워크트리인지 말해야 "고장 났다" 가
-    /// "저쪽을 먼저 닫아라" 가 된다.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checked_out_at: Option<String>,
-    /// 마지막 커밋이 언제였는지, 사람이 읽는 말로. 모르면 없다.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<String>,
-}
-
-/// 이 브랜치에 열린 리뷰.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GitReview {
-    pub number: u64,
-    pub title: String,
-    /// 호스트가 부르는 그대로 — `OPEN` / `CLOSED` / `MERGED`.
-    pub state: String,
-    pub url: String,
-    #[serde(default)]
-    pub is_draft: bool,
-    #[serde(default)]
-    pub base_ref: String,
-    /// 리뷰가 요청된 사람들의 로그인.
-    ///
-    /// 팀은 여기 없다 — 시트가 고르는 것은 사람이고, 쓰기가 델타로만 오가므로
-    /// 목록에 없는 팀은 이 화면이 무엇을 하든 그대로 남는다.
-    #[serde(default)]
-    pub requested_reviewers: Vec<String>,
-    /// 호스트의 리뷰 판정. `APPROVED` / `CHANGES_REQUESTED` / `REVIEW_REQUIRED`,
-    /// 그리고 아무도 아직 안 본 리뷰는 빈 문자열이다 — 호스트가 부르는 그대로다.
-    #[serde(default)]
-    pub review_decision: String,
-    /// 호스트의 체크가 어떻게 서 있나. 물어보지 못했으면 없다.
-    ///
-    /// **없음은 "체크가 없음" 이 아니다.** CI 가 없는 저장소는 0개짜리 요약으로
-    /// 답하고, 둘을 접으면 못 물어본 질문에 대해 "체크 없음" 이라고 말하게 된다.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checks: Option<GitChecks>,
-}
-
-/// 리뷰의 체크 요약. 시안(3050:81530)의 "체크 2/2 통과".
-///
-/// 판정이 아니라 수다. 사람이 원하는 판정은 그가 무엇을 하려는지에 달렸다 —
-/// 하나가 아직 도는 3/4 는 기다릴 이유이고, 하나가 실패한 3/4 는 볼 이유다.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GitChecks {
-    pub total: u32,
-    pub passed: u32,
-    pub failed: u32,
-    /// 아직 도는 것. 통과도 실패도 아니다.
-    #[serde(default)]
-    pub pending: u32,
-}
-
 /// 세션 하나의 변경 상태.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubGitStatusResult {
@@ -199,65 +106,9 @@ pub struct HubGitStatusResult {
     /// 변경된 파일들. 저장소인데 깨끗하면 빈 목록이다 — 그것도 답이다.
     #[serde(default)]
     pub files: Vec<GitFileChange>,
-    /// 파일 목록을 실제로 물어봤나.
-    ///
-    /// 탭마다 다른 읽기라, 커밋 탭과 PR 탭의 답은 파일을 싣지 않는다. 그
-    /// 빈 목록을 "깨끗하다" 로 읽으면 브랜치 카드가 더러운 워크트리 위에
-    /// "0 changed" 라고 쓴다 — 물어보지도 않은 것에 대한 주장이다.
-    /// `commits_read`/`review_read` 와 같은 이유로 있다.
+    /// An empty list means clean only when the files were read.
     #[serde(default)]
     pub files_read: bool,
-    /// 이 브랜치에 열린 리뷰. Pull Request 탭이 물었을 때만 본다.
-    ///
-    /// **`None` 은 두 가지를 뜻하지 않는다.** 리뷰가 없다는 사실은
-    /// `review_read: true` 와 함께 오고, 못 물어봤다는 것은 `detail` 과 함께
-    /// 온다 — 그 둘을 한 값으로 접으면 "PR 없음" 이 "gh 로그인 하세요" 를 덮는다.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review: Option<GitReview>,
-    /// 리뷰를 실제로 물어봤고 답을 얻었나. `review` 가 없어도 이것이 참이면
-    /// "아직 리뷰가 없다" 는 뜻이다.
-    #[serde(default)]
-    pub review_read: bool,
-    /// 기준 브랜치 이후의 커밋들. 커밋 탭이 물었을 때만 채워진다.
-    ///
-    /// 선택 필드라 판 번호를 올리지 않는다 — 이 값을 모르는 노트북은 빈 목록을
-    /// 보내고, 그 사실은 `commits_read` 가 말한다.
-    #[serde(default)]
-    pub commits: Vec<GitCommit>,
-    /// 커밋을 실제로 물어봤고 답을 얻었나. `commits` 가 비어 있어도 이것이
-    /// 참이면 "기준 브랜치 이후 커밋이 없다" 는 뜻이다.
-    ///
-    /// `review_read` 와 같은 이유로 있다. 빈 목록 하나로 두 사실을 나르면,
-    /// base 에 그대로 앉은 워크트리(여기서 가장 흔한 상태)가 "노트북이 아직
-    /// 안 보냅니다" 로 보인다. 판 번호를 올리지 않는 것도 같은 이유다 — 이
-    /// 값을 모르는 노트북은 `false` 를 보내고, 그건 정확히 그 노트북의 사실이다.
-    #[serde(default)]
-    pub commits_read: bool,
-    /// 리뷰를 부탁할 만한 사람들. 리뷰어 시트가 물었을 때만 채워진다.
-    #[serde(default)]
-    pub reviewers: Vec<GitReviewer>,
-    /// 사람 목록을 실제로 물어봤고 답을 얻었나.
-    ///
-    /// `commits_read` / `branches_read` 와 같은 이유로 있다. 빈 목록은
-    /// "함께 커밋한 사람이 없다"(새 저장소에서 실제로 있는 상태)이고,
-    /// 못 물어본 것과 다른 사실이다.
-    #[serde(default)]
-    pub reviewers_read: bool,
-    /// 커밋 하나의 메시지 본문. 커밋 상세가 물었을 때만, 그리고 본문이 있을
-    /// 때만 온다 — 본문 없는 커밋은 흔하고, 빈 문자열로 접으면 화면이 "본문이
-    /// 없다" 와 "아직 안 읽었다" 를 갈라 그릴 수 없다.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit_body: Option<String>,
-    /// 이 저장소의 브랜치들. 전환 시트가 물었을 때만 채워진다.
-    #[serde(default)]
-    pub branches: Vec<GitBranch>,
-    /// 브랜치를 실제로 물어봤고 답을 얻었나.
-    ///
-    /// `commits_read` / `review_read` 와 같은 이유로 있다 — 빈 목록 하나로
-    /// "브랜치가 없다"(있을 수 없는 상태)와 "이 노트북은 아직 안 보낸다"
-    /// 를 함께 나를 수 없다.
-    #[serde(default)]
-    pub branches_read: bool,
     /// 기준 ref 대비 앞선/뒤진 커밋 수. 노트북이 모르면 없다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead: Option<u32>,
@@ -281,15 +132,6 @@ impl HubGitStatusResult {
             read: true,
             branch: facts.branch,
             code: None,
-            review: None,
-            review_read: false,
-            commits: Vec::new(),
-            commits_read: false,
-            commit_body: None,
-            branches: Vec::new(),
-            branches_read: false,
-            reviewers: Vec::new(),
-            reviewers_read: false,
             files,
             files_read: true,
             ahead: facts.ahead,
@@ -302,16 +144,7 @@ impl HubGitStatusResult {
     #[must_use]
     pub fn refused(detail: impl Into<String>) -> Self {
         Self {
-            commits: Vec::new(),
-            commits_read: false,
-            commit_body: None,
-            branches: Vec::new(),
-            branches_read: false,
-            reviewers: Vec::new(),
-            reviewers_read: false,
             files_read: false,
-            review: None,
-            review_read: false,
             code: None,
             hub_git_status_version: HUB_GIT_STATUS_VERSION,
             read: false,
@@ -378,6 +211,89 @@ const DOCUMENT: Document = Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Both releases (a06f80d7c and 13254ae79) default the lists before
+    // passing them to mobile/src/ipc.ts, where the arrays are required.
+    #[derive(Deserialize)]
+    struct ReleasedFile {
+        path: String,
+        status: String,
+        uncommitted: Option<bool>,
+    }
+
+    #[derive(Deserialize)]
+    struct ReleasedChanges {
+        hub_git_status_version: u16,
+        read: bool,
+        #[serde(default)]
+        files: Vec<ReleasedFile>,
+        #[serde(default)]
+        files_read: bool,
+        #[serde(default)]
+        reviewers: Vec<serde_json::Value>,
+        #[serde(default)]
+        reviewers_read: bool,
+        #[serde(default)]
+        branches_read: bool,
+        #[serde(default)]
+        commits_read: bool,
+        #[serde(default)]
+        review_read: bool,
+        #[serde(default)]
+        branches: Vec<serde_json::Value>,
+        #[serde(default)]
+        commits: Vec<serde_json::Value>,
+    }
+
+    #[test]
+    fn phones_0_1_4_and_0_2_3_can_read_changes() {
+        let changes = HubGitStatusResult::read(
+            vec![GitFileChange {
+                path: "src/app.ts".into(),
+                status: "M".into(),
+                old_path: None,
+                added: None,
+                deleted: None,
+                uncommitted: Some(true),
+            }],
+            BranchFacts::default(),
+        );
+        let bytes = encode(&changes).unwrap();
+        let phone: ReleasedChanges = serde_json::from_slice(&bytes[4..]).unwrap();
+        assert_eq!(phone.hub_git_status_version, 1);
+        assert!(phone.read && phone.files_read);
+        assert_eq!(phone.files.len(), 1);
+        assert_eq!(phone.files[0].path, "src/app.ts");
+        assert_eq!(phone.files[0].status, "M");
+        assert_eq!(phone.files[0].uncommitted, Some(true));
+        assert!(phone.reviewers.is_empty());
+        assert!(phone.branches.is_empty());
+        assert!(phone.commits.is_empty());
+        assert!(!phone.reviewers_read && !phone.branches_read);
+        assert!(!phone.commits_read && !phone.review_read);
+    }
+
+    #[test]
+    fn changes_ignore_extra_fields_from_an_older_computer() {
+        let old = serde_json::json!({
+            "hub_git_status_version": 1, "read": true, "branch": "main",
+            "files_read": true, "files": [{"path":"a", "status":"A"}],
+            "reviewers": [{"login":"ana"}], "reviewers_read": true,
+            "branches": [{"name":"main"}], "branches_read": true,
+            "commits": [{"short_sha":"abc123","subject":"test","author":"ana","when":"now"}],
+            "commits_read": true, "commit_body": "body", "review_read": true,
+            "review": {"number":1,"title":"test","state":"OPEN","url":"https://example.org"}
+        });
+        let bytes = frame::encode(&old, MAX_GIT_STATUS_BYTES).unwrap();
+        let changes = read(&mut bytes.as_slice()).unwrap();
+        assert_eq!(
+            serde_json::to_value(changes).unwrap(),
+            serde_json::json!({
+                "hub_git_status_version": 1, "read": true, "branch": "main",
+                "files_read": true, "files": [{"path":"a", "status":"A"}]
+            })
+        );
+    }
 
     #[test]
     fn a_read_status_round_trips() {

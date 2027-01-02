@@ -243,11 +243,7 @@ pub enum HubRequest {
     GitStatus {
         /// 카탈로그가 준 hmux 세션 id. 폰이 지어낸 값이면 노트북이 못 찾는다.
         session_id: String,
-        /// 화면이 지금 보고 있는 것. 없으면 변경 파일이다.
-        ///
-        /// 탭마다 따로 묻는다. 한 번에 다 읽으면 사용자가 열지도 않은 탭 때문에
-        /// 매번 커밋 목록까지 읽게 되고, PR 은 네트워크 왕복이라 그 비용이
-        /// 화면을 여는 것 자체에 붙는다.
+        /// Older phones can omit the selector when asking for changes.
         #[serde(default)]
         want: GitStatusWant,
     },
@@ -266,77 +262,11 @@ pub enum HubRequest {
         path: String,
         /// 이 커밋 안에서의 변경. 없으면 기준 ref 이후의 아직 안 올린 변경이다.
         ///
-        /// 커밋 목록이 준 짧은 sha 를 그대로 돌려보낸다. 받는 쪽은 16진수인지
-        /// 확인한 뒤에야 argv 로 만든다 — 16진수는 플래그도 경로도 될 수 없다.
+        /// Only a hexadecimal commit identifier may reach Git.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commit: Option<String>,
     },
-    /// 폰이 이 브랜치에 리뷰를 열어 달라고 한다.
-    ///
-    /// 읽기와 한 요청에 섞지 않는다. 이것은 바깥으로 나가는 **쓰기**이고,
-    /// 읽기와 같은 모양을 쓰면 언젠가 읽기의 재시도가 리뷰를 하나 더 만든다.
-    CreatePullRequest {
-        session_id: String,
-        title: String,
-        body: String,
-        #[serde(default)]
-        draft: bool,
-    },
-    /// 폰이 커밋 하나가 무엇을 했는지 묻는다.
-    ///
-    /// 목록의 `want` 로 두지 않는 이유는 `GitStatus` 문서에 적혀 있다 — 그
-    /// 요청의 모양이 "리비전을 이름 짓지 않는다" 는 약속이고, 변경 탭이 아직
-    /// 그 약속에 기대고 있다. 그래서 리비전을 싣는 질문은 자기 갈래를 갖는다.
-    ///
-    /// `commit` 은 커밋 목록이 내놓은 짧은 sha 다. 받는 쪽이 16진수인지 확인한
-    /// 뒤에야 argv 가 된다 — 16진수는 플래그도 경로도 범위도 될 수 없다.
-    CommitDetail {
-        session_id: String,
-        commit: String,
-    },
-    /// 폰이 이 리뷰의 리뷰어를 바꿔 달라고 한다.
-    ///
-    /// # 왜 `SourceControlWrite` 가 아닌가
-    ///
-    /// 저 갈래는 **저장소**를 바꾼다 — 커밋, 되돌리기, 브랜치. 리뷰어는 코드
-    /// 호스트의 것이고, 성공했을 때 화면이 해야 하는 일도 다르다: 저장소를
-    /// 바꾸면 고른 파일 목록이 의미를 잃지만, 리뷰어를 바꾸는 것은 그 선택에
-    /// 아무 영향이 없다. 한 갈래에 넣으면 그 차이가 사라진다.
-    ///
-    /// # 왜 집합이 아니라 더할 사람과 뺄 사람인가
-    ///
-    /// 호스트의 명령 자체가 더하기와 빼기다. 원하는 집합을 보내면 받는 쪽이
-    /// 지금 요청된 사람들을 다시 읽어 차이를 계산해야 하고, 그 사이에 누가 팀을
-    /// 하나 붙였다면 이 화면이 그것을 지운다. 델타는 사용자가 화면에서 실제로
-    /// 한 일 그대로이고, 목록에 없던 것에는 손대지 않는다.
-    SetReviewers {
-        session_id: String,
-        /// 이 누름의 이름. 끊긴 답 뒤의 재시도가 같은 부탁인 줄 알게 한다.
-        action_id: String,
-        /// 어느 리뷰인지. 숫자라 플래그가 될 수 없고, 이 노트북이 방금 읽은
-        /// 리뷰의 번호다.
-        number: u64,
-        /// 호스트의 로그인들. 받는 쪽이 모양을 확인한 뒤에야 argv 가 된다.
-        add: Vec<String>,
-        remove: Vec<String>,
-    },
-    /// 폰이 저장소를 **바꿔** 달라고 한다.
-    ///
-    /// # 왜 읽기와 다른 갈래인가
-    ///
-    /// `CreatePullRequest` 와 같은 이유다 — 읽기와 같은 모양을 쓰면 언젠가
-    /// 읽기의 재시도가 커밋을 하나 더 만든다. 그리고 이쪽은 되돌릴 수 없는
-    /// 것까지 담는다.
-    ///
-    /// # 왜 닫힌 갈래 하나인가
-    ///
-    /// 네 가지 일이 전부 "이 세션의 저장소를 이렇게 바꿔라" 이고, 노트북 쪽에서
-    /// 같은 자리(어느 워크트리인지 아는 화면)가 처리한다. 갈래를 넷으로 나누면
-    /// 그 배달과 대기 규칙이 네 곳에 생기고, 넷 다 틀렸을 때 조용한 규칙이다.
-    ///
-    /// 여기 **없는** 것이 요점의 절반이다: push 도, merge 도, rebase 도, reset
-    /// 도, 강제 옵션도 없다. 다른 사람의 작업에 닿거나 되돌릴 수 없는 것들이라
-    /// 폰의 한 번 누름이 일으킬 일이 아니다.
+    /// A separate request keeps a retried read from changing the repository.
     SourceControlWrite {
         session_id: String,
         /// 이 **누름**의 이름. `StartAgent` 의 `action_id` 와 같은 값이고 같은
@@ -437,8 +367,7 @@ pub enum HubRequest {
     },
     /// Move one session to another account, keeping its conversation.
     ///
-    /// A distinct variant rather than a field on the read, for the reason
-    /// `CreatePullRequest` gives: a retried read must never become a write.
+    /// A separate request keeps retries of a read from issuing a write.
     SwitchSessionAccountV1 {
         session_id: String,
         /// This press's name, like `StartAgent.action_id`: a retry after a
@@ -583,8 +512,7 @@ pub enum HubRequest {
     },
     /// Type one prompt into an agent that is waiting for input.
     ///
-    /// A distinct variant rather than a field on the read, for the reason
-    /// `CreatePullRequest` gives: a retried read must never become a write.
+    /// A separate request keeps retries of a read from issuing a write.
     ///
     /// The desktop writes nothing unless the Hmux Host itself admits the
     /// prompt — the agent idle, no attention raised, the expected process and
@@ -726,8 +654,8 @@ pub enum HubRequest {
     /// turn when none is running, steers the running turn, or waits behind
     /// it when the provider cannot be steered.
     ///
-    /// A write, so a variant of its own (`CreatePullRequest`). The text rides
-    /// in the greeting and is bounded like `AgentPromptV1`'s: send what
+    /// A separate request keeps a retried read from sending a message.
+    /// The greeting carries the text within the same limit as `AgentPromptV1`. Send what
     /// `conversation::normalize_agent_prompt` returns. Answered with an
     /// `agent_chat::HubAgentChatActionResult`.
     AgentChatSendV1 {
@@ -867,8 +795,8 @@ pub enum HubRequest {
     /// Change one setting of the desktop's Agent, such as muting its
     /// notifications (`agent_setting.rs`).
     ///
-    /// A write, so a variant of its own (`CreatePullRequest`). Answered with
-    /// an `agent_setting::HubAgentSettingResult`. The phone sends it only
+    /// A separate request keeps a retried read from changing a setting.
+    /// The hub replies with an `agent_setting::HubAgentSettingResult`. The phone sends it only
     /// with a kind the row's `presentation.agent_settings` lists, or with the
     /// model its `presentation.go_on_with_model` offers; a desktop
     /// that predates it lists none and reads it as [`Self::Unsupported`].
@@ -1007,9 +935,7 @@ pub enum HubRequest {
     TeamQueryV1 {
         organization_id: String,
     },
-    /// Change something in a team organization. A kind of its own, for the
-    /// reason `CreatePullRequest` gives: a retried read must never become a
-    /// write.
+    /// A separate request keeps a retried query from changing the team organization.
     TeamCommandV1 {
         organization_id: String,
         /// This command's name, chosen by the sender. A retry after a lost
@@ -1040,8 +966,8 @@ pub enum HubRequest {
         box_id: String,
     },
     /// Answer an agent, or mark what it said as read: one `PersonalCommand`
-    /// follows the acknowledgement. A kind of its own, for the reason
-    /// `CreatePullRequest` gives: a retried read must never become a write.
+    /// follows the acknowledgement.
+    /// A separate request keeps a retried query from issuing a command.
     PersonalCommandV1 {
         box_id: String,
     },
@@ -1095,17 +1021,6 @@ pub enum SourceControlAction {
     /// 고른 파일들의 변경을 버린다. **되돌릴 수 없다** — 화면이 확인을 받은
     /// 뒤에만 보낸다.
     Discard { paths: Vec<String> },
-    /// 이미 있는 브랜치로 갈아탄다.
-    Checkout { branch: String },
-    /// 지금 자리에서 브랜치를 새로 만들고 갈아탄다.
-    CreateBranch { name: String },
-    /// 지금 브랜치를 업스트림으로 올린다.
-    ///
-    /// 자리를 갖지 않는 이유: 무엇을 올릴지는 세션이 서 있는 워크트리가 이미
-    /// 말한다. 브랜치 이름을 여기 실으면 폰이 고른 이름과 그 워크트리가 실제로
-    /// 올라탄 브랜치가 갈릴 수 있고, 그 갈림은 남의 브랜치를 올리는 것으로만
-    /// 드러난다.
-    Push,
 }
 
 /// 판을 모르는 폰이 보내지 않은 `use_worktree` 의 기본값.
@@ -1113,27 +1028,13 @@ fn worktree_by_default() -> bool {
     true
 }
 
-/// 소스 컨트롤 화면의 어느 탭이 물었나.
+/// Keeping the selector typed rejects unsupported reads before dispatch.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GitStatusWant {
     /// 바뀐 파일들. 화면을 열면 처음 보이는 것이라 기본값이다.
     #[default]
     Changes,
-    /// 기준 브랜치 이후의 커밋들.
-    Commits,
-    /// 이 브랜치에 열린 리뷰.
-    PullRequest,
-    /// 리뷰를 부탁할 만한 사람들. 리뷰어 시트가 열릴 때만 묻는다.
-    ///
-    /// 브랜치와 같은 이유로 목록에 얹지 않는다 — 이 값은 호스트에 네트워크로
-    /// 물어야 하고, PR 탭을 여는 것만으로 그 왕복이 붙어서는 안 된다.
-    Reviewers,
-    /// 이 저장소의 브랜치들. 전환 시트가 열릴 때만 묻는다.
-    ///
-    /// 목록과 달리 이 값은 체크아웃할 때만 움직인다. 그래서 화면을 여는 것에는
-    /// 얹지 않고, 시트를 여는 그 순간에만 읽는다.
-    Branches,
 }
 
 impl HubRequest {

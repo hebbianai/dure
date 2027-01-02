@@ -28,7 +28,7 @@ use hmux_ssh_transport::{
     RemoteManagedStopError, RemoteProtocolVersion, RemoteSessionClass, RemoteSessionLifecycle,
     RemoteStandaloneCreateRequest, RemoteUnpresentedCreationAbandonRequest, RemoteVersionRange,
     SessionFence, SessionRetirementPolicy, SourceControlDocument, SourceControlFileDiffRequest,
-    SourceControlStatusRequest, SourceControlWant, SshEndpoint, SshExecConfig,
+    SourceControlStatusRequest, SshEndpoint, SshExecConfig,
 };
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
@@ -1016,7 +1016,6 @@ pub(crate) fn hub_remote_source_control(
     request_id: String,
     session_id: String,
     workspace_id: String,
-    want: SourceControlWant,
 ) -> Result<SourceControlDocument, String> {
     let config = hub_config(host)?;
     source_control_status_over_ssh(
@@ -1025,13 +1024,8 @@ pub(crate) fn hub_remote_source_control(
             request_id,
             session_id,
             workspace_id,
-            // The changes tab has an older way to ask, and every box already
-            // serves it. Sending the newer version for it would turn a box that
-            // answers one tab into a box that answers none.
-            want: match want {
-                SourceControlWant::Changes => None,
-                other => Some(other),
-            },
+            // Omitting the selector keeps the version 8 request older boxes accept.
+            want: None,
         },
         SOURCE_CONTROL_TIMEOUT,
     )

@@ -77,10 +77,7 @@ pub use catalog::{HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableB
 pub use file_diff::{HUB_FILE_DIFF_VERSION, HubFileDiffResult};
 pub use folder_browser::{FolderEntry, HUB_FOLDER_BROWSER_VERSION, HubFolderBrowserResult};
 pub use frame::{FrameError, MAX_CATALOG_BYTES, MAX_HELLO_BYTES};
-pub use git_status::{
-    BranchFacts, GitBranch, GitChecks, GitCommit, GitFileChange, GitReview, GitReviewer,
-    HUB_GIT_STATUS_VERSION, HubGitStatusResult,
-};
+pub use git_status::{BranchFacts, GitFileChange, HUB_GIT_STATUS_VERSION, HubGitStatusResult};
 pub use hello::{HUB_HELLO_VERSION, HubHello, HubHelloAck, HubRequest};
 pub use offer::{HubOffer, OfferError, OfferGrant};
 

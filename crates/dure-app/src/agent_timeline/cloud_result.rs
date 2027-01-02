@@ -35,7 +35,11 @@ pub struct AgentCloudResultV1 {
     pub branch: String,
     pub commit: String,
     pub state: AgentCloudResultStateV1,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_address_warning"
+    )]
     pub address_warning: Option<AgentCloudAddressWarningV1>,
 }
 
@@ -44,10 +48,37 @@ pub struct AgentCloudResultV1 {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCloudAddressWarningV1 {
+    #[serde(deserialize_with = "warning_repository")]
     pub repository: AgentCloudRepositoryV1,
     pub count: usize,
     /// Up to twenty full IDs, newest first.
     pub commits: Vec<String>,
+}
+
+/// A warning from a later writer cannot make the branch unreadable. Discard
+/// malformed findings without reporting any of their contents.
+fn read_address_warning<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AgentCloudAddressWarningV1>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value::<AgentCloudAddressWarningV1>(value)
+        .ok()
+        .filter(|warning| {
+            (1..=warning.count.min(20)).contains(&warning.commits.len())
+                && warning
+                    .commits
+                    .iter()
+                    .all(|id| crate::domain_store::validate_git_object_id("commits", id).is_ok())
+        }))
+}
+
+fn warning_repository<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<AgentCloudRepositoryV1, D::Error> {
+    Ok(
+        AgentCloudRepositoryV1::deserialize(deserializer)
+            .unwrap_or(AgentCloudRepositoryV1::Unknown),
+    )
 }
 
 impl AgentCloudAddressWarningV1 {
@@ -261,6 +292,21 @@ mod tests {
                 assert!(summary.contains(words), "{words}");
             }
         }
+    }
+
+    #[test]
+    fn cloud_address_warnings_cannot_hide_the_result() {
+        let mut value = json!({"branch":"codex/test","commit":"a".repeat(40),"state":"here",
+            "addressWarning":{"repository":"partners","count":1,"commits":["b".repeat(40)]}});
+        let result: AgentCloudResultV1 = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            result.address_warning.unwrap().repository,
+            AgentCloudRepositoryV1::Unknown
+        );
+        value["addressWarning"]["count"] = json!("invalid");
+        let result: AgentCloudResultV1 = serde_json::from_value(value).unwrap();
+        assert_eq!(result.address_warning, None);
+        assert_eq!(result.branch, "codex/test");
     }
 
     #[test]

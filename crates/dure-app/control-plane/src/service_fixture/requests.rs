@@ -39,6 +39,7 @@ pub(crate) async fn apply_agent_spawn(
         UntrustedFolder::Launch,
         cause,
         attendance,
+        None,
     )
     .await
 }

@@ -277,15 +277,16 @@ export function channelsActions(
 		post: (key, draft, threadRoot) =>
 			inConversation(key, async (organization, conversation) => {
 				// A reply answers the root the view shows.
-				const root = threadRoot === undefined ? undefined : shownMessage(organization, conversation, threadRoot);
-				if (threadRoot !== undefined && !root) return unknownMessage;
-				const clientId = crypto.randomUUID();
+				const root = typeof threadRoot === "number" ? shownMessage(organization, conversation, threadRoot) : threadRoot;
+				if (threadRoot !== undefined && (!root || root.threadRoot !== undefined || root.conversation !== conversation ||
+					(typeof threadRoot === "object" && root.shownAs !== "signed"))) return unknownMessage;
+				const clientId = draft.clientId ?? crypto.randomUUID();
 				const attachments = await sendPostFiles(files?.files, conversation, draft.files, clientId);
 				if ("refused" in attachments) return { taken: false, notice: attachments.refused };
 				const outcome = await store.send(organization, {
 					do: "post",
 					conversation,
-					...(threadRoot === undefined || !root ? {} : { thread: threadRoot, target: targetOf(root) }),
+					...(root && { thread: root.seq, target: targetOf(root) }),
 					body: draft.body,
 					mentions: draft.mentions,
 					clientId,

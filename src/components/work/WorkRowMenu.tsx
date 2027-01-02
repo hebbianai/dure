@@ -1,5 +1,9 @@
-import { ArrowDown, ArrowUp, Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareChevronRight, SquareTerminal, Trash2 } from "lucide-react";
-import { Fragment, type ReactNode, useState } from "react";
+import { ArrowDown, ArrowUp, Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareChevronRight, SquareTerminal, Trash2, UserPlus } from "lucide-react";
+import { Fragment, type ReactNode, useContext, useState } from "react";
+import { JoinedChannels } from "@/components/team/TeamClientSource";
+import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { liveDirectAgentId } from "@/lib/team/recentConversations";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import {
 	AgentContextMenu,
@@ -153,6 +157,8 @@ function WorkRowMenuBody({
 	onCreateSection: () => void;
 }) {
 	const dropdown = "title" in place;
+	const inviteAgent = useContext(JoinedChannels) && row.direct?.source.profile === LOCAL_BACKEND_PROFILE &&
+		row.agent?.profile === LOCAL_BACKEND_PROFILE && liveDirectAgentId(row.direct) === row.agent.app.id;
 	const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
 	const agent = row.agent?.app;
 	const sessionId = agent?.sessionId;
@@ -265,6 +271,11 @@ function WorkRowMenuBody({
 	const entries = (
 		<>
 			{rest.slice(0, toggles).map(draw)}
+			{agent && inviteAgent && (
+				<Item onSelect={() => useTeamFlowsView.getState().open({ kind: "inviteAgent", agentId: agent.id, agentName: title })}>
+					<UserPlus /> {t("team.flows.inviteAgent.open")}
+				</Item>
+			)}
 			{agent && <AgentKeepAwakeItem agent={agent} Item={Item} />}
 			{agent && <AgentFollowChecksItem agent={agent} Item={Item} />}
 			{rest.slice(toggles).map(draw)}

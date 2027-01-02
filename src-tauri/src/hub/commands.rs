@@ -19,10 +19,7 @@ use dure_hub_protocol::session_account::{
     UsageWindow,
 };
 use dure_hub_protocol::start_agent::HubStartAgentResult;
-use dure_hub_protocol::{
-    GitBranch, GitCommit, GitFileChange, GitReview, GitReviewer, HubFileDiffResult,
-    HubGitStatusResult,
-};
+use dure_hub_protocol::{GitFileChange, HubFileDiffResult, HubGitStatusResult};
 use dure_phone_hub::agent_remove::PendingAgentRemove;
 use dure_phone_hub::agent_setting::PendingAgentSetting;
 use dure_phone_hub::app_host::task::HostTask;
@@ -1029,98 +1026,17 @@ mod tests {
         assert_eq!(reply.detail, None);
     }
 
-    /// 커밋 탭이 물어 얻은 값이 폰까지 가야 한다.
-    ///
-    /// 이 구조체에 `commits` 자리가 없던 동안, 브리지는 커밋을 다 읽어
-    /// 보내는데 serde 가 모르는 필드로 버렸다 — 화면 쪽 코드는 완성돼 보이고
-    /// 폰은 계속 "노트북이 아직 안 보냅니다" 를 그렸다. 여기서 두 값을 함께
-    /// 붙잡아 둔다.
     #[test]
-    fn the_commits_tab_answer_survives_the_window_boundary() {
-        let reply: HubGitStatusReply = serde_json::from_value(serde_json::json!({
-            "files": [],
-            "branch": "fix/payment-retry",
-            "commits": [{
-                "short_sha": "1fb0321",
-                "subject": "fix(disk): size the guard to this volume",
-                "author": "kattpish",
-                "when": "2 hours ago"
-            }],
-            "commits_read": true
-        }))
-        .expect("typed git status reply");
-
-        let result = reply.into_result();
-
-        assert!(result.commits_read);
-        assert_eq!(result.commits.len(), 1);
-        assert_eq!(result.commits[0].short_sha, "1fb0321");
-    }
-
-    /// 브랜치 카드는 물어본 탭의 개수만 말한다.
-    ///
-    /// 커밋 탭과 PR 탭의 답은 파일을 싣지 않는다. 그 빈 목록이 "깨끗하다" 로
-    /// 읽히면 더러운 워크트리 위에 "0 changed" 가 그려진다.
-    #[test]
-    fn only_the_tab_that_read_the_files_may_claim_a_count() {
+    fn only_a_read_file_list_may_claim_a_count() {
         let changes: HubGitStatusReply = serde_json::from_value(serde_json::json!({
             "files": [{ "path": "src/main.ts", "status": "M" }], "files_read": true
         }))
         .expect("typed git status reply");
-        let commits: HubGitStatusReply = serde_json::from_value(serde_json::json!({
-            "files": [], "commits": [], "commits_read": true
-        }))
-        .expect("typed git status reply");
-
-        assert!(changes.into_result().files_read);
-        assert!(!commits.into_result().files_read);
-    }
-
-    /// 커밋이 **없다**는 답과, 못 물어봤다는 침묵은 다른 사실이다.
-    ///
-    /// base 에 그대로 앉은 워크트리가 여기서 가장 흔한 상태다. 빈 목록만으로
-    /// 가르면 그 정상 상태가 전부 "아직 안 보냅니다" 로 보인다.
-    #[test]
-    fn no_commits_is_an_answer_and_silence_is_not() {
-        let answered: HubGitStatusReply = serde_json::from_value(serde_json::json!({
-            "files": [], "commits": [], "commits_read": true
-        }))
-        .expect("typed git status reply");
-        let silent: HubGitStatusReply = serde_json::from_value(serde_json::json!({ "files": [] }))
+        let unread: HubGitStatusReply = serde_json::from_value(serde_json::json!({ "files": [] }))
             .expect("typed git status reply");
 
-        assert!(answered.into_result().commits_read);
-        assert!(!silent.into_result().commits_read);
-    }
-
-    /// PR 탭도 같은 경계를 넘어야 한다. `review` 없이 `review_read` 만 참인
-    /// 답이 "아직 리뷰가 없다" 이고, 그건 만들기 버튼이 존재하는 이유다.
-    #[test]
-    fn the_pull_request_tab_answer_survives_the_window_boundary() {
-        let open: HubGitStatusReply = serde_json::from_value(serde_json::json!({
-            "files": [],
-            "review": {
-                "number": 42,
-                "title": "Size the build-storage guard to this volume",
-                "state": "OPEN",
-                "url": "https://example.invalid/pull/42",
-                "is_draft": false,
-                "base_ref": "main"
-            },
-            "review_read": true
-        }))
-        .expect("typed git status reply");
-        let none: HubGitStatusReply =
-            serde_json::from_value(serde_json::json!({ "files": [], "review_read": true }))
-                .expect("typed git status reply");
-
-        let open = open.into_result();
-        assert!(open.review_read);
-        assert_eq!(open.review.expect("a review").number, 42);
-
-        let none = none.into_result();
-        assert!(none.review_read);
-        assert!(none.review.is_none());
+        assert!(changes.into_result().files_read);
+        assert!(!unread.into_result().files_read);
     }
 }
 
@@ -1136,21 +1052,7 @@ pub fn hub_set_sidebar_layout(state: tauri::State<'_, HubState>, layout: Sidebar
     state.screen.publish_layout(&state.layout, layout);
 }
 
-/// 화면이 읽어 온 변경 목록을 기다리는 왕복에 돌려준다.
-///
-/// 모르는 `request_id` 는 거짓을 돌려준다. 마감을 넘긴 왕복이 정상적으로 그렇게
-/// 되고, 그것은 화면의 잘못이 아니다.
-/// 화면이 읽어 온 답. 탭마다 채워지는 자리가 다르다.
-///
-/// **탭이 묻는 값들은 여기 이름이 있어야 한다.** 이 구조체는
-/// `deny_unknown_fields` 가 아니라서, 화면이 보낸 필드에 여기 짝이 없으면
-/// serde 가 조용히 버린다 — 커밋 탭과 PR 탭이 정확히 그렇게, 브리지가 값을
-/// 다 계산해 놓고도 폰까지 아무것도 못 보내는 상태로 있었다. 새 탭을 붙일 때
-/// 이 구조체를 같이 고치지 않으면 화면 쪽 코드는 완성돼 보이는데 폰은 계속
-/// "아직 안 보냅니다" 를 그린다.
-///
-/// 이름은 `camelCase` 로 읽는다(`baseRef`). 두 read 플래그만 그대로 두는데,
-/// 그것이 폰까지 가는 이름이고 여기서 이름을 갈면 한 사실이 세 이름을 갖는다.
+/// The screen reports the current change list, including the result of a write.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubGitStatusReply {
@@ -1163,35 +1065,8 @@ pub struct HubGitStatusReply {
     /// 거절의 종류. 폰이 문장이 아니라 이 값으로 분기한다.
     #[serde(default)]
     code: Option<String>,
-    /// 파일 목록을 실제로 물어봤나. 커밋 탭과 PR 탭의 답은 파일을 싣지
-    /// 않으므로, 그 빈 목록이 "깨끗하다" 로 읽히면 안 된다.
     #[serde(default, rename = "files_read")]
     files_read: bool,
-    /// 기준 브랜치 이후의 커밋들. 커밋 탭이 물었을 때만 온다.
-    #[serde(default)]
-    commits: Vec<GitCommit>,
-    /// 커밋을 실제로 물어봤나. 빈 목록 하나로 "없다" 와 "못 물어봤다" 를 함께
-    /// 나르지 않으려고 따로 온다.
-    #[serde(default, rename = "commits_read")]
-    commits_read: bool,
-    /// 이 브랜치에 열린 리뷰. 없으면 `review_read` 가 참인지로 갈라 읽는다.
-    #[serde(default)]
-    review: Option<GitReview>,
-    #[serde(default, rename = "review_read")]
-    review_read: bool,
-    /// 이 저장소의 브랜치들. 전환 시트가 물었을 때만 온다.
-    #[serde(default)]
-    branches: Vec<GitBranch>,
-    #[serde(default, rename = "branches_read")]
-    branches_read: bool,
-    /// 커밋 하나의 메시지 본문. 커밋 상세가 물었을 때만 온다.
-    #[serde(default, rename = "commit_body")]
-    commit_body: Option<String>,
-    /// 리뷰를 부탁할 만한 사람들. 리뷰어 시트가 물었을 때만 온다.
-    #[serde(default)]
-    reviewers: Vec<GitReviewer>,
-    #[serde(default, rename = "reviewers_read")]
-    reviewers_read: bool,
 }
 
 impl HubGitStatusReply {
@@ -1207,15 +1082,6 @@ impl HubGitStatusReply {
             },
             None => HubGitStatusResult {
                 files_read: self.files_read,
-                commits: self.commits,
-                commits_read: self.commits_read,
-                branches: self.branches,
-                branches_read: self.branches_read,
-                reviewers: self.reviewers,
-                reviewers_read: self.reviewers_read,
-                commit_body: self.commit_body,
-                review: self.review,
-                review_read: self.review_read,
                 ..HubGitStatusResult::read(
                     self.files,
                     BranchFacts {
@@ -1251,26 +1117,14 @@ pub async fn hub_remote_git_status(
     box_id: String,
     session_id: String,
     workspace_id: String,
-    want: Option<String>,
 ) -> Result<RemoteGitStatus, String> {
     let host = state
         .layout
         .remote_host(&box_id)
         .ok_or_else(|| format!("no_remote_host:{box_id}"))?;
-    let want = match want.as_deref() {
-        Some("commits") => hmux_ssh_transport::SourceControlWant::Commits,
-        Some("pull_request") => hmux_ssh_transport::SourceControlWant::PullRequest,
-        _ => hmux_ssh_transport::SourceControlWant::Changes,
-    };
     let request_id = format!("hub-scm-{box_id}");
     let document = tauri::async_runtime::spawn_blocking(move || {
-        crate::remote_hmux::hub_remote_source_control(
-            &host,
-            request_id,
-            session_id,
-            workspace_id,
-            want,
-        )
+        crate::remote_hmux::hub_remote_source_control(&host, request_id, session_id, workspace_id)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -1292,18 +1146,11 @@ pub struct RemoteGitStatus {
     pub base_ref: Option<String>,
     pub files: Vec<GitFileChange>,
     pub files_read: bool,
-    pub commits: Vec<GitCommit>,
-    pub commits_read: bool,
-    /// 커밋을 못 읽은 이유. 못 물어본 것과 갈라 둔다.
-    pub commits_reason: Option<String>,
-    pub review: Option<GitReview>,
-    pub review_read: bool,
-    pub review_reason: Option<String>,
 }
 
 impl From<hmux_ssh_transport::SourceControlDocument> for RemoteGitStatus {
     fn from(document: hmux_ssh_transport::SourceControlDocument) -> Self {
-        use hmux_ssh_transport::{SourceControlBody, SourceControlCommits, SourceControlReview};
+        use hmux_ssh_transport::SourceControlBody;
         let empty = |kind: &str, reason: Option<String>| Self {
             kind: kind.to_string(),
             reason,
@@ -1313,93 +1160,32 @@ impl From<hmux_ssh_transport::SourceControlDocument> for RemoteGitStatus {
             base_ref: None,
             files: Vec::new(),
             files_read: false,
-            commits: Vec::new(),
-            commits_read: false,
-            commits_reason: None,
-            review: None,
-            review_read: false,
-            review_reason: None,
         };
         match document.body {
             SourceControlBody::NotVersioned => empty("not_versioned", None),
             SourceControlBody::Unavailable { reason } => empty("unavailable", Some(reason)),
-            SourceControlBody::Read(snapshot) => {
-                let (commits, commits_read, commits_reason) = match snapshot.commits {
-                    Some(SourceControlCommits::Read { commits, .. }) => (
-                        commits
-                            .into_iter()
-                            .map(|commit| GitCommit {
-                                short_sha: commit.short_sha,
-                                subject: commit.subject,
-                                author: commit.author,
-                                when: commit.when,
-                            })
-                            .collect(),
-                        true,
-                        None,
-                    ),
-                    Some(SourceControlCommits::Unavailable { reason }) => {
-                        (Vec::new(), false, Some(reason))
-                    }
-                    None => (Vec::new(), false, None),
-                };
-                let (review, review_read, review_reason) = match snapshot.review {
-                    Some(SourceControlReview::Open(open)) => (
-                        Some(GitReview {
-                            number: open.number,
-                            title: open.title,
-                            state: open.state,
-                            url: open.url,
-                            is_draft: open.is_draft,
-                            base_ref: open.base_ref,
-                            // 상자의 게이트웨이는 체크도 리뷰어도 읽지 않는다.
-                            // 못 물어본 것이지 "없다" 가 아니므로, 없는 채로 둔다.
-                            requested_reviewers: Vec::new(),
-                            review_decision: String::new(),
-                            checks: None,
-                        }),
-                        true,
-                        None,
-                    ),
-                    // 물어봤고, 아직 없다. 만들기 버튼이 존재하는 상태다.
-                    Some(SourceControlReview::None) => (None, true, None),
-                    Some(SourceControlReview::Unavailable { reason }) => {
-                        (None, false, Some(reason))
-                    }
-                    None => (None, false, None),
-                };
-                Self {
-                    kind: "read".to_string(),
-                    reason: None,
-                    branch: snapshot.branch,
-                    ahead: snapshot.ahead,
-                    behind: snapshot.behind,
-                    base_ref: snapshot.base_ref,
-                    files: snapshot
-                        .files
-                        .into_iter()
-                        .map(|file| GitFileChange {
-                            path: file.path,
-                            status: file.status,
-                            old_path: file.old_path,
-                            added: file.added,
-                            deleted: file.deleted,
-                            // 상자는 HEAD 대비 비교를 하지 않는다. 모른다고
-                            // 말하는 것이 맞다 — 거짓으로 접으면 그 상자의 모든
-                            // 줄이 "커밋할 것 없음" 으로 그려진다. 어차피 쓰기는
-                            // 이 경로로 갈 수 없다(SSH 페어링 키는 읽기 전용).
-                            uncommitted: None,
-                        })
-                        .collect(),
-                    files_read: snapshot.files_read,
-                    commits,
-                    commits_read,
-                    commits_reason,
-                    review,
-                    review_read,
-                    review_reason,
-                }
-            }
+            SourceControlBody::Read(snapshot) => Self {
+                kind: "read".to_string(),
+                reason: None,
+                branch: snapshot.branch,
+                ahead: snapshot.ahead,
+                behind: snapshot.behind,
+                base_ref: snapshot.base_ref,
+                files: snapshot
+                    .files
+                    .into_iter()
+                    .map(|file| GitFileChange {
+                        path: file.path,
+                        status: file.status,
+                        old_path: file.old_path,
+                        added: file.added,
+                        deleted: file.deleted,
+                        // The read-only SSH gateway does not compare the file against HEAD.
+                        uncommitted: None,
+                    })
+                    .collect(),
+                files_read: snapshot.files_read,
+            },
         }
     }
 }
