@@ -667,6 +667,68 @@ describe("Dure backend status CLI", () => {
     }
   });
 
+  test("degrades status and lists background loops that keep failing", async () => {
+    const fx = fixture();
+    const socketPath = path.join(fx.root, "loops.sock");
+    installControlPlaneProfile(fx, socketPath);
+    const failingLoops = [
+      { loop: "pull_requests", place: "control-plane/src/pull_requests.rs:42", sinceMs: 1_700_000_000_000 },
+      { loop: "schedules", place: null, sinceMs: 1_700_000_000_500 },
+    ];
+    const backend = backendPingServer({ troubles: { failingLoops } });
+    await listen(backend.server, socketPath);
+
+    try {
+      const result = await runAsync(fx, "health", { payload: payloadForHostState("healthy") });
+      expect(result.code, result.stderr).toBe(1);
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({
+        status: "degraded",
+        reasonCodes: ["backend_loop_failing"],
+        controlPlane: {
+          state: "degraded",
+          reasonCode: "backend_loop_failing",
+          failingLoops,
+        },
+      });
+      expect(formatBackendStatus(report)).toContain(
+        "  failing loops: pull_requests (control-plane/src/pull_requests.rs:42), schedules\n",
+      );
+    } finally {
+      await closeServer(backend.server);
+    }
+  });
+
+  test("keeps failing loops visible when an older release or replacement wait also applies", async () => {
+    const fx = fixture();
+    const socketPath = path.join(fx.root, "loops-older.sock");
+    installControlPlaneProfile(fx, socketPath);
+    const failingLoops = [
+      { loop: "pull_requests", place: "control-plane/src/pull_requests.rs:42", sinceMs: 1_700_000_000_000 },
+    ];
+    const backend = backendPingServer({ release: "0.0.1", troubles: { failingLoops } });
+    await listen(backend.server, socketPath);
+
+    try {
+      const result = await runAsync(fx, "health", { payload: payloadForHostState("healthy") });
+      expect(result.code, result.stderr).toBe(1);
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({
+        status: "outdated",
+        controlPlane: {
+          state: "outdated",
+          reasonCode: "backend_release_older",
+          failingLoops,
+        },
+      });
+      expect(formatBackendStatus(report)).toContain(
+        "  failing loops: pull_requests (control-plane/src/pull_requests.rs:42)\n",
+      );
+    } finally {
+      await closeServer(backend.server);
+    }
+  });
+
   test("distinguishes a configured unreachable control plane from an absent deployment", async () => {
     const fx = fixture();
     const socketPath = path.join(fx.root, "unreachable-control-plane.sock");

@@ -23,7 +23,51 @@ export const BACKEND_UPDATE_GUIDE =
   "https://docs.dureai.dev/en/cli-and-automation#update-a-backend";
 
 const UNKNOWN = Object.freeze({ state: "unknown" });
-export const NO_TROUBLES = Object.freeze({ waits: null, openFilesLow: null, logOff: false });
+export const NO_TROUBLES = Object.freeze({
+  waits: null,
+  openFilesLow: null,
+  logOff: false,
+  failingLoops: Object.freeze([]),
+});
+
+const LOOP_NAME_PATTERN = /^[a-z0-9_]{1,64}$/;
+const CODE_PLACE_PATTERN = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*:\d+$/;
+const MAX_FAILING_LOOPS = 64;
+const MAX_CODE_PLACE_CHARS = 200;
+
+function safeCodePlace(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_CODE_PLACE_CHARS) {
+    return null;
+  }
+  if (!CODE_PLACE_PATTERN.test(value)) return null;
+  const pathPart = value.slice(0, value.lastIndexOf(":"));
+  return pathPart.split("/").some((segment) => segment === "." || segment === "..") ? null : value;
+}
+
+/** Validated failing background loops from `backend.release` troubles. */
+export function parseFailingLoops(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const parsed = [];
+  for (const entry of value) {
+    if (parsed.length >= MAX_FAILING_LOOPS) break;
+    if (entry === null || typeof entry !== "object") continue;
+    const loop = entry.loop;
+    if (typeof loop !== "string" || !LOOP_NAME_PATTERN.test(loop) || seen.has(loop)) continue;
+    seen.add(loop);
+    parsed.push({
+      loop,
+      place: safeCodePlace(entry.place),
+      sinceMs: Number.isSafeInteger(entry.sinceMs) && entry.sinceMs > 0 ? entry.sinceMs : null,
+    });
+  }
+  return parsed;
+}
+
+/** One failing loop formatted for CLI diagnostics: `loop (file:line)` or `loop`. */
+export function formatFailingLoop({ loop, place }) {
+  return place ? `${loop} (${place})` : loop;
+}
 
 function releaseFromResponse(result) {
   return result !== null &&
@@ -62,7 +106,9 @@ const count = (value) => Number.isSafeInteger(value) && value >= 0;
  *   (what `parseWaitsForPrevious` reads), or null;
  * - `openFilesLow`: the files it may hold open and the more that phones can
  *   need, or null;
- * - `logOff`: whether it can't write its log.
+ * - `logOff`: whether it can't write its log;
+ * - `failingLoops`: background loops that keep panicking past their longest
+ *   retry delay, each with its sanitized code location when known.
  * It answers that without authority, unlike most requests, so it is what a
  * status can ask. One from before a question, or that can't be asked, says
  * nothing of it.
@@ -81,6 +127,7 @@ export async function observeBackendTroubles({
       waits: result?.waitsForPrevious?.long === true ? parseWaitsForPrevious(result.waitsForPrevious) : null,
       openFilesLow: count(limit) && count(needed) ? { limit, needed } : null,
       logOff: result?.logOff === true,
+      failingLoops: parseFailingLoops(result?.failingLoops),
     };
   } catch {
     return NO_TROUBLES;
@@ -196,4 +243,62 @@ export async function backendReleaseDependency({
   }));
   const older = details.some((detail) => detail.state === "older");
   return { ...dependency, ok: !older, state: older ? "outdated" : "current", details };
+}
+
+/** `dure doctor`'s check that no configured backend has background loops
+ * repeatedly panicking past their longest retry delay (#5641). */
+export async function backendLoopsDependency({
+  environment = process.env,
+  loadProfiles = () => configuredProfiles(environment),
+  transportOptions = {
+    environment,
+    resolveSshReferences: (references) =>
+      resolveBackendSshReferencesFromEnvironment(references, environment),
+  },
+  deadlineMs = 5_000,
+  observeTroubles = observeBackendTroubles,
+} = {}) {
+  const dependency = {
+    id: "backend-loops",
+    label: "backend background loops",
+    guidance: "Report the error in Dure or with `dure feedback`.",
+  };
+  let profiles;
+  try {
+    profiles = loadProfiles();
+  } catch (error) {
+    return {
+      ...dependency,
+      ok: false,
+      state: "unknown",
+      guidance: `Backend profiles could not be read: ${error?.code ?? "unreadable"}.`,
+      details: [],
+    };
+  }
+  const checked = await Promise.all(profiles.map(async (profile) => {
+    const { failingLoops = [] } = (await observeTroubles({ profile, transportOptions, deadlineMs })) ?? {};
+    return failingLoops.length > 0
+      ? {
+          profileId: profile.id,
+          failingLoops,
+          summary: `${profile.id}: ${failingLoops.map(formatFailingLoop).join(", ")}`,
+        }
+      : null;
+  }));
+  const details = checked.filter(Boolean);
+  return {
+    ...dependency,
+    ok: details.length === 0,
+    state: details.length === 0 ? "current" : "degraded",
+    details,
+  };
+}
+
+/** `dure doctor`'s backend release and background-loop checks run together so
+ * unreachable profiles do not double doctor's wait. */
+export async function backendDoctorDependencies({ clientVersion, environment = process.env, deadlineMs = 5_000 } = {}) {
+  return Promise.all([
+    backendReleaseDependency({ clientVersion, environment, deadlineMs }),
+    backendLoopsDependency({ environment, deadlineMs }),
+  ]);
 }

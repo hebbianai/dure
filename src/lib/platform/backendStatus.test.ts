@@ -271,6 +271,80 @@ describe("backendStatus", () => {
 			kind: "checking",
 		});
 	});
+
+	it("keeps failingLoops on reported backends and drops them on recovery or unreached states", () => {
+		const failingLoops = [
+			{
+				loop: "pull_requests",
+				place: "control-plane/src/pull_requests.rs:42",
+				sinceMs: 1_700_000_000_000,
+			},
+		];
+		const status = backendStatus(
+			observed({ state: "reported", version: APP, failingLoops }),
+			APP,
+		);
+		expect(status).toEqual({
+			profileId: "vm",
+			remote: REMOTE,
+			kind: "current",
+			version: APP,
+			failingLoops,
+		});
+		expect(parseBackendStatuses([status])).toEqual([status]);
+		expect(
+			parseBackendStatuses([
+				{
+					...status,
+					failingLoops: [
+						{ loop: "pull_requests", place: "/Users/alice/a.rs:1", sinceMs: 1 },
+					],
+				},
+			]),
+		).toBeUndefined();
+		expect(
+			parseBackendStatuses([
+				{
+					profileId: "vm",
+					remote: REMOTE,
+					kind: "unreachable",
+					failingLoops,
+				},
+			]),
+		).toBeUndefined();
+		expect(
+			parseBackendStatuses([
+				{
+					profileId: "vm",
+					remote: REMOTE,
+					kind: "outdated",
+					reason: "features",
+					version: null,
+					failingLoops,
+				},
+			]),
+		).toBeUndefined();
+		expect(
+			parseBackendStatuses([
+				{
+					...status,
+					failingLoops: [
+						{
+							loop: "pull_requests",
+							place: null,
+							sinceMs: 9_000_000_000_000_000,
+						},
+					],
+				},
+			]),
+		).toBeUndefined();
+		expect(
+			backendStatus(
+				observed({ state: "reported", version: APP, failingLoops: [] }),
+				APP,
+			),
+		).not.toHaveProperty("failingLoops");
+	});
 });
 
 describe("parseBackendStatuses", () => {

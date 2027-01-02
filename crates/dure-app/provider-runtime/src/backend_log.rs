@@ -84,13 +84,40 @@ pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
 
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let place = info.location().map(event::CodePlace::from);
+        note_panic_place(place.clone());
         record(event::backend_panicked(
-            info.location().map(Into::into),
+            place,
             event::FixedMessage::of(info),
         ));
         previous_hook(info);
     }));
     Ok(())
+}
+
+thread_local! {
+    static LAST_PANIC_PLACE: std::cell::RefCell<Option<event::CodePlace>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Remembers where the panic on this thread happened so a supervisor catching
+/// the unwind on the same thread can report the safe source location without
+/// keeping dynamic panic text. Uses `try_with`/`try_borrow_mut` so a panic
+/// during TLS teardown never double-panics.
+fn note_panic_place(place: Option<event::CodePlace>) {
+    let _ = LAST_PANIC_PLACE.try_with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut() {
+            *slot = place;
+        }
+    });
+}
+
+/// Takes the source location remembered for the latest panic on this thread.
+pub fn take_last_panic_place() -> Option<event::CodePlace> {
+    LAST_PANIC_PLACE
+        .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
+        .ok()
+        .flatten()
 }
 
 /// Whether lines land in this process's log, as its writer finds it now. Waits

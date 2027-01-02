@@ -6,11 +6,14 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   BACKEND_UPDATE_GUIDE,
+  backendLoopsDependency,
   backendReleaseCurrency,
   backendReleaseDependency,
   backendReleaseNotice,
   observeBackendRelease,
+  parseFailingLoops,
 } from "../cli/lib/backend-release.mjs";
+import { environmentDoctorLines } from "../cli/lib/environment-doctor-lines.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { withBackendRelease } from "../cli/lib/session-query-collector.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
@@ -315,5 +318,99 @@ describe("the CLI", () => {
     const text = doctor([]).stdout;
     expect(text).toContain(`backend releases — Update each older backend: ${BACKEND_UPDATE_GUIDE}`);
     expect(text).toContain(`    Backend remote-build runs Dure 0.0.1; this client is ${CLIENT}.`);
+  });
+
+  it("parseFailingLoops keeps valid entries and drops malformed or unsafe code places", () => {
+    expect(parseFailingLoops([
+      { loop: "pull_requests", place: "control-plane/src/pull_requests.rs:42", sinceMs: 1_700_000_000_000 },
+      { loop: "pull_requests", place: "control-plane/src/pull_requests.rs:99", sinceMs: 1_700_000_000_001 },
+      { loop: "schedules", place: "/Users/alice/secret/file.rs:10", sinceMs: -1 },
+      { loop: "first_prompt", place: "../escape.rs:5", sinceMs: 1_700_000_000_002 },
+      { loop: "idle", place: "./local.rs:5", sinceMs: 1_700_000_000_003 },
+      { loop: "Invalid Name", place: "a.rs:1", sinceMs: 10 },
+      null,
+    ])).toEqual([
+      { loop: "pull_requests", place: "control-plane/src/pull_requests.rs:42", sinceMs: 1_700_000_000_000 },
+      { loop: "schedules", place: null, sinceMs: null },
+      { loop: "first_prompt", place: null, sinceMs: 1_700_000_000_002 },
+      { loop: "idle", place: null, sinceMs: 1_700_000_000_003 },
+    ]);
+  });
+
+  it("backendLoopsDependency reports failing background loops and formats doctor lines", async () => {
+    const dependency = await backendLoopsDependency({
+      loadProfiles: () => [sshBackendProfile({ id: "local" }), sshBackendProfile({ id: "build-box" })],
+      observeTroubles: async ({ profile }) => ({
+        waits: null,
+        openFilesLow: null,
+        logOff: false,
+        failingLoops: profile.id === "local"
+          ? [{ loop: "pull_requests", place: "control-plane/src/pull_requests.rs:42", sinceMs: 1_700_000_000_000 }]
+          : [],
+      }),
+    });
+
+    expect(dependency).toMatchObject({
+      id: "backend-loops",
+      ok: false,
+      state: "degraded",
+      guidance: "Report the error in Dure or with `dure feedback`.",
+      details: [{
+        profileId: "local",
+        summary: "local: pull_requests (control-plane/src/pull_requests.rs:42)",
+      }],
+    });
+    const lines = environmentDoctorLines({ dependencies: [dependency] });
+    expect(lines).toEqual([
+      `\x1b[31m✗\x1b[0m backend background loops — ${dependency.guidance}`,
+      "    local: pull_requests (control-plane/src/pull_requests.rs:42)",
+    ]);
+
+    const healthy = await backendLoopsDependency({
+      loadProfiles: () => [sshBackendProfile({ id: "local" })],
+      observeTroubles: async () => ({ waits: null, openFilesLow: null, logOff: false }),
+    });
+    expect(healthy).toMatchObject({ id: "backend-loops", ok: true, state: "current", details: [] });
+
+    const unreadable = await backendLoopsDependency({
+      loadProfiles: () => { throw Object.assign(new Error("unsafe"), { code: "backend_profiles_config_unsafe" }); },
+    });
+    expect(unreadable).toMatchObject({ id: "backend-loops", ok: false, state: "unknown", details: [] });
+  });
+
+  it("dure doctor lists failing backend background loops end to end", () => {
+    const root = temporaryRoot();
+    const environment = remoteBackend(root, {
+      results: {
+        "backend.release": {
+          schemaVersion: 1,
+          version: CLIENT,
+          failingLoops: [{ loop: "pull_requests", place: "control-plane/src/pull_requests.rs:42", sinceMs: 1_700_000_000_000 }],
+        },
+      },
+    });
+    const env = { ...process.env, ...environment, HOME: root, DURE_HOME: root };
+    delete env.DURE_ORCHESTRATION_HOME;
+    const doctor = (args) => spawnSync(process.execPath, [CLI, "doctor", ...args], {
+      encoding: "utf8",
+      env,
+    });
+
+    const jsonRun = doctor(["--json"]);
+    expect(jsonRun.status, jsonRun.stderr).toBe(0);
+    const report = JSON.parse(jsonRun.stdout);
+    expect(report.dependencies.find((dependency) => dependency.id === "backend-loops")).toMatchObject({
+      ok: false,
+      state: "degraded",
+      details: [{
+        profileId: "remote-build",
+        failingLoops: [{ loop: "pull_requests", place: "control-plane/src/pull_requests.rs:42", sinceMs: 1_700_000_000_000 }],
+        summary: "remote-build: pull_requests (control-plane/src/pull_requests.rs:42)",
+      }],
+    });
+    const textRun = doctor([]);
+    expect(textRun.status, textRun.stderr).toBe(0);
+    expect(textRun.stdout).toContain("backend background loops —");
+    expect(textRun.stdout).toContain("    remote-build: pull_requests (control-plane/src/pull_requests.rs:42)");
   });
 });

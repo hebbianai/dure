@@ -58,7 +58,7 @@ export function environmentDoctorLines(report) {
         }
       }
     }
-    if (!dep.ok && dep.id === "backend-releases") {
+    if (!dep.ok && (dep.id === "backend-releases" || dep.id === "backend-loops")) {
       for (const detail of dep.details) {
         if (detail.summary) lines.push(`    ${detail.summary}`);
       }

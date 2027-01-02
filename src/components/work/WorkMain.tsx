@@ -2,6 +2,7 @@ import { History } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { WorkAppRequestColumn } from "@/components/work/WorkAppRequests";
+import { WorkBackendLoopBanner } from "@/components/work/WorkBackendLoopBanner";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { WorkConversationColumns } from "@/components/work/WorkConversationColumns";
 import { WorkNewComposer } from "@/components/work/WorkNewComposer";
@@ -46,6 +47,7 @@ export function WorkMain() {
 			data-slot="work-main"
 			className="pane-card-surface absolute inset-0 flex flex-col overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
 		>
+			<WorkBackendLoopBanner />
 			<WorkRecoveryRiskBanner />
 			<div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
 				{newShown ? (

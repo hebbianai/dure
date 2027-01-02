@@ -96,6 +96,11 @@ describe("ErrorReportDialog", () => {
     );
 
     const preview = screen.getByLabelText("오류 보고서 JSON 미리보기").textContent ?? "";
+    expect(
+      (
+        screen.getByLabelText("재현 방법과 기대한 동작") as HTMLTextAreaElement
+      ).placeholder,
+    ).toBe("오류가 발생하기 직전에 한 일을 적어주세요.");
     expect(preview).toContain('"surface": "diff-window"');
     expect(preview).toContain("[path]/Diff.tsx");
     expect(preview).toContain("[redacted]");
