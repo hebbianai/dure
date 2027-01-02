@@ -1,0 +1,5 @@
+scripts/dure-cli-windows-ssh.test.mjs
+scripts/dure-cli-accounts.test.mjs
+scripts/dure-cli-accounts-login.test.mjs
+scripts/dure-cli-accounts-add.test.mjs
+scripts/dure-cli-agent-spawn.test.mjs

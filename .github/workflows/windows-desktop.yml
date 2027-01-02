@@ -1,216 +1,2009 @@
 name: Windows desktop installer
-
-# A pull request builds it only with the label "ci: macos" (the plan job). Nothing
-# else builds the Windows app, starts it, or runs its own Rust tests and lint, the
-# merge queue included, so a scheduled run does all of it for main every night and
-# opens an issue when that fails.
 on:
-  schedule:
-    # 03:17 in Seoul, off the hour.
-    - cron: "17 18 * * *"
   workflow_dispatch:
     inputs:
-      ref:
-        description: Commit, branch or tag to build (defaults to the dispatch commit)
-        required: false
-        default: ""
+      jobs:
+        required: true
+        default: "drive build wsl"
         type: string
-  pull_request:
-    branches: [main]
-    # Closing also starts a run: in the pull request's concurrency group below, it
-    # cancels the run still going, which GitHub leaves going otherwise and which
-    # would take its turn for hosted macOS runners (#2866). It skips every job.
-    types: [opened, synchronize, reopened, closed]
-    paths:
-      - .cargo/config.toml
-      - .github/workflows/windows-desktop.yml
-      - .github/workflows/windows-desktop-build.yml
-      - .github/workflows/windows-desktop-checks.yml
-      - crates/**
-      - hmux/**
-      - package.json
-      - pnpm-lock.yaml
-      - rust-toolchain.toml
-      - scripts/build-hmux-product-runtime.sh
-      - scripts/build-remote-git-checkout-helper.sh
-      - scripts/ensure-ghostty-vt-proof.mjs
-      - scripts/lib/host-tools.mjs
-      - scripts/qa/lib/windows-desktop.mjs
-      - scripts/qa/windows-*
-      - scripts/remote-git-checkout-helper-artifact.mjs
-      - scripts/stage-hmux-runtime.sh
-      - scripts/stage-remote-git-checkout-helper.sh
-      - scripts/with-hmux-build-environment.sh
-      - src/**
-      - src-tauri/**
-
 permissions:
+  actions: read
   contents: read
-
-concurrency:
-  group: windows-desktop-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 env:
-  BUILD_REF: ${{ inputs.ref || github.sha }}
-
+  NIGHT: "51988660625"
 jobs:
-  # The supply takes a hosted macOS runner for 17 minutes, which the merge queue
-  # would wait for, so a pull request leaves the build to the nightly run unless
-  # it has the label "ci: macos" (scripts/windows-installer-plan.mjs).
-  # A Dependabot pull request skips the whole build when it opens or updates: the
-  # nightly Dependabot batch (dependabot-windows-batch.yml) dispatches it on the
-  # pull request's branch. That batch knows by a skipped run of this workflow that
-  # a pull request touches the paths above, so they stay as wide as they are.
-  # Anyone with write access can start a build of a branch of this repository with
-  # `gh workflow run windows-desktop.yml --ref <branch>`. A pull request from a fork
-  # builds it after a maintainer sets the label `ci: macos` and reruns all jobs.
-  #
-  # This job runs for every build, also where there is nothing to decide: GitHub
-  # skips every job below a skipped one, however far below.
-  plan:
-    name: Decide whether to build
-    # A closed pull request's run builds nothing: every job below needs this one.
-    if: >-
-      ${{ github.event.action != 'closed' && github.event.pull_request.user.login != 'dependabot[bot]' &&
-      (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
+  give-way:
+    # Stand-in runs wait in a line of their own, without a machine (the pull request runs' line is hosted-linux-line:
+    # GitHub cancels the 101st run waiting in one group, and stand-ins alone would have taken it past 100 on 12-27).
+    # The one at the front gives way while main, its merge queue
+    # or a release waits for a hosted machine, as a pull request's run does (#4544: on 12-27, 219 of 220 dispatches of
+    # this file were such runs, and at busy times they held about 15 hosted Linux runners in front of main). Every other
+    # job needs this one: keep it, and give a job you paste below `needs: give-way`. It never fails the run.
+    if: "contains(inputs.jobs, 'again-late') || contains(inputs.jobs, 'plane-linux') || contains(inputs.jobs, 'plane-lints') || contains(inputs.jobs, 'acctests') || contains(inputs.jobs, 'front') || contains(inputs.jobs, 'applinux') || contains(inputs.jobs, 'linlib') || contains(inputs.jobs, 'lockcrates') || (contains(inputs.jobs, 'clitests') && !contains(inputs.jobs, 'winclitests')) || contains(inputs.jobs, 'groundlinux') || contains(inputs.jobs, 'everyscript')"
+    name: Give way to merges and releases
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 25
+    concurrency:
+      group: ${{ vars.PULL_REQUESTS_GIVE_WAY != 'off' && 'hosted-linux-stand-ins' || format('stand-in-{0}', github.run_id) }}
+      queue: max
     permissions:
       contents: read
-      pull-requests: read
-    outputs:
-      build: ${{ steps.plan.outputs.build }}
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Look for a label that asks for the installer
-        id: plan
+      - name: Give way to merges and releases
+        continue-on-error: true
+        timeout-minutes: 19
         env:
           GH_TOKEN: ${{ github.token }}
-          # Empty for a dispatch and the nightly run, which always build.
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-          # The author of a pull request from another repository can neither set a
-          # label here nor start a run on its branch.
-          CI_FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-        run: node scripts/windows-installer-plan.mjs
+        run: node scripts/pull-request-turn.mjs
+  drive:
+    if: contains(inputs.jobs, 'drive')
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, sparse-checkout: probe }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version: 24, package-manager-cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-x64-installer-${{ env.NIGHT }}
+          run-id: ${{ env.NIGHT }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/installer
+      - name: Prepare
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP probe
+          New-Item -ItemType Directory -Force "$base/out","$base/tools" | Out-Null
+          "PROBE_OUT=$base/out" >> $env:GITHUB_ENV
+          "PROBE_TOOLS=$base/tools" >> $env:GITHUB_ENV
+          "DURE_HOME=$(Join-Path $base home)" >> $env:GITHUB_ENV
+          "HMUX_DISCOVERY_ROOT=$(Join-Path $base discovery)" >> $env:GITHUB_ENV
+          $policy = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+          New-Item -Path $policy -Force | Out-Null
+          New-ItemProperty -Path $policy -Name "dure.exe" -Value "--remote-debugging-port=9222" -Force | Out-Null
+          npm install --prefix "$base/tools" --no-audit --no-fund playwright-core@1.66.0
+          npm install -g --no-audit --no-fund @openai/codex @anthropic-ai/claude-code
+          # A project a person would open.
+          git init -q C:\work\demo; Set-Content C:\work\demo\README.md "demo"
+          git -C C:\work\demo add .; git -C C:\work\demo -c user.name=p -c user.email=p@example.invalid commit -qm first
+      - name: Install as a person does, without choices
+        run: |
+          $setup = @(Get-ChildItem (Join-Path $env:RUNNER_TEMP installer) -Filter "*-setup.exe")[0]
+          "size MB: $([math]::Round($setup.Length/1MB))"
+          "signature: $((Get-AuthenticodeSignature $setup.FullName).Status)"
+          $t = Measure-Command { Start-Process $setup.FullName -ArgumentList "/S" -Wait }
+          "install seconds: $($t.TotalSeconds)"
+          Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*,HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*,HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue | Where-Object DisplayName -like "*Dure*" | Format-List DisplayName,DisplayVersion,Publisher,InstallLocation,UninstallString
+          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs","$env:USERPROFILE\Desktop" -Recurse -Filter "*Dure*" | Select-Object FullName | Format-Table -AutoSize -Wrap
+          $app = "$env:LOCALAPPDATA\Dure\dure.exe"
+          if (-not (Test-Path $app)) { $app = (Get-ChildItem "$env:LOCALAPPDATA","C:\Program Files" -Recurse -Filter dure.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
+          "app: $app"; "PROBE_APP=$app" >> $env:GITHUB_ENV
+          Get-ChildItem (Split-Path $app) | Format-Table Name,Length
+      - name: Drive it
+        timeout-minutes: 12
+        run: node probe/drive.mjs
+      - name: Uninstall while the app is closed and a terminal may be left
+        if: always()
+        timeout-minutes: 3
+        run: |
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match "dure|hmux" } | Format-Table Name,ProcessId,ParentProcessId
+          $root = Split-Path $env:PROBE_APP
+          $p = Start-Process "$root\uninstall.exe" -ArgumentList "/S" -PassThru; $p.WaitForExit(60000) | Out-Null
+          Start-Sleep 5
+          "left in the install folder:"; Get-ChildItem $root -ErrorAction SilentlyContinue | Format-Table Name,Length
+          "processes left:"; Get-CimInstance Win32_Process | Where-Object { $_.Name -match "dure|hmux" } | Format-Table Name,ProcessId
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: captures
+          path: ${{ runner.temp }}/probe/out
+  build:
+    if: contains(inputs.jobs, 'build')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: crates/dure-app, shared-key: probe-1954, save-if: false }
+      - name: Without the gates
+        shell: bash
+        run: bash probe/ungate.sh
+      - name: Check every crate of the backend
+        shell: bash
+        run: |
+          mkdir -p out
+          cargo check --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --keep-going --message-format=json 2> out/stderr.txt > out/check.json || true
+          tail -30 out/stderr.txt
+          node probe/count.mjs out/check.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: { name: trial-build, path: out }
+  sampler:
+    if: contains(inputs.jobs, 'sampler')
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Format, test and lint the process sampler
+        # The gate `pnpm verify:push:sampler` runs.
+        run: pnpm sampler:verify
+  files:
+    if: contains(inputs.jobs, 'files')
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-private-files -- --include-ignored
+          - cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml -p dure-private-files --all-targets -- -D warnings
+          - cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-backend-client
+          - cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml -p dure-backend-client --all-targets -- -D warnings
+          - cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform private_storage
+          - mkdir -p src-tauri/binaries && touch src-tauri/binaries/hmux-x86_64-pc-windows-msvc.exe src-tauri/binaries/hmux-runtime-x86_64-pc-windows-msvc.exe && cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins
+          - cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform
+          - cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform --all-targets -- -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - shell: bash
+        run: ${{ matrix.run }}
 
-  # The macOS supply waits here while main and release runs need hosted macOS
-  # runners first (#836).
-  macos-turn:
-    name: Hosted macOS turn
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
+  pipe:
+    if: contains(inputs.jobs, 'pipe')
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform -- --include-ignored
+          - cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform --all-targets -- -D warnings
+          - cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-backend-client
+          - cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml -p dure-backend-client --all-targets -- -D warnings
+          - cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-client --test windows_named_pipe_attach
+          - cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-client --lib --test windows_named_pipe_attach -- -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - shell: bash
+        run: ${{ matrix.run }}
+
+  repeat:
+    if: contains(inputs.jobs, 'repeat')
+    runs-on: windows-2025
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [new, old]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - shell: bash
+        run: |
+          f=crates/dure-app/private-files/src/windows_tests.rs
+          if [ ${{ matrix.which }} = old ]; then git show HEAD~2:$f > $f; fi
+          grep -c 'for everyone' $f || true
+          cd crates/dure-app/private-files
+          cargo test --locked --no-run
+          bad=0
+          for i in $(seq 1 25); do cargo test --locked -q another_account -- --include-ignored > out.txt 2>&1 || { bad=$((bad+1)); grep -aA6 panicked out.txt; }; done
+          echo "RESULT ${{ matrix.which }} failed $bad of 25"
+
+  app:
+    if: contains(inputs.jobs, 'app')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        run: |
+          mkdir -p src-tauri/binaries
+          touch src-tauri/binaries/hmux-x86_64-pc-windows-msvc.exe src-tauri/binaries/hmux-runtime-x86_64-pc-windows-msvc.exe
+          node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("package.json","utf8")).scripts["app:windows:check"])' > cmd.sh; bash -e cmd.sh
+
+  crate:
+    if: contains(inputs.jobs, 'crate-')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - run: rustup show active-toolchain
+      - run: |
+          $bad = 0
+          foreach ($m in [regex]::Matches("${{ inputs.jobs }}", "crate-([a-z-]+)")) {
+            $crate = $m.Groups[1].Value; echo "## suite $crate"
+            cargo test --locked --no-fail-fast --manifest-path crates/dure-app/$crate/Cargo.toml; if ($LASTEXITCODE) { $bad = 1; echo "## FAILED tests $crate" }
+            if ("${{ inputs.jobs }}" -match "measure") { cargo test --locked --manifest-path crates/dure-app/$crate/Cargo.toml -- --ignored --nocapture }
+            cargo clippy --locked --manifest-path crates/dure-app/$crate/Cargo.toml --all-targets -- -D warnings; if ($LASTEXITCODE) { $bad = 1; echo "## FAILED clippy $crate" }
+          }
+          exit $bad
+      - name: The test without the rule
+        if: contains(inputs.jobs, 'crate-provider-adapter')
+        shell: bash
+        run: |
+          sed -i 's/cfg!(not(windows)) || folder.is_absolute()/folder.is_absolute() || true/' crates/dure-app/provider-adapter/src/program_files.rs; git diff --stat
+          if cargo test --locked --manifest-path crates/dure-app/provider-adapter/Cargo.toml --lib program_files > m.txt 2>&1; then echo "MUTANT LIVES"; exit 1; fi
+          grep -E "FAILED|left:|right:|test result" m.txt; echo "MUTANT CAUGHT"
+
+  dndlook:
+    if: contains(inputs.jobs, 'dndlook')
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: powershell
+        run: ./probe/dnd.ps1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: dnd, path: dnd-out, retention-days: 1 }
+  appsmoke:
+    if: contains(inputs.jobs, 'appsmoke')
+    permissions: { actions: read, contents: read }
+    strategy: { fail-fast: false, matrix: { try: "${{ fromJSON(contains(inputs.jobs, 'only-new') && '[\"new1\",\"new2\",\"new3\"]' || '[\"new1\",\"new2\",\"old1\",\"old2\"]') }}" } }
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", JOBS: "${{ inputs.jobs }}" }
+        run: |
+          run=$(printf '%s' "$JOBS" | grep -oE 'from-[0-9]+' | cut -c6-)
+          gh run download "$run" --name "windows-x64-installer-$run" --dir "$RUNNER_TEMP/windows-installer"
+          case "${{ matrix.try }}" in old*) git fetch -q --depth 1 origin f5227dc0050ba658d6e99fed5e39cfb2ed91033c && git show FETCH_HEAD:scripts/qa/windows-desktop-smoke.mjs > scripts/qa/windows-desktop-smoke.mjs;; esac
+          node scripts/qa/windows-desktop-smoke.mjs "$RUNNER_TEMP/windows-installer"
+      - if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Force "$env:USERPROFILE\.dure" | ForEach-Object { $a = Get-Acl -LiteralPath $_.FullName; "{0:HH:mm:ss.fff} {1:HH:mm:ss.fff} own-list={2} {3} :: {4}" -f $_.CreationTime, $_.LastWriteTime, $a.AreAccessRulesProtected, $_.Name, (($a.Access | ForEach-Object { $_.IdentityReference.Value }) -join ", ") }
+  elevenarm:
+    if: contains(inputs.jobs, 'elevenarm')
+    permissions: { actions: read, contents: read }
+    strategy: { fail-fast: false, matrix: { check: [desktop, update] } }
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: windows-x64-installer-53251124054, run-id: 53251124054, github-token: "${{ github.token }}", path: "${{ runner.temp }}/windows-installer" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: windows-x64-installer-53225835029, run-id: 53225835029, github-token: "${{ github.token }}", path: "${{ runner.temp }}/kept-installer" }
+      - shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem | ForEach-Object { "## $($_.Caption) $($_.Version) $($_.OSArchitecture)" }); node -p "'## node ' + process.arch"
+          if ("${{ matrix.check }}" -eq "update") { node scripts/qa/windows-update-smoke.mjs "$env:RUNNER_TEMP/kept-installer" "$env:RUNNER_TEMP/windows-installer" }
+          else { node scripts/qa/windows-desktop-smoke.mjs "$env:RUNNER_TEMP/windows-installer" }
+          exit $LASTEXITCODE
+  sacreal:
+    if: contains(inputs.jobs, 'sacreal')
+    permissions: { actions: read, contents: read }
+    strategy: { fail-fast: false, matrix: { part: "${{ fromJSON(contains(inputs.jobs, 'only-app') && '[\"app\"]' || '[\"switch\", \"app\"]') }}" } }
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: windows-x64-installer-53251124054, run-id: 53251124054, github-token: "${{ github.token }}", path: "${{ runner.temp }}/windows-installer" }
+      - shell: powershell
+        run: ./probe/sacreal.ps1 -Part ${{ matrix.part }} -Installer "$env:RUNNER_TEMP\windows-installer"
+  sacfiles:
+    if: contains(inputs.jobs, 'sacfiles')
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: powershell
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: ./probe/sacfiles.ps1
+  saclook:
+    if: contains(inputs.jobs, 'saclook')
+    permissions: { actions: read, contents: read }
+    strategy: { fail-fast: false, matrix: { on: "${{ fromJSON(contains(inputs.jobs, 'only-arm') && '[\"windows-11-arm\"]' || '[\"windows-2025\", \"windows-11-arm\"]') }}" } }
+    runs-on: "${{ matrix.on }}"
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: windows-x64-installer-53251124054, run-id: 53251124054, github-token: "${{ github.token }}", path: "${{ runner.temp }}/windows-installer" }
+      - shell: powershell
+        run: ./probe/sac.ps1 -Installer "$env:RUNNER_TEMP\windows-installer" -Rules:$${{ matrix.on == 'windows-11-arm' }}
+  signpack:
+    if: contains(inputs.jobs, 'signpack')
+    permissions: { actions: read, contents: read }
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", JOBS: "${{ inputs.jobs }}" }
+        run: |
+          run=$(printf '%s' "$JOBS" | grep -oE 'from-[0-9]+' | cut -c6-)
+          gh run download "$run" --name "windows-x64-installer-$run" --dir "$RUNNER_TEMP/unsigned"
+          node probe/signpack.mjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: ${{ !cancelled() }}
+        with: { name: windows-x64-installer-53225835029, run-id: 53225835029, github-token: "${{ github.token }}", path: "${{ runner.temp }}/kept-installer" }
+      - if: ${{ !cancelled() && contains(inputs.jobs, 'under-rules') }}
+        shell: powershell
+        run: ./probe/sacsigned.ps1
+  ocalone:
+    if: contains(inputs.jobs, 'ocalone')
+    strategy: { fail-fast: false, matrix: { try: [1, 2] } }
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: node probe/ocalone.mjs
+  winplane:
+    if: contains(inputs.jobs, 'winplane')
+    strategy:
+      fail-fast: false
+      matrix: { part: "${{ fromJSON(contains(inputs.jobs, 'only-nighthub') && '[\"--test backend_troubles --test backend_log --test team_host\"]' || contains(inputs.jobs, 'only-ansf') && '[\"--lib -- answer final_response\"]' || contains(inputs.jobs, 'only-pair') && '[\"--lib -- windows_registers_no_phone an_app_has_somewhere\"]' || contains(inputs.jobs, 'only-screen') && '[\"--lib -- phone_hub::screen backend_runtime_root\"]' || contains(inputs.jobs, 'only-argv') && '[\"--lib installed_launch_wrappers\"]' || contains(inputs.jobs, 'only-cloudstop') && '[\"--lib codex_cloud\",\"--test send_ctrl_c\"]' || contains(inputs.jobs, 'only-levels') && '[\"--lib work_level\",\"--lib conversation_fork\",\"--lib changeable_folder\"]' || contains(inputs.jobs, 'only-openfolder') && '[\"--lib changeable_folder\",\"--lib windows_profile_preparation\"]' || contains(inputs.jobs, 'only-refusal') && '[\"--lib backend_dispatch_error\"]' || contains(inputs.jobs, 'only-backendlib') && '[\"--lib --bins\",\"--test default_checkpoint byte_identical_cli\"]' || contains(inputs.jobs, 'only-pipename') && '[\"--lib backend_runtime_root\",\"--test default_checkpoint byte_identical_cli\"]' || contains(inputs.jobs, 'only-home') && '[\"--lib closed_home\",\"--lib agent_start::place\"]' || contains(inputs.jobs, 'only-root') && '[\"--lib backend_runtime_root\"]' || contains(inputs.jobs, 'only-ends') && '[\"--tests-only 0\",\"--tests-only 1\",\"--tests-only 2\",\"--tests-only 3\",\"--tests-only 4\"]' || contains(inputs.jobs, 'only-cxtests') && '[\"--test codex_connection_driver\"]' || contains(inputs.jobs, 'only-selected') && '[\"--test default_checkpoint a_run_uses_the_account\"]' || contains(inputs.jobs, 'only-catalog') && '[\"--test project_catalog --test provider_extension\"]' || '[\"--lib --bins\",\"--tests-only\"]') }}" }
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - run: rustup show active-toolchain
+      - shell: bash
+        run: |
+          corepack enable; (cd crates/dure-app/control-plane/provider-drivers/claude && corepack pnpm install --frozen-lockfile > /dev/null)
+          part="${{ matrix.part }}"; case "$part" in "--tests-only"*) n="${part#--tests-only}"; part=$(ls crates/dure-app/control-plane/tests/*.rs | awk -v n="$n" 'n == "" || NR % 5 == n + 0' | xargs -n1 basename | sed 's/\.rs$//' | sed 's/^/--test /' | tr '\n' ' ');; esac
+          cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --example fixture_script 2>&1 | grep -vE "Compiling|Download"
+          cargo test --locked --no-run --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane $part 2>&1 | grep -vE "Compiling|Download"
+          case "$part" in *team_host*) rustup component add clippy; cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane $part -- -D warnings 2>&1 | grep -vE "Checking|Compiling|Download"; timeout 1500 cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane $part; exit;; esac
+          set +e; timeout 1800 cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane $part 2>&1 | { if [ "${part#*runtime_root}${part#*dispatch_error}" != "$part$part" ]; then cat; else grep -vE "^test .* (ok|ignored(, .*)?)$"; fi; }; exit ${PIPESTATUS[0]}
+  backendwin:
+    if: contains(inputs.jobs, 'backendwin')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tests: "--lib --bins --partition slice:1/3" }
+          - { tests: "--lib --bins --partition slice:2/3" }
+          - { tests: "--lib --bins --partition slice:3/3" }
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - name: Keep the work folder from other accounts
+        # On some machines every signed-in account may change what is on this
+        # drive, and Dure starts no program that others can change.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
+          # Everyone, signed-in accounts and users; then the system, administrators and this account.
+          icacls $env:GITHUB_WORKSPACE /inheritance:r /remove "*S-1-1-0" "*S-1-5-11" "*S-1-5-32-545"
+          icacls $env:GITHUB_WORKSPACE /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F"
+          $kept = 'S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $rules = (Get-Acl $env:GITHUB_WORKSPACE).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+          $others = $rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $kept }
+          if ($others) { $others | Out-String | Write-Host; throw 'Other accounts still have rights to the work folder.' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install cargo-nextest
+        shell: bash
+        env:
+          VERSION: 0.9.154
+          SHA256: f87b8ed439cdcee1a9d623a9535babf964ab02854904c8a25380d8bded267b40
+        run: |
+          archive="cargo-nextest-$VERSION-x86_64-pc-windows-msvc.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/$archive"
+          echo "$SHA256 *$archive" | sha256sum --check
+          tar -xzf "$archive" -C ~/.cargo/bin cargo-nextest.exe
+          rm "$archive"
+      - name: Install the pinned Claude Agent SDK
+        run: corepack pnpm --dir crates/dure-app/control-plane/provider-drivers/claude install --frozen-lockfile --ignore-scripts
+      - name: Put Node where only this account writes
+        # Other accounts may change the runner's tool cache, and Dure starts no
+        # program from such a folder.
+        shell: bash
+        run: |
+          mkdir -p "$HOME/node"
+          cp "$(command -v node)" "$HOME/node/node.exe"
+          echo "DURE_NODE_BIN=$(cygpath -w "$HOME/node/node.exe")" >> "$GITHUB_ENV"
+      - name: Name the temporary folder in full
+        # The runner names it RUNNER~1, and some tests compare it with the name
+        # Windows resolves it to.
+        shell: bash
+        run: |
+          temporary=$(cygpath -wl "$TEMP")
+          printf '%s\n' "TEMP=$temporary" "TMP=$temporary" >> "$GITHUB_ENV"
+          echo "$temporary"
+      - name: Test the backend on Windows
+        shell: bash
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          set -f # `--test *` is Cargo's own pattern
+          pnpm app:windows:test $TESTS
+  phonehere:
+    if: contains(inputs.jobs, 'phonehere')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tests: "--test default_checkpoint --success-output immediate a_phone_pairs_without" }
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - name: Keep the work folder from other accounts
+        # On some machines every signed-in account may change what is on this
+        # drive, and Dure starts no program that others can change.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
+          # Everyone, signed-in accounts and users; then the system, administrators and this account.
+          icacls $env:GITHUB_WORKSPACE /inheritance:r /remove "*S-1-1-0" "*S-1-5-11" "*S-1-5-32-545"
+          icacls $env:GITHUB_WORKSPACE /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F"
+          $kept = 'S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $rules = (Get-Acl $env:GITHUB_WORKSPACE).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+          $others = $rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $kept }
+          if ($others) { $others | Out-String | Write-Host; throw 'Other accounts still have rights to the work folder.' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install cargo-nextest
+        shell: bash
+        env:
+          VERSION: 0.9.154
+          SHA256: f87b8ed439cdcee1a9d623a9535babf964ab02854904c8a25380d8bded267b40
+        run: |
+          archive="cargo-nextest-$VERSION-x86_64-pc-windows-msvc.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/$archive"
+          echo "$SHA256 *$archive" | sha256sum --check
+          tar -xzf "$archive" -C ~/.cargo/bin cargo-nextest.exe
+          rm "$archive"
+      - name: Install the pinned Claude Agent SDK
+        run: corepack pnpm --dir crates/dure-app/control-plane/provider-drivers/claude install --frozen-lockfile --ignore-scripts
+      - name: Put Node where only this account writes
+        # Other accounts may change the runner's tool cache, and Dure starts no
+        # program from such a folder.
+        shell: bash
+        run: |
+          mkdir -p "$HOME/node"
+          cp "$(command -v node)" "$HOME/node/node.exe"
+          echo "DURE_NODE_BIN=$(cygpath -w "$HOME/node/node.exe")" >> "$GITHUB_ENV"
+      - name: Name the temporary folder in full
+        # The runner names it RUNNER~1, and some tests compare it with the name
+        # Windows resolves it to.
+        shell: bash
+        run: |
+          temporary=$(cygpath -wl "$TEMP")
+          printf '%s\n' "TEMP=$temporary" "TMP=$temporary" >> "$GITHUB_ENV"
+          echo "$temporary"
+      - name: Test the backend on Windows
+        shell: bash
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          set -f # `--test *` is Cargo's own pattern
+          pnpm app:windows:test $TESTS
+  phonelin:
+    if: contains(inputs.jobs, 'phonelin')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-plane-linux, save-if: false }
+      - shell: bash
+        run: |
+          node scripts/ci-prepare-pnpm.mjs
+          corepack pnpm --dir crates/dure-app/control-plane/provider-drivers/claude install --frozen-lockfile --ignore-scripts
+          mkdir "$HOME/node"; install -m 755 "$(realpath "$(which node)")" "$HOME/node/node"; export DURE_NODE_BIN=$HOME/node/node
+          cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --features test-workflow --test default_checkpoint -- --nocapture a_phone_pairs_without launch_features_ride
+          rustup component add clippy; cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --test default_checkpoint -- -D warnings
+  ctrlcprobe:
+    if: contains(inputs.jobs, 'ctrlcprobe')
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - shell: bash
+        run: |
+          mkdir -p codexpkg crates/hebbian-bounded-process/examples; printf '\n[target."cfg(windows)".dev-dependencies]\nwindows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }\n' >> crates/hebbian-bounded-process/Cargo.toml; cp probe/ctrlc.rs crates/hebbian-bounded-process/examples/ctrlc.rs
+          (cd codexpkg && npm init -y > /dev/null && npm install --no-audit --no-fund @openai/codex@0.180.0) & cargo build --manifest-path crates/hebbian-bounded-process/Cargo.toml --example ctrlc; wait
+          node probe/ctrlsh.mjs crates/hebbian-bounded-process/target/debug/examples/ctrlc.exe
+          ${{ contains(inputs.jobs, 'only-shell') && 'exit 0' || 'true' }}
+          node probe/ctrlc.mjs crates/hebbian-bounded-process/target/debug/examples/ctrlc.exe
+  linkkeep:
+    if: contains(inputs.jobs, 'linkkeep')
+    strategy: { fail-fast: false, matrix: { who: [codex, claude] } }
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: |
+          Remove-Item Env:HOME, Env:SHELL -ErrorAction SilentlyContinue
+          node probe/links.mjs ${{ matrix.who }}; exit $LASTEXITCODE
+  toastlook:
+    if: contains(inputs.jobs, 'toastlook')
+    strategy: { fail-fast: false, matrix: { try: ['link 11', 'link-both-empty 11', 'link-both-png 11', 'link-both-ico 11'] } }
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: cargo build --manifest-path probe/toast/Cargo.toml
+      - run: node probe/toast.mjs probe/toast/target/debug/toast.exe ${{ matrix.try }}
+        timeout-minutes: 8
+        env: { PROBE_OUT: "${{ runner.temp }}/out" }
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "captures-toast-${{ matrix.try }}", path: "${{ runner.temp }}/out", retention-days: 1 }
+  sshhome:
+    if: contains(inputs.jobs, 'sshhome')
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        run: |
+          for n in home profile usual; do d="$PWD/$n"; mkdir -p "$d/.ssh"; printf 'Host probe-alias\n HostName from-%s\n' $n > "$d/.ssh/config"; done
+          mkdir -p "$USERPROFILE/.ssh"; cp usual/.ssh/config "$USERPROFILE/.ssh/config"
+          for s in /c/Windows/System32/OpenSSH/ssh.exe "$(which ssh)"; do
+            echo "## $s $("$s" -V 2>&1)"
+            echo "## HOME elsewhere: $(HOME="$(cygpath -w "$PWD/home")" "$s" -G probe-alias 2>&1 | grep -i '^hostname\|bad\|error')"
+            echo "## USERPROFILE elsewhere: $(USERPROFILE="$(cygpath -w "$PWD/profile")" "$s" -G probe-alias 2>&1 | grep -i '^hostname\|bad\|error')"
+          done
+  hubsock:
+    if: contains(inputs.jobs, 'hubsock')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, dir: crates/dure-app/phone-hub, runs: "1 2 3 4 5" }
+          - { os: windows-2025, dir: crates/dure-hub-protocol, runs: "1 2 3" }
+          - { os: windows-2025, dir: crates/dure-hub-client, runs: "1 2 3" }
+          - { os: ubuntu-24.04, dir: crates/dure-app/phone-hub, runs: "1 2" }
+          - { os: ubuntu-24.04, dir: crates/dure-hub-protocol, runs: "1" }
+          - { os: ubuntu-24.04, dir: crates/dure-hub-client, runs: "1" }
+          - { os: ubuntu-24.04, dir: crates/dure-relay, runs: "1" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - run: rustup show active-toolchain
+      - name: Tests
+        shell: bash
+        run: |
+          bad=0; for i in ${{ matrix.runs }}; do echo "## round $i"; cargo test --locked --no-fail-fast --manifest-path ${{ matrix.dir }}/Cargo.toml || bad=1; done; exit $bad
+      - name: Clippy
+        if: always()
+        shell: bash
+        run: cargo clippy --locked --manifest-path ${{ matrix.dir }}/Cargo.toml --all-targets -- -D warnings
+  hubfiles:
+    if: contains(inputs.jobs, 'hubfiles')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, dir: crates/dure-app/phone-hub, more: "" }
+          - { os: windows-2025, dir: crates/dure-app/private-files, more: "" }
+          - { os: windows-2025, dir: crates/dure-app/provider-transcript, more: "--features follow,hub" }
+          - { os: windows-2025, dir: hmux/crates/hmux-ssh-transport, more: "--lib" }
+          - { os: ubuntu-24.04, dir: crates/dure-app/phone-hub, more: "" }
+          - { os: ubuntu-24.04, dir: crates/dure-app/private-files, more: "" }
+          - { os: ubuntu-24.04, dir: crates/dure-app/provider-transcript, more: "--features follow,hub" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - run: rustup show active-toolchain
+      - name: Tests
+        shell: bash
+        run: cargo test --locked --no-fail-fast --manifest-path ${{ matrix.dir }}/Cargo.toml ${{ matrix.more }}
+      - name: Clippy
+        if: always() && matrix.os == 'windows-2025' && !contains(matrix.dir, 'hmux')
+        shell: bash
+        run: cargo clippy --locked --manifest-path ${{ matrix.dir }}/Cargo.toml ${{ matrix.more }} -- -D warnings
+
+  private:
+    if: contains(inputs.jobs, 'private')
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - shell: bash
+        run: node -e 'const s=JSON.parse(require("fs").readFileSync("package.json","utf8")).scripts;process.stdout.write((s["private:windows"]||s["private-files:windows"]).split(" && ").map(c=>c+"\nif ($LASTEXITCODE) { exit $LASTEXITCODE }").join("\n"))' > cmd.ps1; cat cmd.ps1
+      # The default shell of the real job: what it hands down reaches the tests.
+      - run: ./cmd.ps1
+
+  wsl:
+    if: contains(inputs.jobs, 'wsl')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, sparse-checkout: probe }
+      - name: What is there before
+        continue-on-error: true
+        run: |
+          $env:WSL_UTF8 = "1"
+          (Get-Command wsl.exe).Source; wsl --version; wsl --status; wsl --list --verbose
+          systeminfo | Select-String -Pattern "Hyper-V|OS Name|OS Version|Total Physical"
+          exit 0
+      - name: Install Ubuntu
+        timeout-minutes: 5
+        run: |
+          $env:WSL_UTF8 = "1"
+          wsl --install -d Ubuntu-24.04 --no-launch --web-download | Out-Host
+          Copy-Item probe/wsl.sh C:\wsl.sh
+          wsl -d Ubuntu-24.04 -u root -- bash -c "tr -d '\r' < /mnt/c/wsl.sh > /usr/local/bin/w; chmod 755 /usr/local/bin/w; w root"
+          wsl --terminate Ubuntu-24.04
+      - name: Backend and files
+        timeout-minutes: 5
+        run: |
+          $env:WSL_UTF8 = "1"
+          wsl -d Ubuntu-24.04 -- w speed
+          wsl -d Ubuntu-24.04 -- w person
+      - name: Does it live on without a window
+        timeout-minutes: 4
+        run: |
+          $env:WSL_UTF8 = "1"
+          wsl -d Ubuntu-24.04 -- w state
+          foreach ($i in 1..6) { Start-Sleep 10; "after $($i * 10) s: $((wsl --list --verbose) -match 'Ubuntu')" }
+          wsl -d Ubuntu-24.04 -- w state
+          "and with one hidden wsl.exe held:"
+          Start-Process wsl.exe -ArgumentList "-d","Ubuntu-24.04","--","sleep","600" -WindowStyle Hidden
+          Start-Sleep 40; wsl --list --verbose
+          exit 0
+  sshreach:
+    if: contains(inputs.jobs, 'sshreach')
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, sparse-checkout: probe }
+      - name: A Linux server on this machine
+        timeout-minutes: 8
+        run: |
+          $env:WSL_UTF8 = "1"
+          wsl --install -d Ubuntu-24.04 --no-launch --web-download | Out-Host
+          @'
+          set -e
+          command -v sshd >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null; }
+          useradd -m -s /bin/bash person || true
+          mkdir -p /run/sshd /home/person/.ssh /mnt/c/from-server
+          ssh-keygen -q -t ed25519 -N "" -f /root/key
+          cp /root/key.pub /home/person/.ssh/authorized_keys; chown -R person: /home/person/.ssh; chmod 700 /home/person/.ssh; chmod 600 /home/person/.ssh/authorized_keys
+          cp /root/key /mnt/c/from-server/key
+          echo "[127.0.0.1]:2222 $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > /mnt/c/from-server/known
+          sshd -V 2>&1 || true
+          '@ -replace "`r", "" | Set-Content -NoNewline C:\server.sh
+          wsl -d Ubuntu-24.04 -u root -- bash /mnt/c/server.sh
+          if ($LASTEXITCODE -ne 0) { throw "no server" }
+          Start-Process wsl.exe -ArgumentList "-d","Ubuntu-24.04","-u","root","--","/usr/sbin/sshd","-D","-p","2222" -WindowStyle Hidden
+          New-Item -ItemType Directory "$HOME\from-server" | Out-Null
+          foreach ($f in "key","known") { Get-Content -Raw "C:\from-server\$f" | Set-Content -NoNewline "$HOME\from-server\$f" }
+          foreach ($i in 1..20) { if (Test-NetConnection 127.0.0.1 -Port 2222 -InformationLevel Quiet -WarningAction SilentlyContinue) { "listens"; break }; Start-Sleep 1 }
+      - name: How ssh takes what Dure passes
+        timeout-minutes: 9
+        run: node probe/sshreach.mjs
+  appsrv:
+    if: contains(inputs.jobs, 'appsrv')
+    needs: desk
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - id: key
+        shell: bash
+        run: echo "key=probe-installer-big-$(git ls-tree -r HEAD | grep -v '	probe/' | grep -v windows-desktop.yml | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: src-tauri/target/release/bundle/nsis, key: "${{ steps.key.outputs.key }}", fail-on-cache-miss: true }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: A Linux server on this machine
+        timeout-minutes: 10
+        run: |
+          $env:WSL_UTF8 = "1"
+          New-Item -ItemType Directory C:\model | Out-Null; Copy-Item probe/srvmodel.mjs, scripts/qa/lib/codex-responses-reply.mjs C:\model
+          'model = "gpt-5.5"', 'model_provider = "stand-in"', 'check_for_update_on_startup = false', 'approval_policy = "never"', '[model_providers.stand-in]', 'name = "Stand-in"', 'base_url = "http://127.0.0.1:18080/v1"', 'wire_api = "responses"', 'requires_openai_auth = false', '[analytics]', 'enabled = false' | Set-Content C:\model\config.toml
+          wsl --install -d Ubuntu-24.04 --no-launch --web-download | Out-Host
+          @'
+          set -e
+          command -v sshd >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null; }
+          useradd -m -s /bin/bash person || true
+          mkdir -p /run/sshd /home/person/.ssh /mnt/c/from-server
+          ssh-keygen -q -t ed25519 -N "" -f /root/key
+          cp /root/key.pub /home/person/.ssh/authorized_keys; chown -R person: /home/person/.ssh; chmod 700 /home/person/.ssh; chmod 600 /home/person/.ssh/authorized_keys
+          cp /root/key /mnt/c/from-server/key
+          echo "[127.0.0.1]:2222 $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > /mnt/c/from-server/known
+          sshd -V 2>&1 || true
+          curl -fsSL https://nodejs.org/dist/v24.11.0/node-v24.11.0-linux-x64.tar.xz | tar -xJ -C /usr/local --strip-components=1
+          npm install -g --no-audit --no-fund @openai/codex >/dev/null 2>&1; codex --version
+          mkdir -p /opt/model "/home/person/a project" /home/person/.codex
+          cp /mnt/c/model/*.mjs /opt/model/; (cd /opt/model; setsid nohup node srvmodel.mjs >/opt/model/log 2>&1 &)
+          cp /mnt/c/model/config.toml /home/person/.codex/config.toml; echo hello > "/home/person/a project/README.md"
+          (cd "/home/person/a project"; git init -q -b main; git add .; git -c user.name=probe -c user.email=probe@example.invalid commit -qm first)
+          chown -R person: /home/person; loginctl enable-linger person || true; systemctl is-system-running || true
+          '@ -replace "`r", "" | Set-Content -NoNewline C:\server.sh
+          wsl -d Ubuntu-24.04 -u root -- bash /mnt/c/server.sh
+          if ($LASTEXITCODE -ne 0) { throw "no server" }
+          Start-Process wsl.exe -ArgumentList "-d","Ubuntu-24.04","-u","root","--","/usr/sbin/sshd","-D","-p","2222" -WindowStyle Hidden
+          New-Item -ItemType Directory "$HOME\from-server" | Out-Null
+          foreach ($f in "key","known") { Get-Content -Raw "C:\from-server\$f" | Set-Content -NoNewline "$HOME\from-server\$f" }
+          foreach ($i in 1..20) { if (Test-NetConnection 127.0.0.1 -Port 2222 -InformationLevel Quiet -WarningAction SilentlyContinue) { "listens"; break }; Start-Sleep 1 }
+      - name: Set it up in the app and work there
+        timeout-minutes: 15
+        env: { PROBE_OUT: "${{ runner.temp }}/out/srv" }
+        run: node probe/appsrv.mjs src-tauri/target/release/bundle/nsis
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: { name: captures-appsrv, path: "${{ runner.temp }}/out", retention-days: 3, if-no-files-found: ignore }
+  srvconnect:
+    if: contains(inputs.jobs, 'srvconnect')
+    permissions: { actions: read, contents: read }
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", JOBS: "${{ inputs.jobs }}" }
+        run: |
+          run=$(printf '%s' "$JOBS" | grep -oE 'from-[0-9]+' | cut -c6-)
+          gh run download "$run" --name "windows-x64-installer-$run" --dir "$RUNNER_TEMP/windows-installer"
+      - name: A Linux server on this machine
+        timeout-minutes: 10
+        run: |
+          $env:WSL_UTF8 = "1"
+          New-Item -ItemType Directory C:\model | Out-Null; Copy-Item probe/srvmodel.mjs, scripts/qa/lib/codex-responses-reply.mjs C:\model
+          'model = "gpt-5.5"', 'model_provider = "stand-in"', 'check_for_update_on_startup = false', 'approval_policy = "never"', '[model_providers.stand-in]', 'name = "Stand-in"', 'base_url = "http://127.0.0.1:18080/v1"', 'wire_api = "responses"', 'requires_openai_auth = false', '[analytics]', 'enabled = false' | Set-Content C:\model\config.toml
+          wsl --install -d Ubuntu-24.04 --no-launch --web-download | Out-Host
+          @'
+          set -e
+          command -v sshd >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null; }
+          useradd -m -s /bin/bash person || true
+          mkdir -p /run/sshd /home/person/.ssh /mnt/c/from-server
+          ssh-keygen -q -t ed25519 -N "" -f /root/key
+          cp /root/key.pub /home/person/.ssh/authorized_keys; chown -R person: /home/person/.ssh; chmod 700 /home/person/.ssh; chmod 600 /home/person/.ssh/authorized_keys
+          cp /root/key /mnt/c/from-server/key
+          echo "[127.0.0.1]:2222 $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > /mnt/c/from-server/known
+          sshd -V 2>&1 || true
+          curl -fsSL https://nodejs.org/dist/v24.11.0/node-v24.11.0-linux-x64.tar.xz | tar -xJ -C /usr/local --strip-components=1
+          npm install -g --no-audit --no-fund @openai/codex >/dev/null 2>&1; codex --version
+          mkdir -p /opt/model "/home/person/a project" /home/person/.codex
+          cp /mnt/c/model/*.mjs /opt/model/; (cd /opt/model; setsid nohup node srvmodel.mjs >/opt/model/log 2>&1 &)
+          cp /mnt/c/model/config.toml /home/person/.codex/config.toml; echo hello > "/home/person/a project/README.md"
+          (cd "/home/person/a project"; git init -q -b main; git add .; git -c user.name=probe -c user.email=probe@example.invalid commit -qm first)
+          chown -R person: /home/person; loginctl enable-linger person || true; systemctl is-system-running || true
+          '@ -replace "`r", "" | Set-Content -NoNewline C:\server.sh
+          wsl -d Ubuntu-24.04 -u root -- bash /mnt/c/server.sh
+          if ($LASTEXITCODE -ne 0) { throw "no server" }
+          Start-Process wsl.exe -ArgumentList "-d","Ubuntu-24.04","-u","root","--","/usr/sbin/sshd","-D","-p","2222" -WindowStyle Hidden
+          New-Item -ItemType Directory "$HOME\from-server" | Out-Null
+          foreach ($f in "key","known") { Get-Content -Raw "C:\from-server\$f" | Set-Content -NoNewline "$HOME\from-server\$f" }
+          foreach ($i in 1..20) { if (Test-NetConnection 127.0.0.1 -Port 2222 -InformationLevel Quiet -WarningAction SilentlyContinue) { "listens"; break }; Start-Sleep 1 }
+      - name: Set it up in the app and work there
+        timeout-minutes: 15
+        env: { PROBE_OUT: "${{ runner.temp }}/out/srv" }
+        run: node probe/srvconnect.mjs "$env:RUNNER_TEMP\windows-installer"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: { name: captures-srvconnect, path: "${{ runner.temp }}/out", retention-days: 3, if-no-files-found: ignore }
+  srvreal:
+    if: contains(inputs.jobs, 'srvreal')
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - name: A Linux server on this machine
+        timeout-minutes: 8
+        run: |
+          $env:WSL_UTF8 = "1"
+          wsl --install -d Ubuntu-24.04 --no-launch --web-download | Out-Host
+          @'
+          set -e
+          command -v sshd >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null; }
+          useradd -m -s /bin/bash person || true
+          mkdir -p /run/sshd /home/person/.ssh /mnt/c/from-server
+          ssh-keygen -q -t ed25519 -N "" -f /root/key
+          cp /root/key.pub /home/person/.ssh/authorized_keys; chown -R person: /home/person/.ssh; chmod 700 /home/person/.ssh; chmod 600 /home/person/.ssh/authorized_keys
+          cp /root/key /mnt/c/from-server/key
+          echo "[127.0.0.1]:2222 $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > /mnt/c/from-server/known
+          sshd -V 2>&1 || true
+          loginctl enable-linger person || true; systemctl is-system-running || true
+          '@ -replace "`r", "" | Set-Content -NoNewline C:\server.sh
+          wsl -d Ubuntu-24.04 -u root -- bash /mnt/c/server.sh
+          if ($LASTEXITCODE -ne 0) { throw "no server" }
+          Start-Process wsl.exe -ArgumentList "-d","Ubuntu-24.04","-u","root","--","/usr/sbin/sshd","-D","-p","2222" -WindowStyle Hidden
+          New-Item -ItemType Directory "$HOME\from-server" | Out-Null
+          foreach ($f in "key","known") { Get-Content -Raw "C:\from-server\$f" | Set-Content -NoNewline "$HOME\from-server\$f" }
+          foreach ($i in 1..20) { if (Test-NetConnection 127.0.0.1 -Port 2222 -InformationLevel Quiet -WarningAction SilentlyContinue) { "listens"; break }; Start-Sleep 1 }
+      - name: The app's own connection, as a program
+        if: contains(inputs.jobs, 'apprust')
+        timeout-minutes: 14
+        run: |
+          New-Item -ItemType Directory -Force crates/dure-app/backend-client/examples | Out-Null
+          Copy-Item probe/srvreach.rs crates/dure-app/backend-client/examples/srvreach.rs
+          cd crates/dure-app; cargo build --locked -p dure-backend-client --example srvreach
+          if ($LASTEXITCODE -ne 0) { throw "no program" }
+      - name: dure sets the server up from Windows
+        timeout-minutes: 9
+        run: |
+          if ("${{ contains(inputs.jobs, 'apprust') }}" -eq "true") { $env:SRV_REACH = "$PWD\crates\dure-app\target\debug\examples\srvreach.exe" }
+          node probe/srvreal.mjs 0.3.115
+  codex:
+    if: contains(inputs.jobs, 'codex')
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, sparse-checkout: probe }
+      - run: npm install -g --no-audit --no-fund @openai/codex @anthropic-ai/claude-code
+      - run: node probe/codex.mjs
+        timeout-minutes: 3
+
+  mac-turn:
+    if: contains(inputs.jobs, 'mac=') || contains(inputs.jobs, 'hostmac') || contains(inputs.jobs, 'macplane') || contains(inputs.jobs, 'macapp')
     permissions:
       actions: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/hosted-macos-turn.yml
-
-  supply:
-    name: Prepare reviewed Windows build inputs
-    needs: macos-turn
-    # This job only builds inputs, yet it needs macOS ARM64. The Ghostty VT
-    # proof builder and the Linux checkout helper build hash-check their
-    # reviewed toolchain, a pinned Zig that is a macOS ARM64 executable, and the
-    # Windows proof also normalizes its archive with the reviewed rust-objcopy of
-    # Rust 1.85 on macOS ARM64. Running this on Linux or Windows needs reviewed
-    # pins for those hosts first.
+  mac:
+    needs: mac-turn
+    if: contains(inputs.jobs, 'mac=')
     runs-on: macos-15
-    timeout-minutes: 180
-    outputs:
-      sha: ${{ steps.source.outputs.sha }}
+    timeout-minutes: 15
+    env:
+      CRATE: ${{ inputs.jobs }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.BUILD_REF }}
-          persist-credentials: false
-      - name: Record the exact source commit
-        id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
-      - name: Install the reviewed Ghostty proof toolchain
-        run: rustup toolchain install 1.85.0 --profile minimal --component llvm-tools-preview
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Restore pinned Ghostty VT build inputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
-          key: hmux-ghostty-vt-provenance-v2-${{ runner.os }}-${{ runner.arch }}
-      - name: Prepare proof and remote checkout helper
-        env:
-          DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
-          DURE_GHOSTTY_VT_ODD_DIR: ${{ runner.temp }}/ghostty-vt-odd
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain; uname -m
+      - run: |
+          crate="${CRATE#mac=}"
+          cargo test --locked --no-fail-fast --manifest-path "crates/dure-app/$crate/Cargo.toml"
+
+  macplane:
+    needs: mac-turn
+    if: contains(inputs.jobs, 'macplane')
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain; uname -m
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - shell: bash
         run: |
-          node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-pc-windows-msvc
-          node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-unknown-linux-musl
-          node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-unknown-linux-musl
-          node scripts/remote-git-checkout-helper-artifact.mjs supply
-          proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-pc-windows-msvc)"
-          mkdir -p "$RUNNER_TEMP/windows-desktop-supply/ghostty-proof"
-          tar -C "$proof" -czf "$RUNNER_TEMP/windows-desktop-supply/ghostty-proof.tar.gz" .
-          tar -C src-tauri/resources/remote-git-checkout-helper \
-            -czf "$RUNNER_TEMP/windows-desktop-supply/checkout-helper.tar.gz" .
-      - name: Upload a terminal core library with other bytes
-        # As in the Linux supply (linux-desktop-build.yml).
+          mkdir "$HOME/node"; cp -L "$(which node)" "$HOME/node/node"; chmod 755 "$HOME/node/node"; echo "DURE_NODE_BIN=$HOME/node/node" >> "$GITHUB_ENV"
+          corepack enable; (cd crates/dure-app/control-plane/provider-drivers/claude && corepack pnpm install --frozen-lockfile > /dev/null)
+      - run: cargo test --locked --no-run --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib --test claude_sdk_host_owner_lifetime --test claude_process_relay_hmux --test claude_conversation_host
+      - run: cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib -- claude_process_relay claude_sdk_host private_driver_socket codex_connection_driver claude_conversation_host claude_structured_runtime managed_structured_runtime opencode_connection_driver pi_connection_driver launch_name
+      - if: always()
+        run: cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --test claude_sdk_host_owner_lifetime --test claude_process_relay_hmux --test claude_conversation_host
+
+  answers:
+    if: contains(inputs.jobs, 'answers')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy: { fail-fast: false, matrix: { readers: [after] } }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - if: matrix.readers == 'before'
+        run: |
+          git fetch -q --depth 1 https://github.com/hebbianai/dure main
+          cd crates/dure-app/control-plane/src; git checkout FETCH_HEAD -- agent_final_response/turn.rs phone_hub/personal_receipts.rs phone_hub/personal_progress.rs; git diff --cached --stat
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-plane-linux, save-if: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - shell: bash
+        run: |
+          cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --bins > plane.log 2>&1 & B=$!
+          mkdir -p "$RUNNER_TEMP/qa/release" "$RUNNER_TEMP/qa/providers"; cd "$RUNNER_TEMP/qa"
+          gh release download v0.3.87 -R hebbianai/dure -p 'Dure_backend_0.3.87_linux_x86_64.tar.gz'
+          tar -xzf Dure_backend_0.3.87_linux_x86_64.tar.gz -C release
+          npm install --no-audit --no-fund --loglevel=error --prefix providers @anthropic-ai/claude-code; providers/node_modules/.bin/claude --version
+          cd "$GITHUB_WORKSPACE"; corepack enable; corepack pnpm install --frozen-lockfile > /dev/null
+          wait $B || { grep -E "^error" -A8 plane.log | head -60; exit 1; }
+      - shell: bash
+        run: |
+          Q=$RUNNER_TEMP/qa; H=$(cd "$Q/release/dure-cli/current/bin" && pwd -P); umask 022
+          DURE_APP_CHANNEL=stable DURE_CLI_SOURCE_REVISION=$(git rev-parse HEAD) DURE_CONTROL_PLANE_BIN=$PWD/crates/dure-app/target/debug/dure-control-plane \
+            DURE_HMUX_BIN=$H/hmux DURE_HMUX_RUNTIME_BIN=$H/hmux-runtime DURE_HMUX_BUILD_ID=release-6856822100ccc56a30c0d79bd4c51097525629a7 \
+            node scripts/install-dure-cli.mjs --bundle "$Q/mine/dure-cli" | tail -3
+          mkdir -m 700 "$Q/runtime"; DURE_HOME=$Q/runtime "$Q/mine/dure-cli/current/bin/node" "$Q/mine/dure-cli/current/bin/dure.mjs" backend prepare | tail -2
+          chmod -R go-w "$Q/mine"
+          one() { DURE_QA_CLAUDE_BIN=$Q/providers/node_modules/.bin/claude DURE_QA_CLAUDE_CHAT_RUNTIME=$Q/runtime DURE_QA_OUT=$Q/runs$1 timeout 200 node probe/answers.mjs "$Q/mine" > "$Q/try$1.log" 2>&1; echo "try $1 ended $?" >> "$Q/try$1.log"; }
+          one 1 & one 2 & one 3 & wait; one 4 & one 5 & one 6 & wait
+          for n in 1 2 3 4 5 6; do echo "==== try $n"; cat "$Q/try$n.log"; done; ! grep -L "ended 0" "$Q"/try*.log | grep .
+
+  nodeswap:
+    if: contains(inputs.jobs, 'nodeswap')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy: { fail-fast: false, matrix: { readers: [before, after] } }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - if: matrix.readers == 'before'
+        run: |
+          git fetch -q --depth 1 https://github.com/hebbianai/dure main
+          git checkout FETCH_HEAD -- cli/lib/claude-structured-runtime.mjs; git diff --cached --stat
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-plane-linux, save-if: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - shell: bash
+        run: |
+          cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --bins > plane.log 2>&1 & B=$!
+          mkdir -p "$RUNNER_TEMP/qa/release" "$RUNNER_TEMP/qa/providers"; cd "$RUNNER_TEMP/qa"
+          gh release download v0.3.87 -R hebbianai/dure -p 'Dure_backend_0.3.87_linux_x86_64.tar.gz'
+          tar -xzf Dure_backend_0.3.87_linux_x86_64.tar.gz -C release
+          true
+          cd "$GITHUB_WORKSPACE"; corepack enable; corepack pnpm install --frozen-lockfile > /dev/null
+          wait $B || { grep -E "^error" -A8 plane.log | head -60; exit 1; }
+      - shell: bash
+        run: |
+          Q=$RUNNER_TEMP/qa; H=$(cd "$Q/release/dure-cli/current/bin" && pwd -P); umask 022
+          DURE_APP_CHANNEL=stable DURE_CLI_SOURCE_REVISION=$(git rev-parse HEAD) DURE_CONTROL_PLANE_BIN=$PWD/crates/dure-app/target/debug/dure-control-plane \
+            DURE_HMUX_BIN=$H/hmux DURE_HMUX_RUNTIME_BIN=$H/hmux-runtime DURE_HMUX_BUILD_ID=release-6856822100ccc56a30c0d79bd4c51097525629a7 \
+            node scripts/install-dure-cli.mjs --bundle "$Q/mine/dure-cli" | tail -3
+          chmod -R go-w "$Q/mine" "$Q/release"
+          bash probe/nodeswap.sh "$Q/release/dure-cli" "$Q/mine/dure-cli"
+
+  oldreaders:
+    if: contains(inputs.jobs, 'oldreaders')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          git fetch -q --depth 1 https://github.com/hebbianai/dure main
+          cd crates/dure-app/control-plane/src; git checkout FETCH_HEAD -- agent_final_response/turn.rs phone_hub/personal_receipts.rs phone_hub/personal_progress.rs; git diff --cached --stat
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-plane-linux, save-if: false }
+      - run: cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib -- replies::claude
+
+  keys:
+    if: contains(inputs.jobs, 'keys')
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, sparse-checkout: probe }
+      - run: npm install -g --no-audit --no-fund @openai/codex @anthropic-ai/claude-code
+      - run: node probe/keys.mjs
+        timeout-minutes: 4
+
+  host:
+    if: contains(inputs.jobs, 'hostwin')
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ['test:host', 'test:gate', 'test:relay']
+    defaults: { run: { working-directory: crates/dure-app/control-plane/provider-drivers/claude } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - run: corepack enable; corepack pnpm install --frozen-lockfile
+      - run: corepack pnpm ${{ matrix.suite }}
+
+  hmuxwin:
+    if: contains(inputs.jobs, 'hmuxwin')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "hmux", shared-key: "probe-1954-hmuxwin", save-if: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: windows-desktop-supply-51988660625, run-id: 51988660625, github-token: "${{ github.token }}", path: "${{ runner.temp }}/supply" }
+      - shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/ghostty-proof"; cd "$RUNNER_TEMP"
+          tar -xzf supply/ghostty-proof.tar.gz -C ghostty-proof
+          echo "HMUX_GHOSTTY_VT_PROOF_PREFIX=$(cd ghostty-proof && pwd -W)" >> "$GITHUB_ENV"
+      - run: cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime --test windows_native_runtime -- --test-threads=1
+      - if: always()
+        run: cargo test --locked --manifest-path hmux/crates/hmux-local-platform/Cargo.toml -- --include-ignored
+      - if: always()
+        run: cargo test --locked --no-fail-fast --manifest-path hmux/Cargo.toml --package hmux-runtime --bins
+      - if: always()
+        run: cargo test --locked --no-fail-fast --manifest-path crates/hebbian-bounded-process/Cargo.toml
+      - if: always()
+        run: cargo clippy --locked --manifest-path hmux/crates/hmux-local-platform/Cargo.toml --all-targets -- -D warnings
+
+  pairwin:
+    if: contains(inputs.jobs, 'pairwin')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "hmux", shared-key: "probe-1954-pairwin", save-if: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: windows-desktop-supply-51988660625, run-id: 51988660625, github-token: "${{ github.token }}", path: "${{ runner.temp }}/supply" }
+      - shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/ghostty-proof"; cd "$RUNNER_TEMP"
+          tar -xzf supply/ghostty-proof.tar.gz -C ghostty-proof
+          echo "HMUX_GHOSTTY_VT_PROOF_PREFIX=$(cd ghostty-proof && pwd -W)" >> "$GITHUB_ENV"
+      - run: cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-cli --test pairing_on_windows
+      - if: always()
+        run: cargo clippy --locked --manifest-path hmux/Cargo.toml --package hmux-cli --bins --test pairing_on_windows -- -D warnings
+
+  serve:
+    if: contains(inputs.jobs, 'serve')
+    strategy:
+      fail-fast: false
+      matrix: { kind: [shipped, plain, plain-big] }
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app\nhmux", shared-key: "probe-1954-serve-${{ matrix.kind }}", save-if: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: windows-desktop-supply-51988660625, run-id: 51988660625, github-token: "${{ github.token }}", path: "${{ runner.temp }}/supply" }
+      - shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/ghostty-proof"; cd "$RUNNER_TEMP"
+          tar -xzf supply/ghostty-proof.tar.gz -C ghostty-proof
+          echo "HMUX_GHOSTTY_VT_PROOF_PREFIX=$(cd ghostty-proof && pwd -W)" >> "$GITHUB_ENV"
+      - name: Build the backend and Hmux at once
+        shell: bash
+        run: |
+          export CARGO_PROFILE_DEV_DEBUG=0
+          if [ "${{ matrix.kind }}" != shipped ]; then export CARGO_PROFILE_DEV_OPT_LEVEL=0; fi
+          if [ "${{ matrix.kind }}" != plain-big ]; then sed -i '/STACK:/d' crates/dure-app/control-plane/build.rs; fi
+          cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-cli -p hmux-runtime > hmux.log 2>&1 & H=$!
+          cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --bin dure-control-plane > plane.log 2>&1 || { grep -E "^error" -A8 plane.log | head -80; exit 1; }
+          wait $H || { tail -40 hmux.log; exit 1; }
+          tail -n 2 plane.log; tail -n 2 hmux.log
+      - name: Start it and ask it
+        timeout-minutes: 4
+        run: node probe/serve.mjs crates/dure-app/target/debug hmux/target/debug
+
+  bundle:
+    if: contains(inputs.jobs, 'bundle')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app\nhmux", shared-key: probe-1954-serve, save-if: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: windows-desktop-supply-51988660625, run-id: 51988660625, github-token: "${{ github.token }}", path: "${{ runner.temp }}/supply" }
+      - shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/ghostty-proof"; cd "$RUNNER_TEMP"
+          tar -xzf supply/ghostty-proof.tar.gz -C ghostty-proof
+          echo "HMUX_GHOSTTY_VT_PROOF_PREFIX=$(cd ghostty-proof && pwd -W)" >> "$GITHUB_ENV"
+      - name: Build the backend and Hmux at once
+        shell: bash
+        run: |
+          export CARGO_PROFILE_DEV_DEBUG=0
+          cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-cli -p hmux-runtime > hmux.log 2>&1 & H=$!
+          cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --bins > plane.log 2>&1 || { grep -E "^error" -A8 plane.log | head -80; exit 1; }
+          wait $H || { tail -40 hmux.log; exit 1; }
+          tail -n 2 plane.log; tail -n 2 hmux.log
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - name: Pack it, install it, use it, update it
+        timeout-minutes: 8
+        shell: bash
+        run: node probe/bundle.mjs crates/dure-app/target/debug hmux/target/debug
+
+  again-late:
+    needs: give-way
+    if: contains(inputs.jobs, 'again-late')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-plane-linux, save-if: false }
+      - run: cargo test --locked --no-run --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib 2>&1 | grep -vE "Compiling|Download"
+        shell: bash
+      - shell: bash
+        run: for i in $(seq 1 20); do cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib child_result_delivery_tests::late_inputs 2>&1 | grep -E "^test result|FAILED|panicked"; done
+  winbash:
+    if: contains(inputs.jobs, 'winbash')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - shell: bash
+        run: |
+          cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib -- --include-ignored workspace_environment workflow_graph::command 2>&1 | grep -vE "Compiling|Download" | sed 's/^/## /'; exit ${PIPESTATUS[0]}
+  onetest:
+    if: contains(inputs.jobs, 'onetest')
+    strategy: { fail-fast: false, matrix: { how: [lints, tests] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-plane-linux, save-if: false }
+      - shell: bash
+        run: |
+          F=crates/dure-app/control-plane/src/phone_hub/personal_replies.rs
+          if [ "${{ matrix.how }}" = mutated ]; then sed -i 's/let mut last_to = inputs.clone();/let mut last_to: BTreeSet<\&str> = turn.inputs.iter().filter_map(|i| i.client_message_id.as_deref()).collect();/' $F; git diff --stat; fi
+          mkdir "$HOME/node"; install -m 755 "$(realpath "$(which node)")" "$HOME/node/node"; export DURE_NODE_BIN=$HOME/node/node
+          if [ "${{ matrix.how }}" = lints ]; then rustup component add clippy; cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml --workspace --all-targets -- -D warnings; else cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib -- provider_extension schedule spawn_destination; fi
+  sdkhost:
+    if: contains(inputs.jobs, 'sdkhost')
+    env: { GH_TOKEN: "${{ github.token }}" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain; rustup toolchain install 1.85.0 --profile minimal
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - shell: bash
+        run: |
+          node --version; corepack enable; corepack pnpm install --frozen-lockfile --ignore-scripts > /dev/null
+          D=crates/dure-app/control-plane/provider-drivers/claude; corepack pnpm --dir $D install --frozen-lockfile --ignore-scripts > /dev/null
+          (cd $D && node --test *.test.mjs 2>&1 | grep -E "^(ℹ|✖|not ok)" | sed 's/^/## driver /')
+          mkdir "$HOME/node"; install -m 755 "$(realpath "$(which node)")" "$HOME/node/node"; export DURE_NODE_BIN=$HOME/node/node
+          mkdir rel; gh release download v0.3.90 -R hebbianai/dure -p 'Dure_backend_0.3.90_linux_x86_64.tar.gz' -D rel; tar -xzf rel/*.gz -C rel
+          R=$(realpath --relative-to=. "$(cd rel/dure-cli/current/bin && pwd -P)/hmux-runtime"); echo "## $R"
+          for t in claude_sdk_import_attests_the_pinned_tuple_without_starting_claude_or_codex claude_sdk_driver_footprint_matrix_1_5_20_preserves_exact_hmux_ownership shared_claude_sdk_host_with_hmux_native_relays_measures_1_5_20; do
+            DURE_HMUX_RUNTIME_BIN=$PWD/$R cargo test --locked --manifest-path crates/dure-app/Cargo.toml --package dure-control-plane --profile dev --test claude_sdk_import_hmux $t -- --ignored --exact --nocapture > $t.log 2>&1 && echo "## ok $t" || echo "## WRONG $t"; grep -E "test result|panicked" $t.log; done
+          ! grep -L "1 passed" claude_sdk*.log shared*.log | grep .
+  macapp:
+    needs: mac-turn
+    if: contains(inputs.jobs, 'macapp')
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: rustup show active-toolchain; rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl; rustup toolchain install 1.85.0 --profile minimal
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile
+      - run: corepack pnpm build:app > build.log 2>&1 || { tail -80 build.log; exit 1; }
+      - run: tail -3 build.log; codesign -dv src-tauri/target/release/bundle/macos/Dure.app 2>&1 | head -5; bash probe/package.sh src-tauri/target/release/bundle/macos/Dure.app
+        shell: bash
+      - name: Open the app itself
+        shell: bash
+        run: |
+          export HOME=$RUNNER_TEMP/home HMUX_DISCOVERY_ROOT=$RUNNER_TEMP/home/hmux; mkdir -m 700 "$HOME" "$HMUX_DISCOVERY_ROOT"; unset DURE_HOME
+          src-tauri/target/release/bundle/macos/Dure.app/Contents/MacOS/dure > app.log 2>&1 & A=$!
+          sleep 60; kill -0 $A && echo "## ok the app still runs"; ps -axo pid,ppid,command | grep "dure-control-plane serve" | grep -v grep | cut -c1-400; tail -5 app.log; kill $A
+  linapp:
+    if: contains(inputs.jobs, 'linapp=')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}", JOBS: "${{ inputs.jobs }}" }
+        run: |
+          run=${JOBS##*linapp=}; run=${run%% *}; mkdir in out; gh run download "$run" -R hebbianai/dure -D in; find in -type f | head -30
+          D=$(find in -name "*.deb" | grep -E "amd64|x86_64" | head -1); dpkg-deb -x "$D" out; corepack enable; corepack pnpm install --frozen-lockfile > /dev/null
+          bash probe/package.sh out
+  plane-linux:
+    needs: give-way
+    if: contains(inputs.jobs, 'plane-linux')
+    strategy:
+      fail-fast: false
+      matrix: { part: "${{ fromJSON(contains(inputs.jobs, 'only-rest') && '[\"rest\"]' || contains(inputs.jobs, 'only-programs') && '[\"--profile dev -p dure-control-plane --test default_checkpoint\"]' || contains(inputs.jobs, 'only-lib') && '[\"-p dure-control-plane --lib --bins\"]' || '[\"-p dure-control-plane --lib --bins\",\"--profile dev -p dure-control-plane --test default_checkpoint\",\"rest\"]') }}" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-plane-linux, save-if: false }
+      - shell: bash
+        run: |
+          mkdir "$HOME/node"; install -m 755 "$(realpath "$(which node)")" "$HOME/node/node"; echo "DURE_NODE_BIN=$HOME/node/node" >> "$GITHUB_ENV"
+          corepack enable; (cd crates/dure-app/control-plane/provider-drivers/claude && corepack pnpm install --frozen-lockfile > /dev/null)
+          part="${{ matrix.part }}"
+          if [ "$part" = rest ]; then part="--profile dev -p dure-control-plane -p dure-phone-hub -p dure-private-files $(ls crates/dure-app/control-plane/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//' | grep -v '^default_checkpoint$' | sed 's/^/--test /' | tr '\n' ' ')"; fi
+          echo "PART=$part" >> "$GITHUB_ENV"
+      - run: cargo test --locked --no-run --manifest-path crates/dure-app/Cargo.toml $PART 2>&1 | grep -vE "Compiling|Download"
+        shell: bash
+      - run: cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml $PART 2>&1 | grep -vE "^test .* ok$"
+        shell: bash
+      - if: always() && matrix.part == 'rest'
+        run: cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-phone-hub -p dure-private-files 2>&1 | grep -vE "^test .* ok$"
+        shell: bash
+  plane-lints:
+    needs: give-way
+    if: contains(inputs.jobs, 'plane-linux') || contains(inputs.jobs, 'plane-lints')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-plane-lints, save-if: false }
+      - run: cargo clippy --locked --keep-going --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane -p dure-phone-hub -p dure-private-files --all-targets -- -D warnings
+
+  # On Linux. For Windows: crate-provider-profile
+  acctests:
+    needs: give-way
+    if: contains(inputs.jobs, 'acctests')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - run: cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-app -p dure-provider-profile -p dure-private-files -p dure-provider-adapter
+  launcher:
+    if: contains(inputs.jobs, 'launcher')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - run: cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --test managed_launch
+      - run: cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-provider-adapter --lib managed_environment
         if: always()
+  front:
+    needs: give-way
+    if: contains(inputs.jobs, 'front')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { part: ["typecheck", "lint", "knip", "exec vitest run --project src src/components src/lib/platform --shard=1/3", "exec vitest run --project src src/components src/lib/platform --shard=2/3", "exec vitest run --project src src/components src/lib/platform --shard=3/3", "exec vitest run --project src src/lib/agents src/lib/work src/lib/persistence src/lib/settings src/locales src/lib/i18n", "test:frontend-contracts"] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile > /dev/null
+      - run: corepack pnpm ${{ matrix.part }}
+
+  words:
+    if: contains(inputs.jobs, 'words')
+    strategy: { fail-fast: false, matrix: { os: [windows-2025, ubuntu-24.04] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - run: cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-provider-adapter --lib
+      - run: cargo test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-app --lib -- shell_words provider_runtime_integration
+        if: always()
+      - run: cargo test --no-fail-fast --manifest-path crates/hebbian-bounded-process/Cargo.toml
+        if: always()
+  sockend:
+    if: contains(inputs.jobs, 'sockend')
+    strategy: { fail-fast: false, matrix: { os: [windows-2025, windows-2022] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        run: rustc --edition 2024 -O probe/sockend.rs -o sockend.exe && ./sockend.exe
+  nodestat:
+    if: contains(inputs.jobs, 'nodestat')
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - shell: bash
+        run: |
+          mkdir -p crates/dure-app/backend-client/examples && cp probe/nodestat.rs crates/dure-app/backend-client/examples/
+          cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-backend-client --example nodestat
+          V=$(cat .node-version); V=${V#v}
+          curl -fsSLO https://nodejs.org/dist/v$V/node-v$V-win-x64.zip && curl -fsSL https://nodejs.org/dist/v$V/SHASUMS256.txt | grep " node-v$V-win-x64.zip" | sha256sum -c
+          /c/Windows/System32/tar.exe -xf node-v$V-win-x64.zip
+          E=$(find . -name nodestat.exe -not -path "*/deps/*" | sort | head -n 1); echo "built: $E"; test -n "$E"
+          ./node-v$V-win-x64/node.exe probe/nodestat.mjs "$E"
+  applib:
+    if: contains(inputs.jobs, 'libwin')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "src-tauri", shared-key: probe-1954-app, save-if: false }
+      - shell: bash
+        run: |
+          mkdir -p src-tauri/binaries && touch src-tauri/binaries/hmux-x86_64-pc-windows-msvc.exe src-tauri/binaries/hmux-runtime-x86_64-pc-windows-msvc.exe
+          mkdir -p dist src-tauri/resources/remote-git-checkout-helper && touch dist/index.html src-tauri/resources/remote-git-checkout-helper/probe
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --lib --message-format short
+  applinux:
+    needs: give-way
+    if: contains(inputs.jobs, 'liblinux')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - run: sudo apt-get update -q && sudo apt-get install -yq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev cmake libclang-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "src-tauri", shared-key: probe-1954-applinux, save-if: false }
+      - run: |
+          for b in hmux hmux-runtime; do mkdir -p src-tauri/binaries; touch src-tauri/binaries/$b-x86_64-unknown-linux-gnu; done
+          mkdir -p dist src-tauri/resources/remote-git-checkout-helper && touch dist/index.html src-tauri/resources/remote-git-checkout-helper/probe
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --message-format short -- dure_backend_transport plugin_permission session_credential hmux::claude_adoption hmux::adoption hub:: presented_media
+  winlib:
+    if: contains(inputs.jobs, 'winlib')
+    strategy: { fail-fast: false, matrix: { part: ["test --locked --manifest-path src-tauri/Cargo.toml --package dure --lib --no-fail-fast", "clippy --locked --manifest-path src-tauri/Cargo.toml --package dure --all-targets -- -D warnings"] } }
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "src-tauri", shared-key: probe-1954-winlib, save-if: false }
+      - shell: bash
+        run: |
+          mkdir -p src-tauri/binaries && touch src-tauri/binaries/hmux-x86_64-pc-windows-msvc.exe src-tauri/binaries/hmux-runtime-x86_64-pc-windows-msvc.exe
+          mkdir -p dist src-tauri/resources/remote-git-checkout-helper && touch dist/index.html src-tauri/resources/remote-git-checkout-helper/probe
+          test ! -e src-tauri/resources/dure-cli && echo "## no folder before the build"; cargo ${{ matrix.part }}
+  linlib:
+    needs: give-way
+    if: contains(inputs.jobs, 'linlib')
+    strategy: { fail-fast: false, matrix: { part: ["test --locked --manifest-path src-tauri/Cargo.toml --package dure --lib --no-fail-fast", "clippy --locked --manifest-path src-tauri/Cargo.toml --package dure --all-targets -- -D warnings"] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - run: sudo apt-get update -q && sudo apt-get install -yq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev cmake libclang-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "src-tauri", shared-key: probe-1954-applinux, save-if: false }
+      - run: |
+          for b in hmux hmux-runtime; do mkdir -p src-tauri/binaries; touch src-tauri/binaries/$b-x86_64-unknown-linux-gnu; done
+          mkdir -p dist src-tauri/resources/remote-git-checkout-helper src-tauri/resources/dure-cli && touch dist/index.html src-tauri/resources/remote-git-checkout-helper/probe src-tauri/resources/dure-cli/probe
+          cargo ${{ matrix.part }}
+
+  lockcrates:
+    needs: give-way
+    if: contains(inputs.jobs, 'lockcrates')
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - hmux/Cargo.toml -p hmux-client
+          - hmux/Cargo.toml -p hmux-cli
+          - hmux/Cargo.toml -p hmux-ssh-transport
+          - crates/dure-app/Cargo.toml -p dure-git-checkout -p dure-phone-hub -p dure-provider-profile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - if: contains(matrix.part, 'hmux-cli')
+        run: cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-runtime
+      - run: cargo test --locked --no-fail-fast --manifest-path ${{ matrix.part }}
+      - if: always() && !startsWith(matrix.part, 'hmux')
+        run: cargo clippy --locked --manifest-path ${{ matrix.part }} --all-targets -- -D warnings
+      - if: always() && contains(matrix.part, 'hmux-ssh')
+        run: cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings
+
+  hostmac:
+    needs: mac-turn
+    if: contains(inputs.jobs, 'hostmac')
+    runs-on: macos-15
+    timeout-minutes: 12
+    defaults: { run: { working-directory: crates/dure-app/control-plane/provider-drivers/claude } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - run: corepack enable; corepack pnpm install --frozen-lockfile
+      - run: |
+          for s in test:host test:gate test:relay; do corepack pnpm $s > "$RUNNER_TEMP/$s.log" 2>&1 & p="$p $!"; done
+          bad=0; for one in $p; do wait $one || bad=1; done; tail -40 "$RUNNER_TEMP"/test*.log; exit $bad
+  relay:
+    if: contains(inputs.jobs, 'relay')
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2025, ubuntu-24.04] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-relay, save-if: false }
+      - name: Build the relay beside the driver's packages
+        run: |
+          (cd crates/dure-app/control-plane/provider-drivers/claude && corepack enable && corepack pnpm install --frozen-lockfile) > pnpm.log 2>&1 & N=$!
+          cargo build --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --bin dure-claude-process-relay > relay.log 2>&1 || { grep -E "^error" -A8 relay.log | head -80; exit 1; }
+          wait $N || { tail -n 30 pnpm.log; exit 1; }
+      - name: The real relay with the real host
+        timeout-minutes: 4
+        run: |
+          B=$(pwd -W 2>/dev/null || pwd)/crates/dure-app/target/debug/dure-claude-process-relay
+          [ "$RUNNER_OS" = Windows ] && B=$B.exe
+          export DURE_CLAUDE_PROCESS_RELAY_BIN=$B
+          if [ "$RUNNER_OS" = Windows ]; then mkdir -p "$USERPROFILE/probe-node"; cp "$(command -v node)" "$USERPROFILE/probe-node/node.exe"; export PATH="$(cygpath "$USERPROFILE")/probe-node:$PATH"; command -v node; fi
+          cd crates/dure-app/control-plane/provider-drivers/claude
+          node --test --test-timeout=12000 --test-force-exit --test-reporter=spec relay-spawned-process.test.mjs > a.log 2>&1 & A=$!
+          node --test --test-timeout=12000 --test-force-exit --test-reporter=spec shared-sdk-host-relay.test.mjs > b.log 2>&1 & C=$!
+          r=0; wait $A || r=1; wait $C || r=1; cat a.log b.log; exit $r
+  clitests:
+    needs: give-way
+    if: contains(format(' {0} ', inputs.jobs), ' clitests ')
+    strategy: { fail-fast: false, matrix: { shard: [1, 2, 3, 4] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - run: corepack enable; corepack pnpm install --frozen-lockfile > /dev/null
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: npx vitest run --shard=${{ matrix.shard }}/4 $(grep -rlE "install-dure-cli|dure-cli-promotion|dure-cli-bootstrap|dure_cli_install|packaged-node|stage-dure-cli|installed-paths|dure-cli-install-test-fixture|dure-cli-launcher|local-backend|bounded-process" scripts --include='*.test.mjs' | sort)
+  hang:
+    if: contains(inputs.jobs, 'hang')
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - run: node probe/hang.mjs
         continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - run: corepack enable; corepack pnpm install --frozen-lockfile; node --test --test-timeout=20000 --test-name-pattern "never prove|publishes host.json|without an authenticated" shared-sdk-host-server.test.mjs
+        working-directory: crates/dure-app/control-plane/provider-drivers/claude
+  bounded:
+    if: contains(inputs.jobs, 'bounded')
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: cargo test --no-fail-fast --manifest-path crates/hebbian-bounded-process/Cargo.toml
+  desk:
+    if: contains(inputs.jobs, 'desk')
+    strategy:
+      fail-fast: false
+      matrix: { stack: [big] }
+    runs-on: windows-2025
+    timeout-minutes: 75
+    permissions: { contents: read, actions: read }
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - id: key
+        shell: bash
+        run: echo "key=probe-installer-${{ matrix.stack }}-$(git ls-tree -r HEAD | grep -v '	probe/' | grep -v windows-desktop.yml | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: src-tauri/target/release/bundle/nsis, key: "${{ steps.key.outputs.key }}" }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        if: steps.built.outputs.cache-hit != 'true'
+        with: { workspaces: "src-tauri\ncrates/dure-app\nhmux", shared-key: "probe-1954-desk", save-if: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.built.outputs.cache-hit != 'true'
+        with: { name: windows-desktop-supply-51988660625, run-id: 51988660625, github-token: "${{ github.token }}", path: "${{ runner.temp }}/supply" }
+      - shell: bash
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"; mkdir ghostty-proof checkout-helper
+          tar -xzf supply/ghostty-proof.tar.gz -C ghostty-proof
+          tar -xzf supply/checkout-helper.tar.gz -C checkout-helper
+          SOURCE=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD) node -e 'const fs=require("fs"),f="checkout-helper/artifact/checkout-helper.json",r=JSON.parse(fs.readFileSync(f,"utf8"));fs.writeFileSync(f,JSON.stringify({...r,schemaVersion:1,sourceCommit:process.env.SOURCE}))'
+          echo "HMUX_GHOSTTY_VT_PROOF_PREFIX=$(cd ghostty-proof && pwd -W)" >> "$GITHUB_ENV"
+          echo "DURE_CHECKOUT_HELPER_ARTIFACT_ROOT=$(cd checkout-helper && pwd -W)" >> "$GITHUB_ENV"
+      - if: matrix.stack == 'small' && steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          sed -i '/STACK:/d' crates/dure-app/control-plane/build.rs
+          git -c user.name=probe -c user.email=probe@example.invalid commit -qam "small stack"
+      - name: Optimize SHA-256, as Dure's own builds do
+        if: steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        run: printf '\n[profile.release.package.sha2]\nopt-level = 3\n' >> "$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/config.toml"
+      - name: Build the installer
+        if: steps.built.outputs.cache-hit != 'true'
+        run: corepack pnpm app:windows:build
+      - if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: src-tauri/target/release/bundle/nsis, key: "${{ steps.key.outputs.key }}" }
+      - name: Pack the test build
+        if: contains(inputs.jobs, 'desk-pack')
+        shell: bash
+        run: |
+          f=$(ls src-tauri/target/release/bundle/nsis/*.exe); echo "$(basename "$f") $(sha256sum "$f" | cut -c1-64)"
+          mkdir -p "$RUNNER_TEMP/pack"; openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in "$f" -out "$RUNNER_TEMP/pack/build.cms" probe/handover.crt; basename "$f" > "$RUNNER_TEMP/pack/name.txt"; ls -la "$RUNNER_TEMP/pack"
+      - if: contains(inputs.jobs, 'desk-pack')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: test-build, path: "${{ runner.temp }}/pack", retention-days: 1, compression-level: 0, if-no-files-found: error }
+      - name: Install and open it
+        if: ${{ !contains(inputs.jobs, 'desk-pack') && !contains(inputs.jobs, 'desk-all') && !contains(inputs.jobs, 'desk-job') && !contains(inputs.jobs, 'desk-codex') && !contains(inputs.jobs, 'desk-update') && !contains(inputs.jobs, 'desk-shots') }}
+        timeout-minutes: 12
+        env: { PROBE_OUT: "${{ runner.temp }}/out" }
+        run: node probe/work.mjs src-tauri/target/release/bundle/nsis
+      - name: Take the pictures
+        if: ${{ contains(inputs.jobs, 'desk-shots') }}
+        timeout-minutes: 12
+        env: { PROBE_OUT: "${{ runner.temp }}/out/shots" }
+        run: node probe/shots.mjs src-tauri/target/release/bundle/nsis
+      - name: Try Codex and a second account
+        if: ${{ contains(inputs.jobs, 'desk-codex') }}
+        timeout-minutes: 12
+        env: { PROBE_OUT: "${{ runner.temp }}/out/codex" }
+        run: node probe/codex.mjs src-tauri/target/release/bundle/nsis
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: ${{ contains(inputs.jobs, 'desk-update') }}
+        with: { name: windows-x64-installer-51988660625, run-id: 51988660625, github-token: "${{ github.token }}", path: "${{ runner.temp }}/nightly" }
+      - name: Update the last nightly
+        if: ${{ contains(inputs.jobs, 'desk-update') }}
+        timeout-minutes: 12
+        env: { PROBE_OUT: "${{ runner.temp }}/out/update" }
+        run: node probe/update.mjs src-tauri/target/release/bundle/nsis ${{ runner.temp }}/nightly
+      - name: End the Job of its backend
+        if: ${{ contains(inputs.jobs, 'desk-job') }}
+        timeout-minutes: 12
+        env: { PROBE_OUT: "${{ runner.temp }}/out/job" }
+        run: node probe/job.mjs src-tauri/target/release/bundle/nsis
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: { name: "captures-${{ matrix.stack }}", path: "${{ runner.temp }}/out", retention-days: 3, if-no-files-found: ignore }
+  tries:
+    if: contains(inputs.jobs, 'desk-all')
+    needs: desk
+    strategy: { fail-fast: false, matrix: { again: "${{ fromJSON(contains(inputs.jobs, 'only-smoke') && '[1,2,3,4,5,6]' || contains(inputs.jobs, 'only-start') && '[1,2,3,4,5,6,7,8]' || contains(inputs.jobs, 'only-works-3') && '[3]' || contains(inputs.jobs, 'only-works') && '[1,2,3,4]' || '[1]') }}", try: "${{ fromJSON(contains(inputs.jobs, 'only-smoke') && '[\"smoke\"]' || contains(inputs.jobs, 'only-start') && '[\"start\"]' || contains(inputs.jobs, 'only-leave') && '[\"leave\",\"leave-dev\",\"leave-broken\",\"smoke\"]' || contains(inputs.jobs, 'only-clipath') && '[\"clipath\"]' || contains(inputs.jobs, 'only-path') && '[\"path\",\"smoke\"]' || contains(inputs.jobs, 'only-ocorder') && '[\"ocorder\"]' || contains(inputs.jobs, 'only-ocsend') && '[\"ocsend\"]' || contains(inputs.jobs, 'only-click') && '[\"click\",\"smoke\"]' || contains(inputs.jobs, 'only-front') && '[\"front\",\"smoke\"]' || contains(inputs.jobs, 'only-setup') && '[\"setup\"]' || contains(inputs.jobs, 'only-gem') && '[\"gem\"]' || contains(inputs.jobs, 'only-works') && '[\"works\"]' || contains(inputs.jobs, 'only-npm') && '[\"npm\",\"smoke\"]' || contains(inputs.jobs, 'only-chat') && '[\"chat\"]' || contains(inputs.jobs, 'only-shots') && '[\"shots\",\"work\"]' || '[\"smoke\",\"work\",\"update\",\"shots\",\"codex\",\"chat\"]') }}" } }
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - id: key
+        shell: bash
+        run: echo "key=probe-installer-big-$(git ls-tree -r HEAD | grep -v '	probe/' | grep -v windows-desktop.yml | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: src-tauri/target/release/bundle/nsis, key: "${{ steps.key.outputs.key }}", fail-on-cache-miss: true }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.try == 'update'
+        with: { name: windows-x64-installer-51988660625, run-id: 51988660625, github-token: "${{ github.token }}", path: "${{ runner.temp }}/nightly" }
+      - name: Try it
+        timeout-minutes: 14
+        env: { PROBE_OUT: "${{ runner.temp }}/out", PROBE_PART: "${{ matrix.again }}" }
+        run: |
+          Write-Output "HOME is '$env:HOME', SHELL is '$env:SHELL'"
+          Remove-Item Env:HOME, Env:SHELL -ErrorAction SilentlyContinue
+          if ('${{ matrix.try }}' -eq 'smoke') { node scripts/qa/windows-desktop-smoke.mjs src-tauri/target/release/bundle/nsis }
+          elseif ('${{ matrix.try }}' -eq 'update') { node probe/update.mjs src-tauri/target/release/bundle/nsis "$env:RUNNER_TEMP/nightly" }
+          else { node probe/${{ matrix.try }}.mjs src-tauri/target/release/bundle/nsis }
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: { name: "captures-${{ matrix.try }}-${{ matrix.again }}", path: "${{ runner.temp }}/out", retention-days: 3, if-no-files-found: ignore }
+  hosttests:
+    if: contains(inputs.jobs, 'hosttests')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(contains(inputs.jobs, 'only-hmux-cli') && '[{\"host\":\"fixed\",\"run\":\"test --locked --no-fail-fast -p hmux-cli\"},{\"host\":\"fixed\",\"run\":\"clippy --locked -p hmux-cli --all-targets -- -D warnings\"}]' || contains(inputs.jobs, 'only-npm') && '[{\"host\":\"fixed\",\"run\":\"test --locked --no-fail-fast -p hmux-runtime -p hmux-runtime-contract -p hmux-local-platform --lib --bins\"},{\"host\":\"fixed\",\"run\":\"clippy --locked -p hmux-runtime -p hmux-runtime-contract -p hmux-local-platform --all-targets -- -D warnings\"}]' || contains(inputs.jobs, 'only-rehost') && '[{\"host\":\"fixed\",\"run\":\"test --locked --no-fail-fast -p hmux-runtime --test managed_rehost_ssh\"}]' || '[{\"host\":\"fixed\",\"run\":\"test --locked --no-fail-fast -p hmux-host --lib\"},{\"host\":\"fixed\",\"run\":\"test --locked --no-fail-fast -p hmux-runtime -p hmux-runtime-contract\"},{\"host\":\"fixed\",\"run\":\"clippy --locked --workspace --all-targets -- -D warnings\"}]') }}" } }
+    env: { DURE_GHOSTTY_VT_CACHE_ROOT: "/home/runner/work/_temp/dure-ghostty-vt", TARGET: x86_64-unknown-linux-musl }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - if: matrix.host == 'main'
+        run: |
+          f=hmux/crates/hmux-host/src/terminal_replay/line_reading.rs
+          git fetch -q --depth 1 origin main && git show FETCH_HEAD:$f > $f && git --no-pager diff --stat
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "hmux -> target", key: x86_64-unknown-linux-musl, save-if: false }
+      - run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - id: main-cache-keys
+        run: node scripts/public-ci.mjs cache-keys
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          name: ghostty-vt-odd-windows-supply-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ghostty-vt-odd
-          if-no-files-found: ignore
-          retention-days: 7
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: hmux-ghostty-vt-proof-x86_64-unknown-linux-musl-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}
+      - run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target "$TARGET")"; test -d "$proof"
+          printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
+      - env: { RUN: "${{ matrix.run }}" }
+        run: |
+          export CARGO_BUILD_TARGET="$TARGET"; status=0
+          # The rehost test starts the command line's own gateway, which a test run of hmux-runtime doesn't build.
+          # The command line's tests start the runtime.
+          case "$RUN" in "test "*"-p hmux-cli"*) sh scripts/with-hmux-build-environment.sh "$TARGET" -- cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-runtime;; esac
+          case "$RUN" in *"-p hmux-runtime "*) sh scripts/with-hmux-build-environment.sh "$TARGET" -- cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-cli; ls -l "hmux/target/$TARGET/debug/hmux";; esac
+          sh scripts/with-hmux-build-environment.sh "$TARGET" -- node scripts/run-hmux-tests.mjs -- cargo ${RUN%% *} --manifest-path hmux/Cargo.toml ${RUN#* } || status=$?
+          echo "## ${{ matrix.host }} $RUN: status $status"; exit $status
+  qwensmoke:
+    if: contains(inputs.jobs, 'qwensmoke')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { include: [{ host: fixed, qwen: 0.33.1 }, { host: fixed, qwen: 0.24.0 }, { host: fixed2, qwen: 0.24.0 }, { host: fixed3, qwen: 0.24.0 }] } }
+    env: { DURE_GHOSTTY_VT_CACHE_ROOT: "/home/runner/work/_temp/dure-ghostty-vt", TARGET: x86_64-unknown-linux-musl }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - if: matrix.host == 'main'
+        run: |
+          f=hmux/crates/hmux-host/src/terminal_replay/line_reading.rs
+          git fetch -q --depth 1 origin main && git show FETCH_HEAD:$f > $f && git --no-pager diff --stat
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "hmux -> target", key: x86_64-unknown-linux-musl, save-if: false }
+      - run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - id: main-cache-keys
+        run: node scripts/public-ci.mjs cache-keys
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          name: windows-desktop-supply-${{ github.run_id }}
-          path: ${{ runner.temp }}/windows-desktop-supply/*.tar.gz
-          if-no-files-found: error
-          retention-days: 7
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: hmux-ghostty-vt-proof-x86_64-unknown-linux-musl-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}
+      - run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target "$TARGET")"; test -d "$proof"
+          printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
+      - name: The real Qwen Code
+        env: { VERSION: "${{ matrix.qwen }}" }
+        run: |
+          npm install --silent --prefix "$RUNNER_TEMP/qwen" "@qwen-code/qwen-code@$VERSION"
+          sed -i -E "s/\"0\.(33\.1|24\.0)\"/\"$VERSION\"/" scripts/qa/hmux-qwen-conformance-smoke.mjs
+          export DURE_QA_QWEN_BIN="$RUNNER_TEMP/qwen/node_modules/.bin/qwen" DURE_QA_QWEN_EVIDENCE="$RUNNER_TEMP/evidence.json" CARGO_BUILD_TARGET="$TARGET"
+          sh scripts/with-hmux-build-environment.sh "$TARGET" -- cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-cli -p hmux-runtime
+          export DURE_QA_HMUX_BIN="$PWD/hmux/target/$TARGET/debug/hmux" DURE_QA_HMUX_RUNTIME="$PWD/hmux/target/$TARGET/debug/hmux-runtime"; ls -la "$DURE_QA_HMUX_BIN" "$DURE_QA_HMUX_RUNTIME"
+          status=0; sh scripts/with-hmux-build-environment.sh "$TARGET" -- node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-qwen-conformance-smoke.mjs || status=$?
+          echo "## smoke ${{ matrix.host }} $VERSION: status $status"
+          node -e 'const e=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const c of e.cases)console.log("## case",c.name,"settled",JSON.stringify(c.settled??null),"exit",JSON.stringify(c.exit??null));const l=e.cases.at(-1);console.log("## last screen",(l?.terminalOutput??"").slice(-1500).replace(/\x1b/g,"^["))' "$RUNNER_TEMP/evidence.json" || true
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: { name: "captures-qwen-${{ matrix.host }}-${{ matrix.qwen }}", path: "${{ runner.temp }}/evidence.json", retention-days: 3, if-no-files-found: ignore }
+  winclitests:
+    if: contains(inputs.jobs, 'winclitests')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { os: [windows-2025, ubuntu-24.04], shard: [1, 2, 3] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: node scripts/ci-prepare-pnpm.mjs
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - shell: bash
+        run: |
+          files=$(git diff --name-only 010bacc1ef8f3266b0cb336ef7162175d2cac54f HEAD -- 'scripts/*.test.mjs' 2>/dev/null || true)
+          [ -n "$files" ] || files=$(cat probe/clifiles.txt)
+          echo "$files"; corepack pnpm vitest run --shard ${{ matrix.shard }}/3 $files
+  ownsuite:
+    if: contains(inputs.jobs, 'ownsuite')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "src-tauri", shared-key: probe-1954-app, save-if: false }
+      - shell: bash
+        run: |
+          mkdir -p src-tauri/binaries && touch src-tauri/binaries/hmux-x86_64-pc-windows-msvc.exe src-tauri/binaries/hmux-runtime-x86_64-pc-windows-msvc.exe
+          mkdir -p dist src-tauri/resources/remote-git-checkout-helper src-tauri/resources/dure-cli && touch dist/index.html src-tauri/resources/remote-git-checkout-helper/probe src-tauri/resources/dure-cli/probe
+          cargo clippy --locked --keep-going --manifest-path src-tauri/Cargo.toml --package dure --all-targets --message-format short -- -D warnings > all.txt 2>&1 || true
+          grep -cE "error" all.txt || true; grep -E "error" all.txt | sort | uniq -c | sort -rn | cut -c1-230 | head -250
+  unitlist:
+    if: contains(inputs.jobs, 'unitlist')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { workspaces: "crates/dure-app", shared-key: probe-1954-unitlist, save-if: false }
+      - shell: bash
+        run: |
+          cargo clippy --locked --keep-going --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib --bins --message-format short -- -D warnings > lib.txt 2>&1 || true
+          echo "## the program"; grep -E ": error" lib.txt | sort -u | cut -c1-260 | head -80
+          cargo check --locked --keep-going --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --all-targets --message-format short > all.txt 2>&1 || true
+          echo "## its tests"; grep -E ": error" all.txt | sort -u | wc -l; grep -E ": error" all.txt | sort -u | cut -c1-240 | head -500
+  groundlinux:
+    needs: give-way
+    if: contains(inputs.jobs, 'ground')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - clippy --locked --keep-going --manifest-path crates/dure-app/Cargo.toml --workspace --all-targets -- -D warnings
+          - test --locked --no-fail-fast --manifest-path crates/dure-app/Cargo.toml -p dure-backend-client -p dure-private-files -p dure-session-runtime
+          - test --locked --manifest-path crates/hebbian-bounded-process/Cargo.toml
+          - clippy --locked --manifest-path crates/hebbian-bounded-process/Cargo.toml --all-targets -- -D warnings
+          - test --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform -p hmux-runtime-contract
+          - clippy --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform -p hmux-client -p hmux-runtime-contract --all-targets -- -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - run: cargo ${{ matrix.run }}
+  groundwin:
+    if: contains(inputs.jobs, 'ground')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - crates/dure-app/Cargo.toml -p dure-backend-client
+          - crates/dure-app/Cargo.toml -p dure-private-files
+          - crates/dure-app/Cargo.toml -p dure-session-runtime
+          - crates/hebbian-bounded-process/Cargo.toml
+          - hmux/Cargo.toml -p hmux-local-platform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - run: cargo test --locked --no-fail-fast --manifest-path ${{ matrix.part }}
+      - if: always()
+        run: cargo clippy --locked --manifest-path ${{ matrix.part }} --all-targets -- -D warnings
+  rtlint:
+    if: contains(inputs.jobs, 'rtlint')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: windows-desktop-supply-51988660625, run-id: 51988660625, github-token: "${{ github.token }}", path: "${{ runner.temp }}/supply" }
+      - shell: bash
+        run: |
+          cd "$RUNNER_TEMP"; mkdir ghostty-proof; tar -xzf supply/ghostty-proof.tar.gz -C ghostty-proof
+          echo "HMUX_GHOSTTY_VT_PROOF_PREFIX=$(cd ghostty-proof && pwd -W)" >> "$GITHUB_ENV"
+      - run: cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-client -p hmux-runtime-contract --lib --bins -- -D warnings
+  trees:
+    if: contains(inputs.jobs, 'trees')
+    strategy: { fail-fast: false, matrix: { os: [windows-2025, ubuntu-24.04], crate: [git-checkout, phone-hub] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup show active-toolchain
+      - run: cargo test --locked --no-fail-fast --manifest-path crates/dure-app/${{ matrix.crate }}/Cargo.toml
+      - if: always()
+        run: cargo clippy --locked --manifest-path crates/dure-app/${{ matrix.crate }}/Cargo.toml --all-targets -- -D warnings
+  everyscript:
+    needs: give-way
+    if: contains(inputs.jobs, 'everyscript')
+    strategy: { fail-fast: false, matrix: { shard: [1, 2, 3, 4, 5, 6] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version-file: .node-version }
+      - run: corepack enable; corepack pnpm install --frozen-lockfile > /dev/null
+      - run: rustup show active-toolchain || rustup toolchain install
+      - if: matrix.shard == 1
+        run: corepack pnpm knip
+      - if: always()
+        run: npx vitest run --project scripts --project scripts-slow --project scripts-process --shard=${{ matrix.shard }}/6
+  unpacks:
+    if: contains(inputs.jobs, 'unpacks')
+    runs-on: windows-2025
+    timeout-minutes: 12
+    strategy: { fail-fast: false, matrix: { node: ["24.15.0", "24.24.0"], again: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version: "${{ matrix.node }}", package-manager-cache: false }
+      - shell: bash
+        run: node probe/unpacks.mjs "$(cygpath -w "$(command -v node)")" 15
 
-  installer:
-    name: Windows installer
-    needs: supply
-    permissions:
-      # The update smoke starts from the last nightly installer.
-      actions: read
-      contents: read
-    uses: ./.github/workflows/windows-desktop-build.yml
-    with:
-      ref: ${{ needs.supply.outputs.sha }}
-      # A dispatch that names another commit may build one from before these passed.
-      native-tests: ${{ inputs.ref == '' }}
-
-  # Nothing else builds or tests the Windows app on main, so a failed night opens
-  # an issue.
-  report:
-    name: Report a failed night
-    needs: [plan, macos-turn, supply, installer]
-    if: >-
-      ${{ always() && github.event_name == 'schedule' &&
-      github.repository == 'hebbianai/dure' && needs.installer.result != 'success' }}
-    # What the called workflow asks for, also at its top: GitHub refuses to start
-    # a run whose caller grants less.
-    permissions:
-      contents: read
-      issues: write
-    uses: ./.github/workflows/report-failed-night.yml
-    with:
-      title: The nightly Windows installer build of main failed
-      body: >-
-        The [nightly build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-        of ${{ github.sha }} did not finish. It builds the Windows installer, starts the installed app and a terminal
-        in it, updates the last kept nightly build to it through that build's own updater, tests the Hmux runtime, and runs the Rust tests and lint of the desktop app's Windows program. Pull
-        requests run it only with the label "ci: macos", so any change since the last good night can be the cause; when only the update fails, also one in the kept build.
+  halfway:
+    if: contains(inputs.jobs, 'halfway')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - shell: pwsh
+        run: ./probe/halfway.ps1
