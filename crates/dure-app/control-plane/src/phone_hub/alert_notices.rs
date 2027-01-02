@@ -10,8 +10,7 @@
 //! - At most [`SENDS_AT_ONCE`] are sent at once, so the other send slots stay
 //!   free for approvals while the service is slow.
 
-use super::reconcile_wakes::OpenAlert;
-use super::{AlertOwner, MAX_EVENT_ID_BYTES, retry_wait_ms};
+use super::{AlertOwner, MAX_EVENT_ID_BYTES, OpenAlert, retry_wait_ms};
 use dure_hub_protocol::push::PushKind;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Occasion, Raised, held_by_rules};
 use dure_phone_hub::devices::DeviceRegistry;
