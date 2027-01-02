@@ -738,10 +738,9 @@ describe("the chat view", () => {
       const words = status.querySelector(".working-turn--quiet");
       const why = status.querySelector(".working-turn__description");
       expect(words?.textContent).toBe("No output · 1 hr 23 min");
-      expect(status.getAttribute("role")).toBe("status");
+      expect(status.hasAttribute("role")).toBe(false);
       expect(status.querySelector(".dure-loader")).toBeNull();
       expect(why?.textContent).toBe(t("agents.progress.noOutputDescription", { check: "Open its terminal to check." }));
-      expect(words?.querySelector('[aria-live="off"]')?.textContent).toBe(" · 1 hr 23 min");
 
       await vi.advanceTimersByTimeAsync(MINUTE);
       expect(words?.textContent).toBe("No output · 1 hr 24 min");

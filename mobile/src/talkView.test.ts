@@ -1249,12 +1249,12 @@ describe("talkView", () => {
 		const turn = { quietSinceMs: AT - 83 * 60_000, turnClock: turnClock(AT), progressUnconfirmed: true as const };
 		view?.agentWorks(turn);
 		const status = host.querySelector(".chat__status")!;
-		expect(status.getAttribute("role")).toBe("status");
+		// A screen reader would read each repaint of the line, not only this one.
+		expect(status.hasAttribute("role")).toBe(false);
 		const line = status.querySelector(".working-turn")!;
 		const description = status.querySelector(".working-turn__description");
 		expect(line.textContent).toBe("No output · 1 hr 23 min");
 		expect(description?.textContent).toContain("Check it on the computer.");
-		expect(line.querySelector("[data-working-since]")?.getAttribute("aria-live")).toBe("off");
 		vi.advanceTimersByTime(60_000);
 		view?.agentWorks({ ...turn, turnClock: turnClock(AT + 60_000), programReport: "Running tests" });
 		expect(status.querySelector(".working-turn")).toBe(line);

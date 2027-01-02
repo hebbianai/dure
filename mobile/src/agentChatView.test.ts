@@ -372,7 +372,7 @@ describe("the chat of a chat-owned agent", () => {
     });
     await flush();
     const status = container.querySelector(".chat__status")!;
-    expect(status.getAttribute("role")).toBe("status");
+    expect(status.hasAttribute("role")).toBe(false);
     const words = status.querySelector(".working-turn--quiet");
     const why = status.querySelector(".working-turn__description");
     expect(words?.textContent).toBe("No output · 1 hr 23 min");

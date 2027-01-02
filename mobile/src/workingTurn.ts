@@ -102,9 +102,8 @@ function turnLine(shown: TurnStatus, clock: TurnClock | undefined, surface: "lis
 	return words;
 }
 
-/** Keep the live region's words in place across listing and timeline reads. */
+/** Keep the line's words in place across listing and timeline reads. */
 export function createWorkingStatus(status: HTMLElement) {
-	status.setAttribute("role", "status");
 	let previous: TurnStatus | undefined;
 	return (shown: TurnStatus, clock?: TurnClock, terminal = false) => {
 		const words = status.querySelector<HTMLElement>(".working-turn");
@@ -144,7 +143,6 @@ function setWorkingTime(words: HTMLElement, shown: TurnStatus, clock?: TurnClock
 	const previous = words.querySelector<Time>("[data-working-since]");
 	if (shown.sinceMs === undefined || !clock) return previous?.remove();
 	const time = Object.assign(previous ?? element("span"), { clock });
-	if (!previous) time.setAttribute("aria-live", "off");
 	if (time.dataset.workingSince !== String(shown.sinceMs)) time.dataset.workingSince = String(shown.sinceMs);
 	if (!previous && shown.kind === "heavy") time.dataset.heavyTurnWait = "1";
 	showTime(time);
