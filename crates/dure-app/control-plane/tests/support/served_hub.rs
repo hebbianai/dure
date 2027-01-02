@@ -47,6 +47,10 @@ pub fn serve_command(root: &Path) -> Command {
         .arg(root.join("hmux-discovery"))
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
+    // On Windows a backend in a job or without a console starts itself once
+    // more and leaves. This one is to stay the child that the test started.
+    #[cfg(windows)]
+    command.env("HMUX_USER_SCOPE_RERUN", "");
     command
 }
 
