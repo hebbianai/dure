@@ -42,6 +42,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.sourcePolicyUnavailable": "插件来源策略不可用。",
 	"sidebar.plugins.unavailable": "此插件不可用。",
 	"sidebar.rail.settings": "设置",
+	"sidebar.rail.restart": "重启",
 	"sidebar.rail.updatesNeedAction": "{count} 个更新需要处理",
 	"sidebar.rail.updatesNeedAction.one": "1 个更新需要处理",
 	"sidebar.rail.hideSidebar": "隐藏侧边栏",

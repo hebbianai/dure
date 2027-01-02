@@ -151,7 +151,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "git-push": {
     page: "scripts/qa/git-push.fixture.html",
     viewport: { width: 760, height: 520 },
-    scenes: ["public", "unknown", "internal", "force", "force-checking"].flatMap((state) => [state + "-en", state + "-ko"]),
+    scenes: ["public", "unknown", "unchecked", "unchecked-many", "internal", "force", "force-checking"].flatMap((state) => [state + "-en", state + "-ko"]),
     about: "Email address review before push and force push, and the notice after an internal push",
   },
   "phone-access": {
@@ -284,11 +284,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "cloud-refused", "cloud-refused-long-ko", "waits", "waits-narrow",
+    scenes: ["cloud-one", "cloud-five", ...["en", "es", "fr", "ja", "ko", "pt", "zh"].map((lang) => `cloud-five-narrow-${lang}`),
+      "empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "cloud-refused", "cloud-refused-long-ko", "waits", "waits-narrow",
       "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
       "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
       "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
-    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, the question before sending task details to the cloud, a start that failed, and one that waits about its folder",
   },
   "work-new-server-permissions": {
     page: "scripts/qa/work-new.fixture.html",

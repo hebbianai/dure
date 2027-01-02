@@ -81,6 +81,7 @@ export type PushMode = "push" | "forcePush" | "sync";
 
 export interface PushWarning {
 	visibility: "public" | "unknown" | "internal";
+	historyUnchecked?: boolean;
 	count: number;
 	commits: string[];
 }

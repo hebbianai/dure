@@ -5,6 +5,7 @@ import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	checkCloudTask,
+	chooseCloudPlace,
 	cloudProblem,
 	cloudProvider,
 	cloudWriter,
@@ -119,6 +120,20 @@ it("stops a start in the cloud only for what the task has", async () => {
 			request.mockRejectedValueOnce(cause);
 			await expect(checkCloudTask(body)).resolves.toBeUndefined();
 		}
+	} finally {
+		create.mockRestore();
+	}
+});
+
+it("still asks for a place without text on a backend that predates the check", async () => {
+	const request = vi.fn().mockRejectedValueOnce(new backend.DureBackendRequestError(
+		"backend_transport_capability_missing", "Older backend", { kind: "transport" },
+		{ capability: "agent_spawn.cloud_task_private.v1" },
+	)).mockResolvedValueOnce({ result: { schemaVersion: 1, destination: { kind: "cloud" } } });
+	const create = vi.spyOn(backend, "createDureBackendRequester").mockReturnValue(request);
+	try {
+		await expect(chooseCloudPlace({ schemaVersion: 1, note: "Task" })).resolves.toEqual({ kind: "cloud" });
+		expect(request.mock.calls[1][1]).toEqual({ schemaVersion: 1 });
 	} finally {
 		create.mockRestore();
 	}

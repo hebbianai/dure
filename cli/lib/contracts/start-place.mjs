@@ -8,11 +8,26 @@ const DETAILS = {
   private_host: "a private host", key: "a key or token",
 };
 
+/** Every kind a client needs words for. */
+export const PRIVATE_KINDS = Object.keys(DETAILS);
+
 export function privateFinding({ kind, line }, index) {
   if (typeof kind === "string" && Object.hasOwn(DETAILS, kind) && Number.isSafeInteger(line) && line > 0) {
     const start = index === 0 ? "Line" : "line";
     return `${start} ${line}${index > 0 ? "" : " has"} ${DETAILS[kind]}`;
   }
+}
+
+/** Read only the public facts. An unfamiliar entry makes the whole list
+ * unreliable, even if the client would have shown just the first few. */
+export function privateFindings(value) {
+  if (!Array.isArray(value) || value.length > 20) return [];
+  const findings = [];
+  for (const item of value) {
+    if (!item || !privateFinding(item)) return [];
+    findings.push({ kind: item.kind, line: item.line });
+  }
+  return findings;
 }
 
 /** Asks a backend whether the person chose the cloud for a project's tasks. */

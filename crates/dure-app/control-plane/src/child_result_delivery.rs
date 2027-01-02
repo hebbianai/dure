@@ -64,8 +64,8 @@ use dure_app::{
     AgentInteractionSessionIdV1, AgentSpawnJournalReceiptV1, AgentSpawnParentClientV1,
     AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentTimelinePageV1,
     CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1, ChildOutcomeV1, ChildResultNoticeV1,
-    ChildResultNotifyV1, ClientOutboxContentV1, ClientOutboxSenderV1, ClientOutboxStateV1,
-    OperationIdV1, client_outbox_child_response,
+    ChildResultNotifyV1, ClientOutboxChildOutcomeV1, ClientOutboxContentV1, ClientOutboxSenderV1,
+    ClientOutboxStateV1, OperationIdV1, client_outbox_child_response,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -1234,7 +1234,16 @@ async fn deliver_outcome(
                     None => observed.diagnostic.clone().or(answer.await),
                 },
             };
-            leave_for_client(state, operation_id, child, &observed, parent, said).await?;
+            leave_for_client(
+                state,
+                operation_id,
+                child,
+                &observed.marker,
+                parent,
+                observed.outcome.into(),
+                said,
+            )
+            .await?;
             child.sent(&observed);
             return Ok(None);
         }
@@ -1618,6 +1627,8 @@ async fn maybe_deliver_unfinished(
 }
 
 const QUIET: &str = "quiet:";
+pub(crate) const QUIET_HEADLINE: &str = "has had no output for at least an hour";
+pub(crate) const QUIET_DETAIL: &str = "went at least an hour with no output and very little CPU use during a turn. A command may be waiting";
 
 /// The Host owns the clock and the CPU test. A different quiet interval in
 /// the same turn is new information, even if we missed the intervening output.
@@ -1635,9 +1646,7 @@ async fn report_quiet(
     child: &mut LinkedChild,
     episode: String,
 ) -> Result<(), BackendDispatchError> {
-    if child.episode_handled.as_ref() == Some(&episode)
-        || !matches!(child.parent, LinkedParent::Here(_))
-    {
+    if child.episode_handled.as_ref() == Some(&episode) {
         return Ok(());
     }
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
@@ -1645,25 +1654,58 @@ async fn report_quiet(
         return Ok(());
     }
     child.quiet_retry_at_ms = now.saturating_add(EPISODE_CHECK_INTERVAL_MS);
+    let Some(waiting) = deliberate_wait(state, child).await else {
+        return Ok(());
+    };
+    if waiting {
+        child.episode_handled = Some(episode.clone());
+    } else if let LinkedParent::Client(parent) = &child.parent {
+        let Some(_delivery) = child.committing(state).await? else {
+            return Ok(());
+        };
+        if leave_for_client(
+            state,
+            run,
+            child,
+            &episode,
+            parent,
+            ClientOutboxChildOutcomeV1::Quiet,
+            None,
+        )
+        .await?
+        {
+            child.episode_handled = Some(episode.clone());
+        }
+    } else {
+        let title = format!("{} {QUIET_HEADLINE}", child.name);
+        let markdown = format!(
+            "Your child Run **{}** {QUIET_DETAIL}.\n\nCheck its current terminal with `dure read {}`.\nAgent `{}` · Run `{run}`.\n",
+            child.name, child.agent_id, child.agent_id
+        );
+        send_episode(state, run, child, episode.clone(), title, markdown).await?;
+    }
+    if child.episode_handled.as_ref() == Some(&episode) {
+        child.quiet_retry_at_ms = 0;
+    }
+    Ok(())
+}
+
+/// Check on the child's backend, also for older Hosts. Missing process
+/// evidence postpones only this notice.
+async fn deliberate_wait(state: &ServiceState, child: &LinkedChild) -> Option<bool> {
     if state
         .heavy_turns
         .waiting_by_agent()
         .contains_key(child.agent_id.as_str())
     {
-        child.episode_handled = Some(episode);
-        child.quiet_retry_at_ms = 0;
-        return Ok(());
+        return Some(true);
     }
-    let title = format!("{} has had no output for at least an hour", child.name);
-    let markdown = format!(
-        "Your child Run **{}** went at least an hour with no output and very little CPU use during a turn. A command may be waiting.\n\nCheck its current terminal with `dure read {}`.\nAgent `{}` · Run `{run}`.\n",
-        child.name, child.agent_id, child.agent_id
-    );
-    send_episode(state, run, child, episode.clone(), title, markdown).await?;
-    if child.episode_handled.as_ref() == Some(&episode) {
-        child.quiet_retry_at_ms = 0;
-    }
-    Ok(())
+    let provider = child
+        .terminal
+        .as_ref()?
+        .inspection
+        .live_provider_process()?;
+    crate::agent_runtime_transition_apply::left_work::has_dure_wait(provider).await
 }
 
 fn durable_inbox(inbox: &AgentInbox) -> bool {
@@ -1785,23 +1827,6 @@ async fn send_episode(
         | Err(_) => return Ok(()),
         Ok(Some(inbox)) => inbox,
     };
-    if quiet {
-        let Some(provider) = child
-            .terminal
-            .as_ref()
-            .and_then(|t| t.inspection.live_provider_process())
-        else {
-            return Ok(());
-        };
-        match crate::agent_runtime_transition_apply::left_work::has_dure_wait(provider).await {
-            Some(false) => {}
-            Some(true) => {
-                child.episode_handled = Some(episode);
-                return Ok(());
-            }
-            None => return Ok(()),
-        }
-    }
     // When a terminal has no readable transcript (`rest:term:...`), including
     // after hibernation/restart or after a previously readable transcript file
     // disappears, skip if the parent already received an unfinished notice for
@@ -1981,10 +2006,11 @@ async fn leave_for_client(
     state: &ServiceState,
     operation_id: &OperationIdV1,
     child: &LinkedChild,
-    observed: &ObservedOutcome,
+    marker: &str,
     parent: &AgentSpawnParentClientV1,
+    outcome: ClientOutboxChildOutcomeV1,
     said: Option<String>,
-) -> Result<(), BackendDispatchError> {
+) -> Result<bool, BackendDispatchError> {
     let response = said.and_then(|said| {
         let (paragraph, _) = first_paragraph(
             &said,
@@ -1994,12 +2020,12 @@ async fn leave_for_client(
     });
     crate::client_outbox::leave_child_result(
         state,
-        &client_entry_id(operation_id, parent, &observed.marker),
+        &client_entry_id(operation_id, parent, marker),
         parent,
         &ClientOutboxSenderV1::of(child.agent_id.clone(), &child.name),
         &ClientOutboxContentV1::ChildResult {
             operation_id: operation_id.clone(),
-            outcome: observed.outcome.into(),
+            outcome,
             response,
         },
     )

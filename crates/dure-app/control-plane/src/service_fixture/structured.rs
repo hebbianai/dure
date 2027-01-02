@@ -230,6 +230,58 @@ impl CountingStructuredRuntime {
     }
 }
 
+/// A structured runtime whose cloud preflight passes and which starts nothing: the
+/// project-accounts and kept-place tests of both test builds share it.
+pub(crate) struct CloudPreflightRuntime;
+
+impl StructuredProviderRuntime for CloudPreflightRuntime {
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn open(
+        &self,
+        _: StructuredProviderOpenRequestV1,
+    ) -> StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1> {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn attach_existing<'a>(
+        &'a self,
+        _: &'a AgentRuntimeSelectionV1,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
+        Box::pin(async move { Ok(binding.clone()) })
+    }
+
+    fn open_replacement<'a>(
+        &'a self,
+        _: StructuredProviderOpenRequestV1,
+        _: &'a AgentRuntimeTransitionRecordV1,
+        _: hmux_client::ProviderStateEnvironment,
+    ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn stop_replacement_source<'a>(
+        &'a self,
+        _: &'a AgentRuntimeTransitionRecordV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn retire_replacement_source<'a>(
+        &'a self,
+        _: &'a AgentRuntimeTransitionRecordV1,
+    ) -> StructuredProviderRuntimeFuture<'a, AgentRuntimeReplacementAuthorityV1> {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn stop_current<'a>(&'a self, _: &'a AgentInteractionBindingV1) -> StructuredStopFuture<'a> {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+}
+
 impl StructuredProviderRuntime for CountingStructuredRuntime {
     fn new_session_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
         self.supports_new_sessions
