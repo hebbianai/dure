@@ -499,6 +499,54 @@ async fn automatic_turns_omit_repeated_details_but_keep_the_local_words() {
     let wire = fs::read_to_string(root.path().join("codex.input")).unwrap();
     assert!(wire.contains(&legacy.input));
 
+    // What the project itself keeps private counts for later messages too.
+    let project = &child.plan.request.project_id;
+    let mut profile = dure_app::ProjectRedactionProfileV1::empty(project.clone(), 1);
+    let rule = json!({"name":"client","kind":"literal","pattern":"Fictional Client","caseSensitive":false});
+    profile
+        .upsert_pattern(serde_json::from_value(rule).unwrap(), 1)
+        .unwrap();
+    dure_provider_profile::write_project_redaction(&state.home, &profile).unwrap();
+    let automatic = async |id: &str| {
+        let intent = crate::agent_inbox::input_intent(
+            &binding,
+            id.to_owned(),
+            format!("{id} for fictional client"),
+        )
+        .unwrap();
+        state
+            .agent_conversations
+            .start_turn_intent(&intent, None)
+            .await
+            .unwrap();
+        wait().await;
+        fs::read_to_string(root.path().join("codex.input")).unwrap()
+    };
+    let wire = automatic("named").await;
+    assert!(wire.contains("named for [redacted:client]"));
+    let words = "Write to Fictional Client";
+    let refused = send("rule-ask", words).await.unwrap_err();
+    assert_eq!(refused.code(), "cloud_task_private");
+    assert!(!format!("{refused:?}").contains("Fictional"));
+    send("rule-confirm", words).await.unwrap();
+    wait().await;
+    let wire = fs::read_to_string(root.path().join("codex.input")).unwrap();
+    assert!(wire.contains(words));
+
+    // Rules that can't be read let nothing past them.
+    let file = state
+        .home
+        .join("project-redaction")
+        .join(format!("{}.json", project.as_str()));
+    fs::write(&file, "{").unwrap();
+    assert_eq!(
+        send("unread", "Go on").await.unwrap_err().code(),
+        "project_redaction_unreadable"
+    );
+    let wire = automatic("unchecked").await;
+    assert!(!wire.contains("unchecked for"));
+    assert!(wire.contains("redaction rules can't be read"));
+
     let next = "Read /Users/sharedmarker/notes";
     assert_eq!(
         send("ask-next", next).await.unwrap_err().code(),

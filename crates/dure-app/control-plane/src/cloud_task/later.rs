@@ -11,6 +11,8 @@ use dure_app::{
 };
 use futures_util::future::BoxFuture;
 use sha2::{Digest as _, Sha256};
+use std::borrow::Cow;
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 #[derive(Default)]
@@ -92,16 +94,57 @@ impl Presses {
     }
 }
 
-fn clean(text: &str, facts: &Facts, known: &HashSet<Search<'_>>) -> (String, i64) {
-    let mut spans = Vec::new();
+/// What a later message is checked against: what this computer knows, and the
+/// rules of the agent's project.
+#[derive(Default)]
+struct Rules {
+    facts: Facts,
+    profile: Option<ProjectRedactionProfileV1>,
+    /// No automatic text goes out past rules that can't be read.
+    unreadable: bool,
+}
+
+async fn project_rules(
+    store: &SqliteDomainStore,
+    home: &Path,
+    agent: &dure_app::AgentIdV1,
+) -> Result<Option<ProjectRedactionProfileV1>, BackendDispatchError> {
+    let receipt = store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .map_err(|_| {
+            BackendDispatchError::retry_same(
+                dure_app::PROJECT_REDACTION_UNREADABLE_CODE_V1,
+                "Could not check this message against its project's redaction rules. Try again.",
+            )
+        })?;
+    receipt.map_or(Ok(None), |receipt| {
+        crate::project_redaction::read_profile(home, &receipt.plan.request.project_id)
+    })
+}
+
+const UNREADABLE: &str = "[left out: this project's redaction rules can't be read]";
+
+fn clean(text: &str, rules: &Rules, known: &HashSet<Search<'_>>) -> (String, i64) {
+    if rules.unreadable && !text.trim().is_empty() {
+        return (UNREADABLE.into(), 1);
+    }
+    let facts = &rules.facts;
+    let profile = rules.profile.as_ref();
+    let mut spans: Vec<(usize, usize, Cow<'static, str>)> = profile
+        .map(|profile| find_all_pattern_spans(text, profile))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|span| (span.start, span.end, span.replacement.into()))
+        .collect();
     let mut add = |value: &str, len: usize, label: &'static str| {
         let start = value.as_ptr() as usize - text.as_ptr() as usize;
-        spans.push((start, start + len, label));
+        spans.push((start, start + len, label.into()));
     };
     for value in dure_team::redact::known_keys(text) {
         add(value, value.len(), "[key]");
     }
-    for (finding, value) in candidates(text, facts) {
+    for (finding, value) in candidates(text, facts, profile) {
         let Some(value) = value.filter(|v| !is_known(text, finding.kind, v, known)) else {
             continue;
         };
@@ -118,7 +161,7 @@ fn clean(text: &str, facts: &Facts, known: &HashSet<Search<'_>>) -> (String, i64
                 let from = facts
                     .home
                     .as_deref()
-                    .and_then(|home| own_home(value, home))
+                    .and_then(|home| crate::private_details::own_home(value, home))
                     .unwrap_or(prefix);
                 let len = value
                     .get(from..)
@@ -130,18 +173,19 @@ fn clean(text: &str, facts: &Facts, known: &HashSet<Search<'_>>) -> (String, i64
             Kind::Email => "[email address]",
             Kind::Login => "[login]",
             Kind::PrivateHost => "[private host]",
-            Kind::Key => unreachable!(),
+            // Both have no value: they are in the list already.
+            Kind::Key | Kind::ProjectRule => continue,
         };
         add(value, value.len(), label);
     }
-    spans.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    spans.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
     let mut out = String::new();
     let mut at = 0;
     let mut count = 0;
     for (start, end, label) in spans {
         if start >= at {
             out.push_str(&text[at..start]);
-            out.push_str(label);
+            out.push_str(&label);
             count += 1;
         }
         at = at.max(end);
@@ -172,12 +216,13 @@ fn refusal_for(provider: &str, found: &[Finding], person: bool) -> BackendDispat
                 (Kind::Login, true) => "Dure 로그인",
                 (Kind::PrivateHost, true) => "비공개 호스트",
                 (Kind::Key, true) => "키 또는 토큰",
+                (Kind::ProjectRule, true) => "프로젝트 비공개 규칙 일치 항목",
                 (kind, false) => kind.words(),
             })
             .collect::<Vec<_>>()
             .join(", ");
         if korean {
-            let particle = if words.ends_with(['인', '큰']) {
+            let particle = if words.ends_with(['인', '큰', '목']) {
                 "이"
             } else {
                 "가"
@@ -203,6 +248,7 @@ fn refusal_for(provider: &str, found: &[Finding], person: bool) -> BackendDispat
 struct Guard {
     store: Arc<SqliteDomainStore>,
     providers: Arc<dure_app::AgentProviderRegistry>,
+    home: PathBuf,
     state: Weak<ServiceState>,
     presses: Mutex<Presses>,
 }
@@ -211,11 +257,13 @@ pub(crate) fn install(
     api: &AgentConversationApi<SqliteDomainStore>,
     store: &Arc<SqliteDomainStore>,
     providers: &Arc<dure_app::AgentProviderRegistry>,
+    home: PathBuf,
     state: Weak<ServiceState>,
 ) {
     api.service().install_cloud_messages(Arc::new(Guard {
         store: store.clone(),
         providers: providers.clone(),
+        home,
         state,
         presses: Default::default(),
     }));
@@ -237,8 +285,8 @@ async fn repository(
     Some(project.root().to_owned())
 }
 
-fn all_searches<'a>(text: &'a str, facts: &Facts) -> HashSet<Search<'a>> {
-    candidates(text, facts)
+fn all_searches<'a>(text: &'a str, rules: &Rules) -> HashSet<Search<'a>> {
+    candidates(text, &rules.facts, rules.profile.as_ref())
         .into_iter()
         .filter_map(|(finding, value)| Some(searches(text, finding.kind, value?)))
         .flatten()
@@ -250,10 +298,10 @@ async fn known_by<'a>(
     state: Option<&ServiceState>,
     binding: &Binding,
     text: &'a str,
-    facts: &Facts,
+    rules: &Rules,
 ) -> HashSet<Search<'a>> {
     let mut known = HashSet::new();
-    let values = all_searches(text, facts);
+    let values = all_searches(text, rules);
     if values.is_empty() {
         return known;
     }
@@ -296,14 +344,14 @@ impl Guard {
         &self,
         binding: &Binding,
         text: &'a str,
-        facts: &Facts,
+        rules: &Rules,
     ) -> HashSet<Search<'a>> {
         known_by(
             &self.store,
             self.state.upgrade().as_deref(),
             binding,
             text,
-            facts,
+            rules,
         )
         .await
     }
@@ -343,9 +391,15 @@ impl Guard {
         {
             return Ok(());
         }
-        let facts = Facts::read(&self.store, &self.providers).await;
-        let known = self.known(&binding, &intent.input, &facts).await;
-        let found = findings(&intent.input, &facts, &known);
+        let rules = Rules {
+            facts: Facts::read(&self.store, &self.providers).await,
+            profile: project_rules(&self.store, &self.home, &binding.agent_id)
+                .await
+                .map_err(Error::PrivateMessage)?,
+            unreadable: false,
+        };
+        let known = self.known(&binding, &intent.input, &rules).await;
+        let found = findings(&intent.input, &rules.facts, rules.profile.as_ref(), &known);
         accept(
             &self.presses,
             session,
@@ -371,7 +425,12 @@ impl Guard {
         }
         let session = &intent.interaction_session_id;
         let id = intent.client_message_id.as_str();
-        let facts = Facts::read(&self.store, &self.providers).await;
+        let profile = project_rules(&self.store, &self.home, &binding.agent_id).await;
+        let rules = Rules {
+            facts: Facts::read(&self.store, &self.providers).await,
+            unreadable: profile.is_err(),
+            profile: profile.unwrap_or_default(),
+        };
         let mut batch = self
             .store
             .cloud_batch(session.as_str(), id)
@@ -387,7 +446,7 @@ impl Guard {
             let Some((prefix, tail)) = rest.split_once(&text) else {
                 break;
             };
-            let (header, n) = clean(prefix, &facts, &HashSet::new());
+            let (header, n) = clean(prefix, &rules, &HashSet::new());
             output.push_str(&header);
             total += n;
             let person = if let Ok(key) = dure_app::AgentClientMessageIdV1::new(member.as_str()) {
@@ -445,8 +504,8 @@ impl Guard {
                 && member.starts_with(crate::phone_hub::personal_route::WORK_INPUT_PREFIX)
                 && let Some((before, words, after)) = dure_app::work_message_parts(&text)
             {
-                let (before, a) = clean(before, &facts, &HashSet::new());
-                let (after, b) = clean(after, &facts, &HashSet::new());
+                let (before, a) = clean(before, &rules, &HashSet::new());
+                let (after, b) = clean(after, &rules, &HashSet::new());
                 total += a + b;
                 output.push_str(&before);
                 output.push_str(words);
@@ -457,8 +516,8 @@ impl Guard {
             {
                 output.push_str(&text);
             } else {
-                let known = self.known(binding, &text, &facts).await;
-                let (part, n) = clean(&text, &facts, &known);
+                let known = self.known(binding, &text, &rules).await;
+                let (part, n) = clean(&text, &rules, &known);
                 output.push_str(&part);
                 total += n;
                 if n > 0 && member != id {
@@ -470,13 +529,13 @@ impl Guard {
             }
             rest = tail;
         }
-        let (end, n) = clean(rest, &facts, &HashSet::new());
+        let (end, n) = clean(rest, &rules, &HashSet::new());
         output.push_str(&end);
         total += n;
         let mut handovers = Vec::new();
         for part in unread {
-            let known = self.known(binding, part, &facts).await;
-            let (part, n) = clean(part, &facts, &known);
+            let known = self.known(binding, part, &rules).await;
+            let (part, n) = clean(part, &rules, &known);
             total += n;
             handovers.push(part);
         }
@@ -516,19 +575,30 @@ pub(crate) async fn post(
     text: &str,
     person: bool,
 ) -> Result<(), BackendDispatchError> {
-    let facts = Facts::read(&state.store, &state.agent_providers).await;
-    let mut known = all_searches(text, &facts);
+    let mut rules = Rules {
+        facts: Facts::read(&state.store, &state.agent_providers).await,
+        ..Rules::default()
+    };
     let mut provider = String::new();
+    let mut found = Vec::new();
     for agent in agents {
-        let Ok(Some(binding)) = state.store.agent_interaction_for_agent(agent).await else {
-            known.clear();
-            break;
+        rules.profile = project_rules(&state.store, &state.home, agent).await?;
+        let known = if let Ok(Some(binding)) = state.store.agent_interaction_for_agent(agent).await
+        {
+            provider = binding.provider_id.as_str().into();
+            known_by(&state.store, Some(state), &binding, text, &rules).await
+        } else {
+            HashSet::new()
         };
-        provider = binding.provider_id.as_str().into();
-        let seen = known_by(&state.store, Some(state), &binding, text, &facts).await;
-        known.retain(|v| seen.contains(v));
+        let more: Vec<_> = findings(text, &rules.facts, rules.profile.as_ref(), &known)
+            .into_iter()
+            .filter(|finding| !found.contains(finding))
+            .collect();
+        for finding in more {
+            keep(&mut found, finding);
+        }
     }
-    let found = findings(text, &facts, &known);
+    found.sort_by_key(|finding| finding.line);
     accept(
         &state.work_presses,
         conversation,
@@ -570,27 +640,33 @@ mod tests {
     #[test]
     fn repeated_addresses_cannot_hide_another_kind() {
         let text = "madeupmarker@fictionalmail.dev ".repeat(MAX) + "/home/madeupmarker/file";
-        let found = findings(&text, &Facts::default(), &HashSet::new());
+        let found = findings(&text, &Facts::default(), None, &HashSet::new());
         assert!(found.iter().any(|f| f.kind == Kind::HomePath));
     }
 
     #[test]
     fn a_longer_account_name_is_removed_in_full() {
-        let facts = Facts {
-            home: Some("/home/fake".into()),
-            ..Facts::default()
+        let rules = Rules {
+            facts: Facts {
+                home: Some("/home/fake".into()),
+                ..Facts::default()
+            },
+            ..Rules::default()
         };
         assert_eq!(
-            clean("/home/fakemarker/app", &facts, &HashSet::new()).0,
+            clean("/home/fakemarker/app", &rules, &HashSet::new()).0,
             "[home folder]/app"
         );
     }
 
     #[test]
     fn this_computers_home_is_removed_however_its_drive_is_written() {
-        let facts = Facts {
-            home: Some("C:\\Users\\Fake Marker".into()),
-            ..Facts::default()
+        let rules = Rules {
+            facts: Facts {
+                home: Some("C:\\Users\\Fake Marker".into()),
+                ..Facts::default()
+            },
+            ..Rules::default()
         };
         for home in [
             "C:\\Users\\Fake Marker",
@@ -598,9 +674,9 @@ mod tests {
             "/cygdrive/c/Users/Fake Marker",
             "/mnt/c/Users/Fake Marker",
         ] {
-            let (output, count) = clean(&format!("See {home}/app"), &facts, &HashSet::new());
+            let (output, count) = clean(&format!("See {home}/app"), &rules, &HashSet::new());
             assert_eq!((output.as_str(), count), ("See [home folder]/app", 1));
-            let (output, _) = clean(&format!("See {home}.old/app"), &facts, &HashSet::new());
+            let (output, _) = clean(&format!("See {home}.old/app"), &rules, &HashSet::new());
             assert_eq!(output, "See [home folder]/app");
         }
     }
@@ -608,7 +684,7 @@ mod tests {
     #[test]
     fn private_refusals_never_quote_the_match_and_name_each_kind_once() {
         let text = "Continue\nmadeupmarker@fictionalmail.dev madeupmarker@fictionalmail.dev /home/madeupmarker/app";
-        let found = findings(text, &Facts::default(), &HashSet::new());
+        let found = findings(text, &Facts::default(), None, &HashSet::new());
         for person in [false, true] {
             let refusal = refusal_for("codex", &found, person);
             assert!(!format!("{refusal:?}").contains("madeupmarker"));
@@ -633,7 +709,7 @@ mod tests {
     fn known_details_exclude_neither_keys_nor_new_paths() {
         let text = "Use /home/madeupmarker/file /home/madeupmarker/other\n-----BEGIN PRIVATE KEY-----\nmarker\n-----END PRIVATE KEY-----";
         let known = HashSet::from(["/home/madeupmarker/file", text].map(Search::Contents));
-        let (output, count) = clean(text, &Facts::default(), &known);
+        let (output, count) = clean(text, &Rules::default(), &known);
         assert_eq!(
             output,
             "Use /home/madeupmarker/file [home folder]/other\n[key]"
@@ -659,15 +735,61 @@ mod tests {
     #[test]
     fn automatic_messages_keep_the_path_suffix_and_remove_the_entire_key() {
         let input = "See /Users/fakemarker/app and fakemarker@fictionalmail.dev\n-----BEGIN PRIVATE KEY-----\nfakemarker\n-----END PRIVATE KEY-----\nDone";
-        let clean = clean(input, &Facts::default(), &HashSet::new());
+        let clean = clean(input, &Rules::default(), &HashSet::new());
         assert_eq!(
             clean.0,
             "See [home folder]/app and [email address]\n[key]\nDone"
         );
         assert_eq!(clean.1, 3);
         assert_eq!(
-            super::clean(&clean.0, &Facts::default(), &HashSet::new()).1,
+            super::clean(&clean.0, &Rules::default(), &HashSet::new()).1,
             0
         );
+    }
+
+    fn project(rules: &[(&str, &str)]) -> Rules {
+        let mut profile = ProjectRedactionProfileV1::empty(ProjectIdV1::new("proj-a").unwrap(), 1);
+        for (name, pattern) in rules {
+            let pattern = dure_app::ProjectRedactionPatternV1 {
+                name: (*name).into(),
+                kind: dure_app::ProjectRedactionPatternKindV1::Literal,
+                pattern: (*pattern).into(),
+                case_sensitive: false,
+                replacement: None,
+                added_by: None,
+            };
+            profile.upsert_pattern(pattern, 1).unwrap();
+        }
+        Rules {
+            profile: Some(profile),
+            ..Rules::default()
+        }
+    }
+
+    #[test]
+    fn automatic_messages_leave_out_what_the_projects_rules_name() {
+        let rules = project(&[("client", "Fictional Client"), ("place", "fakemarker/app")]);
+        let input = "For fictional client, see /home/fakemarker/app and /home/fakemarker/other";
+        let known = HashSet::from([Search::Contents("Fictional Client")]);
+        let (output, count) = clean(input, &rules, &known);
+        assert_eq!(
+            output,
+            "For [redacted:client], see [home folder] and [home folder]/other"
+        );
+        assert_eq!(count, 3);
+        assert_eq!(clean(&output, &rules, &HashSet::new()).1, 0);
+    }
+
+    #[test]
+    fn automatic_messages_are_left_out_while_the_projects_rules_cant_be_read() {
+        let rules = Rules {
+            unreadable: true,
+            ..Rules::default()
+        };
+        assert_eq!(
+            clean("The child is done.", &rules, &HashSet::new()),
+            (UNREADABLE.into(), 1)
+        );
+        assert_eq!(clean("\n\n", &rules, &HashSet::new()), ("\n\n".into(), 0));
     }
 }

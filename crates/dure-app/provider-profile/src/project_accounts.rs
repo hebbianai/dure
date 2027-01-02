@@ -182,7 +182,7 @@ pub fn write_project_accounts(
             "project account set exceeds size limit".into(),
         ));
     }
-    write_private_atomic(&dir, &path, &bytes)
+    write_private_atomic(&dir, &path, &bytes, DIRECTORY_NAME)
 }
 
 /// Removes the private record for `project_id`, returning the project to
@@ -195,16 +195,23 @@ pub fn clear_project_accounts(
     clear_record(
         project_accounts_dir(dure_home),
         project_accounts_path(dure_home, project_id),
+        DIRECTORY_NAME,
+        "project account set",
     )
 }
 
-fn clear_record(dir: PathBuf, path: PathBuf) -> Result<bool, ProjectAccountsStorageErrorV1> {
+pub(crate) fn clear_record(
+    dir: PathBuf,
+    path: PathBuf,
+    dir_label: &str,
+    record_label: &str,
+) -> Result<bool, ProjectAccountsStorageErrorV1> {
     match fs::symlink_metadata(&dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(ProjectAccountsStorageErrorV1::WriteFailed(
-                    "project-accounts path is not a private directory".into(),
-                ));
+                return Err(ProjectAccountsStorageErrorV1::WriteFailed(format!(
+                    "{dir_label} path is not a private directory"
+                )));
             }
             assert_owner_directory(&dir)
                 .map_err(|error| ProjectAccountsStorageErrorV1::WriteFailed(error.to_string()))?;
@@ -219,9 +226,9 @@ fn clear_record(dir: PathBuf, path: PathBuf) -> Result<bool, ProjectAccountsStor
 
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(ProjectAccountsStorageErrorV1::WriteFailed(
-                "refusing to remove symlink at project account set path".into(),
-            ));
+            return Err(ProjectAccountsStorageErrorV1::WriteFailed(format!(
+                "refusing to remove symlink at {record_label} path"
+            )));
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -324,7 +331,9 @@ fn read_record_file(
     Ok(Some(record))
 }
 
-fn read_private_record(path: &Path) -> Result<Option<Vec<u8>>, ProjectAccountsStorageErrorV1> {
+pub(crate) fn read_private_record(
+    path: &Path,
+) -> Result<Option<Vec<u8>>, ProjectAccountsStorageErrorV1> {
     let mut file = match open_without_following(path, OpenOptions::new().read(true)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -398,7 +407,7 @@ pub fn write_account_keep(
         .map_err(|why| ProjectAccountsStorageErrorV1::Invalid(why.into()))?;
     let path = account_keep_path(home, &record.account);
     if record.project_ids.is_empty() {
-        return clear_record(home.join(KEEPS), path).map(|_| ());
+        return clear_record(home.join(KEEPS), path, KEEPS, "account keep").map(|_| ());
     }
     let bytes = serde_json::to_vec(record)
         .map_err(|e| ProjectAccountsStorageErrorV1::Invalid(e.to_string()))?;
@@ -409,7 +418,7 @@ pub fn write_account_keep(
     }
     let dir = ensure_owner_subdirectory(home, KEEPS)
         .map_err(|e| ProjectAccountsStorageErrorV1::WriteFailed(e.to_string()))?;
-    write_private_atomic(&dir, &path, &bytes)
+    write_private_atomic(&dir, &path, &bytes, KEEPS)
 }
 
 /// `None` when the record was removed since its folder was listed.
@@ -468,10 +477,11 @@ fn is_strictly_private(entry: &Entry) -> bool {
     entry.kept_from_others()
 }
 
-fn write_private_atomic(
+pub(crate) fn write_private_atomic(
     dir: &Path,
     path: &Path,
     bytes: &[u8],
+    temp_prefix: &str,
 ) -> Result<(), ProjectAccountsStorageErrorV1> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
@@ -481,10 +491,7 @@ fn write_private_atomic(
         ));
     }
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp = dir.join(format!(
-        ".project-accounts-{}-{seq}.tmp",
-        std::process::id()
-    ));
+    let temp = dir.join(format!(".{temp_prefix}-{}-{seq}.tmp", std::process::id()));
     let mut file = create_private_temp(&temp)
         .map_err(|error| ProjectAccountsStorageErrorV1::WriteFailed(error.to_string()))?;
     let write_result = (|| -> io::Result<()> {
@@ -573,7 +580,7 @@ pub fn write_manual_move_permit(
             "manual move permit exceeds size limit".into(),
         ));
     }
-    write_private_atomic(&dir, &path, &bytes)
+    write_private_atomic(&dir, &path, &bytes, PERMITS_DIRECTORY_NAME)
 }
 
 /// Verifies a local one-time manual-move permit against the exact agent and
