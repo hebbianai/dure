@@ -802,7 +802,7 @@ fn publish_hmux_session(
         },
         created_unix_ms: 1,
         session_class,
-        session_name: None,
+        session_name: session_class.is_standalone().then(|| session_id.into()),
         retirement_policy: None,
         launch_program: None,
     };
