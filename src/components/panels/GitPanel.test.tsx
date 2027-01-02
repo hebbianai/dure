@@ -191,9 +191,10 @@ describe("Git panel push review", () => {
     render(<GitPanel {...props} />);
     fireEvent.click(await screen.findByRole("button", { name: "Push" }));
     await waitFor(() => expect(mocks.gitExec).toHaveBeenCalled());
-    expect(screen.queryByText(t("scm.push.internal"))).toBeNull();
+    const notice = t("scm.push.internalOne", { count: 1, ids: "aaaaaaaa" });
+    expect(screen.queryByText(notice)).toBeNull();
     finish({ code: 0, stdout: "", stderr: "" });
-    expect(await screen.findByText(t("scm.push.internal"))).toBeTruthy();
+    expect(await screen.findByText(notice)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

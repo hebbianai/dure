@@ -49,7 +49,7 @@ export type GitVerb = keyof typeof VERB_ARGS;
 export interface PushReview {
 	ask(warning: PushWarning | null | Promise<PushWarning | null>, force: boolean, changed: boolean): Promise<boolean>;
 	progress?(phase: "checking" | "sending" | null): void;
-	published(): void;
+	published(warning: PushWarning): void;
 }
 
 /** The answer lives only for this invocation. Compare full IDs, including
@@ -86,7 +86,7 @@ async function push(
 	}
 	review?.progress?.("sending");
 	const result = await gitExec(project, [...args]);
-	if (result.code === 0 && warning?.visibility === "internal") review?.published();
+	if (result.code === 0 && warning?.visibility === "internal") review?.published(warning);
 	return result;
 }
 

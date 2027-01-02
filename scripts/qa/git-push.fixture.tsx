@@ -17,7 +17,7 @@ const commits = (many ? ["2814baca", "762ca871", "c1a125be", "e35ae474", "5192ae
 function PushFixture() {
   const { review, feedback } = usePushReview(undefined);
   useEffect(() => {
-    if (state === "internal") review.published();
+    if (state === "internal") review.published({ visibility: "internal", count: commits.length, commits });
     else if (state === "force-checking") void review.ask(new Promise<null>(() => {}), true, false);
     else void review.ask({
       visibility: many ? "unknown" : "public",

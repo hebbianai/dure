@@ -7,6 +7,7 @@ import {
 } from "@/components/ui/dialog";
 import { t } from "@/lib/i18n";
 import type { PushWarning } from "@/lib/ipc";
+import { shortCommitIds } from "@/lib/scm/commitIds";
 import type { PushReview } from "@/lib/scm/desktopGit";
 import type { Project } from "@/types";
 
@@ -16,6 +17,8 @@ interface Question {
   changed: boolean;
   checking: boolean;
 }
+
+const named = ({ commits, count }: PushWarning) => ({ count, ids: shortCommitIds(commits, count) });
 
 function PushDialog({ warning, force, changed, checking, answer }: Question & {
   answer: (allow: boolean) => void;
@@ -32,12 +35,10 @@ function PushDialog({ warning, force, changed, checking, answer }: Question & {
               {warning && (
                 <>
                   {changed && <p>{t("scm.push.changed")}</p>}
-                  {warning.visibility === "unknown" && <p>{t("scm.push.unknown")}</p>}
                   <p className="text-foreground">
-                    {t(warning.count === 1 ? "scm.push.one" : "scm.push.many", { count: warning.count })}{" "}
-                    <span className="font-mono">{warning.commits.slice(0, 3).map((id) => id.slice(0, 8)).join(", ")}{warning.count > 3 && "…"}</span>
+                    {t(warning.count === 1 ? "scm.push.one" : "scm.push.many", named(warning))}
                   </p>
-                  <p>{t(warning.visibility === "unknown" ? "scm.push.possible" : "scm.push.public")}</p>
+                  <p>{t(warning.visibility === "unknown" ? "scm.push.unknown" : "scm.push.public")}</p>
                   <p>{t("scm.push.next")}</p>
                 </>
               )}
@@ -47,7 +48,7 @@ function PushDialog({ warning, force, changed, checking, answer }: Question & {
         <DialogFooter>
           <ConfirmationButton variant="glass" onClick={() => answer(false)}>{t("common.cancel")}</ConfirmationButton>
           <ConfirmationButton variant="destructive" disabled={checking} onClick={() => answer(true)}>
-            {warning ? t("scm.push.anyway") : t("scm.actions.forcePush.title")}
+            {t(!warning ? "scm.actions.forcePush.title" : force ? "scm.push.forceAnyway" : "scm.push.anyway")}
           </ConfirmationButton>
         </DialogFooter>
       </DialogContent>
@@ -55,10 +56,10 @@ function PushDialog({ warning, force, changed, checking, answer }: Question & {
   );
 }
 
-function InternalPushNotice({ dismiss }: { dismiss: () => void }) {
+function InternalPushNotice({ warning, dismiss }: { warning: PushWarning; dismiss: () => void }) {
   return (
-    <div role="status" className="flex items-start gap-2 px-4 py-2 text-xs">
-      <p>{t("scm.push.internal")}</p>
+    <div role="status" className="flex items-start gap-2 px-4 py-2 text-xs text-status-warn">
+      <p>{t(warning.count === 1 ? "scm.push.internalOne" : "scm.push.internalMany", named(warning))}</p>
       <IconButton title={t("common.close")} onClick={dismiss}><X /></IconButton>
     </div>
   );
@@ -68,13 +69,13 @@ function InternalPushNotice({ dismiss }: { dismiss: () => void }) {
  * Leaving the repository cancels a pending question. */
 export function usePushReview(project: Project | undefined) {
   const [question, setQuestion] = useState<Question | null>(null);
-  const [notice, setNotice] = useState(false);
+  const [notice, setNotice] = useState<PushWarning | null>(null);
   const checkout = JSON.stringify([project?.path, project?.sshHostId]);
   const active = useRef<string | null>(null);
   const pending = useRef<((allow: boolean) => void) | null>(null);
   useEffect(() => {
     active.current = checkout;
-    setNotice(false);
+    setNotice(null);
     setQuestion(null);
     return () => {
       active.current = null;
@@ -100,8 +101,8 @@ export function usePushReview(project: Project | undefined) {
         show(warning);
       }
     }),
-    published: () => {
-      if (active.current === checkout) setNotice(true);
+    published: (warning) => {
+      if (active.current === checkout) setNotice(warning);
     },
   }), [checkout]);
   function answer(allow: boolean) {
@@ -114,7 +115,7 @@ export function usePushReview(project: Project | undefined) {
     feedback: (
       <>
         {question && <PushDialog {...question} answer={answer} />}
-        {notice && <InternalPushNotice dismiss={() => setNotice(false)} />}
+        {notice && <InternalPushNotice warning={notice} dismiss={() => setNotice(null)} />}
       </>
     ),
   };

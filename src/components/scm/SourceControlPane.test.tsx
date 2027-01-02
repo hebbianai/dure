@@ -550,7 +550,7 @@ describe("before publishing a commit", () => {
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(dialog.textContent).not.toContain(t("scm.push.checking"));
     if (outcome === "warning") expect(dialog.textContent).toContain("cccccccc");
-    const name = outcome === "warning" ? t("scm.push.anyway") : force;
+    const name = outcome === "warning" ? t("scm.push.forceAnyway") : force;
     expect(screen.getByRole("button", { name })).toHaveProperty("disabled", false);
     fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
   });
@@ -605,7 +605,7 @@ describe("before publishing a commit", () => {
       if (source === "force") expect(dialog.textContent).toContain("--force-with-lease");
       expect(calls("pull")).toHaveLength(sync ? 1 : 0);
       expect(calls("push")).toHaveLength(0);
-      const accept = () => fireEvent.click(screen.getByRole("button", { name: t("scm.push.anyway") }));
+      const accept = () => fireEvent.click(screen.getByRole("button", { name: t(source === "force" ? "scm.push.forceAnyway" : "scm.push.anyway") }));
       if (choice === "push") {
         accept();
         await waitFor(() => expect(screen.getByRole("dialog").textContent).toContain("bbbbbbb"));
