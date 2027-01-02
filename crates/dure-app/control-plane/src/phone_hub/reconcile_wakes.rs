@@ -6,9 +6,11 @@
 //! - **Not an alert**: wakes stay out of `AlertOwner::told`, `alerts.json` and
 //!   `phone_alert_not_sent`. They carry no retry loop of their own; the next
 //!   settled alert plans the next wake.
-//! - **One cancellation rule**: a planned wake for a phone is cancelled only
-//!   when that phone asks this computer for its catalog (from the app or from
-//!   the notification service extension), never when a new alert is sent.
+//! - **One cancellation rule**: a planned wake for a phone falls away only
+//!   when that phone asks this computer for the state covering the settled
+//!   alert (`HubRequest::Catalog` for agent alerts, first-page personal DM
+//!   `Recent` for Work messages and summaries) *after* the settlement, never
+//!   when a new alert is sent.
 //! - **One spacing**: at most one wake per phone every 30 minutes (matching
 //!   the push service's `hubReconciles` refill), honoring `Retry-After` on 429.
 //! - **In-memory only**: forgetting open alerts on restart is acceptable; the
@@ -25,9 +27,7 @@ use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::push::{PushService, WakeOutcome, send_reconcile_wake};
 use dure_team::conversation::ConversationKind;
 use dure_team::host::RecentPage;
-use hmux_session_protocol::{
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-};
+use hmux_session_protocol::{AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -98,6 +98,10 @@ pub(crate) enum OpenAlert {
 }
 
 impl OpenAlert {
+    fn is_personal(&self) -> bool {
+        matches!(self, Self::Kept { .. } | Self::Summary { .. })
+    }
+
     /// Extracts the trackable matter of an `Alert` raised through
     /// `AlertOwner::raise`, if this computer can observe its settlement.
     pub(crate) fn from_alert(alert: &Alert, from: Producer) -> Option<Self> {
@@ -433,10 +437,7 @@ struct HubWakeSender {
 
 impl HubWakeSender {
     fn set_registry(&self, registry: Option<Arc<DeviceRegistry>>) {
-        *self
-            .registry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = registry;
+        *self.registry.lock().unwrap_or_else(PoisonError::into_inner) = registry;
     }
 }
 
@@ -492,6 +493,13 @@ struct PendingWake {
 struct PhoneState {
     open: VecDeque<(OpenAlert, Instant)>,
     pending: Option<PendingWake>,
+    /// Wall-monotonic time of the newest catalog-side settlement waiting on
+    /// this wake. Cancelled only by `phone_read_catalog` started at or after it.
+    pending_catalog_at: Option<std::time::Instant>,
+    /// Wall-monotonic time of the newest personal-workspace settlement (`Kept`
+    /// / `Summary`) waiting on this wake. Survives catalog-only reads and is
+    /// cancelled only by `phone_read_personal` started at or after it.
+    pending_personal_at: Option<std::time::Instant>,
     next_allowed_at: Option<Instant>,
     /// Counted per target so overlapping calls for the same request balance cleanly.
     in_flight_answers: HashMap<InFlightAnswer, usize>,
@@ -505,7 +513,11 @@ impl PhoneState {
 
     fn record(&mut self, alert: OpenAlert, now: Instant, ttl: Duration, max: usize) {
         self.prune_open(now, ttl);
-        if let Some(pos) = self.open.iter().position(|(existing, _)| existing == &alert) {
+        if let Some(pos) = self
+            .open
+            .iter()
+            .position(|(existing, _)| existing == &alert)
+        {
             self.open.remove(pos);
         }
         self.open.push_back((alert, now));
@@ -520,12 +532,31 @@ impl PhoneState {
             .any(|answer| answer.matches(alert))
     }
 
-    fn plan_wake(&mut self, now: Instant, config: Config) {
+    fn plan_wake(
+        &mut self,
+        now: Instant,
+        wall_now: std::time::Instant,
+        settled_catalog: bool,
+        settled_personal: bool,
+        config: Config,
+    ) {
+        if settled_catalog {
+            self.pending_catalog_at = Some(
+                self.pending_catalog_at
+                    .map_or(wall_now, |prev| prev.max(wall_now)),
+            );
+        }
+        if settled_personal {
+            self.pending_personal_at = Some(
+                self.pending_personal_at
+                    .map_or(wall_now, |prev| prev.max(wall_now)),
+            );
+        }
         let floor = self.next_allowed_at.unwrap_or(now);
         match &mut self.pending {
             Some(pending) => {
-                let desired = (now + config.debounce)
-                    .min(pending.first_settled_at + config.max_coalesce);
+                let desired =
+                    (now + config.debounce).min(pending.first_settled_at + config.max_coalesce);
                 pending.due_at = desired.max(floor);
             }
             None => {
@@ -535,6 +566,12 @@ impl PhoneState {
                 });
             }
         }
+    }
+
+    fn clear_pending(&mut self) -> bool {
+        self.pending_catalog_at = None;
+        self.pending_personal_at = None;
+        self.pending.take().is_some()
     }
 }
 
@@ -629,6 +666,7 @@ impl ReconcileWakes {
     /// with an in-flight answer for that exact settled alert).
     pub(crate) fn observe_agent(&self, obs: &AgentObservation<'_>) {
         let now = Instant::now();
+        let wall_now = std::time::Instant::now();
         let mut planned = false;
         let mut state = self.state();
         if state.closed {
@@ -649,7 +687,7 @@ impl ReconcileWakes {
                 }
             }
             if should_wake {
-                phone.plan_wake(now, self.config);
+                phone.plan_wake(now, wall_now, true, false, self.config);
                 planned = true;
             }
         }
@@ -804,6 +842,7 @@ impl ReconcileWakes {
         mut exclude_wake: impl FnMut(&str, &OpenAlert) -> bool,
     ) {
         let now = Instant::now();
+        let wall_now = std::time::Instant::now();
         let mut planned = false;
         let mut state = self.state();
         if state.closed {
@@ -811,20 +850,31 @@ impl ReconcileWakes {
         }
         for (device_id, phone) in &mut state.phones {
             phone.prune_open(now, self.config.open_ttl);
-            let mut should_wake = false;
+            let mut settled_catalog = false;
+            let mut settled_personal = false;
             let mut idx = 0;
             while idx < phone.open.len() {
                 if matches(&phone.open[idx].0) {
                     let (alert, _) = phone.open.remove(idx).expect("index in bounds");
                     if !exclude_wake(device_id.as_str(), &alert) {
-                        should_wake = true;
+                        if alert.is_personal() {
+                            settled_personal = true;
+                        } else {
+                            settled_catalog = true;
+                        }
                     }
                 } else {
                     idx += 1;
                 }
             }
-            if should_wake {
-                phone.plan_wake(now, self.config);
+            if settled_catalog || settled_personal {
+                phone.plan_wake(
+                    now,
+                    wall_now,
+                    settled_catalog,
+                    settled_personal,
+                    self.config,
+                );
                 planned = true;
             }
         }
@@ -853,7 +903,7 @@ impl ReconcileWakes {
             };
             if pending.due_at <= now {
                 // Popped before sending so a failure never loops on its own.
-                phone.pending = None;
+                phone.clear_pending();
                 due.push(device_id.clone());
             } else {
                 earliest = Some(match earliest {
@@ -913,7 +963,7 @@ impl ReconcileWakes {
                 }
                 WakeOutcome::Retired => {
                     phone.open.clear();
-                    phone.pending = None;
+                    phone.clear_pending();
                 }
                 WakeOutcome::Skipped | WakeOutcome::Refused => {}
             }
@@ -924,17 +974,48 @@ impl ReconcileWakes {
 }
 
 impl AlertWakeObserver for ReconcileWakes {
-    /// Once a phone asks this computer for its catalog (from the app or from
-    /// the notification service extension), any planned wake for that phone
-    /// falls away. Still-open alerts stay tracked so later settlements plan a
-    /// fresh wake.
-    fn phone_read_catalog(&self, device_id: &str) {
+    /// Cancels catalog-backed wakes only when this catalog read began at or
+    /// after the newest catalog settlement; keeps wakes for newer settlements
+    /// and for Work personal messages (`Kept`/`Summary`) that the catalog does
+    /// not carry. Still-open alerts stay tracked.
+    fn phone_read_catalog(&self, device_id: &str, asked_at: std::time::Instant) {
         let mut state = self.state();
-        if let Some(phone) = state.phones.get_mut(device_id)
-            && phone.pending.take().is_some()
-        {
-            drop(state);
-            self.changed.notify_one();
+        if let Some(phone) = state.phones.get_mut(device_id) {
+            if phone
+                .pending_catalog_at
+                .is_some_and(|settled| settled <= asked_at)
+            {
+                phone.pending_catalog_at = None;
+            }
+            if phone.pending_catalog_at.is_none()
+                && phone.pending_personal_at.is_none()
+                && phone.pending.take().is_some()
+            {
+                drop(state);
+                self.changed.notify_one();
+            }
+        }
+    }
+
+    /// Cancels Work personal-message wakes (`Kept`/`Summary`) only when this
+    /// first-page DM `recent` read began at or after the newest personal
+    /// settlement.
+    fn phone_read_personal(&self, device_id: &str, asked_at: std::time::Instant) {
+        let mut state = self.state();
+        if let Some(phone) = state.phones.get_mut(device_id) {
+            if phone
+                .pending_personal_at
+                .is_some_and(|settled| settled <= asked_at)
+            {
+                phone.pending_personal_at = None;
+            }
+            if phone.pending_catalog_at.is_none()
+                && phone.pending_personal_at.is_none()
+                && phone.pending.take().is_some()
+            {
+                drop(state);
+                self.changed.notify_one();
+            }
         }
     }
 
@@ -984,13 +1065,7 @@ impl AlertWakeObserver for ReconcileWakes {
         );
     }
 
-    fn finish_chat_answer(
-        &self,
-        device_id: &str,
-        agent_id: &str,
-        request_id: &str,
-        applied: bool,
-    ) {
+    fn finish_chat_answer(&self, device_id: &str, agent_id: &str, request_id: &str, applied: bool) {
         self.finish_answer(
             device_id,
             InFlightAnswer::Chat {
@@ -1231,15 +1306,104 @@ mod tests {
         step(MIN_SPACING).await;
         wakes.observe_agent_read("a-2", "ep-1", 1, None);
         step(Duration::from_secs(10)).await;
-        wakes.phone_read_catalog("p1");
+        wakes.phone_read_catalog("p1", std::time::Instant::now());
         step(Duration::from_secs(60)).await;
         assert!(sender.take().is_empty());
 
         // Catalog read does not forget still-open alerts.
         wakes.record_delivered(answer("a-3", "ep-1", 1), &["p1".into()]);
-        wakes.phone_read_catalog("p1");
+        wakes.phone_read_catalog("p1", std::time::Instant::now());
         wakes.observe_agent_read("a-3", "ep-1", 1, None);
         step(Duration::from_secs(20)).await;
+        assert_eq!(sender.take().len(), 1);
+
+        wakes.close();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn older_catalog_answer_keeps_wake_and_personal_wake_outlasts_catalog_read() {
+        let sender = ScriptedSender::new([WakeOutcome::Sent; 4]);
+        let wakes = test_wakes(Arc::clone(&sender));
+
+        // 1. Catalog read started BEFORE an agent settlement must not cancel its wake.
+        wakes.record_delivered(answer("a-1", "ep-1", 1), &["p1".into()]);
+        let older_catalog_ask = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(5))
+            .unwrap_or_else(std::time::Instant::now);
+        std::thread::sleep(Duration::from_millis(2));
+        wakes.observe_agent_read("a-1", "ep-1", 1, None);
+        step(Duration::from_secs(10)).await;
+        wakes.phone_read_catalog("p1", older_catalog_ask);
+        step(Duration::from_secs(10)).await;
+        assert_eq!(sender.take().len(), 1);
+
+        // 2. Personal message wake survives a fresh catalog read, survives a stale
+        //    personal read started before settlement, and cancels on a fresh personal read.
+        step(MIN_SPACING).await;
+        wakes.record_delivered(
+            OpenAlert::Kept {
+                conversation: "c-1".into(),
+                seq: 2,
+            },
+            &["p1".into()],
+        );
+        let older_personal_ask = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(5))
+            .unwrap_or_else(std::time::Instant::now);
+        std::thread::sleep(Duration::from_millis(2));
+        wakes.observe_personal_recent(
+            &dm_page(vec![("c-1", 2, 2, 0, 0)], false),
+            None,
+            Some("c-1"),
+        );
+        step(Duration::from_secs(5)).await;
+
+        // Fresh catalog read does not carry Work messages, so the wake stays.
+        wakes.phone_read_catalog("p1", std::time::Instant::now());
+        // Stale personal read started before settlement also keeps the wake.
+        wakes.phone_read_personal("p1", older_personal_ask);
+        step(Duration::from_secs(15)).await;
+        assert_eq!(sender.take().len(), 1);
+
+        // Fresh personal read started after settlement cancels a personal wake.
+        step(MIN_SPACING).await;
+        wakes.record_delivered(
+            OpenAlert::Summary {
+                conversation: "c-1".into(),
+                seq: 3,
+            },
+            &["p1".into()],
+        );
+        wakes.observe_personal_recent(
+            &dm_page(vec![("c-1", 3, 3, 0, 0)], false),
+            None,
+            Some("c-1"),
+        );
+        step(Duration::from_secs(5)).await;
+        wakes.phone_read_catalog("p1", std::time::Instant::now());
+        wakes.phone_read_personal("p1", std::time::Instant::now());
+        step(Duration::from_secs(60)).await;
+        assert!(sender.take().is_empty());
+
+        // 3. Mixed wake (catalog + personal): catalog read alone keeps the wake,
+        //    then personal read cancels it.
+        wakes.record_delivered(answer("a-2", "ep-1", 1), &["p1".into()]);
+        wakes.record_delivered(
+            OpenAlert::Kept {
+                conversation: "c-2".into(),
+                seq: 1,
+            },
+            &["p1".into()],
+        );
+        wakes.observe_agent_read("a-2", "ep-1", 1, None);
+        wakes.observe_personal_recent(
+            &dm_page(vec![("c-2", 1, 1, 0, 0)], false),
+            None,
+            Some("c-2"),
+        );
+        step(Duration::from_secs(5)).await;
+        wakes.phone_read_catalog("p1", std::time::Instant::now());
+        step(Duration::from_secs(15)).await;
         assert_eq!(sender.take().len(), 1);
 
         wakes.close();
@@ -1354,9 +1518,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn personal_kept_waits_for_question_summary_waits_for_all_dms_and_unrelated_dm_wakes_acting_phone()
-    {
-        let sender =
-            ScriptedSender::new([WakeOutcome::Sent, WakeOutcome::Sent, WakeOutcome::Sent]);
+     {
+        let sender = ScriptedSender::new([WakeOutcome::Sent, WakeOutcome::Sent, WakeOutcome::Sent]);
         let wakes = test_wakes(Arc::clone(&sender));
 
         wakes.record_delivered(
@@ -1367,12 +1530,20 @@ mod tests {
             &["p1".into()],
         );
         // Read through 3, but asking=1 -> still open, no wake.
-        wakes.observe_personal_recent(&dm_page(vec![("c-1", 3, 3, 0, 1)], false), None, Some("c-1"));
+        wakes.observe_personal_recent(
+            &dm_page(vec![("c-1", 3, 3, 0, 1)], false),
+            None,
+            Some("c-1"),
+        );
         step(Duration::from_secs(30)).await;
         assert!(sender.take().is_empty());
 
         // Question answered (asking=0) -> wakes.
-        wakes.observe_personal_recent(&dm_page(vec![("c-1", 4, 4, 0, 0)], false), None, Some("c-1"));
+        wakes.observe_personal_recent(
+            &dm_page(vec![("c-1", 4, 4, 0, 0)], false),
+            None,
+            Some("c-1"),
+        );
         step(Duration::from_secs(20)).await;
         assert_eq!(sender.take().len(), 1);
 

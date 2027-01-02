@@ -1878,7 +1878,7 @@ impl PhoneHubService {
             nudges: self.nudges.clone(),
         }))
         .observing_alert_wakes(
-            Arc::clone(&hosting.wakes) as Arc<dyn dure_phone_hub::alerts::AlertWakeObserver>,
+            Arc::clone(&hosting.wakes) as Arc<dyn dure_phone_hub::alerts::AlertWakeObserver>
         )
         .serving_agent_contexts(contexts)
         .serving_agent_chats(Arc::new(BackendAgentChats {

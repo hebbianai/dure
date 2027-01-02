@@ -1,5 +1,8 @@
 #[path = "../../src/phone_hub/reconcile_wakes.rs"]
-#[allow(dead_code, reason = "alerts tests exercise AlertOwner without the wake scheduler")]
+#[allow(
+    dead_code,
+    reason = "alerts tests exercise AlertOwner without the wake scheduler"
+)]
 pub(crate) mod reconcile_wakes;
 
 // Keep each suite inside the module it exercises. This preserves private

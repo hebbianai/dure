@@ -69,14 +69,13 @@ pub(crate) async fn pass_due(
         {
             Decided::Done(_) => {
                 moved = true;
-                super::personal_ops::settle_personal_wakes(
+                super::personal_ops::spawn_settle_personal_wakes(
                     state,
                     opened,
                     home,
                     Some(&question.conversation),
                     None,
-                )
-                .await;
+                );
             }
             // The rules' own words name the conversation.
             Decided::Refused(_) | Decided::RefusedAtHome(_) => {

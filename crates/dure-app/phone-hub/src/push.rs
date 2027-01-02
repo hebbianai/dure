@@ -816,8 +816,8 @@ pub enum WakeOutcome {
     /// The push service rate-limited the wake (429), optionally naming how
     /// long to wait before the next wake.
     RateLimited(Option<Duration>),
-    /// Refused or unreachable (403/404 clears v2 registration; 5xx/unreachable
-    /// leaves it intact).
+    /// Refused or unreachable (403/404, 5xx, and unreachable all leave push
+    /// registration intact; only 410 retires the subscription).
     Refused,
 }
 
@@ -902,12 +902,8 @@ fn deliver_reconcile_v2(
             retry_after,
             ..
         }) => WakeOutcome::RateLimited(retry_after),
-        Ok(Answer {
-            status: 403 | 404, ..
-        }) => {
-            let _ = registry.note_v2_registration(device_id, subscription, grant, false);
-            WakeOutcome::Refused
-        }
+        // A wake is not an alert: 403/404 leaves v2 registration intact so real
+        // alerts keep delivering (the next alert checks registration itself).
         Ok(_) | Err(Unreachable) => WakeOutcome::Refused,
     }
 }
@@ -2540,40 +2536,32 @@ mod tests {
                 .is_some()
         );
 
-        // 403 drops v2 registration.
-        service.answer("/v2/send", Ok(Answer::saying(403, "refused")));
-        assert_eq!(
-            send_reconcile_wake(
-                Arc::clone(&registry),
-                Arc::clone(&push),
-                v2_phone.device_id.clone(),
-                "reconcile.403".into(),
-            )
-            .await,
-            WakeOutcome::Refused
-        );
-        assert!(
-            registry
-                .load()
-                .unwrap()
-                .iter()
-                .find(|d| d.device_id == v2_phone.device_id)
-                .unwrap()
-                .alert_route()
-                .is_none()
-        );
+        // 403 and 404 refuse the wake but leave v2 registration intact so real alerts still go out.
+        for (status, event_id) in [(403, "reconcile.403"), (404, "reconcile.404")] {
+            service.answer("/v2/send", Ok(Answer::saying(status, "refused")));
+            assert_eq!(
+                send_reconcile_wake(
+                    Arc::clone(&registry),
+                    Arc::clone(&push),
+                    v2_phone.device_id.clone(),
+                    event_id.into(),
+                )
+                .await,
+                WakeOutcome::Refused
+            );
+            assert!(
+                registry
+                    .load()
+                    .unwrap()
+                    .iter()
+                    .find(|d| d.device_id == v2_phone.device_id)
+                    .unwrap()
+                    .alert_route()
+                    .is_some()
+            );
+        }
 
-        // Re-register and check 410 retires the push subscription.
-        service.answer("/v2/register", Ok(Answer::saying(200, "registered")));
-        answer_registration(
-            &registry,
-            Some(&push),
-            &v2_phone,
-            Some(PushRegistration {
-                subscription: wish,
-                grant,
-            }),
-        );
+        // 410 speaks about the APNs token itself and retires the push subscription.
         service.answer("/v2/send", Ok(Answer::saying(410, "unregistered")));
         assert_eq!(
             send_reconcile_wake(

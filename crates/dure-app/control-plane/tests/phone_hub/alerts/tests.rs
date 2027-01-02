@@ -1403,7 +1403,14 @@ async fn a_notice_is_tried_again_when_the_service_asks_and_a_refusal_is_final() 
     let (registry, push) = (Arc::clone(&hub.registry), Arc::clone(&hub.push));
     let later = tokio::spawn(async move {
         owner_for_later
-            .raise_notice(registry, push, notice("2"), AgentFacts::default(), &[], None)
+            .raise_notice(
+                registry,
+                push,
+                notice("2"),
+                AgentFacts::default(),
+                &[],
+                None,
+            )
             .await
     });
     while hub.service.sent.lock().unwrap().len() < 2 {

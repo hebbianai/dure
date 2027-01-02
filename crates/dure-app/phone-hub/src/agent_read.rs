@@ -110,7 +110,14 @@ pub fn answer(
     read_through: u64,
     permission: &PhonePermission,
 ) -> HubAgentReadResult {
-    answer_for(reads, "", agent_id, terminal_epoch, read_through, permission)
+    answer_for(
+        reads,
+        "",
+        agent_id,
+        terminal_epoch,
+        read_through,
+        permission,
+    )
 }
 
 pub(crate) fn answer_for(

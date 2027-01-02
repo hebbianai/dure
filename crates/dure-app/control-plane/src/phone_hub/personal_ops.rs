@@ -302,9 +302,15 @@ pub(super) async fn serve_for(
             if let (Some((conversation, seq)), Decided::Done(_)) = (read_on_desktop, &ran) {
                 state.phone_hub.notices.read_on_desktop(&conversation, seq);
             }
-            if let (Some((conversation, acted_phone)), Decided::Done(_)) = (settled_personal, &ran) {
-                settle_personal_wakes(state, &opened, &home, Some(&conversation), acted_phone)
-                    .await;
+            if let (Some((conversation, acted_phone)), Decided::Done(_)) = (settled_personal, &ran)
+            {
+                spawn_settle_personal_wakes(
+                    state,
+                    &opened,
+                    &home,
+                    Some(&conversation),
+                    acted_phone,
+                );
             }
             Ok(decided(
                 ran,
@@ -745,14 +751,15 @@ async fn withdraw_questions_of(
         .withdraw_questions(&home, agent.clone())
         .await
         .map_err(personal_error)?;
-    settle_personal_wakes(state, &opened, &home, None, None).await;
+    spawn_settle_personal_wakes(state, &opened, &home, None, None);
     Ok(())
 }
 
-/// Checks whether personal alerts held by paired phones settled after a
-/// workspace change, avoiding any query when no phone holds an open personal
-/// alert.
-pub(super) async fn settle_personal_wakes(
+/// Checks asynchronously beside the caller whether personal alerts held by
+/// paired phones settled after a workspace change, avoiding both any query
+/// when no phone holds an open personal alert and any delay to the person's
+/// command answer (#5689).
+pub(super) fn spawn_settle_personal_wakes(
     state: &ServiceState,
     opened: &Opened,
     home: &HomeId,
@@ -762,28 +769,56 @@ pub(super) async fn settle_personal_wakes(
     let Some(wakes) = state.phone_hub.wakes() else {
         return;
     };
-    let has_open = match conversation {
+    let opened = opened.clone();
+    let home = home.clone();
+    let conversation_arg = conversation.cloned();
+    let acting_phone_arg = acting_phone.map(str::to_owned);
+    spawn_settle_personal_wakes_with(
+        wakes,
+        conversation_arg,
+        acting_phone_arg,
+        move || async move {
+            let query = Query::Recent {
+                kinds: vec![dure_team::conversation::ConversationKind::Dm],
+                after: None,
+                limit: 50,
+            };
+            let person = Who::Person {
+                present: BTreeSet::new(),
+            };
+            match opened.ask(&home, person, query).await {
+                Ok(Decided::Done(Answer::Recent(page))) => Some(page),
+                _ => None,
+            }
+        },
+    );
+}
+
+fn spawn_settle_personal_wakes_with<F, Fut>(
+    wakes: Arc<super::reconcile_wakes::ReconcileWakes>,
+    conversation: Option<dure_team::id::ResourceId>,
+    acting_phone: Option<String>,
+    fetch_recent: F,
+) where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Option<dure_team::host::RecentPage>> + Send + 'static,
+{
+    let has_open = match &conversation {
         Some(conversation) => wakes.has_open_personal_for(conversation.as_str()),
         None => wakes.has_any_open_personal(),
     };
     if !has_open {
         return;
     }
-    let query = Query::Recent {
-        kinds: vec![dure_team::conversation::ConversationKind::Dm],
-        after: None,
-        limit: 50,
-    };
-    let person = Who::Person {
-        present: BTreeSet::new(),
-    };
-    if let Ok(Decided::Done(Answer::Recent(page))) = opened.ask(home, person, query).await {
-        wakes.observe_personal_recent(
-            &page,
-            acting_phone,
-            conversation.map(dure_team::id::ResourceId::as_str),
-        );
-    }
+    tokio::spawn(async move {
+        if let Some(page) = fetch_recent().await {
+            wakes.observe_personal_recent(
+                &page,
+                acting_phone.as_deref(),
+                conversation.as_ref().map(dure_team::id::ResourceId::as_str),
+            );
+        }
+    });
 }
 
 /// What agents removed while this backend did not host still ask in the
@@ -938,5 +973,77 @@ impl Versioned for QueryRequest {
 impl Versioned for CommandRequest {
     fn schema_version(&self) -> u16 {
         self.schema_version
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phone_hub::reconcile_wakes::{OpenAlert, ReconcileWakes};
+    use dure_phone_hub::push::PushService;
+    use dure_team::conversation::ConversationKind;
+    use dure_team::host::{Newest, Recent, RecentPage};
+    use dure_team::id::{OrgId, PrincipalId, ResourceId};
+
+    #[tokio::test]
+    async fn settle_personal_wakes_runs_beside_caller_without_blocking_command_answer() {
+        let wakes = ReconcileWakes::new(Arc::new(PushService::unconfigured()));
+        let conv = ResourceId::new("c-1").unwrap();
+        wakes.record_delivered(
+            OpenAlert::Kept {
+                conversation: conv.as_str().into(),
+                seq: 4,
+            },
+            &["p1".into()],
+        );
+        assert!(wakes.has_open_personal_for("c-1"));
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        spawn_settle_personal_wakes_with(
+            Arc::clone(&wakes),
+            Some(conv.clone()),
+            None,
+            move || async move {
+                let _ = started_tx.send(());
+                release_rx.await.ok()
+            },
+        );
+        // Caller already returned while the personal store read is still blocked.
+        started_rx.await.expect("background settle task started");
+        assert!(wakes.has_open_personal_for("c-1"));
+
+        let page = RecentPage {
+            organization_id: OrgId::new("org-1").unwrap(),
+            kinds: vec![ConversationKind::Dm],
+            items: vec![Recent {
+                conversation: conv,
+                kind: ConversationKind::Dm,
+                with: Vec::new(),
+                newest: Some(Newest {
+                    seq: 4,
+                    at_ms: 1,
+                    author: PrincipalId::new("agent-1").unwrap(),
+                    text: "done".into(),
+                    files: 0,
+                }),
+                messages_withdrawn: false,
+                messages_received: false,
+                messages_unconfirmed: false,
+                unread: 0,
+                asking: 0,
+                last_read_seq: 4,
+            }],
+            next: None,
+        };
+        release_tx.send(page).expect("release recent query");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while wakes.has_open_personal_for("c-1") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("background task settled open personal alert");
+        wakes.close();
     }
 }

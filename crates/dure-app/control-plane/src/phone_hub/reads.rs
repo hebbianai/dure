@@ -22,7 +22,14 @@ impl AgentReads for BackendChats {
         within: Duration,
         permission: &PhonePermission,
     ) -> HubAgentReadResult {
-        self.mark_for("", agent_id, terminal_epoch, read_through, within, permission)
+        self.mark_for(
+            "",
+            agent_id,
+            terminal_epoch,
+            read_through,
+            within,
+            permission,
+        )
     }
 
     fn mark_for(

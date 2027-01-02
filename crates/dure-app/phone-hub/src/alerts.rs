@@ -13,9 +13,13 @@ use serde::{Deserialize, Serialize};
 /// background wakes once a phone checks which alerts still stand, and avoid
 /// waking the phone that just answered an alert (#5689).
 pub trait AlertWakeObserver: Send + Sync {
-    /// The phone `device_id` just received a fresh catalog from this computer
-    /// (from the app or the notification service extension).
-    fn phone_read_catalog(&self, _device_id: &str) {}
+    /// The phone `device_id` received a catalog whose read began at `asked_at`
+    /// (before the snapshot was taken), from the app or notification extension.
+    fn phone_read_catalog(&self, _device_id: &str, _asked_at: std::time::Instant) {}
+
+    /// The phone `device_id` received this computer's own personal workspace
+    /// first-page DM `recent` list whose read began at `asked_at`.
+    fn phone_read_personal(&self, _device_id: &str, _asked_at: std::time::Instant) {}
 
     /// Marks that `device_id` is answering a terminal approval or question
     /// before the write reaches the PTY so a concurrent watch transition does

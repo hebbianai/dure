@@ -119,6 +119,7 @@ pub(super) fn serve(
         }
 
         HubRequest::Catalog => {
+            let asked_at = std::time::Instant::now();
             let mut catalog = hub.source.catalog();
             if let Some(key_asks) = hub.key_asks {
                 key_asks.serve(&mut catalog);
@@ -212,7 +213,7 @@ pub(super) fn serve(
             if try_write_frame(&mut tls, framed, "session_list")
                 && let Some(wakes) = hub.alert_wakes
             {
-                wakes.phone_read_catalog(&device.device_id);
+                wakes.phone_read_catalog(&device.device_id, asked_at);
             }
         }
 
@@ -861,7 +862,13 @@ pub(super) fn serve(
                 && !device.device_id.is_empty())
             .then(|| {
                 hub.alert_wakes.map(|wakes| {
-                    TerminalAnswerGuard::begin(wakes, &device.device_id, &session_id, &attention_id, true)
+                    TerminalAnswerGuard::begin(
+                        wakes,
+                        &device.device_id,
+                        &session_id,
+                        &attention_id,
+                        true,
+                    )
                 })
             })
             .flatten();
@@ -880,8 +887,7 @@ pub(super) fn serve(
             );
             if let Some(guard) = answer_guard.take() {
                 guard.finish(
-                    result.state
-                        == dure_hub_protocol::conversation::AgentPromptState::WrittenToPty,
+                    result.state == dure_hub_protocol::conversation::AgentPromptState::WrittenToPty,
                 );
             }
             let answered = conversation::PhoneAnswered {
@@ -907,7 +913,13 @@ pub(super) fn serve(
                 && !device.device_id.is_empty())
             .then(|| {
                 hub.alert_wakes.map(|wakes| {
-                    TerminalAnswerGuard::begin(wakes, &device.device_id, &session_id, &attention_id, false)
+                    TerminalAnswerGuard::begin(
+                        wakes,
+                        &device.device_id,
+                        &session_id,
+                        &attention_id,
+                        false,
+                    )
                 })
             })
             .flatten();
@@ -926,8 +938,7 @@ pub(super) fn serve(
             );
             if let Some(guard) = answer_guard.take() {
                 guard.finish(
-                    result.state
-                        == dure_hub_protocol::conversation::AgentPromptState::WrittenToPty,
+                    result.state == dure_hub_protocol::conversation::AgentPromptState::WrittenToPty,
                 );
             }
             let answered = conversation::PhoneAnswered {
@@ -999,9 +1010,30 @@ pub(super) fn serve(
         HubRequest::PersonalQueryV1 { box_id } => {
             if let Some(own) = hub.personal {
                 let query = personal_wire::read_query(&mut tls);
+                let asks_own_recent_dms = hub.box_route(&box_id) == conversation::BoxRoute::Local
+                    && matches!(
+                        &query,
+                        Ok(dure_hub_protocol::personal::PersonalQuery::Recent {
+                            kinds,
+                            after: None,
+                            ..
+                        }) if kinds.contains(&dure_hub_protocol::personal::PersonalKind::Dm)
+                    );
+                let asked_at = std::time::Instant::now();
                 let keeper = hub.messages_of(own, &box_id, None);
                 let answer = personal::answer_query(keeper.as_deref().map_err(|why| *why), query);
-                write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
+                let has_result = matches!(
+                    &answer.outcome,
+                    dure_hub_protocol::personal::PersonalOutcome::Result(doc)
+                        if doc.get("answer").is_some()
+                );
+                if try_write_frame(&mut tls, personal_wire::encode_answer(&answer), "message")
+                    && asks_own_recent_dms
+                    && has_result
+                    && let Some(wakes) = hub.alert_wakes
+                {
+                    wakes.phone_read_personal(&device.device_id, asked_at);
+                }
             }
         }
         HubRequest::PersonalCommandV1 { box_id } => {

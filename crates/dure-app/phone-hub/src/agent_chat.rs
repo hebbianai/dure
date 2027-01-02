@@ -366,8 +366,12 @@ pub(crate) fn answer_request_for_device(
     impl Drop for ChatAnswerGuard<'_> {
         fn drop(&mut self) {
             if !self.finished {
-                self.wakes
-                    .finish_chat_answer(self.device_id, self.agent_id, self.request_id, false);
+                self.wakes.finish_chat_answer(
+                    self.device_id,
+                    self.agent_id,
+                    self.request_id,
+                    false,
+                );
             }
         }
     }
@@ -383,7 +387,8 @@ pub(crate) fn answer_request_for_device(
         let mut answer_guard = answered_request_id
             .filter(|_| !device_id.is_empty() && route(box_id) == BoxRoute::Local)
             .and_then(|request_id| {
-                alert_wakes.map(|wakes| ChatAnswerGuard::begin(wakes, device_id, agent_id, request_id))
+                alert_wakes
+                    .map(|wakes| ChatAnswerGuard::begin(wakes, device_id, agent_id, request_id))
             });
         let result = match admit(box_id) {
             Ok(_) if !valid_action_id(action_id) => HubAgentChatActionResult::refused(
