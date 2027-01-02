@@ -4,6 +4,7 @@
   "prefix": "git_read:",
   "codes": [
     "reader_missing",
+    "reader_blocked",
     "timed_out",
     "output_too_large",
     "reader_failed",

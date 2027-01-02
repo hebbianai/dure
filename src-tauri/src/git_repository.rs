@@ -8,6 +8,8 @@ use std::time::Duration;
 pub enum RepositoryStatus {
     Repository,
     NotRepository,
+    /// Windows refuses to run Git.
+    Blocked,
     Unknown { detail: String },
 }
 
@@ -54,6 +56,7 @@ fn observe(command: &CommandSpec, timeout: Duration) -> RepositoryStatus {
             &String::from_utf8_lossy(&output.stdout),
             &String::from_utf8_lossy(&output.stderr),
         ),
+        Err(hebbian_bounded_process::CommandFailure::Blocked) => RepositoryStatus::Blocked,
         Err(error) => RepositoryStatus::Unknown {
             detail: format!("Git repository check failed: {}", error.stage()),
         },

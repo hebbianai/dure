@@ -12,9 +12,10 @@ use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
-    ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DISABLED_BY_POLICY, ERROR_BROKEN_PIPE,
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION,
+    GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    STATUS_SYSTEM_INTEGRITY_POLICY_VIOLATION, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -127,10 +128,7 @@ fn spawn_suspended(specification: &CommandSpec) -> Result<SpawnedProcess, Comman
     if created == 0 {
         // Read before anything else can set it. A working folder that is
         // missing has a code of its own.
-        return Err(match unsafe { GetLastError() } {
-            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => CommandFailure::ProgramNotFound,
-            _ => CommandFailure::Spawn,
-        });
+        return Err(not_started(unsafe { GetLastError() }));
     }
 
     drop(attributes);
@@ -157,6 +155,25 @@ fn spawn_suspended(specification: &CommandSpec) -> Result<SpawnedProcess, Comman
         stdout,
         stderr,
     })
+}
+
+fn not_started(error: u32) -> CommandFailure {
+    match error {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => CommandFailure::ProgramNotFound,
+        ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION | ERROR_ACCESS_DISABLED_BY_POLICY => {
+            CommandFailure::Blocked
+        }
+        _ => CommandFailure::Spawn,
+    }
+}
+
+/// A program that may start can need a file that may not be loaded, as Git's
+/// does. Windows then ends it with this status before it runs.
+fn ended(status: ExitStatus) -> Result<ExitStatus, CommandFailure> {
+    if status.code() == Some(STATUS_SYSTEM_INTEGRITY_POLICY_VIOLATION) {
+        return Err(CommandFailure::Blocked);
+    }
+    Ok(status)
 }
 
 fn inheritable_input(file: &File) -> Result<OwnedHandle, CommandFailure> {
@@ -399,7 +416,9 @@ impl SupervisedProcess for OwnedWindowsProcess {
         }
         .map_err(|_| CommandFailure::Cleanup)?;
         self.finished = true;
-        self.status.ok_or(CommandFailure::ProcessWait)
+        self.status
+            .ok_or(CommandFailure::ProcessWait)
+            .and_then(ended)
     }
 }
 
@@ -635,6 +654,21 @@ mod tests {
             command_line,
             r#""C:\Program Files\probe.exe" plain "space here" quote\"here "trailing \\""#
         );
+    }
+
+    #[test]
+    fn a_program_that_windows_blocks_is_told_from_one_that_fails() {
+        assert_eq!(not_started(4551), CommandFailure::Blocked);
+        assert_eq!(not_started(1260), CommandFailure::Blocked);
+        assert_eq!(not_started(5), CommandFailure::Spawn);
+
+        let mut blocked = CommandSpec::new("cmd.exe");
+        blocked.args(["/d", "/c", "exit -1058471934"]);
+        let mut failed = CommandSpec::new("cmd.exe");
+        failed.args(["/d", "/c", "exit 1"]);
+        let run = |command| crate::run(command, Duration::from_secs(30), 1024);
+        assert_eq!(run(&blocked).unwrap_err(), CommandFailure::Blocked);
+        assert_eq!(run(&failed).unwrap().status.code(), Some(1));
     }
 
     #[derive(Default)]

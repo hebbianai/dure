@@ -64,6 +64,7 @@ export const panels: Record<string, string> = {
 	"panels.mobile.copyScreen": "复制截图路径",
 	"panels.mobile.screenCopied": "已复制截图路径。请粘贴到与智能体的对话中。",
 	"panels.git.availability.missing": "尚未安装 Git",
+	"panels.git.availability.blocked": "Windows 在此电脑上阻止了 Git。请查看 Windows 安全中心中的智能应用控制。",
 	"panels.git.availability.checking": "正在检查 Git…",
 	"panels.git.availability.unknown": "无法确认 Git 是否可用",
 	"panels.git.availability.local": "源代码管理和专用 worktree 需要 Git。你仍然可以打开文件夹、编辑文件和使用终端。",

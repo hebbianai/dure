@@ -261,7 +261,9 @@ impl MoveProbe {
             .await
             .map_err(|(failure, errno)| {
                 let reason = match failure {
-                    CommandFailure::Spawn | CommandFailure::ProgramNotFound => ProbeFailure::Spawn,
+                    CommandFailure::Spawn
+                    | CommandFailure::ProgramNotFound
+                    | CommandFailure::Blocked => ProbeFailure::Spawn,
                     CommandFailure::Timeout(_) => ProbeFailure::TimedOut,
                     CommandFailure::OutputLimit => ProbeFailure::OutputLimit,
                     _ => ProbeFailure::Unreadable,

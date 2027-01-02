@@ -125,6 +125,8 @@ impl Budget {
 pub enum ReadFailure {
     /// git is not installed, or not on `PATH`.
     ReaderMissing,
+    /// Windows refuses to run git ([`CommandFailure::Blocked`]).
+    ReaderBlocked,
     /// The read's deadline passed before or during this command.
     TimedOut,
     /// The command printed more than the budget allows.
@@ -148,6 +150,7 @@ impl ReadFailure {
     pub fn code(&self) -> Option<&'static str> {
         match self {
             Self::ReaderMissing => Some("reader_missing"),
+            Self::ReaderBlocked => Some("reader_blocked"),
             Self::TimedOut => Some("timed_out"),
             Self::OutputTooLarge => Some("output_too_large"),
             Self::ReaderFailed => Some("reader_failed"),
@@ -377,6 +380,7 @@ impl GitReader {
             run(&command, remaining, self.budget.output_limit).map_err(
                 |failure| match failure {
                     CommandFailure::ProgramNotFound => ReadFailure::ReaderMissing,
+                    CommandFailure::Blocked => ReadFailure::ReaderBlocked,
                     CommandFailure::Timeout(_) => ReadFailure::TimedOut,
                     CommandFailure::OutputLimit => ReadFailure::OutputTooLarge,
                     _ => ReadFailure::ReaderFailed,
@@ -451,6 +455,7 @@ mod tests {
             .collect();
         let printed: Vec<String> = [
             ReadFailure::ReaderMissing,
+            ReadFailure::ReaderBlocked,
             ReadFailure::TimedOut,
             ReadFailure::OutputTooLarge,
             ReadFailure::ReaderFailed,

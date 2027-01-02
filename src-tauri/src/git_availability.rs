@@ -12,6 +12,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 pub enum GitAvailability {
     Available,
     Missing,
+    Blocked,
     Unknown { detail: String },
 }
 
@@ -57,6 +58,7 @@ fn observe_local(command: &CommandSpec, timeout: Duration) -> GitAvailability {
         ),
         #[cfg(windows)]
         Err(hebbian_bounded_process::CommandFailure::ProgramNotFound) => GitAvailability::Missing,
+        Err(hebbian_bounded_process::CommandFailure::Blocked) => GitAvailability::Blocked,
         Err(error) => GitAvailability::Unknown {
             detail: format!("Git availability check failed: {}", error.stage()),
         },

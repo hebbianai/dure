@@ -64,6 +64,7 @@ export const panels: Record<string, string> = {
 	"panels.mobile.copyScreen": "スクリーンショットのパスをコピー",
 	"panels.mobile.screenCopied": "パスをコピーしました。エージェントとの会話に貼り付けてください。",
 	"panels.git.availability.missing": "Gitがインストールされていません",
+	"panels.git.availability.blocked": "Windows がこのコンピューターで Git をブロックしています。Windows セキュリティのスマート アプリ コントロールを確認してください。",
 	"panels.git.availability.checking": "Gitを確認中…",
 	"panels.git.availability.unknown": "Gitが利用可能か確認できませんでした",
 	"panels.git.availability.local": "ソース管理と専用worktreeにはGitが必要です。フォルダーを開く、ファイルを編集する、ターミナルを使う操作は引き続き利用できます。",
