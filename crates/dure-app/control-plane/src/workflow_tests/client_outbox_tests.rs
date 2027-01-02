@@ -634,6 +634,9 @@ async fn a_run_started_from_a_computer_leaves_its_results_for_that_agent() {
 
 #[tokio::test]
 async fn a_quiet_child_reaches_its_linked_parent_once_and_still_finishes() {
+    use super::child_result_policy_tests::set_policy;
+    use crate::agent_runtime_transition_apply::left_work::QUIET_WAIT;
+
     let (_root, state, _, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
     let read = || {
@@ -655,9 +658,23 @@ async fn a_quiet_child_reaches_its_linked_parent_once_and_still_finishes() {
         .await
         .unwrap()
         .unwrap();
-    let since = crate::now_ms().unwrap() - 8_000_000;
-    report_quiet_child(&state, &host, since);
     let mut deliveries = ChildResultDeliveries::new(&state);
+    let since = crate::now_ms().unwrap() - 12_000_000;
+    report_quiet_child(&state, &host, since);
+    QUIET_WAIT
+        .scope(
+            Some(true),
+            child_result_delivery::tick(&state, &mut deliveries),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap()["entries"], json!([]));
+
+    report_quiet_child(&state, &host, since + 4_000_000);
+    set_policy(&state, &child, "none").await;
+    quiet_pass(&state, &mut deliveries).await;
+    assert_eq!(read().await.unwrap()["entries"], json!([]));
+    set_policy(&state, &child, "attention").await;
     quiet_pass(&state, &mut deliveries).await;
     assert!(!state.run_links.is_settled(&child.operation_id));
     let page = read().await.unwrap();
@@ -686,7 +703,8 @@ async fn a_quiet_child_reaches_its_linked_parent_once_and_still_finishes() {
 
     // The next wait in the same turn has its own ID. If the parent is
     // offline, the completed turn takes the place of the obsolete warning.
-    report_quiet_child(&state, &host, since + 4_000_000);
+    set_policy(&state, &child, "all").await;
+    report_quiet_child(&state, &host, since + 8_000_000);
     quiet_pass(&state, &mut restarted).await;
     let again = read().await.unwrap();
     assert_eq!(again["entries"][0]["content"]["outcome"], "quiet");
