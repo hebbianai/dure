@@ -447,6 +447,7 @@ export const ko: Record<string, string> = {
   "home.quiet.one": "{computer}에서 응답이 없습니다",
   "home.quiet.many": "컴퓨터 {count}대에서 응답이 없습니다",
   "home.quiet.forgetHint": "설정 › 컴퓨터에서 잊을 수 있습니다.",
+  "settings.reset.closesDure": "끝나면 Dure가 닫힙니다.",
   "settings.security.approvalBiometric": "승인 시 생체 인증",
   "settings.security.alertDetails": "알림에 에이전트 내용 표시",
   "settings.security.enableApprovalBiometricReason": "승인 시 생체 인증을 켜려면 확인하세요",
