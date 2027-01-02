@@ -38,6 +38,8 @@ const CHOICE: &str = "phone-hub-team.json";
 const TRIAL: &str = "phone-hub-team-trial.json";
 const PERSONAL: &str = "phone-hub-personal.json";
 const VERSION: u16 = 1;
+/// An older backend must read an on for the protected host as off.
+const PROTECTED_VERSION: u16 = 2;
 
 /// What may offer the switch to a person here.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -81,17 +83,27 @@ pub(super) enum OfferedBy {
     Trial,
 }
 
+/// Which host the person allowed to serve. The trial offer and the old
+/// personal choice always use version 1.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Choice {
+    #[default]
+    Off,
+    Trial,
+    Protected,
+}
+
 /// The switch as it stands.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct TeamSwitch {
     pub(super) offered: Option<OfferedBy>,
-    pub(super) chosen: bool,
+    pub(super) choice: Choice,
 }
 
 impl TeamSwitch {
     /// Members may reach this computer, and its app shows the team space.
     pub(super) fn on(self) -> bool {
-        self.offered.is_some() && self.chosen
+        self.offered.is_some() && self.choice != Choice::Off
     }
 }
 
@@ -134,9 +146,13 @@ impl SwitchHome {
     }
 
     pub(super) fn read(&self, _lock: &HostLock) -> TeamSwitch {
-        let offered = self.offered(self.said(TRIAL) == Some(true));
-        let chosen = self.said(CHOICE) == Some(true);
-        TeamSwitch { offered, chosen }
+        let offered = self.offered(self.said(TRIAL) == Some((VERSION, true)));
+        let choice = match self.said(CHOICE) {
+            Some((VERSION, true)) => Choice::Trial,
+            Some((PROTECTED_VERSION, true)) => Choice::Protected,
+            _ => Choice::Off,
+        };
+        TeamSwitch { offered, choice }
     }
 
     /// Who offers the switch, with a maintainer's offer or without.
@@ -148,42 +164,46 @@ impl SwitchHome {
     }
 
     /// Keeps what the person chose, over whatever was there.
-    pub(super) fn choose(&self, _lock: &HostLock, on: bool) -> Result<(), ControlPlaneError> {
-        self.say(CHOICE, on)
+    pub(super) fn choose(&self, _lock: &HostLock, choice: Choice) -> Result<(), ControlPlaneError> {
+        let version = match choice {
+            Choice::Protected => PROTECTED_VERSION,
+            Choice::Trial | Choice::Off => VERSION,
+        };
+        self.say(CHOICE, choice != Choice::Off, version)
     }
 
     /// Keeps a maintainer's offer to this computer, or takes it back. What
     /// the person chose stays.
     pub(super) fn offer_trial(&self, _lock: &HostLock, on: bool) -> Result<(), ControlPlaneError> {
-        self.say(TRIAL, on)
+        self.say(TRIAL, on, VERSION)
     }
 
     /// Whether an older app turned the personal workspace on here. Nothing
     /// writes this any more.
     pub(super) fn personal(&self, _lock: &HostLock) -> bool {
-        self.said(PERSONAL) == Some(true)
+        self.said(PERSONAL) == Some((VERSION, true))
     }
 
     /// Keeps what could not be kept when it was stopped, where it can be now.
     pub(super) fn keep_stopped(&self, lock: &HostLock, unsaved: &mut Unsaved) {
-        unsaved.choice = unsaved.choice && self.choose(lock, false).is_err();
+        unsaved.choice = unsaved.choice && self.choose(lock, Choice::Off).is_err();
         unsaved.trial = unsaved.trial && self.offer_trial(lock, false).is_err();
     }
 
-    fn said(&self, name: &str) -> Option<bool> {
+    fn said(&self, name: &str) -> Option<(u16, bool)> {
         let bytes = private_record::read(&self.dure_home.join(name)).ok()??;
         let here = home_identity(&self.dure_home).ok()?;
         serde_json::from_slice::<Said>(&bytes)
             .ok()
-            .filter(|said| said.team_switch_version == VERSION && said.home.is(here))
-            .map(|said| said.on)
+            .filter(|said| said.home.is(here))
+            .map(|said| (said.team_switch_version, said.on))
     }
 
-    fn say(&self, name: &str, on: bool) -> Result<(), ControlPlaneError> {
+    fn say(&self, name: &str, on: bool, version: u16) -> Result<(), ControlPlaneError> {
         private_record::write(
             &self.dure_home.join(name),
             &Said {
-                team_switch_version: VERSION,
+                team_switch_version: version,
                 on,
                 home: home_identity(&self.dure_home)?,
             },
@@ -195,7 +215,7 @@ impl SwitchHome {
 impl super::PhoneHubService {
     /// Seed the record that an older backend left before hosting starts.
     pub(crate) fn seed_personal_choice(&self, on: bool) {
-        self.switch.say(PERSONAL, on).unwrap();
+        self.switch.say(PERSONAL, on, VERSION).unwrap();
     }
 }
 

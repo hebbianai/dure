@@ -11,6 +11,7 @@ import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation, DirectConversationsState } from "@/lib/team/direct/directConversations";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
 	type ListAgent,
 	type WorkConversationList,
@@ -19,6 +20,7 @@ import {
 	workRowName,
 } from "@/lib/work/conversationList";
 import { workListAgents } from "@/lib/work/workListAgents";
+import { teammateQuestionsByRow } from "@/lib/work/unreadAsCounted";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { unlistedChatWaits, waitingStarts, workNeedsPerson } from "@/lib/work/workNeedsPerson";
 import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
@@ -50,6 +52,7 @@ export function readWorkConversationList(
 		waitingStarts(failed, directs, state.agents),
 		failed.starts,
 		unlistedChatWaits(state.structuredAgentRuntimeTiers, directs, state.agents),
+		teammateQuestionsByRow(useTeamUnread.getState().teammateQuestions),
 	);
 }
 

@@ -289,6 +289,7 @@ describe("push-gate-scope", () => {
       "app-core",
       "desktop",
     ]);
+    expect(classifyChangedPaths(["src/lib/platform/errorReportValues.json"])).toEqual(["desktop", "frontend"]);
   });
 
   it("gates the generated Dure app contract only through its exact consumers", () => {

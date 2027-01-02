@@ -20,7 +20,13 @@ interface Row {
 	messagesWithdrawn?: boolean;
 	messagesReceived?: boolean;
 	messagesUnconfirmed?: boolean;
+	text?: string;
 }
+
+/** What a watch tells of a message of `conversation`. */
+const told = (event: "posted" | "edited" | "deleted", conversation: string) => ({
+	event, conversation, id: `msg-${conversation}`, seq: 1, author: `prn-${conversation}`, body: "hi", createdAtMs: 1,
+});
 
 /** A backend with a list, as `hub_personal` passes
  * its answers on. */
@@ -46,7 +52,7 @@ function backend(name: string, rows: Row[] = []) {
 		held: 0,
 		calls: undefined as unknown as PersonalCalls & FileCalls,
 		/** The held watch tells of something new, or ends with the connection. */
-		tell: async (gap = false, quiet = false) => {
+		tell: async (gap = false, quiet = false, events: readonly object[] = gap || quiet ? [] : [{ event: "members" }]) => {
 			// One that answered just now is watched again a little later.
 			if (watches.length === 0) await vi.advanceTimersByTimeAsync(1_000);
 			const waiting = watches.splice(0);
@@ -56,7 +62,7 @@ function backend(name: string, rows: Row[] = []) {
 					resolve({
 						answer: {
 							answer: "watched",
-							with: { gap, events: gap || quiet ? [] : [{ seq: 1, event: { event: "members" } }], cursor: `k${++cursor}` },
+							with: { gap, events, cursor: `k${++cursor}` },
 						},
 					});
 			}
@@ -67,7 +73,9 @@ function backend(name: string, rows: Row[] = []) {
 	const watches: { resolve(page: unknown): void; reject(error: unknown): void }[] = [];
 	there.calls = {
 		query: async (query) => {
-			const { after, limit, read } = query as { after?: { atMs: number }; limit: number; read: string };
+			const { after, limit = 1, read, agentId } = query as {
+				after?: { atMs: number }; limit?: number; read: string; agentId?: string;
+			};
 			there.queries.push(query as Record<string, unknown>);
 			if (there.down) throw UNREACHED;
 			if (read === "search")
@@ -90,15 +98,16 @@ function backend(name: string, rows: Row[] = []) {
 						},
 					},
 				};
-			if (read !== "recent") return { answer: { answer: "messages", with: { messages: [], more: false } } };
-			const later = [...there.rows].sort((a, b) => b.atMs - a.atMs).filter((row) => !after || row.atMs < after.atMs);
+			if (read !== "recent" && read !== "direct_with") return { answer: { answer: "messages", with: { messages: [], more: false } } };
+			const later = [...there.rows].sort((a, b) => b.atMs - a.atMs)
+				.filter((row) => agentId === undefined ? !after || row.atMs < after.atMs : agentId === `agent-${row.conversation}`);
 			const page = later.slice(0, limit);
 			const last = page[page.length - 1];
 			return {
 				answer: {
 					answer: "recent",
 					with: {
-						items: page.map(({ conversation, atMs, seq = 1, unread = 0, asking, kind = "dm", mine, messagesWithdrawn, messagesReceived, messagesUnconfirmed }) => ({
+						items: page.map(({ conversation, atMs, seq = 1, unread = 0, asking, kind = "dm", mine, messagesWithdrawn, messagesReceived, messagesUnconfirmed, text = "hi" }) => ({
 							conversation,
 							kind,
 							with: [{ principal: `prn-${conversation}`, kind: "agent", agentId: `agent-${conversation}`, name: conversation }],
@@ -106,7 +115,7 @@ function backend(name: string, rows: Row[] = []) {
 								seq,
 								atMs: Math.min(atMs, there.shownBy),
 								author: mine ? `prn-me-${name}` : `prn-${conversation}`,
-								text: "hi",
+								text,
 								files: 0,
 							},
 							unread,
@@ -674,6 +683,172 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	describe.each([["that finds one conversation", true], ["from before it could", undefined]] as const)("on a backend %s", (_, directWith) => {
+		/** 50 on the newest page, and three older ones: one asks. Then `last`
+		 * more, of which the list read what fits on its second page. */
+		const asked = async (last = 0) => {
+			const old: Row = { conversation: "old", atMs: 120, asking: 1 };
+			const build = backend("build", [
+				...Array.from({ length: 50 }, (_, i) => ({ conversation: `new-${i}`, atMs: 1_000 - i })),
+				{ conversation: "before", atMs: 130 },
+				old,
+				{ conversation: "after", atMs: 110 },
+				...Array.from({ length: last }, (_, i) => ({ conversation: `last-${i}`, atMs: 100 - i })),
+			]);
+			build.says = { ...build.says, directWith } as WorkspaceStatus;
+			const { made } = list({ build });
+			made.setSources(sources("build"));
+			const stop = made.watch();
+			await settle();
+			await made.more();
+			expect(made.getState()).toMatchObject({ asking: 1, rows: { length: Math.min(53 + last, 100) } });
+			build.queries.length = 0;
+			const shown = () => made.getState().rows.find((row) => row.conversation === "old");
+			return { build, made, stop, old, shown };
+		};
+		/** The rows beyond the newest page. */
+		const older = (made: Awaited<ReturnType<typeof asked>>["made"]) =>
+			made.getState().rows.slice(50).map((row) => row.conversation);
+		const check = directWith
+			? { read: "direct_with", agentId: "agent-old" }
+			: { read: "recent", kinds: ["dm"], after: { atMs: 951, conversation: "new-49" }, limit: 50 };
+		const newestPage = { read: "recent", kinds: ["dm"], limit: 50 };
+
+		it("closes an older conversation's question with one request, and keeps the other older ones", async () => {
+			const { build, made, stop, old, shown } = await asked();
+			old.asking = 0;
+			await build.tell(false, false, [told("edited", "old")]);
+			expect(shown()?.asking ?? 0).toBe(0);
+			expect(made.getState().asking).toBe(0);
+			expect(older(made)).toEqual(["before", "old", "after"]);
+			expect(build.queries).toEqual([newestPage, check]);
+			stop();
+		});
+
+		it.each([told("deleted", "old"), { event: "purged", conversation: "old", through: 1 }])("checks an older row after $event", async (event) => {
+			const { build, made, stop, old } = await asked();
+			old.asking = 0;
+			await build.tell(false, false, [event]);
+			expect(made.getState().asking).toBe(0);
+			expect(build.queries).toEqual([newestPage, check]);
+			stop();
+		});
+
+		it("checks an open question again after a gap", async () => {
+			const { build, made, stop, old, shown } = await asked();
+			old.asking = 0;
+			await build.tell(true);
+			expect(shown()).toBeDefined();
+			expect(made.getState().asking).toBe(0);
+			expect(build.queries).toEqual([newestPage, check]);
+			stop();
+		});
+
+		it("asks nothing more where no older row changed, and once for a row told of twice", async () => {
+			const { build, made, stop } = await asked();
+			const before = made.getState().rows;
+			for (const event of [
+				told("edited", "new-3"),
+				told("edited", "not-listed"),
+				told("posted", "new-3"),
+				{ event: "members" },
+				{ event: "reacted", conversation: "old", seq: 1, reactions: [] },
+				{ event: "entered", conversation: "old", principal: "prn-old" },
+				{ event: "left", conversation: "old", principal: "prn-old" },
+				{ event: "conversation", id: "old", kind: "dm", visibility: "private", createdAtMs: 1, lastSeq: 1 },
+				{ event: "later", conversation: "old" },
+			]) {
+				build.queries.length = 0;
+				await build.tell(false, false, [event]);
+				expect(build.queries, event.event).toEqual([newestPage]);
+			}
+			build.queries.length = 0;
+			await build.tell(false, false, [told("edited", "old"), told("edited", "old")]);
+			expect(build.queries).toEqual([newestPage, check]);
+			expect(made.getState().rows).toEqual(before);
+			stop();
+		});
+
+		it("asks once for a conversation that a new message moved to the top", async () => {
+			const { build, made, stop, old } = await asked();
+			Object.assign(old, { asking: 0, atMs: 2_000, seq: 2 });
+			await build.tell(false, false, [told("edited", "old"), told("posted", "old")]);
+			expect(made.getState().rows[0]).toMatchObject({ conversation: "old", newest: { seq: 2 } });
+			expect(made.getState().rows).toHaveLength(53);
+			expect(build.queries).toEqual([newestPage]);
+			stop();
+		});
+
+		it("checks a row whose change is told while another read runs", async () => {
+			const { build, made, stop, old } = await asked(60);
+			const { query } = build.calls;
+			let answer = () => {};
+			build.calls.query = async (request) => {
+				const page = await query(request);
+				await new Promise<void>((resolve) => { answer = resolve; });
+				return page;
+			};
+			const reading = made.more();
+			await settle();
+			build.calls.query = query;
+			old.asking = 0;
+			await build.tell(false, false, [told("edited", "old")]);
+			expect(made.getState().asking).toBe(1);
+			answer();
+			await reading;
+			await settle();
+			expect(made.getState()).toMatchObject({ asking: 0, more: false, rows: { length: 113 } });
+			stop();
+		});
+
+		it("checks again after a failed check, also a row that waits for nothing", async () => {
+			const { build, made, stop, old, shown } = await asked();
+			old.asking = 0;
+			await build.tell(false, false, [told("edited", "old")]);
+			const { query } = build.calls;
+			let failed = 0;
+			build.calls.query = (request) => {
+				const { read, after } = request as { read: string; after?: unknown };
+				if (failed > 0 || (read !== "direct_with" && !after)) return query(request);
+				failed += 1;
+				return Promise.reject(UNREACHED);
+			};
+			old.text = "changed";
+			await build.tell(false, false, [told("edited", "old")]);
+			expect(failed).toBe(1);
+			expect(shown()?.newest.text).toBe("hi");
+			expect(made.getState().rows).toHaveLength(53);
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(made.getState().sources[0].state).toBe("ready");
+			expect(shown()?.newest.text).toBe("changed");
+			// Told of nothing new, it is not checked again.
+			build.queries.length = 0;
+			await build.tell();
+			expect(build.queries).toEqual([newestPage]);
+			stop();
+		});
+
+		it("checks a question again after its check failed", async () => {
+			const { build, made, stop, old } = await asked();
+			const { query } = build.calls;
+			build.calls.query = vi.fn(query).mockImplementationOnce(query).mockRejectedValueOnce(UNREACHED);
+			old.asking = 0;
+			await build.tell(false, false, [told("edited", "old")]);
+			expect(made.getState().asking).toBe(1);
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(made.getState()).toMatchObject({ asking: 0, sources: [{ state: "ready" }] });
+			stop();
+		});
+
+		it("takes a check that finds nothing as after a gap, and keeps the other older rows", async () => {
+			const { build, made, stop } = await asked();
+			build.rows = build.rows.filter((row) => row.conversation !== "old");
+			await build.tell(false, false, [told("edited", "old")]);
+			expect(older(made)).toEqual(directWith ? ["before", "after"] : ["before", "old", "after"]);
+			stop();
+		});
+	});
+
 	it("refresh a withdrawal, a resend and its receipt after a newer conversation pushes the row past page one", async () => {
 		const mine = { conversation: "mine", atMs: 1, mine: true, messagesWithdrawn: false, messagesReceived: false, messagesUnconfirmed: false };
 		const others = Array.from({ length: 49 }, (_, i) => ({ conversation: `c${i}`, atMs: i + 2 }));
@@ -1117,6 +1292,57 @@ describe("the conversations with the person's agents", () => {
 		await see(true);
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["c"]);
 		stop();
+		expect(told.size).toBe(0);
+	});
+
+	it("keeps watching while hidden when a background watcher holds it, and stops once released", async () => {
+		const here = backend("local", [{ conversation: "a", atMs: 10, unread: 1 }]);
+		const seen = false;
+		const told = new Set<() => void>();
+		const { made } = list(
+			{ local: here },
+			{
+				visibility: {
+					visible: () => seen,
+					onChange: (listener) => {
+						told.add(listener);
+						return () => told.delete(listener);
+					},
+				},
+			},
+		);
+		made.setSources(sources("local"));
+		const stopVisible = made.watch();
+		await settle();
+		expect(here.status).not.toHaveBeenCalled();
+		expect(made.readProgress("local")).toEqual({ started: 0, completed: 0 });
+
+		// A pending kept desktop alert holds a background watch even while hidden.
+		const stopBg = made.watch({ background: true });
+		await settle();
+		expect(made.getState().rows).toHaveLength(1);
+		expect(made.getState().rows[0].unread).toBe(1);
+		expect(made.readProgress("local")).toEqual({ started: 1, completed: 1 });
+
+		// Local heardReadMark does not advance backend readProgress.
+		made.heardReadMark("local", "a", 1);
+		expect(made.readProgress("local")).toEqual({ started: 1, completed: 1 });
+
+		// A read on another device wakes the watch and updates rows while still hidden.
+		here.rows = [{ conversation: "a", atMs: 10, unread: 0 }];
+		await here.tell();
+		await settle();
+		expect(made.getState().rows[0].unread).toBe(0);
+		expect(made.readProgress("local")).toEqual({ started: 2, completed: 2 });
+
+		// Releasing the background watch stops polling while hidden.
+		stopBg();
+		const held = here.held;
+		await here.tell();
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(here.held).toBe(held);
+
+		stopVisible();
 		expect(told.size).toBe(0);
 	});
 

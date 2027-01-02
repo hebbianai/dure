@@ -52,13 +52,14 @@ export function teamChatSwitch({ log, both, backendOf, stopBackend, stepMs }) {
     }
     await openWorkspaces(window);
     await window.waitFor(teamChat(false), "team chat, off");
-    if (await window.find(buttonContaining(words)).catch(() => undefined)) {
+    if (words && await window.find(buttonContaining(words)).catch(() => undefined)) {
       throw new Error(`${window.who.name}: "${words}" is offered while team chat is off`);
     }
     await window.shot("team-chat-off");
     await window.click(teamChat(false), "Team chat");
     await window.waitFor(teamChat(true), "team chat, on");
-    await window.click(buttonContaining(words), words);
+    if (words) await window.click(buttonContaining(words), words);
+    else await closeSettings(window);
   }
 
   /** What the Channels tab shows while team chat is off: that it is, with the

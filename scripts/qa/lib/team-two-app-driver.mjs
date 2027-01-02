@@ -3,7 +3,7 @@
 // WebDriver (tauri-driver and WebKitWebDriver) through its own window, by
 // the words the window shows. A screenshot of both windows is kept at every
 // step, and what both windows show is kept when a step fails.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { hostedByAnApp, startLocalRelay } from "./phone-hub-harness.mjs";
 import { button, buttonContaining, containing, field, inPlans, quoted } from "./team-two-app-selectors.mjs";
 import { teamChatAlerts } from "./team-two-app-alerts.mjs";
 import { teamChatSwitch } from "./team-two-app-switch.mjs";
+import { teammateRun } from "./team-two-app-teammate.mjs";
 
 const [appTree, relayBinary, evidence] = process.argv.slice(2);
 if (!appTree || !relayBinary || !evidence) {
@@ -22,6 +23,7 @@ const STEP_MS = Number(process.env.DURE_QA_STEP_MS || 90_000);
 // #1631: with DURE_QA_ALERTS=1 the run also checks Zoe's chat alerts
 // (team-two-app-alerts.mjs) between the chat and the switch.
 const ALERTS = process.env.DURE_QA_ALERTS === "1";
+const TEAMMATE = process.env.DURE_QA_TEAMMATE === "1";
 const QA_LIB = path.dirname(fileURLToPath(import.meta.url));
 // Under the evidence directory. A run that fails keeps it, so the apps' and
 // backends' own logs stay; the keys in it are test files of this run and
@@ -128,6 +130,9 @@ class Window {
       capabilities: { alwaysMatch: { "tauri:options": { application } } },
     }, false);
     this.session = session.sessionId;
+    if (TEAMMATE) {
+      await this.call("POST", "/window/rect", { x: this.who.name === "ada" ? 5 : 1550, y: 30, width: 1480, height: 940 });
+    }
     log(`${this.who.name}: the app is open`);
   }
 
@@ -235,6 +240,7 @@ class Window {
   }
 
   async shot(name) {
+    if (TEAMMATE) return captureDisplay(`${name}-${this.who.name}`);
     const png = await this.call("GET", "/screenshot");
     fs.writeFileSync(path.join(evidence, `${name}-${this.who.name}.png`), Buffer.from(png, "base64"));
   }
@@ -486,9 +492,16 @@ function summary(name, values) {
 }
 
 let step = 0;
+// Both apps fit side by side in the teammate run. Taking one picture of
+// the display avoids waiting for a background WebView to paint again.
+function captureDisplay(label) {
+  execFileSync("import", ["-window", "root", path.join(evidence, `${label}.png`)], { timeout: 10_000 });
+}
+
 async function both(name, windows) {
   step += 1;
   const label = `${String(step).padStart(2, "0")}-${name}`;
+  if (TEAMMATE) return captureDisplay(label);
   for (const window of windows) await window.shot(label).catch((error) => log(`shot failed: ${error.message}`));
 }
 
@@ -510,7 +523,10 @@ const alerts = ALERTS
   : undefined;
 let failed;
 const unfinished = [];
+const zoesTeam = path.join(zoe.env.DURE_HOME, "team");
+let teammate;
 try {
+  if (TEAMMATE) teammate = await teammateRun({ owner, joiner, switches, log, both, backendOf, stopBackend });
   await owner.start();
   await joiner.start();
   await both("open", windows);
@@ -529,6 +545,45 @@ try {
     }
   }
 
+  if (teammate) await teammate.invite();
+  else await inviteToHarbor();
+  await admit(teammate?.workspace ?? "Harbor");
+  if (teammate) await teammate.exchange();
+  else await chatInHarbor();
+
+  const before = filesUnder(zoesTeam);
+  log(`Zoe's team files before the removal: ${JSON.stringify(before)}`);
+  // Without keys before, "no key left" after would prove nothing.
+  if (!before.some((file) => file.startsWith("qa-keys/"))) throw new Error("Zoe's app holds no test key before the removal");
+  if (teammate) await teammate.endAccess();
+  else await removeFromHarbor();
+  await both("removed", windows);
+  await checkRemoval();
+  if (unfinished.length > 0) throw new Error(`everything else passed; not done: ${unfinished.join("; ")}`);
+  log("passed");
+} catch (error) {
+  failed = error;
+  await recordFailure(error);
+} finally {
+  for (const window of windows) await window.close();
+  for (const who of [ada, zoe]) await stopBackend(who).catch((error) => log(`${who.name}: ${error.message}`));
+  relay.stop();
+  alerts?.stop();
+  teammate?.stop();
+  // Anything still running may still write there, so its root stays too.
+  if (stopLeftovers() > 0 || failed) {
+    log(`kept this run's root: ${runRoot}`);
+  } else {
+    try {
+      fs.rmSync(runRoot, { recursive: true, force: true });
+    } catch (error) {
+      log(`could not remove this run's root ${runRoot}: ${error.message}`);
+    }
+  }
+}
+if (failed) process.exit(1);
+
+async function inviteToHarbor() {
   // Create: Ada's app founds Harbor on her own backend.
   await start(owner, "Create a workspace");
   await owner.type(field("Workspace name"), "Harbor", "the workspace name");
@@ -539,7 +594,7 @@ try {
   await both("created", windows);
   await owner.click(button("Not now"), "Not now");
   // With a workspace hosted here, the Channels tab shows.
-  await owner.click(button("Channels"), "the Channels tab");
+  await openChannels(owner);
 
   // A channel the invite takes Zoe into.
   await owner.click(button("Create a channel"), "Create a channel");
@@ -556,9 +611,12 @@ try {
   await owner.click(plansChoice, "plans in the invite");
   await owner.waitFor(`${plansChoice}[@aria-checked='true']`, "plans chosen");
   await both("invite-filled", windows);
-  await owner.click(button("Make link"), "Make link");
-  const link = await owner.value(`//*[@role='dialog']//input[starts-with(@value, 'dure-team:') or @readonly]`, "the invite link");
-  if (!link.startsWith("dure-team:")) throw new Error(`not an invite link: ${link}`);
+  await owner.click(button("Create link"), "Create link");
+}
+
+async function admit(workspace) {
+  const link = await owner.value(`//*[@role='dialog']//input[@aria-label='Invite link' and @readonly]`, "the invite link");
+  if (!link.startsWith("dure-team:")) throw new Error("the invite link is missing");
   log(`Ada's app made an invite link of ${link.length} characters`);
   await both("invite-link", windows);
   await owner.click(button("Done"), "Done");
@@ -572,7 +630,8 @@ try {
   await joiner.click(button("Join"), "Join");
 
   // Admit: Ada's app shows Zoe waiting, and the number both apps compute.
-  await owner.click(buttonContaining("Waiting to join"), "the waiting row");
+  // An invitation to ask an agent takes Ada straight to the waiting room.
+  if (!teammate) await owner.click(buttonContaining("Waiting to join"), "the waiting row");
   await owner.waitFor(containing("Test build · number"), "the owner's test number");
   const ownersNumber = (await owner.text(containing("Test build · number"))).replace(/\D/g, "");
   await joiner.waitFor(containing("Read this number to Ada"), "the joiner's number");
@@ -588,11 +647,19 @@ try {
   await both("admitted", windows);
   await owner.click(`//*[@role='dialog']//button[normalize-space(.)='Close']`, "Close the waiting dialog");
   await joiner.click(button("Ada said it matched"), "Ada said it matched");
-  await joiner.waitFor(containing("You're in Harbor"), "You're in Harbor");
+  await joiner.waitFor(containing(`You're in ${workspace}`), `You're in ${workspace}`);
   await both("joined", windows);
-  await joiner.click(button("Open Harbor"), "Open Harbor");
-  await joiner.click(button("Channels"), "the Channels tab");
+  await joiner.click(button(`Open ${workspace}`), `Open ${workspace}`);
+  await openChannels(joiner);
+}
 
+async function openChannels(window) {
+  // In a new profile only Work is pinned to the rail.
+  if (!await window.find(button("Channels"))) await window.click(button("More"), "More");
+  await window.click(button("Channels"), "Channels");
+}
+
+async function chatInHarbor() {
   // Chat: both post in plans and each app shows both.
   for (const [window, words] of [[owner, "hello from Ada"], [joiner, "hello from Zoe"]]) {
     if (!(await window.find(inPlans).catch(() => undefined))) {
@@ -639,7 +706,7 @@ try {
       if (!shown || !dropped) {
         log(`${window.who.name}: no removed line or Zoe's words still there; reading the channel again`);
         await window.click(button("Work"), "the Work tab");
-        await window.click(button("Channels"), "the Channels tab");
+        await openChannels(window);
         const afterRead = await window
           .waitFor(containing("This message was removed."), "the removed line after a fresh read", 15_000)
           .then(() => "shows", () => "does not show");
@@ -693,21 +760,18 @@ try {
     fs.writeFileSync(path.join(evidence, "latency.json"), JSON.stringify({ adaToZoe, zoeToAda }, null, 2));
     await both("latency", windows);
   }
+}
 
-  // Remove: Ada removes Zoe in Settings → Workspaces.
-  const zoesTeam = path.join(zoe.env.DURE_HOME, "team");
-  const before = filesUnder(zoesTeam);
-  log(`Zoe's team files before the removal: ${JSON.stringify(before)}`);
-  // Without keys before, "no key left" after would prove nothing.
-  if (!before.some((file) => file.startsWith("qa-keys/"))) throw new Error("Zoe's app holds no test key before the removal");
+async function removeFromHarbor() {
   await openSettings(owner);
   await owner.click(button("Workspaces"), "Workspaces");
   await both("settings", windows);
   await owner.click(`(${containing("Zoe")}/following::button[normalize-space(.)='Remove'])[1]`, "Remove Zoe");
   await owner.click(`//*[@data-slot='inline-confirm']//button[normalize-space(.)='Remove']`, "confirm the removal");
-  await both("removed", windows);
+}
 
-  // Zoe's app finds her removed and keeps nothing of Harbor. What stays is
+async function checkRemoval() {
+  // Zoe's app finds her removed and keeps nothing of the workspace. What stays is
   // her home's own: the records' lock, and the watch cursor key her backend
   // keeps for whatever it hosts, made when its team host opened.
   const homesOwn = new Set(["organizations/.lock", "hosted/cursor-key"]);
@@ -721,11 +785,10 @@ try {
   log(`Zoe's team files after the removal: ${JSON.stringify(left)}`);
   await both("after-removal", windows);
   if (left.some((file) => file.startsWith("qa-keys/"))) throw new Error("a key of Zoe's is left");
-  if (!left.every((file) => homesOwn.has(file))) throw new Error("something of Harbor is left");
-  if (unfinished.length > 0) throw new Error(`everything else passed; not done: ${unfinished.join("; ")}`);
-  log("passed");
-} catch (error) {
-  failed = error;
+  if (!left.every((file) => homesOwn.has(file))) throw new Error("something of the workspace is left");
+}
+
+async function recordFailure(error) {
   log(`failed: ${error.message}`);
   for (const window of windows) {
     await window.shot("failed").catch(() => {});
@@ -751,20 +814,4 @@ try {
       .catch((reason) => `(unreadable: ${reason.message})`);
     fs.writeFileSync(path.join(evidence, `failed-${window.who.name}-team.json`), String(asked));
   }
-} finally {
-  for (const window of windows) await window.close();
-  for (const who of [ada, zoe]) await stopBackend(who).catch((error) => log(`${who.name}: ${error.message}`));
-  relay.stop();
-  alerts?.stop();
-  // Anything still running may still write there, so its root stays too.
-  if (stopLeftovers() > 0 || failed) {
-    log(`kept this run's root: ${runRoot}`);
-  } else {
-    try {
-      fs.rmSync(runRoot, { recursive: true, force: true });
-    } catch (error) {
-      log(`could not remove this run's root ${runRoot}: ${error.message}`);
-    }
-  }
 }
-if (failed) process.exit(1);

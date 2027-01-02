@@ -1,0 +1,102 @@
+import { useState } from "react";
+import { ChoiceGroup } from "@/components/team/TeamChoices";
+import { TeamMessageContent } from "@/components/team/TeamMessageContent";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { useFlowRequest } from "@/components/team/flows/TeamFlowsContext";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { t } from "@/lib/i18n";
+import type { TeamMessage, TeamOutcome } from "@/lib/team/teamModel";
+import { answerWarning, teammateName, teammateQuestion, teammateQuote, visibleTeammateText } from "@/lib/work/teammateText";
+
+/** Mounted per question. Only the owner can move words in either direction.
+ * A late agent answer leaves a reply that the owner started alone. */
+export function WorkTeammateQuestion({
+	agentName, teammate, question, follows, blocked, asked, answer, combined, posts, onAsk, onSend, onDismiss,
+}: {
+	agentName: string;
+	teammate: string;
+	question: string;
+	follows?: string;
+	blocked?: boolean;
+	combined?: boolean;
+	posts?: readonly TeamMessage[];
+	asked: boolean;
+	answer?: string;
+	onAsk(exactPreview: string): Promise<TeamOutcome>;
+	onSend(exactPreview: string): Promise<TeamOutcome>;
+	onDismiss(): void;
+}) {
+	const { busy, notice, run } = useFlowRequest();
+	const [own, setOwn] = useState<string>();
+	const [edited, setEdited] = useState<string>();
+	const name = teammateName(teammate);
+	const agent = teammateName(agentName);
+	const prompt = teammateQuestion(teammate, question);
+	const [chosen, choose] = useState<TeamMessage>();
+	const selected = posts?.find((post) => post.seq === chosen?.seq && post.body === chosen.body);
+	const words = selected?.body ?? answer;
+	const reviewing = asked && words !== undefined && own === undefined;
+	const draft = reviewing ? edited ?? visibleTeammateText(words) : own;
+	const source = reviewing ? t("work.teammate.source", { agent }) : undefined;
+	const outgoing = source ? `${source}\n${draft}` : draft;
+	const warning = draft && answerWarning(draft);
+	const reply = t("work.teammate.reply", { name });
+	return (
+		<section
+			data-slot="work-teammate-question"
+			aria-label={reply}
+			className="grid min-w-0 gap-2 text-xs leading-[18px] wrap-anywhere"
+		>
+			<h3 className="m-0 text-sm font-medium">{t("work.teammate.title", { name })}</h3>
+			{follows && <p className="m-0 whitespace-pre-wrap border-s-2 ps-2 text-muted-foreground">
+				{t("work.teammate.follows", { text: visibleTeammateText(follows) })}
+			</p>}
+			{!asked && <span className="text-muted-foreground">{t("work.teammate.message", { agent })}</span>}
+			<TeamMessageContent body={asked ? teammateQuote(teammate, question) : prompt} literalQuote mentions={[]} viewer="" />
+			{draft !== undefined && (
+				<div className="grid min-w-0 gap-1">
+					{reviewing && combined && <span role="status" className="text-status-warn">{t("work.teammate.combined")}</span>}
+					<span className="font-medium">{reply}</span>
+					{source && <span className="text-muted-foreground">{source}</span>}
+					<Textarea
+						aria-label={reply}
+						value={draft}
+						rows={3}
+						readOnly={busy}
+						onChange={(event) => (reviewing ? setEdited : setOwn)(visibleTeammateText(event.target.value))}
+					/>
+					{warning && <span role="status" className="text-status-warn">{warning}</span>}
+				</div>
+			)}
+			{asked && draft === undefined && <span role="status" className="text-muted-foreground">{t("work.teammate.wait", { agent })}</span>}
+			{blocked && !asked && own === undefined && <span role="status">{t("work.teammate.blocked", { agent })}</span>}
+			{draft === undefined && posts?.map((post) => (
+				<div key={post.id} className="grid gap-1">
+					<p className="m-0 whitespace-pre-wrap">{visibleTeammateText(post.body)}</p>
+					<Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => choose(post)}>
+						{t("work.teammate.choose", { agent })}
+					</Button>
+				</div>
+			))}
+			{notice && <TeamInlineNotice notice={notice} />}
+			<ChoiceGroup label={reply} offered={[prompt, agent, asked, words, own !== undefined]}>
+				{outgoing !== undefined ? (
+					<Button type="button" size="xs" wrap disabled={busy || !draft?.trim()} onClick={() => void run(() => onSend(outgoing))}>
+						{t("work.teammate.send", { name })}
+					</Button>
+				) : !asked && (
+					<Button type="button" size="xs" wrap disabled={busy || blocked} onClick={() => void run(() => onAsk(prompt))}>
+						{t("work.teammate.ask", { agent })}
+					</Button>
+				)}
+				<Button type="button" size="xs" wrap variant="outline" disabled={busy} onClick={() => setOwn(own === undefined ? "" : undefined)}>
+					{own === undefined ? t("work.teammate.myself") : t("common.cancel")}
+				</Button>
+				<Button type="button" size="xs" wrap variant="ghost" disabled={busy} onClick={onDismiss}>
+					{t("work.teammate.dismiss")}
+				</Button>
+			</ChoiceGroup>
+		</section>
+	);
+}

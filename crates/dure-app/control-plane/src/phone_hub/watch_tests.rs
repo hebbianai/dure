@@ -467,6 +467,7 @@ async fn answer_reply_names_the_observed_terminal_only_in_the_notice() {
         1_000_000,
         false,
         shown.reply_target(),
+        shown.answer_turn(1),
     )
     .await;
     let answer = state.phone_hub.notices.store.answer(
