@@ -22,7 +22,6 @@ on:
       - scripts/lib/macos-session-starter.mjs
       - scripts/qa/macos-shared-app-smoke.mjs
       - scripts/sign-session-starter.mjs
-      - src-tauri/src/lib.rs
       - src-tauri/tauri.macos.conf.json
 
 permissions:

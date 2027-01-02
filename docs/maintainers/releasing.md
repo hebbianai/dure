@@ -209,9 +209,12 @@ app's oldest supported macOS (`minimumSystemVersion` in
 and its session starter can share one main executable and macOS lists Dure once
 (once the newly signed executable is committed and releases switch to it). Keep
 this executable minimal: **every change to it requires a new signing run and
-triggers a new macOS Local Network prompt for every user.** In the
-shared-executable layout, the app's own code (`agent_ide_lib`) lives in
-`Contents/Frameworks/libdure_app.dylib` and updates on every release without
+triggers a new macOS Local Network prompt for every user.** macOS also decides
+parts of an app's appearance and runtime behavior from the linked SDK of its
+main executable, which in the shared-executable layout is the signed file's SDK
+(printed by the signing run alongside `minos`) rather than the release build's
+SDK. In the shared-executable layout, the app's own code (`agent_ide_lib`) lives
+in `Contents/Frameworks/libdure_app.dylib` and updates on every release without
 changing the main executable's build UUID.
 
 When the shared executable must change, a maintainer reads its code on `main`,

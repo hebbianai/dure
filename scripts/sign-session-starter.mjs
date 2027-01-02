@@ -11,6 +11,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { signedEntitlements } from "./lib/macos-distribution-verification.mjs";
@@ -20,6 +21,7 @@ import {
 	readAppMinimumSystemVersion,
 	readMachoArchs,
 	readMachoMinos,
+	readMachoSdk,
 } from "./lib/macos-session-starter.mjs";
 import { notarizeAndStaple, withoutNotarization } from "./lib/macos-notarization.mjs";
 import { developerIdTeam } from "./lib/macos-signing-readiness.mjs";
@@ -58,14 +60,132 @@ function assemble(program, app) {
 	fs.mkdirSync(path.join(contents, "MacOS"), { recursive: true });
 	fs.copyFileSync(program, path.join(contents, "MacOS/Dure"));
 	fs.copyFileSync(path.join(source, "bundle/Info.plist"), path.join(contents, "Info.plist"));
-	fs.mkdirSync(path.join(contents, "Resources"));
-	icon(path.join(contents, "Resources/icon.icns"));
+	const resources = path.join(contents, "Resources");
+	fs.mkdirSync(resources);
+	icon(path.join(resources, "icon.icns"));
+	const bundledResources = path.join(source, "bundle/Resources");
+	if (fs.existsSync(bundledResources)) {
+		for (const entry of fs.readdirSync(bundledResources).sort()) {
+			if (!entry.endsWith(".lproj")) continue;
+			const srcStrings = path.join(bundledResources, entry, "InfoPlist.strings");
+			if (!fs.lstatSync(srcStrings).isFile()) continue;
+			const destDir = path.join(resources, entry);
+			fs.mkdirSync(destDir, { recursive: true });
+			const destStrings = path.join(destDir, "InfoPlist.strings");
+			fs.copyFileSync(srcStrings, destStrings);
+			run("plutil", ["-lint", destStrings]);
+		}
+	}
 }
 
-/** It claims nothing, and it starts: run with no launchd job behind it and no
- * service to reach, it ends with status 1. One the system stops at launch ends
- * by a signal. */
-function verify(app) {
+/** Proves the signed executable's app role under Hardened Runtime with the real
+ * Developer ID certificate: a stand-in `Dure.app` (normal release version, no
+ * `LSUIElement`, hardened, zero entitlements) runs a same-identity library and
+ * refuses an ad-hoc library via kernel Library Validation. */
+function verifyAppRole(program, identity) {
+	const temp = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "dure-starter-app-role-"));
+	try {
+		const app = path.join(temp, "Dure.app");
+		const macos = path.join(app, "Contents", "MacOS");
+		const frameworks = path.join(app, "Contents", "Frameworks");
+		fs.mkdirSync(macos, { recursive: true });
+		fs.mkdirSync(frameworks, { recursive: true });
+		const exe = path.join(macos, "dure");
+		fs.copyFileSync(program, exe);
+		fs.chmodSync(exe, 0o755);
+		fs.writeFileSync(
+			path.join(app, "Contents", "Info.plist"),
+			`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key><string>dure</string>
+	<key>CFBundleIdentifier</key><string>io.hebbian.ade</string>
+	<key>CFBundleName</key><string>Dure</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>0.1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>${minSystemVersion}</string>
+</dict>
+</plist>
+`,
+		);
+		const stubSource = path.join(temp, "stub_app.c");
+		fs.writeFileSync(
+			stubSource,
+			`#include <stdio.h>
+#include <stdlib.h>
+void dure_app_run(void) {
+  const char *p = getenv("DURE_SIGN_VERIFY_MARKER");
+  if (!p) exit(91);
+  FILE *f = fopen(p, "wb");
+  if (!f) exit(92);
+  fputs("ok", f);
+  fclose(f);
+}
+`,
+		);
+		const dylib = path.join(frameworks, "libdure_app.dylib");
+		run("/usr/bin/clang", [
+			"-dynamiclib",
+			`-mmacosx-version-min=${minSystemVersion}`,
+			"-install_name",
+			"@executable_path/../Frameworks/libdure_app.dylib",
+			"-o",
+			dylib,
+			stubSource,
+		]);
+
+		// 1. Same Developer ID identity, hardened runtime, zero entitlements: must load and run.
+		run("codesign", ["--force", "--sign", identity, "--options", "runtime", "--timestamp", dylib]);
+		run("codesign", ["--force", "--sign", identity, "--options", "runtime", "--timestamp", app]);
+		run("codesign", ["--verify", "--deep", "--strict", app]);
+		const okMarker = path.join(temp, "ok.txt");
+		const okRun = spawnSync(exe, [], {
+			env: { ...env, DURE_SIGN_VERIFY_MARKER: okMarker },
+			encoding: "utf8",
+			timeout: 15_000,
+		});
+		if (okRun.status !== 0 || !fs.existsSync(okMarker) || fs.readFileSync(okMarker, "utf8") !== "ok") {
+			throw new Error(
+				`session_starter_app_role_same_identity_failed: status ${okRun.status}, signal ${okRun.signal}, stderr ${JSON.stringify(okRun.stderr)}`,
+			);
+		}
+
+		// 2. Ad-hoc library inside the same Developer ID hardened app: must be refused by Library Validation.
+		run("codesign", ["--force", "--sign", "-", dylib]);
+		run("codesign", ["--force", "--sign", identity, "--options", "runtime", "--timestamp", app]);
+		const dylibInfo = spawnSync("codesign", ["--display", "--verbose=2", dylib], { encoding: "utf8" });
+		if (!/Signature=adhoc/i.test(`${dylibInfo.stdout}\n${dylibInfo.stderr}`)) {
+			throw new Error("session_starter_app_role_adhoc_setup_failed: stub library is not ad-hoc signed");
+		}
+		const refusedMarker = path.join(temp, "refused.txt");
+		// Starter-prefix arg avoids blocking on the interactive damaged-app alert
+		// while still taking the app-loader path (stand-in Info.plist fails starter check).
+		const refusedRun = spawnSync(exe, ["io.hebbian.ade.session-starter.app-role-check"], {
+			env: { ...env, DURE_SIGN_VERIFY_MARKER: refusedMarker },
+			encoding: "utf8",
+			timeout: 15_000,
+		});
+		if (
+			refusedRun.status !== 1 ||
+			fs.existsSync(refusedMarker) ||
+			!refusedRun.stderr.includes("could not load bundled app library")
+		) {
+			throw new Error(
+				`session_starter_app_role_adhoc_not_refused: status ${refusedRun.status}, signal ${refusedRun.signal}, marker ${fs.existsSync(refusedMarker)}, stderr ${JSON.stringify(refusedRun.stderr)}`,
+			);
+		}
+	} finally {
+		fs.rmSync(temp, { recursive: true, force: true });
+	}
+}
+
+/** Proves the starter claims no entitlements, meets minos/arch bounds, enters
+ * starter mode (status 1 with empty stderr when no service answers — the app
+ * loader path writes `dure: ...` to stderr), and proves the app role under
+ * Hardened Runtime with the real certificate. */
+function verify(app, identity) {
 	const program = path.join(app, "Contents/MacOS/Dure");
 	verifyMacosExecutables([program], (stage, command, args) => {
 		const result = spawnSync(command, args, { encoding: "utf8" });
@@ -74,6 +194,7 @@ function verify(app) {
 	});
 	if (Object.keys(signedEntitlements(program)).length > 0) throw new Error("session_starter_claims_entitlements");
 	const minos = readMachoMinos(program);
+	const sdk = readMachoSdk(program);
 	if (!macosVersionAtMost(minos, minSystemVersion)) {
 		throw new Error(`session_starter_minos_too_new: built minos ${minos} exceeds app minimum ${minSystemVersion}`);
 	}
@@ -81,8 +202,21 @@ function verify(app) {
 	if (archs.join(",") !== EXPECTED_ARCHS.join(",")) {
 		throw new Error(`session_starter_archs_unexpected: got [${archs.join(",")}], expected [${EXPECTED_ARCHS.join(",")}]`);
 	}
-	const { status, signal } = spawnSync(program, ["io.hebbian.ade.session-starter.none"], { env });
-	if (status !== 1) throw new Error(`session_starter_does_not_run: status ${status}, signal ${signal}`);
+	const starterRun = spawnSync(program, ["io.hebbian.ade.session-starter.none"], {
+		env,
+		encoding: "utf8",
+		timeout: 15_000,
+	});
+	if (starterRun.status !== 1 || starterRun.stderr !== "") {
+		throw new Error(
+			`session_starter_does_not_run: status ${starterRun.status}, signal ${starterRun.signal}, stderr ${JSON.stringify(starterRun.stderr)}`,
+		);
+	}
+	verifyAppRole(program, identity);
+	console.log(
+		`Verified starter role and app role (same-identity library ran, ad-hoc library refused); minos ${minos}, sdk ${sdk}, archs ${archs.join(",")}.`,
+	);
+	return { minos, sdk, archs };
 }
 
 function main(output) {
@@ -94,7 +228,7 @@ function main(output) {
 	assemble(build(), app);
 	run("codesign", ["--sign", identity, "--options", "runtime", "--timestamp", app]);
 	notarizeAndStaple(app);
-	verify(app);
+	const { minos, sdk } = verify(app, identity);
 	const archive = path.join(output, "session-starter.tar");
 	run("tar", ["--no-xattrs", "--no-mac-metadata", "-cf", archive, "-C", output, "Dure.app"]);
 	const uuid = /^UUID: ([\dA-F-]{36})/m.exec(run("dwarfdump", ["--uuid", path.join(app, "Contents/MacOS/Dure")]))?.[1];
@@ -104,7 +238,7 @@ function main(output) {
 		commit: run("git", ["rev-parse", "HEAD"]).trim(),
 	};
 	fs.writeFileSync(path.join(output, "session-starter.json"), `${JSON.stringify(receipt, null, "\t")}\n`);
-	console.log(`Signed session starter ${receipt.build} (${receipt.sha256}).`);
+	console.log(`Signed session starter ${receipt.build} (minos ${minos}, sdk ${sdk}, ${receipt.sha256}).`);
 }
 
 try {

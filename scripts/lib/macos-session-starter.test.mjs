@@ -10,6 +10,7 @@ import {
 	macosVersionAtMost,
 	readMachoArchs,
 	readMachoMinos,
+	readMachoSdk,
 	readSessionStarterReceipt,
 	SESSION_STARTER_ARCHIVE,
 	SESSION_STARTER_RECEIPT,
@@ -283,6 +284,14 @@ test("parses Mach-O minos and architectures and compares macOS versions numerica
 		readMachoMinos("/tmp/bin", () => "cmd LC_VERSION_MIN_MACOSX\n  version 10.15\n  sdk 11.0\n"),
 	).toBe("10.15");
 	expect(() => readMachoMinos("/tmp/bin", () => "no version here")).toThrow("macos_session_starter_minos_unreadable");
+
+	expect(
+		readMachoSdk("/tmp/bin", () => "cmd LC_BUILD_VERSION\n  minos 11.0\n  sdk 15.5\n"),
+	).toBe("15.5");
+	expect(
+		readMachoSdk("/tmp/bin", () => "cmd LC_BUILD_VERSION\n  sdk 15.2\ncmd LC_BUILD_VERSION\n  sdk 15.5\n"),
+	).toBe("15.5");
+	expect(() => readMachoSdk("/tmp/bin", () => "no sdk here")).toThrow("macos_session_starter_sdk_unreadable");
 
 	expect(readMachoArchs("/tmp/bin", () => "x86_64 arm64\n")).toEqual(["arm64", "x86_64"]);
 	expect(() => readMachoArchs("/tmp/bin", () => "   \n")).toThrow("macos_session_starter_archs_unreadable");

@@ -71,6 +71,19 @@ export function readMachoMinos(program, check = systemCheck) {
 	return highest;
 }
 
+/** Reads the highest macOS SDK version recorded in a Mach-O binary's
+ * `LC_BUILD_VERSION` or `LC_VERSION_MIN_MACOSX` load commands. */
+export function readMachoSdk(program, check = systemCheck) {
+	const out = check("sdk", "otool", ["-l", program]);
+	const versions = [...out.matchAll(/^\s*sdk\s+(\d+(?:\.\d+)*)\s*$/gm)].map((match) => match[1]);
+	if (versions.length === 0) throw new Error(`macos_session_starter_sdk_unreadable: ${program}`);
+	let highest = versions[0];
+	for (const version of versions.slice(1)) {
+		if (!macosVersionAtMost(version, highest)) highest = version;
+	}
+	return highest;
+}
+
 /** Reads the sorted architecture slices in a Mach-O binary (`lipo -archs`). */
 export function readMachoArchs(program, check = systemCheck) {
 	const out = check("archs", "lipo", ["-archs", program]).trim();
