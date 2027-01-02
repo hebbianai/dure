@@ -1021,6 +1021,8 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.worktree": "Impossible de créer le worktree.",
 	"agents.startFailure.branchOpen": "Impossible de créer le worktree : la branche {branch} est déjà ouverte dans un autre worktree.",
 	"agents.startFailure.gitTimeout": "Impossible de créer le worktree : Git a mis trop de temps à répondre.",
+	"agents.startFailure.gitUnavailableHere": "Impossible d’exécuter Git. Vérifiez qu’il est installé et que rien ne le bloque.",
+	"agents.startFailure.gitUnavailableThere": "Impossible d’exécuter Git sur {host}. Vérifiez qu’il y est installé et que rien ne le bloque.",
 	"agents.startFailure.notRepository": "Impossible de créer le worktree : le dossier du projet ne peut pas être lu comme un dépôt Git.",
 	"agents.startFailure.signIn": "La connexion de ce compte est inutilisable. Reconnectez-vous ou choisissez un autre compte.",
 	"agents.startFailure.signInSameAccount": "Un problème de connexion a empêché le démarrage de cet agent.",

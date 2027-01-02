@@ -403,7 +403,7 @@ impl Desk for AppHandle {
     async fn ask(&self, mut body: Wiped) -> Result<Value, TeamError> {
         let failure = Failure::for_request(SECRET, &body.0);
         let hub = BackendHub::local(self).map_err(|_| TeamError::unreachable())?;
-        hub.team(SECRET.name(), body.take())
+        hub.call(SECRET.name(), body.take())
             .await
             .map_err(|error| failure.of(error.wire_code()))
     }

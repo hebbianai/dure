@@ -5,6 +5,7 @@ import {
 	cleanup,
 	fireEvent,
 	render,
+	renderHook,
 	screen,
 	within,
 } from "@testing-library/react";
@@ -20,7 +21,9 @@ import {
 	TeamWorkspaceMain,
 } from "@/components/team/flows/TeamFlowsEntry";
 import { t } from "@/lib/i18n";
+import { clientStorage } from "@/lib/persistence/clientStorage";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
+import * as agentChannels from "@/lib/team/agentChannels";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type {
 	TeamFlowsActions,
@@ -44,6 +47,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 
 afterEach(() => {
 	cleanup();
+	vi.restoreAllMocks();
 	vi.clearAllMocks();
 	useTeamFlowsView.setState({ dialog: null, held: null });
 	useChannelsView.setState(useChannelsView.getInitialState(), true);
@@ -460,6 +464,141 @@ describe("creating a workspace", () => {
 			organization: "o-new",
 			role: "owner",
 		});
+	});
+});
+
+describe("inviting someone to ask a local agent", () => {
+	const confirm = (label: string) => within(dialog()).getByRole("button", { name: t(label) });
+	const key = conversationKey("o-new", "c-new");
+	const listed = { ...channel("c-new", "Nova", ["conversation.member.add"]), key };
+	const place = { ...listed, conversation: { ...listed.conversation, visibility: "private" as const } };
+	const workspace = flows({
+		hosted: [{ id: "o-new", name: "Ask Nova through Mina", state: "active", created: true }],
+		workspaces: [{
+			id: "o-new", name: "Ask Nova through Mina", manages: true, role: "owner",
+			members: [{ you: true, role: "owner", displayName: "Mina", handle: "mina", principal: "p" }],
+		}],
+	});
+	afterEach(() => agentChannels.forgetAgentChannel("o-new"));
+
+	async function start() {
+		const actions = flowActions();
+		const team = channelActions();
+		vi.mocked(team.createChannel).mockResolvedValue({ taken: true, conversation: key });
+		const seen = (entries: TeamListedConversation[], held = workspace) => (
+			<TeamChannelsProvider source={{ actions: team, snapshot: {
+				...channels(),
+				organizations: [{ id: "o-new", owner: true, granted: ["conversation.create", "member.invite"] }],
+				conversations: new Map([["o-new", entries]]),
+			} }}>
+				<TeamFlowsProvider source={{ actions, snapshot: held }}>
+					<TeamFlowsDialogs />
+				</TeamFlowsProvider>
+			</TeamChannelsProvider>
+		);
+		useTeamFlowsView.getState().open({ kind: "inviteAgent", agentId: "only-here", agentName: "Private name" });
+		const view = render(seen([], flows()));
+		const [agent, owner] = within(dialog()).getAllByRole("textbox");
+		fireEvent.change(agent, { target: { value: "Nova" } });
+		fireEvent.change(owner, { target: { value: "Mina" } });
+		await act(async () => fireEvent.click(confirm("team.flows.invite.make")));
+		return { actions, team, list: (entries: TeamListedConversation[]) => view.rerender(seen(entries)) };
+	}
+
+	it("creates the link in one press only after verifying the new private channel", async () => {
+		const { actions, team, list } = await start();
+		expect(actions.create).toHaveBeenCalledWith({
+			name: t("team.flows.inviteAgent.workspace", { agent: "Nova", owner: "Mina" }),
+			displayName: "Mina", clientId: expect.any(String),
+		});
+		expect(team.createChannel).not.toHaveBeenCalled();
+		expect(agentChannels.agentChannel("o-new")).toBeUndefined();
+		await act(async () => list([]));
+		expect(team.createChannel).toHaveBeenCalledExactlyOnceWith("o-new", {
+			name: "Nova", visibility: "private", clientId: expect.any(String),
+		});
+		for (const entries of [[], [listed], [place, listed], [{ ...place, placeNotice: "closed" as const }]]) {
+			list(entries);
+			expect(dialog().textContent).toContain(t("team.flows.inviteAgent.checking"));
+			expect(actions.invite).not.toHaveBeenCalled();
+		}
+		await act(async () => list([place]));
+		expect(agentChannels.agentChannel("o-new")).toEqual({
+			agentId: "only-here", agentName: "Nova", organization: "o-new", conversation: "c-new",
+		});
+		expect(actions.invite).toHaveBeenCalledExactlyOnceWith("o-new", { role: "member", conversations: ["c-new"] });
+		expect(team.post).not.toHaveBeenCalled();
+		expect(dialog().textContent).toContain(t("team.flows.inviteAgent.mac"));
+		expect(dialog().textContent).toContain(t("team.flows.inviteAgent.member", { agent: "Nova" }));
+		expect(within(dialog()).getByRole("textbox")).toHaveProperty("value", "dure-team:1?i=abc");
+		fireEvent.click(confirm("common.done"));
+		expect(useTeamFlowsView.getState().dialog).toEqual({ kind: "waiting", organization: "o-new" });
+	});
+
+	it("keeps the new workspace in Work after a failed first save and Cancel", async () => {
+		const { result } = renderHook(() => agentChannels.useAgentChannelSetup("o-new"));
+		const write = clientStorage.setItem.bind(clientStorage);
+		vi.spyOn(clientStorage, "setItem").mockImplementation((name, value) => {
+			if (name.endsWith(":o-new")) throw new Error("storage unavailable");
+			write(name, value);
+		});
+		const { actions, team, list } = await start();
+		await act(async () => list([]));
+		expect(dialog().textContent).toContain(t("team.notice.hostingStorage"));
+		fireEvent.click(confirm("common.cancel"));
+		const setup = result.current;
+		expect(setup).toMatchObject({
+			agentId: "only-here", agentName: "Nova", organization: "o-new", clientId: expect.any(String),
+		});
+		expect(team.createChannel).not.toHaveBeenCalled();
+		expect(actions.invite).not.toHaveBeenCalled();
+		vi.mocked(clientStorage.setItem).mockRestore();
+		if (!setup || !("clientId" in setup)) throw new Error("Expected the unsaved request");
+		await act(async () => useTeamFlowsView.getState().open({ kind: "resumeAgent", setup }));
+		expect(team.createChannel).toHaveBeenCalledExactlyOnceWith("o-new", {
+			name: "Nova", visibility: "private", clientId: setup.clientId,
+		});
+		await act(async () => list([place]));
+		expect(actions.create).toHaveBeenCalledTimes(1);
+		expect(actions.invite).toHaveBeenCalledTimes(1);
+		expect(result.current).toEqual(agentChannels.agentChannel("o-new"));
+	});
+
+	it("retries a refused local save without duplicating a workspace or channel", async () => {
+		const { actions, team, list } = await start();
+		await act(async () => list([]));
+		vi.spyOn(agentChannels, "rememberAgentChannel").mockResolvedValueOnce(false);
+		await act(async () => list([place]));
+		expect(actions.invite).not.toHaveBeenCalled();
+		expect(dialog().textContent).toContain(t("team.notice.hostingStorage"));
+		await act(async () => fireEvent.click(confirm("common.retry")));
+		expect(actions.create).toHaveBeenCalledTimes(1);
+		expect(team.createChannel).toHaveBeenCalledTimes(1);
+		expect(actions.invite).toHaveBeenCalledTimes(1);
+	});
+
+	it("resumes a cancelled setup at the same channel request and a cancelled invite at the same channel", async () => {
+		const { actions, team, list } = await start();
+		const { result } = renderHook(() => agentChannels.useAgentChannelSetup("o-new"));
+		const pending = result.current;
+		if (!pending || !("clientId" in pending)) throw new Error("Expected pending setup");
+		const cancelled = { taken: false, notice: { reason: "presence.cancelled" } } as const;
+		vi.mocked(team.createChannel).mockResolvedValueOnce(cancelled);
+		await act(async () => list([]));
+		fireEvent.click(confirm("common.cancel"));
+		vi.mocked(actions.invite).mockResolvedValueOnce(cancelled);
+		await act(async () => useTeamFlowsView.getState().open({ kind: "resumeAgent", setup: pending }));
+		expect(team.createChannel).toHaveBeenCalledTimes(2);
+		expect(vi.mocked(team.createChannel).mock.calls[1]).toEqual(vi.mocked(team.createChannel).mock.calls[0]);
+		await act(async () => list([place]));
+		fireEvent.click(confirm("common.cancel"));
+		const setup = agentChannels.agentChannel("o-new");
+		if (!setup) throw new Error("Expected a saved channel");
+		await act(async () => useTeamFlowsView.getState().open({ kind: "resumeAgent", setup }));
+		expect(actions.create).toHaveBeenCalledTimes(1);
+		expect(team.createChannel).toHaveBeenCalledTimes(2);
+		expect(actions.invite).toHaveBeenCalledTimes(2);
+		expect(within(dialog()).getByRole("textbox")).toHaveProperty("value", "dure-team:1?i=abc");
 	});
 });
 

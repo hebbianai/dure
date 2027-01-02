@@ -1021,6 +1021,8 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.worktree": "无法创建工作树。",
 	"agents.startFailure.branchOpen": "无法创建工作树：分支 {branch} 已在另一个工作树中打开。",
 	"agents.startFailure.gitTimeout": "无法创建工作树：Git 响应时间过长。",
+	"agents.startFailure.gitUnavailableHere": "无法运行 Git。请确认已安装 Git，且未被阻止运行。",
+	"agents.startFailure.gitUnavailableThere": "无法在 {host} 上运行 Git。请确认 {host} 上已安装 Git，且未被阻止运行。",
 	"agents.startFailure.notRepository": "无法创建工作树：无法将项目文件夹读取为 Git 仓库。",
 	"agents.startFailure.signIn": "该账户的登录无法使用。请重新登录或选择其他账户。",
 	"agents.startFailure.signInSameAccount": "因登录问题，此智能体未能启动。",

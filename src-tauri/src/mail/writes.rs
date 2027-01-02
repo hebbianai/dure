@@ -1481,7 +1481,7 @@ mod tests {
             let (mut book, id) =
                 crate::mail::accounts::tests::custom_book(&p.address, p.project.clone());
             let grant = super::super::server::test_grant("Cedar", p.project.clone());
-            super::super::server::edit(&mut book, &id, &grant.key(), Some(grant)).unwrap();
+            super::super::server::test_allow(&mut book, &id, &grant).unwrap();
             p.remote = Some(super::super::server::fixture("Cedar"));
             p.revision = book.find(&id).unwrap().revision;
             p.connection = id;

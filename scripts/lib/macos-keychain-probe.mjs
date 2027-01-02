@@ -163,6 +163,7 @@ export function runProbeCases(cases, { workDir, bundleIdentifier, identity, prof
 			report = { passed: false, lines: ["could not run the temporary item check"] };
 		}
 		reportItem(report);
+		if (!report.passed) problems.push("the temporary team keychain item check failed");
 	}
 	return problems;
 }

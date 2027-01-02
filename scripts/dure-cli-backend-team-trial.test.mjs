@@ -46,8 +46,8 @@ describe("dure backend team-trial", () => {
     expect(out).toContain("internal trial");
     expect(out).toContain("Nothing is on until it's turned on in Settings → Workspaces");
     // Ruled on #1682: nothing of a trial moves along.
-    expect(out).toContain("won't move to the version that keeps its keys in the protected keychain");
-    expect(out).toContain("Don't keep anything in them that has to last.");
+    expect(out).toContain("stops hosting earlier trial workspaces. Create a new workspace and invite its members again.");
+    expect(out).toContain("Don't keep anything in the trial that has to last.");
     expect(out).toContain("dure backend team-trial withdraw");
   });
 
@@ -69,7 +69,7 @@ describe("dure backend team-trial", () => {
     const { out, requestBackend } = await run([], { answer: OFFERED });
     expect(requestBackend.mock.calls[0][1].body).toEqual({ schemaVersion: 1 });
     expect(out).toMatch(/^Team chat is offered on this computer for an internal trial, and is off\.\n/);
-    expect(out).toContain("won't move to the version that keeps its keys in the protected keychain");
+    expect(out).toContain("stops hosting earlier trial workspaces. Create a new workspace and invite its members again.");
     expect((await run(["status"], { answer: { offeredBy: null, chosen: false, on: false } })).out).toBe(
       "Team chat is not offered on this computer.\n",
     );

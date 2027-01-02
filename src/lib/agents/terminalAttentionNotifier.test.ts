@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
 	mountedDockviewEntries: vi.fn(() => [] as unknown[]),
 	pushAgentNotification: vi.fn(async () => undefined),
 	systemNotify: vi.fn(async (..._args: unknown[]) => ({ accepted: true })),
+	systemWithdraw: vi.fn(async (..._args: unknown[]) => undefined),
 }));
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -13,6 +14,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 vi.mock("@/lib/settings/notify", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/settings/notify")>()),
 	systemNotify: mocks.systemNotify,
+	systemWithdraw: mocks.systemWithdraw,
 }));
 vi.mock("@/lib/ipc/notifications", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/notifications")>()),
@@ -171,5 +173,36 @@ describe("a free terminal whose program needs the person", () => {
 		mocks.mountedDockviewEntries.mockReturnValue([]);
 		follow.publish(runtime(1, "input_required", "ask-1"));
 		expect(mocks.systemNotify).not.toHaveBeenCalled();
+	});
+
+	it("withdraws a free terminal alert once its request settles, and keeps it while unobserved", async () => {
+		follow.publish(runtime(1, "approval_required", "ask-1"));
+		await Promise.resolve();
+		expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+		expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+
+		// Losing observation leaves state unknown and keeps the alert.
+		follow.dispose();
+		expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+
+		// Re-observing the settled request withdraws it by its exact event id.
+		const again = useStore
+			.getState()
+			.beginSessionAgentRuntimeObservation(SESSION);
+		again.publish(runtime(2, "none"));
+		expect(mocks.systemWithdraw).toHaveBeenCalledTimes(1);
+		expect(mocks.systemWithdraw).toHaveBeenCalledWith([
+			"hmux:shell-a:epoch-a:attention:ask-1",
+		]);
+		again.dispose();
+	});
+
+	it("does not emit withdrawal when a suppressed free-terminal alert settles", async () => {
+		useWindowSidebarStore.getState().setTab("spaces");
+		follow.publish(runtime(1, "approval_required", "ask-visible"));
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+		follow.publish(runtime(2, "none"));
+		await Promise.resolve();
+		expect(mocks.systemWithdraw).not.toHaveBeenCalled();
 	});
 });
