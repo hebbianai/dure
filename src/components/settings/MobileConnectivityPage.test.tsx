@@ -87,7 +87,6 @@ import type { PhoneAccess, PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { settingsEnglishTranslations as english } from "@/locales/en/settings";
 import { useStore } from "@/store";
-import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
 
 /** The phone has now redeemed the code. Run the next scheduled list read. */
@@ -119,14 +118,6 @@ afterEach(() => {
 	hubConnectionOn.mockResolvedValue(true);
 	hubPushService.mockReset();
 	hubPushService.mockResolvedValue({ kind: "official" });
-});
-
-it("says on Windows that no phone can connect yet, and offers no pairing (#1954)", async () => {
-	setDesktopPlatform("windows");
-	const { container } = render(<MobileConnectivityPage />);
-	await vi.waitFor(() => expect(container.textContent).toContain(t("settings.hubRelay.notOnWindows")));
-	expect(screen.queryByRole("button", { name: t("settings.mobile.install.pairCta") })).toBeNull();
-	expect(screen.queryByText(t("settings.mobile.subtitle"))).toBeNull();
 });
 
 describe("Direct server access for a paired phone", () => {

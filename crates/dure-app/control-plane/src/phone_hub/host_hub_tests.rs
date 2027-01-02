@@ -67,10 +67,6 @@ pub(super) async fn turned_on_long_ago(hub: &PhoneHubService) {
 /// A hub that is dropped without a shutdown leaves nothing running: its relay
 /// link's thread would otherwise hold all that the hub serves for good.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_dropped_hub_ends_its_link_and_lets_go_of_what_it_served() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -103,7 +99,6 @@ fn at_the_laptop() -> KnownAs {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "phone hub is not enabled on Windows")]
 async fn only_the_computers_hub_takes_server_keys() {
     use dure_hub_protocol::server_key::{HubServerKeyResult, ServerKey};
     let key: ServerKey =
@@ -111,6 +106,10 @@ async fn only_the_computers_hub_takes_server_keys() {
             .parse()
             .unwrap();
     for computer in [false, true] {
+        // Windows has no computer's own hub yet.
+        if cfg!(windows) && !computer {
+            continue;
+        }
         let home = tempfile::tempdir().unwrap();
         let service = hosting(home.path()).await;
         if computer {
@@ -152,7 +151,7 @@ async fn only_the_computers_hub_takes_server_keys() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -236,7 +235,7 @@ fn put_key(dure_home: &Path, seed: u8) {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -323,10 +322,6 @@ async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
 
 /// An app's hub takes no such answer: its app writes it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn an_apps_hub_takes_no_signed_answer() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -345,7 +340,7 @@ async fn an_apps_hub_takes_no_signed_answer() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn a_hosts_own_hub_never_takes_an_apps_place() {
     let relay = relay();
@@ -403,7 +398,7 @@ async fn a_hosts_own_hub_never_takes_an_apps_place() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn a_broken_hosts_own_hub_starts_over_as_the_hosts() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -440,7 +435,7 @@ async fn a_broken_hosts_own_hub_starts_over_as_the_hosts() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn a_hosts_own_hubs_link_runs_only_while_a_phone_may_reach_it() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -513,7 +508,7 @@ async fn a_hosts_own_hubs_link_runs_only_while_a_phone_may_reach_it() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn a_hosts_own_hub_keeps_the_relay_its_phones_reach() {
     let (first, second) = (relay(), relay());
@@ -545,7 +540,7 @@ async fn a_hosts_own_hub_keeps_the_relay_its_phones_reach() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn a_hosts_own_hub_takes_the_persons_rules_from_a_computer() {
     let rules = json!({
@@ -590,7 +585,7 @@ async fn a_hosts_own_hub_takes_the_persons_rules_from_a_computer() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(
     windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
+    ignore = "a computer's own hub isn't turned on there yet (#1954)"
 )]
 async fn a_copied_home_is_turned_on_only_as_the_kind_it_was() {
     let relay = relay();

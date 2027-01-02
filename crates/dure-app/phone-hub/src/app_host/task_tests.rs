@@ -85,7 +85,11 @@ impl Drop for Attached {
 
 fn supported(home: Home, generation: &str) -> BackendHub {
     BackendHub::Status(BackendStatus {
-        features: vec!["host.v1".into(), "screen.v1".into()],
+        features: super::super::NEEDED
+            .iter()
+            .copied()
+            .map(Into::into)
+            .collect(),
         home,
         detail: (home == Home::Broken).then(|| "unreadable".into()),
         server_id: (home == Home::Hosted).then(|| "server-1".into()),

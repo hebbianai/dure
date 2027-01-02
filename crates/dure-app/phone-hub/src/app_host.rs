@@ -12,8 +12,16 @@ pub mod task;
 
 use serde::{Deserialize, Serialize};
 
+/// The feature a backend on Windows lists once phones can come to it (#1954).
+/// The ones before it list the others too, and never let a phone in.
+pub const ON_WINDOWS: &str = "phones_on_windows.v1";
+
 /// The features a backend must list before the app lets it host.
-const NEEDED: [&str; 2] = ["host.v1", "screen.v1"];
+const NEEDED: &[&str] = if cfg!(windows) {
+    &["host.v1", "screen.v1", ON_WINDOWS]
+} else {
+    &["host.v1", "screen.v1"]
+};
 
 /// What the local backend says about its phone hub.
 #[derive(Clone, Debug, PartialEq, Eq)]

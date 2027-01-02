@@ -45,7 +45,7 @@ use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -351,11 +351,12 @@ impl Relay {
 
 /// A relay served on a loopback port of its own until this is dropped, which
 /// closes it ([`Relay::close`]), wakes [`serve`] and waits until it has
-/// returned. So a test that ends takes its relay's port, thread and hubs with it.
+/// returned. So a test that ends takes its relay's port and hubs with it.
 pub struct OnLoopback {
     endpoint: String,
     relay: Arc<Relay>,
-    serving: Option<JoinHandle<()>>,
+    /// Ends once [`serve`] has returned and let go of its port.
+    serving: Mutex<mpsc::Receiver<()>>,
 }
 
 impl OnLoopback {
@@ -367,13 +368,20 @@ impl OnLoopback {
         let endpoint = listener.local_addr()?.to_string();
         let relay = Arc::new(relay);
         let served = Arc::clone(&relay);
-        let serving = Builder::new()
+        let (serves, serving) = mpsc::channel();
+        Builder::new()
             .name("relay-on-loopback".to_string())
-            .spawn(move || serve(&listener, &served))?;
+            .spawn(move || {
+                let _ = serves.send(());
+                serve(&listener, &served);
+                drop((listener, served, serves));
+            })?;
+        // A thread that only starts while another one ends waits for it on Windows.
+        let _ = serving.recv();
         Ok(Self {
             endpoint,
             relay,
-            serving: Some(serving),
+            serving: Mutex::new(serving),
         })
     }
 
@@ -408,11 +416,11 @@ impl Drop for OnLoopback {
         self.relay.close();
         // `accept` wakes only for a connection. When none can be made (no file
         // or port left), `serve` goes on waiting, and is not waited for.
-        let woken = TcpStream::connect(&self.endpoint).is_ok();
-        if let Some(serving) = self.serving.take()
-            && woken
-        {
-            let _ = serving.join();
+        if TcpStream::connect(&self.endpoint).is_ok() {
+            // Not for the thread to end: this may run as another one ends
+            // ([`Self::for_this_thread`]), and Windows ends one at a time.
+            let serving = self.serving.get_mut();
+            let _ = serving.unwrap_or_else(PoisonError::into_inner).recv();
         }
     }
 }

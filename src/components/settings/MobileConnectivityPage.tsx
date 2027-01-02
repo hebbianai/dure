@@ -61,7 +61,6 @@ import {
 import { startCurrentBackend } from "@/lib/ipc/durePreviousBackend";
 import {
 	type MobileStage,
-	PHONES_ON_WINDOWS,
 	mobilePageBody,
 	pairingNeedsUpdate,
 	preferredPairingAddress,
@@ -74,7 +73,6 @@ import {
 	serversToAsk,
 } from "@/lib/settings/serverPhones";
 import { cn } from "@/lib/utils";
-import { WholeWords } from "@/components/ui/whole-words";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 export function MobileConnectivityPage({
@@ -254,7 +252,7 @@ export function MobileConnectivityPage({
 		withdraw: hubCodeWithdraw,
 		remove: revoke,
 	}), [revoke, sshHostIds, relayOnly]);
-	const pairingHere = body === "pair" && !missing && !pairingServer && !(relayOnly && !PHONES_ON_WINDOWS);
+	const pairingHere = body === "pair" && !missing && !pairingServer;
 	const pairing = useOneTimeCode(pairingHere ? codes : undefined);
 	const finishPairing = useCallback(() => {
 		setExcluded(new Set());
@@ -270,16 +268,6 @@ export function MobileConnectivityPage({
 	}, [stage, pairingHere, pairing.taken, finishPairing, reload]);
 	const { drawing } = pairing;
 	const busy = drawing === "drawing" || (drawing === "withdrawing" && changed);
-
-	if (relayOnly && !PHONES_ON_WINDOWS)
-		return (
-			<>
-				<PageTitle title={t("settings.nav.phone")} />
-				<p className="text-sm text-muted-foreground">
-					<WholeWords text={t("settings.hubRelay.notOnWindows")} />
-				</p>
-			</>
-		);
 
 	if (pairingServer)
 		return (

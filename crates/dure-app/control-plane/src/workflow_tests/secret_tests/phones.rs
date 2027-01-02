@@ -106,7 +106,6 @@ async fn call(phone: &Phone, header: Header) -> Reply {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn secret_requests_leave_the_workspace_for_the_first_conversation() {
     use super::super::team_personal_phone_tests::personal_request;
     use dure_hub_protocol::personal::PersonalOutcome;
@@ -174,7 +173,6 @@ async fn secret_requests_leave_the_workspace_for_the_first_conversation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_previews_and_answers_only_its_holders_direct_card() {
     let (_root, state, phone, conversation) = paired().await;
     assert!(phone.catalog().await.personal.unwrap().secret_v1);
@@ -232,7 +230,6 @@ async fn a_phone_previews_and_answers_only_its_holders_direct_card() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_and_the_desktop_share_the_same_offer_and_take_back() {
     let (_root, state, phone, conversation) = paired().await;
     assert!(matches!(
@@ -349,7 +346,6 @@ async fn change_permission(before_commit: bool, remove: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn two_phones_and_removal_before_or_after_card_commit_finish_without_installing_for_the_removed_phone()
  {
     for (before, remove) in [(true, true), (false, true), (false, false)] {
@@ -358,7 +354,6 @@ async fn two_phones_and_removal_before_or_after_card_commit_finish_without_insta
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_second_phone_can_reinspect_a_card_seen_before_installation() {
     let (_root, state, phone, conversation) = paired().await;
     let other = allow(&state).await;
@@ -391,7 +386,6 @@ async fn a_second_phone_can_reinspect_a_card_seen_before_installation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_session_that_stops_during_preparation_cannot_accept_a_give() {
     let (_root, state, phone, conversation) = paired().await;
     let gate = Arc::new(Barrier::new(2));
@@ -417,7 +411,6 @@ async fn a_session_that_stops_during_preparation_cannot_accept_a_give() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_repeat_during_installation_waits_for_the_original_receipt() {
     let (_root, state, phone, conversation) = paired().await;
     let holder = &state.phone_hub.secrets;
@@ -449,7 +442,6 @@ async fn a_repeat_during_installation_waits_for_the_original_receipt() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn retry_take_back_and_notices_check_permission_again_after_ready() {
     let (_root, state, phone, conversation) = paired().await;
     let request = first(&conversation, "Deploy");
@@ -497,7 +489,6 @@ async fn retry_take_back_and_notices_check_permission_again_after_ready() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn answering_an_asked_card_checks_permission_at_installation() {
     let (_root, state, phone, conversation) = paired().await;
     let seq = asked(&state).await["seq"].as_u64().unwrap();
@@ -530,7 +521,6 @@ async fn deadline_passes() {
 
 // One thread, whose clock the test can move.
 #[tokio::test]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_deadline_before_lookup_or_after_commit_frees_the_slot() {
     let (_root, state, phone, conversation) = paired().await;
     let holder = &state.phone_hub.secrets;
@@ -582,7 +572,6 @@ async fn a_deadline_before_lookup_or_after_commit_frees_the_slot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn an_acknowledgement_belongs_to_one_card_and_one_kind_of_submission() {
     let (_root, state, phone, conversation) = paired().await;
     let one = asked(&state).await["seq"].as_u64().unwrap();
@@ -624,7 +613,6 @@ async fn an_acknowledgement_belongs_to_one_card_and_one_kind_of_submission() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_names_are_one_visible_line_on_both_preview_and_card() {
     let (_root, state, _, conversation) = paired().await;
     for (raw, name) in [("Study 👨‍💻", "Study 👨💻"), ("\u{200d}\u{200b}", "Phone")] {
@@ -650,7 +638,6 @@ async fn phone_names_are_one_visible_line_on_both_preview_and_card() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_and_the_desktop_keep_their_own_receipts_in_either_order() {
     let (_root, state, phone, conversation) = paired().await;
     let target = offers::direct(&state, LEAD).await;
@@ -716,7 +703,6 @@ async fn a_phone_and_the_desktop_keep_their_own_receipts_in_either_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn an_answer_sees_its_own_receipt_when_a_repeat_finishes_first() {
     let (_root, state, phone, conversation) = paired().await;
     let seq = asked(&state).await["seq"].as_u64().unwrap();
@@ -739,7 +725,6 @@ async fn an_answer_sees_its_own_receipt_when_a_repeat_finishes_first() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn both_clients_reopen_and_retry_offers_that_also_answered_in_words() {
     use super::super::kept_notice_tests::asking;
 
@@ -822,7 +807,6 @@ fn timed(mut header: Header, deadline_ms: i64) -> Header {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_deadlines_use_the_same_holder_as_desktop_and_bind_the_retry() {
     let (_root, state, phone, conversation) = paired().await;
     assert!(phone.catalog().await.personal.unwrap().secret_until_v1);
@@ -912,7 +896,6 @@ async fn phone_deadlines_use_the_same_holder_as_desktop_and_bind_the_retry() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_deadline_can_pass_between_reservation_and_installation() {
     let (_root, state, phone, conversation) = paired().await;
     let gate = Arc::new(Barrier::new(2));
@@ -937,7 +920,6 @@ async fn a_phone_deadline_can_pass_between_reservation_and_installation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn a_phone_can_still_read_an_end_shown_on_an_unattended_desktop() {
     let (_root, state, phone, conversation) = paired().await;
     let now = until::system_now();
@@ -996,7 +978,6 @@ async fn a_phone_can_still_read_an_end_shown_on_an_unattended_desktop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn an_oversized_name_leaves_the_following_notice_readable() {
     let (_root, state, phone, conversation) = paired().await;
     let now = until::system_now();

@@ -901,7 +901,6 @@ export const settings: Record<string, string> = {
 	"settings.accounts.recovery.profileUntouched": "既存のプロファイルは変更されませんでした",
 	"settings.shortcuts.cmd.pinpointBrowser": "自分のアプリを開いて指す (アドレス入力)",
 	"settings.hubRelay.defaultDeviceName": "マイフォン",
-	"settings.hubRelay.notOnWindows": "Windows ではまだスマートフォンを接続できません。Dure が入った Mac や Linux のコンピューターでは接続できます。",
 	"settings.macosPerms.localNetwork.desc": "ネットワークや開発サーバーを検出・アクセスします",
 	"settings.macosPerms.automation.desc": "他のローカルアプリを制御するスクリプトのための Apple イベント",
 	"settings.appearance.theme.dark": "ダーク",

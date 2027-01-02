@@ -50,6 +50,8 @@ mod launch_umask;
 #[cfg(unix)]
 #[path = "default_checkpoint/lock_holders.rs"]
 mod lock_holders;
+#[path = "default_checkpoint/phone_on_this_computer.rs"]
+mod phone_on_this_computer;
 #[cfg(unix)]
 #[path = "default_checkpoint/previous_backend.rs"]
 mod previous_backend;
