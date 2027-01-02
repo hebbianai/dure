@@ -141,6 +141,12 @@ impl Draft<'_> {
                 }
                 _ => Vec::new(),
             };
+            // Work's forwarded questions are new topics. An agent can ask
+            // for a decision between the owner's press and this transaction.
+            // Never let quoted words settle it as a free-form owner reply.
+            if !only.is_empty() && posting.client_id.as_str().starts_with("question-org-") {
+                return Err(Refusal::InvalidAnswer("open_question".into()));
+            }
             return Ok(match <[_; 1]>::try_from(only) {
                 Ok([(at, ask)]) if ask.takes_words() => Answered {
                     answers: Some(Answers {

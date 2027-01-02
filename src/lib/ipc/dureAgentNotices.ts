@@ -11,7 +11,7 @@ import {
 	subscribeDureBackendFeed,
 } from "@/lib/ipc/dureBackendFeed";
 import { asRecord as record, hasOnlyKeys, nonBlankString, nonNegativeInteger, positiveInteger } from "@/lib/payloadGuards";
-import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
+import type { ChatMessagePlace } from "@/lib/team/teamModel";
 
 /** The agent a notice is from, as the backend's records name it. */
 interface DureAgentNoticeSenderV1 {
