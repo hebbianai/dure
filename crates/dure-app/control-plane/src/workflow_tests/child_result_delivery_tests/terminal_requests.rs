@@ -203,6 +203,74 @@ async fn pass(state: &ServiceState, deliveries: &mut ChildResultDeliveries) {
 }
 
 #[tokio::test]
+async fn quiet_child_reports_once_across_restarts_and_still_finishes_its_turn() {
+    let mut lead = Lead::new(vec![DeliveryOutcome::Succeed; 3]).await;
+    let mut deliveries = ChildResultDeliveries::new(&lead.state);
+    let mut hosts = HostPass::default();
+    let state = &lead.state;
+    report_child(state, &lead.host, "ready", "working", ("none", None), "0");
+    pass(state, &mut deliveries).await;
+    host_pass_reads_child(state, &mut hosts, &lead.host, true).await;
+    assert!(lead.prompts.requests().is_empty());
+
+    // The Host still reports working. Only the quiet window changed.
+    let path = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", lead.host.binding.session_id));
+    let mut session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let since = crate::now_ms().unwrap() - 8_000_000;
+    session["agentRuntimeState"]["quiet_since_unix_ms"] = json!(since);
+    session["agentRuntimeState"]["revision"] = json!("4");
+    fs::write(&path, session.to_string()).unwrap();
+    host_pass_reads_child(state, &mut hosts, &lead.host, true).await;
+    pass(state, &mut deliveries).await;
+    assert_eq!(lead.prompts.requests().len(), 1);
+    assert!(!state.run_links.is_settled(&lead.child.operation_id));
+    assert_eq!(
+        lead.read().await[0]["title"],
+        "fix-12 has had no output for at least an hour"
+    );
+
+    lead.restart().await;
+    let state = &lead.state;
+    let mut deliveries = ChildResultDeliveries::new(state);
+    pass(state, &mut deliveries).await;
+    assert_eq!(lead.prompts.requests().len(), 1);
+
+    // More work and then a second wait, with no completed turn between them.
+    report_child(state, &lead.host, "ready", "working", ("none", None), "0");
+    pass(state, &mut deliveries).await;
+    session["agentRuntimeState"]["quiet_since_unix_ms"] = json!(since + 4_000_000);
+    fs::write(&path, session.to_string()).unwrap();
+    pass(state, &mut deliveries).await;
+    assert_eq!(lead.prompts.requests().len(), 2);
+    assert_eq!(lead.read().await.len(), 2);
+    report_child(state, &lead.host, "ready", "waiting", ("none", None), "1");
+    pass(state, &mut deliveries).await;
+    assert_eq!(lead.read().await[2]["title"], "fix-12 finished a turn");
+    assert!(state.run_links.is_settled(&lead.child.operation_id));
+}
+
+#[tokio::test]
+async fn quiet_child_reaches_a_running_chat_parent_once() {
+    let (_root, state, _, _) = fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
+    let lead = BusyLead::start(&state, &["worker"]).await;
+    lead.rewrite_report(&state, 0, |session| {
+        session["agentRuntimeState"]["quiet_since_unix_ms"] =
+            json!(crate::now_ms().unwrap() - 3_700_000);
+    });
+    for _ in 0..2 {
+        pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    }
+    let messages = lead.provider.steered();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("worker"));
+    assert!(messages[0].contains("no output"));
+    assert!(lead.queue(&state).await.is_empty());
+}
+
+#[tokio::test]
 async fn unread_requests_follow_each_child_across_restarts() {
     let lead = Lead::new(vec![DeliveryOutcome::Succeed; 6]).await;
     let state = &lead.state;
