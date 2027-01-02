@@ -90,7 +90,7 @@ export function readWorkListedRows(limit = Number.POSITIVE_INFINITY): WorkListed
 	// The conversations list rests while no window is seen, when these are
 	// looked at, and the app's count does not: the dots read the count's
 	// unread.
-	const { unreadFrom } = useTeamUnread.getState();
+	const { unreadFrom, teammateQuestions } = useTeamUnread.getState();
 	const choices = useWorkListChoices.getState();
 	const inputs = [
 		state.agents,
@@ -107,6 +107,7 @@ export function readWorkListedRows(limit = Number.POSITIVE_INFINITY): WorkListed
 		conversationPresentationRevision(),
 		direct.getState(),
 		unreadFrom,
+		teammateQuestions,
 		// The agent New just started, which Work lists first.
 		useWorkNewStore.getState().started,
 		useFailedStarts.getState().starts,
