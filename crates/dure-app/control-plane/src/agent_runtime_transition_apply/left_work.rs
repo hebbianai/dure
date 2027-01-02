@@ -892,20 +892,45 @@ async fn read<T: Send + 'static>(
         .ok()?
 }
 
-/// An explicit CLI wait below a quiet provider explains its silence. Look
-/// only when a notice is due and keep all arguments on this computer.
-pub(crate) async fn has_dure_wait(provider: u32) -> bool {
-    read(move || {
-        let table = table_with(provider, FRESH).ok()?;
-        Some(descendants(&table, provider).into_iter().any(|one| {
-            hebbian_process_sampler::process_argv(one.pid).is_some_and(|argv| is_dure_wait(&argv))
-        }))
-    })
-    .await
-    .unwrap_or(false)
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static QUIET_WAIT: Option<bool>;
 }
 
-fn is_dure_wait(argv: &[String]) -> bool {
+/// An explicit CLI wait below a quiet provider explains its silence. A
+/// restarted backend may not have seen the waiting CLI reconnect yet.
+/// Missing evidence means try again. Arguments stay on this computer.
+pub(crate) async fn has_dure_wait(provider: u32) -> Option<bool> {
+    #[cfg(test)]
+    if let Ok(wait) = QUIET_WAIT.try_with(|wait| *wait) {
+        return wait;
+    }
+    read(move || {
+        let table = table_with(provider, FRESH).ok()?;
+        tree_wait(&table, provider, hebbian_process_sampler::process_argv)
+    })
+    .await
+}
+
+fn tree_wait(
+    table: &[ProcessRecord],
+    provider: u32,
+    argv: impl Fn(u32) -> Option<Vec<String>>,
+) -> Option<bool> {
+    let below = descendants(table, provider);
+    if below.is_empty() {
+        return None;
+    }
+    for one in &below {
+        let args = argv(one.pid)?;
+        if is_dure_wait(&args, || below.iter().any(|p| p.parent_pid == one.pid)) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn is_dure_wait(argv: &[String], has_command: impl FnOnce() -> bool) -> bool {
     fn name(path: &str) -> Option<&str> {
         std::path::Path::new(path).file_name()?.to_str()
     }
@@ -913,7 +938,8 @@ fn is_dure_wait(argv: &[String]) -> bool {
         [node, args @ ..] if matches!(name(node), Some("node" | "node.exe")) => args,
         args => args,
     };
-    matches!(cli, [program, command, ..] if matches!(name(program), Some("dure" | "dure.mjs" | "dure.exe")) && command == "wait")
+    matches!(cli, [program, command, ..] if matches!(name(program), Some("dure" | "dure.mjs" | "dure.exe"))
+        && (command == "wait" || (command == "turn" && !has_command())))
 }
 
 /// The complete process table, `process` in it, no older than `max_age`.
@@ -1023,8 +1049,12 @@ mod tests {
 
     #[test]
     fn a_quiet_child_wait_is_a_cli_invocation_and_never_quoted_text() {
-        let waiting =
-            |args: &[&str]| is_dure_wait(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let waiting = |args: &[&str]| {
+            is_dure_wait(
+                &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                || false,
+            )
+        };
         assert!(waiting(&["/bin/dure", "wait", "--children", "any"]));
         assert!(waiting(&[
             "/bin/node",
@@ -1034,7 +1064,29 @@ mod tests {
         ]));
         assert!(!waiting(&["sh", "-c", "dure wait worker"]));
         assert!(!waiting(&["node", "build.mjs", "dure", "wait"]));
-        assert!(!waiting(&["dure", "turn", "build"]));
+        assert!(waiting(&["dure", "turn", "build"]));
+    }
+
+    #[test]
+    fn quiet_child_before_a_turn_reconnects_is_waiting_until_its_command_starts() {
+        let mut table = vec![row(11, PROVIDER, 1, "node")];
+        let args = |pid| {
+            Some(if pid == 11 {
+                vec![
+                    "node".into(),
+                    "dure.mjs".into(),
+                    "turn".into(),
+                    "build".into(),
+                ]
+            } else {
+                vec!["build".into()]
+            })
+        };
+        assert_eq!(tree_wait(&table, PROVIDER, args), Some(true));
+        table.push(row(12, 11, 1, "build"));
+        assert_eq!(tree_wait(&table, PROVIDER, args), Some(false));
+        assert_eq!(tree_wait(&table, PROVIDER, |_| None), None);
+        assert_eq!(tree_wait(&[], PROVIDER, args), None);
     }
 
     fn row(pid: u32, parent_pid: u32, session_id: u32, command: &str) -> ProcessRecord {

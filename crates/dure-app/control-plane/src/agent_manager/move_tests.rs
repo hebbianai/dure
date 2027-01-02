@@ -4,7 +4,7 @@ mod steer_tests;
 
 use super::child_result_delivery_tests::{
     BusyLead, apply_registered_child, chat_coordinator, manage_coordinator, parent_reads_inbox,
-    register_child_project, report_child, spawn_registered_child,
+    quiet_pass, register_child_project, report_child, report_quiet_child, spawn_registered_child,
 };
 use super::*;
 use crate::child_result_delivery::{ChildResultDeliveries, tick};
@@ -314,6 +314,38 @@ async fn child_move_serializes_with_delivery_and_removal_restores_the_starting_p
     );
     tick(&state, &mut deliveries).await.unwrap();
     assert_eq!(busy.provider.steered().len(), before + 1);
+}
+
+#[tokio::test]
+async fn quiet_child_already_reported_to_chat_is_not_repeated_after_a_move() {
+    let (_root, state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    prepare_exact_session_run(&state).await;
+    let terminal = manage_coordinator(&state).await;
+    let busy = BusyLead::start(&state, &["one", "two"]).await;
+    let since = now_ms().unwrap() - 4_000_000;
+    report_quiet_child(&state, &busy.children[0], since);
+    quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    assert_eq!(busy.provider.steered().len(), 1);
+    busy.provider.lack_steering();
+    report_quiet_child(&state, &busy.children[1], since);
+    quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    assert_eq!(busy.queue(&state).await.len(), 1);
+    for run in &busy.runs {
+        change(
+            &state,
+            &run.plan.agent_id,
+            json!({"agentId":terminal}),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    }
+    quiet_pass(&state, &mut ChildResultDeliveries::new(&state)).await;
+    assert!(wakes.requests().is_empty());
 }
 
 #[tokio::test]
@@ -1042,9 +1074,15 @@ async fn hand_off_waits_for_a_steer_receipt() {
     );
 }
 
+enum Report {
+    ReadTurn,
+    UnreadTurn,
+    Quiet,
+}
+
 // The worker starts under one terminal but reports its turn to a
 // different terminal. Both have durable, independent inboxes.
-async fn back_to_terminal(state: &ServiceState, read: bool) -> (TempDir, Value) {
+async fn back_to_terminal(state: &ServiceState, report: Report) -> (TempDir, Value) {
     let (context, _) = prepare_exact_session_run(state).await;
     let recipient = manage_coordinator(state).await;
     let repo = register_child_project(state).await;
@@ -1079,10 +1117,12 @@ async fn back_to_terminal(state: &ServiceState, read: bool) -> (TempDir, Value) 
     change(state, worker, json!({"agentId":recipient}), Value::Null)
         .await
         .unwrap();
-    report_child(state, &host, "ready", "waiting", ("none", None), "1");
-    tick(state, &mut ChildResultDeliveries::new(state))
-        .await
-        .unwrap();
+    match report {
+        Report::Quiet => report_quiet_child(state, &host, now_ms().unwrap() - 4_000_000),
+        _ => report_child(state, &host, "ready", "waiting", ("none", None), "1"),
+    }
+    let read = matches!(report, Report::ReadTurn);
+    quiet_pass(state, &mut ChildResultDeliveries::new(state)).await;
     if read {
         parent_reads_inbox(state, &context, "first-read").await;
     }
@@ -1103,7 +1143,7 @@ async fn a_read_result_never_repeats_at_the_starting_terminal() {
         vec![DeliveryOutcome::Succeed; 4],
     )
     .await;
-    let (_repo, context) = back_to_terminal(&state, true).await;
+    let (_repo, context) = back_to_terminal(&state, Report::ReadTurn).await;
     assert_eq!(wakes.requests().len(), 1);
     for _ in 0..2 {
         tick(&state, &mut ChildResultDeliveries::new(&state))
@@ -1193,7 +1233,7 @@ async fn only_transfer_retries_a_waiting_result() {
         vec![DeliveryOutcome::Succeed; 4],
     )
     .await;
-    let (_repo, context) = back_to_terminal(&state, false).await;
+    let (_repo, context) = back_to_terminal(&state, Report::UnreadTurn).await;
     // Resume found the destination away. The ordinary half of the same
     // pass now finds it reachable, with the same turn still on screen.
     let mut deliveries = ChildResultDeliveries::with_runs_from(&state, now_ms().unwrap()).await;
@@ -1207,6 +1247,24 @@ async fn only_transfer_retries_a_waiting_result() {
             .unwrap();
     }
     assert_eq!(messages(&state, &context, "delivered-once").await.len(), 1);
+}
+
+#[tokio::test]
+async fn quiet_child_keeps_one_unread_notice_after_a_move_and_restart() {
+    let (_root, state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    let (_repo, context) = back_to_terminal(&state, Report::Quiet).await;
+    for _ in 0..2 {
+        tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+    }
+    let notices = messages(&state, &context, "quiet-after-move").await;
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["title"].as_str().unwrap().contains("no output"));
 }
 
 #[tokio::test]

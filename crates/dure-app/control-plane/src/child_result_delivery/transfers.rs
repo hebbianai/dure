@@ -59,7 +59,7 @@ pub(super) async fn resume(
             .map_err(crate::orchestration_store_error)?;
         if let Some(child) = deliveries.children.get_mut(&part.run) {
             if part.outcome.is_none() {
-                child.episode_delivered = Some(part.marker);
+                child.episode_handled = Some(part.marker);
                 continue;
             }
             if let Some(notice) = state
@@ -84,6 +84,9 @@ async fn deliver(
     original: &ChildParent,
     inbox: AgentInbox,
 ) -> Result<(), BackendDispatchError> {
+    if part.marker.starts_with(QUIET) && !durable_inbox(&inbox) {
+        return Ok(());
+    }
     let input_id = input_id(&part.run, original, &part.marker);
     if let Some(outcome) = part.outcome
         && let AgentInbox::Conversation(binding) = inbox

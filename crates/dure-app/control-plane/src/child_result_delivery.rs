@@ -135,9 +135,8 @@ const OLD_RUN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const SUMMARY_BYTES: usize = 512;
 const MAX_PULL_REQUESTS: usize = 8;
 const GITHUB: &str = "https://github.com/";
-/// How often a quiet/resting child is re-evaluated for unreported unfinished
-/// work (#4859), avoiding repeated git worktree probes on every 5-second tick.
-const UNFINISHED_CHECK_INTERVAL_MS: i64 = 5 * 60 * 1_000;
+/// Limit process and worktree probes without delaying a normal result.
+const EPISODE_CHECK_INTERVAL_MS: i64 = 5 * 60 * 1_000;
 /// How long one child's settlement may take, so a parent's page of children
 /// answers within its request deadline when one Host does not.
 const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
@@ -274,6 +273,7 @@ impl ChildResultDeliveries {
         for child in self.children.values_mut() {
             child.retry_at_ms = child.retry_at_ms.saturating_sub(passed);
             child.unfinished_checked_at_ms = child.unfinished_checked_at_ms.saturating_sub(passed);
+            child.quiet_retry_at_ms = child.quiet_retry_at_ms.saturating_sub(passed);
             if let Some((_, since)) = &mut child.settling {
                 *since = since.checked_sub(duration).unwrap();
             }
@@ -444,8 +444,9 @@ struct LinkedChild {
     /// The last exact inspection of the child's terminal Host, kept until the
     /// Host pass reads that Host showing another outcome or cannot read it.
     terminal: Option<TerminalReading>,
-    /// Last quiet turn or unfinished rest reported separately from outcomes.
-    episode_delivered: Option<String>,
+    /// Last quiet turn or unfinished rest handled separately from outcomes.
+    episode_handled: Option<String>,
+    quiet_retry_at_ms: i64,
     /// Last wall-clock ms this child was checked for unreported unfinished work.
     unfinished_checked_at_ms: i64,
     /// Whether an unfinished check already ran with a live Host inspection
@@ -973,7 +974,8 @@ async fn refresh_children(
             conversation: None,
             repairs: false,
             terminal: None,
-            episode_delivered: None,
+            episode_handled: None,
+            quiet_retry_at_ms: 0,
             unfinished_checked_at_ms: 0,
             unfinished_checked_with_host: false,
         });
@@ -1554,7 +1556,7 @@ async fn maybe_deliver_unfinished(
     if now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
         || (!fresh_host
             && child.unfinished_checked_at_ms > 0
-            && now.saturating_sub(child.unfinished_checked_at_ms) < UNFINISHED_CHECK_INTERVAL_MS)
+            && now.saturating_sub(child.unfinished_checked_at_ms) < EPISODE_CHECK_INTERVAL_MS)
     {
         return Ok(());
     }
@@ -1581,7 +1583,7 @@ async fn maybe_deliver_unfinished(
         dure_app::AgentUnfinishedTriggerV1::Stopped => false,
     };
     if !eligible
-        || child.episode_delivered.as_deref().is_some_and(|sent| {
+        || child.episode_handled.as_deref().is_some_and(|sent| {
             crate::agent_unfinished::episode_matches_dismissal(sent, &unfinished.episode)
         })
     {
@@ -1633,27 +1635,23 @@ async fn report_quiet(
     child: &mut LinkedChild,
     episode: String,
 ) -> Result<(), BackendDispatchError> {
-    if child.episode_delivered.as_ref() == Some(&episode)
+    if child.episode_handled.as_ref() == Some(&episode)
         || !matches!(child.parent, LinkedParent::Here(_))
     {
         return Ok(());
     }
-    let provider = child
-        .terminal
-        .as_ref()
-        .and_then(|t| t.inspection.live_provider_process());
-    let waiting = state
+    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    if now < child.quiet_retry_at_ms {
+        return Ok(());
+    }
+    child.quiet_retry_at_ms = now.saturating_add(EPISODE_CHECK_INTERVAL_MS);
+    if state
         .heavy_turns
         .waiting_by_agent()
         .contains_key(child.agent_id.as_str())
-        || match provider {
-            Some(pid) => crate::agent_runtime_transition_apply::left_work::has_dure_wait(pid).await,
-            None => false,
-        };
-    if waiting {
-        // The wait is accounted for. Do not report this same quiet interval
-        // just as the command takes its slot.
-        child.episode_delivered = Some(episode);
+    {
+        child.episode_handled = Some(episode);
+        child.quiet_retry_at_ms = 0;
         return Ok(());
     }
     let title = format!("{} has had no output for at least an hour", child.name);
@@ -1661,7 +1659,22 @@ async fn report_quiet(
         "Your child Run **{}** went at least an hour with no output and very little CPU use during a turn. A command may be waiting.\n\nCheck its current terminal with `dure read {}`.\nAgent `{}` · Run `{run}`.\n",
         child.name, child.agent_id, child.agent_id
     );
-    send_episode(state, run, child, episode, title, markdown).await
+    send_episode(state, run, child, episode.clone(), title, markdown).await?;
+    if child.episode_handled.as_ref() == Some(&episode) {
+        child.quiet_retry_at_ms = 0;
+    }
+    Ok(())
+}
+
+fn durable_inbox(inbox: &AgentInbox) -> bool {
+    !matches!(
+        inbox,
+        AgentInbox::Terminal(_)
+            | AgentInbox::Resting(Resting {
+                has_inbox: false,
+                ..
+            })
+    )
 }
 
 fn episode_ids(run: &OperationIdV1, original: &ChildParent, episode: &str) -> InboxMessageIds {
@@ -1704,18 +1717,34 @@ async fn send_episode(
         },
         &episode,
     );
+    let quiet = episode.starts_with(QUIET);
     if transfers::waiting(state, &ids.interaction_id).await?
-        || state
-            .store
-            .terminal_child_outcome_read(&ids.interaction_id)
-            .await
-            .map_err(crate::orchestration_store_error)?
+        || if quiet {
+            state
+                .store
+                .terminal_child_outcome_delivered(&ids.interaction_id)
+                .await
+        } else {
+            state
+                .store
+                .terminal_child_outcome_read(&ids.interaction_id)
+                .await
+        }
+        .map_err(crate::orchestration_store_error)?
+        || (quiet
+            && state
+                .store
+                .chat_received_child_notice(&ids.input_id)
+                .await
+                .map_err(crate::orchestration_store_error)?)
     {
-        child.episode_delivered = Some(episode);
+        child.episode_handled = Some(episode);
         return Ok(());
     }
     let (recipient, _) = recipient(state, &child.agent_id, parent).await?;
     let inbox = match AgentInbox::waking(state, &recipient).await {
+        // A terminal without an inbox forgets typed messages on restart.
+        Ok(Some(inbox)) if quiet && !durable_inbox(&inbox) => return Ok(()),
         Ok(Some(AgentInbox::Resting(Resting {
             has_inbox: false, ..
         })))
@@ -1723,6 +1752,23 @@ async fn send_episode(
         | Err(_) => return Ok(()),
         Ok(Some(inbox)) => inbox,
     };
+    if quiet {
+        let Some(provider) = child
+            .terminal
+            .as_ref()
+            .and_then(|t| t.inspection.live_provider_process())
+        else {
+            return Ok(());
+        };
+        match crate::agent_runtime_transition_apply::left_work::has_dure_wait(provider).await {
+            Some(false) => {}
+            Some(true) => {
+                child.episode_handled = Some(episode);
+                return Ok(());
+            }
+            None => return Ok(()),
+        }
+    }
     // When a terminal has no readable transcript (`rest:term:...`), including
     // after hibernation/restart or after a previously readable transcript file
     // disappears, skip if the parent already received an unfinished notice for
@@ -1744,7 +1790,7 @@ async fn send_episode(
                 .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?,
         };
         if already_sent {
-            child.episode_delivered = Some(episode);
+            child.episode_handled = Some(episode);
             return Ok(());
         }
     }
@@ -1780,7 +1826,7 @@ async fn send_episode(
             },
         )
         .await?;
-    child.episode_delivered = Some(episode);
+    child.episode_handled = Some(episode);
     Ok(())
 }
 
@@ -4524,7 +4570,8 @@ mod tests {
             }),
             repairs: false,
             terminal: None,
-            episode_delivered: None,
+            episode_handled: None,
+            quiet_retry_at_ms: 0,
             unfinished_checked_at_ms: 0,
             unfinished_checked_with_host: false,
         };
