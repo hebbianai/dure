@@ -150,7 +150,7 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 				<div className={connection.rules.length ? "flex flex-col items-start gap-3" : "flex flex-wrap items-center gap-2"}>
 					{!selected.length && <span className="text-muted-foreground">{t("settings.apps.none")}</span>}
 					{granted.map(({ key, label, project, rules }) => (
-						<div key={key} className={rules.length || project.remote?.used ? "flex w-full flex-col items-start gap-1" : "contents"}>
+						<div key={key} className={rules.length || project.remote?.used || project.remote?.keyChanged ? "flex w-full flex-col items-start gap-1" : "contents"}>
 							<span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
 								<span className={removing ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
 								{!removing && (
@@ -160,6 +160,9 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 									</IconButton>
 								)}
 							</span>
+							{project.remote?.keyChanged && (
+								<span className="text-status-warn">{t("settings.apps.serverKeyChanged")}</span>
+							)}
 							{project.remote?.used && (
 								<span className="text-muted-foreground">
 									{t("settings.apps.serverLastUsed", {
@@ -214,6 +217,8 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 	}, [connections]);
 	const [local, setProjects] = useState<Projects>();
 	const [servers, setServers] = useState<Projects>([]);
+	const [serverRevision, setServerRevision] = useState(0);
+	const quietRead = useRef(0);
 	const projects = local || servers.length ? [...(local ?? []), ...servers] : undefined;
 	const [projectError, setProjectError] = useState(false);
 	const [attempt, setAttempt] = useState(0);
@@ -248,8 +253,21 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 	}, [targetRule, targetConnection, connections]);
 	useEffect(() => {
 		let current = true;
-		function refresh() {
+		// Neither last use nor a new proof invalidates an open question.
+		function readQuietly() {
+			const seen = latest.current;
+			const read = ++quietRead.current;
+			void mailConnections({ command: "mail_connections" }).then(list => {
+				if (current && read === quietRead.current && list && seen === latest.current) setApps(list);
+			}, () => {});
+		}
+		function refresh(reason?: "server") {
 			if (!current) return;
+			if (reason === "server") {
+				readQuietly();
+				setServerRevision(n => n + 1);
+				return;
+			}
 			ask(undefined);
 			setError(undefined);
 			setCustomError(undefined);
@@ -260,15 +278,7 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 			setServers([]);
 			setRevision(++latest.current);
 		}
-		// Last use changes no grants. Keep the confirmation in place.
-		let usage = 0;
-		const stop = watchMailConnections(refresh, { used: () => {
-			const seen = latest.current;
-			const read = ++usage;
-			void mailConnections({ command: "mail_connections" }).then(list => {
-				if (current && read === usage && list && seen === latest.current) setApps(list);
-			}, () => {});
-		} });
+		const stop = watchMailConnections(refresh, { remote: true, used: readQuietly });
 		return () => {
 			current = false;
 			stop();
@@ -305,12 +315,18 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 			list => { if (current && revision === latest.current) setProjects(list); },
 			() => { if (current && revision === latest.current) setProjectError(true); },
 		);
-		// Local projects remain available while a server is slow or away.
+		return () => { current = false; };
+	}, [showProjects, attempt, revision]);
+
+	// New proofs change only the choices on servers. Keep local projects in place.
+	useEffect(() => {
+		if (!showProjects) return;
+		let current = true;
 		void localMailProjects(true).then(list => {
 			if (current && revision === latest.current) setServers(list);
 		}, () => {});
 		return () => { current = false; };
-	}, [showProjects, attempt, revision]);
+	}, [showProjects, attempt, revision, serverRevision]);
 
 	async function change(action: AppAction) {
 		if (revision !== latest.current) return;
@@ -324,6 +340,7 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 		try {
 			const list = await (action.command === "custom_connect" ? customConnect(action.address, action.signInHost) : mailConnections(action));
 			if (!list) return;
+			quietRead.current++;
 			if (list.confirmSignInHost) {
 				if (action.command === "custom_connect") {
 					setConnectSignInHost({

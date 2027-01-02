@@ -145,6 +145,9 @@ const FRONTEND_ARCHITECTURE_PATHS = new Set([
 const DURE_APP_GENERATED_CONTRACT_PATHS = new Set([
   "src/contracts/generated/extensionContracts.ts",
 ]);
+// What an error report may name: the frontend's types come from it, and the
+// desktop compiles it in to check a report before it saves one.
+const ERROR_REPORT_VALUES_PATH = "src/lib/platform/errorReportValues.json";
 // The control-plane capability manifest: read by the CLI promotion/contract
 // modules (script-tests) and compiled into the Rust control plane (app-core,
 // desktop, frontend). hmux never reads it.
@@ -457,6 +460,7 @@ function scopesForKnownPath(path) {
   if (DURE_APP_GENERATED_CONTRACT_PATHS.has(path)) {
     return ["app-core", "desktop", "frontend"];
   }
+  if (path === ERROR_REPORT_VALUES_PATH) return ["desktop", "frontend"];
   if (path === PROMPT_WORDS) return ["app-core", "hmux-core", "script-tests"];
   if (path === CONTROL_PLANE_BUILD_IDENTITY_PATH) {
     return ["app-core", "desktop", "frontend", "script-tests"];
@@ -695,6 +699,7 @@ const SUITE_OWNS = Object.freeze({
   // microphone, or tests the process sampler on macOS.
   desktop: (path) =>
     path === FIXTURE_EXECUTABLE_PATH ||
+    path === ERROR_REPORT_VALUES_PATH ||
     [
       "src-tauri/",
       "plugins/",

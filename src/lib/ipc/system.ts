@@ -595,6 +595,9 @@ export interface Removal {
 	left: { name: string; failure: string; gone: boolean }[];
 	/** The key was removed but the server could not confirm the connection ended. */
 	connections?: string[];
+	/** The servers whose key was taken although they may have been turned on for
+	 *  the phone after the removal. */
+	taken?: string[];
 	/** Why the app can't say which servers hold its keys. */
 	unsure: string | null;
 	/** False while the removal here or what is left to do could not be saved. */
@@ -770,13 +773,11 @@ export const hubRemoteGitStatus = (
 	boxId: string,
 	sessionId: string,
 	workspaceId: string,
-	want: "changes" | "commits" | "pull_request" | "branches" | "reviewers" | undefined,
 ) =>
 	invoke<RemoteGitStatus>("hub_remote_git_status", {
 		boxId,
 		sessionId,
 		workspaceId,
-		want: want ?? null,
 	});
 
 export const hubGitStatusResult = (

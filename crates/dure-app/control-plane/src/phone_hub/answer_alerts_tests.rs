@@ -235,6 +235,14 @@ impl Terminal {
 
     /// What the desktop is told until no look for an answer is left.
     async fn told(&mut self) -> Vec<String> {
+        self.told_events()
+            .await
+            .into_iter()
+            .map(|event| event.text)
+            .collect()
+    }
+
+    async fn told_events(&mut self) -> Vec<FeedEvent> {
         let mut told = Vec::new();
         loop {
             let event = tokio::select! {
@@ -256,8 +264,8 @@ impl Terminal {
                     .unwrap();
                 assert!(event.id.starts_with("t.") && event.id.len() <= 64);
                 assert!(event.limit.is_none() && event.summary_count.is_none());
-                assert_eq!(event.sender.unwrap().agent_id, agent());
-                told.push(event.text);
+                assert_eq!(event.sender.as_ref().unwrap().agent_id, agent());
+                told.push(event);
             }
         }
     }
@@ -578,4 +586,40 @@ fn typed_by_the_person_ignores_provider_inputs_and_requires_all_taken_prompts() 
         input(InputOrigin::Unattributed, true, true),
         input(InputOrigin::AgentMessage, true, false),
     ])));
+}
+
+#[tokio::test]
+async fn terminal_answer_alerts_carry_their_own_turn_count() {
+    let mut terminal = Terminal::new("claude").await;
+    terminal.turn(&["First question"], "First answer.");
+    terminal.shows(true).await;
+    let first = terminal.told_events().await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].text, "First answer.");
+    assert_eq!(
+        first[0].turn,
+        Some(AnswerTurn {
+            terminal_epoch: "a-terminal".into(),
+            turns: 1,
+        })
+    );
+
+    // A second turn written slightly after the Host counts it still carries
+    // the exact count captured when the turn was looked for.
+    terminal.later(SECOND);
+    terminal.begins(&["Second question"]);
+    terminal.write();
+    terminal.shows(true).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    terminal.ends("Second answer.");
+    let second = terminal.told_events().await;
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].text, "Second answer.");
+    assert_eq!(
+        second[0].turn,
+        Some(AnswerTurn {
+            terminal_epoch: "a-terminal".into(),
+            turns: 2,
+        })
+    );
 }

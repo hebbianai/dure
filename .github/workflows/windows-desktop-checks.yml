@@ -1,0 +1,95 @@
+name: Windows desktop checks
+
+# Installs a Windows installer of this run as a person does, uses and uninstalls it,
+# and updates the last nightly build to it, each on a machine of its own.
+on:
+  workflow_call:
+    inputs:
+      installer:
+        description: The artifact of this run that holds the installer
+        required: true
+        type: string
+      published-host-tools:
+        description: Whether it must carry the list of the programs for SSH hosts
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Install, use and uninstall
+    # A machine that never built Dure, as a person's.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      # The smoke of this workflow's own commit, whichever commit it built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install pinned dependencies
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.installer }}
+          path: ${{ runner.temp }}/windows-installer
+      - name: Install, use and uninstall the app
+        timeout-minutes: 15
+        env:
+          PUBLISHED_HOST_TOOLS: ${{ inputs.published-host-tools }}
+        run: node scripts/qa/windows-desktop-smoke.mjs "${{ runner.temp }}/windows-installer"
+
+  update:
+    name: Update from the last nightly build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      # The installer of another run.
+      actions: read
+      contents: read
+    steps:
+      # The smoke of this workflow's own commit, whichever commit it built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install pinned dependencies
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.installer }}
+          path: ${{ runner.temp }}/windows-installer
+      - name: Download the last nightly installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # Also of a night that failed after it built: when a night's own updater is
+        # broken, the first night after the fix must be able to start from a newer one.
+        run: |
+          for night in $(gh run list --workflow windows-desktop.yml --branch main --event schedule --status completed \
+            --limit 14 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$night" --name "windows-x64-installer-$night" --dir "$RUNNER_TEMP/kept-installer"; then
+              echo "Updates from the installer of run $night."
+              exit 0
+            fi
+          done
+          echo "::error::No nightly run of the last 14 days keeps an installer to update from."
+          exit 1
+      - name: Update the app through its own updater
+        # The feed is this machine's own; the public one is never read.
+        timeout-minutes: 15
+        run: node scripts/qa/windows-update-smoke.mjs "${{ runner.temp }}/kept-installer" "${{ runner.temp }}/windows-installer"

@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  attentionState: { episodes: {} } as Record<string, unknown>,
   attentionSubscribe: vi.fn(),
+  watchDirectConversations: vi.fn(() => () => {}),
   ownsLimit: vi.fn(),
   inspect: vi.fn(),
   refreshAgentRecovery: vi.fn(),
@@ -12,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   notifyPrefs: vi.fn(),
   pushAgentNotification: vi.fn(),
   systemNotify: vi.fn(),
+  systemWithdraw: vi.fn(),
   storeState: {
     activeSpaceId: "desktop-a",
     agents: [{ id: "agent-a", name: "Codex", projectId: "project-a" }] as Array<
@@ -42,9 +45,11 @@ vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
   createAccountRecoveryClient: () => ({ ownsLimit: mocks.ownsLimit }),
 }));
 vi.mock("@/lib/agents/agentAttentionStore", () => ({
+  listedDisplayStates: (state: { displayStates?: Record<string, string> }) =>
+    state.displayStates ?? {},
   useAgentAttention: {
     subscribe: mocks.attentionSubscribe,
-    getState: () => ({ episodes: {} }),
+    getState: () => mocks.attentionState,
   },
 }));
 vi.mock("@/lib/agents/agentDisplayName", () => ({
@@ -58,6 +63,7 @@ vi.mock("@/lib/i18n", () => ({
 vi.mock("@/lib/settings/notify", () => ({
   notifyPrefs: mocks.notifyPrefs,
   systemNotify: mocks.systemNotify,
+  systemWithdraw: mocks.systemWithdraw,
 }));
 vi.mock("@/lib/ipc/notifications", () => ({
   pushAgentNotification: mocks.pushAgentNotification,
@@ -69,9 +75,11 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
 }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({
   directConversations: () => ({
-    getState: () => ({ rows: [] }),
+    getState: () => ({ rows: [], sources: [] }),
+    subscribe: () => () => {},
     workspaceOf: () => undefined,
   }),
+  watchDirectConversations: mocks.watchDirectConversations,
 }));
 vi.mock("@/lib/workspace/window/alertingWindow", () => ({
   isAlertingWindow: mocks.isAlertingWindow,
@@ -100,8 +108,20 @@ function mountedPane(panelId: string, component = "agent", params: Record<string
   return { panels: [panel], getPanel: (id: string) => id === panelId ? panel : undefined };
 }
 
+const stops: Array<() => void> = [];
+function installNotifier(): () => void {
+  const stop = installAgentAttentionNotifier();
+  stops.push(stop);
+  return stop;
+}
+
+afterEach(() => {
+  while (stops.length > 0) stops.pop()?.();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.attentionState = { episodes: {} };
   // A new main window opens on Work; these cases act on the Spaces deck.
   useWindowSidebarStore.getState().setTab("spaces");
   vi.stubGlobal("document", { hasFocus: () => true });
@@ -407,7 +427,7 @@ describe("episodeNotificationBody", () => {
       wait: { kind: "resume" },
     };
     mocks.storeState.structuredAgentRuntimeTiers = { local: { "agent-a": reading } };
-    installAgentAttentionNotifier();
+    installNotifier();
     const eventId = "hmux:interaction-a:timeline-1:error:wait:resume:message-1";
     subscription?.({
       episodes: { "agent-a": 1 },
@@ -508,7 +528,7 @@ describe("desktop notification policy", () => {
       subscription = callback;
       return () => undefined;
     });
-    installAgentAttentionNotifier();
+    installNotifier();
     subscription?.(
       {
         episodes: { "agent-a": 1 },
@@ -535,7 +555,7 @@ describe("desktop notification policy", () => {
     });
     if (result === "unavailable") mocks.ownsLimit.mockRejectedValueOnce(new Error("offline"));
     else mocks.ownsLimit.mockResolvedValueOnce(result === "limit");
-    installAgentAttentionNotifier();
+    installNotifier();
     const eventId = "hmux:agent-a:session:timeline:attention:failure";
     subscription?.({
       episodes: { "agent-a": 1 },
@@ -568,7 +588,7 @@ describe("desktop notification policy", () => {
       "session-a": { inputReason: "terminal_dialog" },
     };
     mocks.ownsLimit.mockResolvedValueOnce(result === "limit");
-    installAgentAttentionNotifier();
+    installNotifier();
     const eventId = "hmux:session-a:terminal-a:attention:dialog-1";
     subscription?.({
       episodes: { "agent-a": 1 },
@@ -591,7 +611,7 @@ describe("desktop notification policy", () => {
       return () => undefined;
     });
     mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Claude", projectId: "project-a" }];
-    installAgentAttentionNotifier();
+    installNotifier();
     const eventId = "hmux:session-a:terminal-a:attention:question-1";
     subscription?.({
       episodes: { "agent-a": 1 },
@@ -630,7 +650,7 @@ describe("desktop notification policy", () => {
         inputReason: "terminal_dialog",
       },
     };
-    installAgentAttentionNotifier();
+    installNotifier();
 
     // 1. Claude limit dialog without a known reset (displayState "input",
     // confirmed via ownsLimit): desktop alert says "Limit reached", not
@@ -694,7 +714,7 @@ describe("desktop notification policy", () => {
     mocks.storeState.sessionAgentRuntimeState = {
       "session-a": { inputReason: "terminal_dialog" },
     };
-    installAgentAttentionNotifier();
+    installNotifier();
     subscription?.({
       episodes: { "agent-a": 1 },
       episodeKinds: { "agent-a": "input" },
@@ -713,7 +733,7 @@ describe("desktop notification policy", () => {
       subscription = callback;
       return () => undefined;
     });
-    installAgentAttentionNotifier();
+    installNotifier();
 
     const episodes = { "agent-a": 1 };
     const state: EpisodeState = {
@@ -1102,5 +1122,162 @@ describe("agent messages (dure notify)", () => {
       .toEqual({ status: "not_sent", reason: "unsupported" });
     expect((await notifyAgentEvent("missing", "approval", "Approval", { eventId: "event-b" })).desktop)
       .toEqual({ status: "not_sent", reason: "no_agent" });
+  });
+
+  it("skips suppressed kept notices without starting a background direct watch and skips already-read answers (#5689)", async () => {
+    const stop = installAgentAttentionNotifier();
+    try {
+      mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a", notificationsMuted: true }];
+      mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true });
+      await notifyAgentEvent("agent-a", "message", "Kept", {
+        eventId: "notify:cnv-1:1",
+        track: {
+          kind: "kept",
+          eventId: "notify:cnv-1:1",
+          profiles: new Set(["local"]),
+          organization: "org-1",
+          conversation: "cnv-1",
+          seq: 1,
+        },
+      });
+      expect(mocks.watchDirectConversations).not.toHaveBeenCalled();
+
+      mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a" }];
+      mocks.attentionState = {
+        episodes: {},
+        readMarks: { "agent-a": { "epoch-1": 2 } },
+      };
+      const receipt = await notifyAgentEvent("agent-a", "message", "Answer", {
+        eventId: "notify:t.1",
+        inPane: true,
+        track: {
+          kind: "answer",
+          eventId: "notify:t.1",
+          agentId: "agent-a",
+          terminalEpoch: "epoch-1",
+          turns: 2,
+        },
+      });
+      expect(receipt.desktop).toEqual({ status: "not_sent", reason: "visible" });
+      expect(mocks.systemNotify).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("skips notifyAgentExited when the agent restarts while stoppedByItsBackend awaits (#5689)", async () => {
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Codex", projectId: "project-a" }];
+    mocks.storeState.sessionAgentRuntimeState = { "session-a": { terminalEpoch: "epoch-1" } };
+    mocks.attentionState = { displayStates: { "agent-a": "exited" } };
+    mocks.inspect.mockImplementation(async () => {
+      // Agent restarts before backend inspect returns.
+      mocks.storeState.sessionAgentRuntimeState = { "session-a": { terminalEpoch: "epoch-2" } };
+      mocks.attentionState = { displayStates: { "agent-a": "working" } };
+      return { state: "running" };
+    });
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentExited: true, suppressWhenVisible: false });
+
+    await notifyAgentExited("agent-a");
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+  });
+
+  it("skips announceEpisode when an approval or failure settles while ownsLimit awaits (#5689)", async () => {
+    let subscription:
+      | ((state: Record<string, unknown>, prev: Record<string, unknown>) => void)
+      | undefined;
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscription = callback;
+      return () => undefined;
+    });
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Codex", projectId: "project-a" }];
+    mocks.storeState.notifyPrefs = { enabled: true, agentMessage: true };
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, approvalRequired: true, agentExited: true, suppressWhenVisible: false });
+    mocks.attentionState = { episodes: {}, displayStates: { "agent-a": "error" } };
+    mocks.ownsLimit.mockImplementation(async () => {
+      // Failure resolved while ownsLimit IPC was in flight.
+      mocks.attentionState = { episodes: { "agent-a": 1 }, displayStates: { "agent-a": "working" } };
+      return false;
+    });
+
+    const stop = installAgentAttentionNotifier();
+    try {
+      subscription?.({
+        episodes: { "agent-a": 1 },
+        episodeKinds: { "agent-a": "failure" },
+        displayStates: { "agent-a": "error" },
+        episodeIds: { "agent-a": "hmux:session-a:epoch-1:attention:err-1" },
+      }, { episodes: {} });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mocks.ownsLimit).toHaveBeenCalledTimes(1);
+      expect(mocks.systemNotify).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("keeps Claude terminal_dialog limit alert across input->limit flips during ownsLimit and resting exit (#5689)", async () => {
+    const subscribers: Array<(state: Record<string, unknown>, prev: Record<string, unknown>) => void> = [];
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscribers.push(callback);
+      return () => undefined;
+    });
+    const notifySubscribers = (next: Record<string, unknown>) => {
+      const prev = mocks.attentionState;
+      mocks.attentionState = next;
+      for (const listener of subscribers) listener(next, prev);
+    };
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Claude", projectId: "project-a" }];
+    mocks.storeState.sessionAgentRuntimeState = {
+      "session-a": {
+        lifecycle: "running",
+        terminalEpoch: "epoch-1",
+        attention: "input_required",
+        attentionId: "dialog-1",
+        inputReason: "terminal_dialog",
+      },
+    };
+    const prefs = {
+      enabled: true,
+      approvalRequired: true,
+      agentExited: true,
+      agentMessage: false,
+      suppressWhenVisible: false,
+    };
+    mocks.storeState.notifyPrefs = prefs;
+    mocks.notifyPrefs.mockReturnValue(prefs);
+    mocks.attentionState = { episodes: {}, displayStates: { "agent-a": "input" } };
+    mocks.ownsLimit.mockImplementation(async () => {
+      // recoveryLimits arrives while ownsLimit awaits, flipping "input" -> "limit".
+      mocks.attentionState = { episodes: { "agent-a": 1 }, displayStates: { "agent-a": "limit" } };
+      return true;
+    });
+
+    const stop = installAgentAttentionNotifier();
+    try {
+      const eventId = "hmux:session-a:epoch-1:attention:dialog-1";
+      notifySubscribers({
+        episodes: { "agent-a": 1 },
+        episodeKinds: { "agent-a": "input" },
+        displayStates: { "agent-a": "input" },
+        episodeIds: { "agent-a": eventId },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+      expect(mocks.systemNotify.mock.calls[0][1]).toBe("agents.status.limitReached");
+
+      // Cached reset expires ("limit" -> "input") and agent rests ("exited"): alert stays.
+      notifySubscribers({ episodes: { "agent-a": 1 }, displayStates: { "agent-a": "input" } });
+      notifySubscribers({ episodes: { "agent-a": 1 }, displayStates: { "agent-a": "exited" } });
+      expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+
+      // Resuming withdraws the limit alert.
+      notifySubscribers({ episodes: { "agent-a": 1 }, displayStates: { "agent-a": "working" } });
+      expect(mocks.systemWithdraw).toHaveBeenCalledWith([eventId]);
+    } finally {
+      stop();
+    }
   });
 });

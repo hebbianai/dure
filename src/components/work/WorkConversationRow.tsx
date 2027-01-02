@@ -23,7 +23,7 @@ import { type WorkRow, useRowName } from "@/components/work/useWorkConversations
 import { useWorkResume, workFirstStart } from "@/components/work/useWorkResume";
 import { useUnreachableComputer } from "@/components/work/WorkConversationWait";
 import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
-import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { WorkRowMenu, type WorkRowPinMove } from "@/components/work/WorkRowMenu";
 import { UnfinishedText } from "@/components/work/WorkUnfinishedBar";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -47,7 +47,7 @@ import { openContextMenuFromElement } from "@/lib/ui/keyboardContextMenu";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { unlistedChatAgentNow } from "@/lib/work/agentNow";
-import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
+import { rowMarkState, rowQuestions, workRowProvider } from "@/lib/work/conversationList";
 import { questionCountLabel } from "@/lib/work/openQuestions";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
@@ -124,7 +124,7 @@ function useAgentWords(
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct) && !unconfirmed;
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
-		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
+		markedUnread || !!row.teammateQuestions || (row.direct !== undefined && waitsForPerson(row.direct));
 	const { unreachable, server } = useUnreachableComputer(row.agent?.profile);
 	const askedAtMs = unanswered ? row.direct?.newest.atMs : undefined;
 	const current =
@@ -139,7 +139,7 @@ function useAgentWords(
 			messageWaits,
 			unanswered,
 			wordsWait,
-			asks: (row.direct?.asking ?? 0) > 0,
+			asks: rowQuestions(row) > 0,
 			unreachable,
 			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
 		},
@@ -250,6 +250,8 @@ interface WorkConversationRowProps {
 	readonly compact?: boolean;
 	/** A pinned one shows its pin: not under the heading that says so. */
 	readonly pinMark: boolean;
+	/** Reorder controls while the row stands in the Pinned group. */
+	readonly pinMove?: WorkRowPinMove;
 	readonly markedUnread: boolean;
 	readonly selected: boolean;
 	/** Local calendar day token so memoized rows update after midnight. */
@@ -270,6 +272,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	indented = false,
 	compact = false,
 	pinMark,
+	pinMove,
 	markedUnread,
 	selected,
 	need,
@@ -329,7 +332,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		readerMessageUnconfirmed(row.direct)
 			? t("work.conversations.deliveryUnconfirmed")
 			: undefined;
-	const questions = row.direct?.asking ?? 0;
+	const questions = rowQuestions(row);
 	const questionWords = questions > 0 && !failedStart && !folderWaits && !unconfirmed
 		? questionCountLabel(questions) : undefined;
 	const unfinishedWords =
@@ -373,7 +376,12 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 			: "pl-2";
 
 	return (
-		<WorkRowMenu row={row} {...menu} resume={resume && { run: resume, label: resumeLabel }}>
+		<WorkRowMenu
+			row={row}
+			{...menu}
+			pinMove={pinMove}
+			resume={resume && { run: resume, label: resumeLabel }}
+		>
 			<WorkRowHoverCard row={row} name={name} unreachable={said.unreachable}>
 				<div className="group/work-row relative">
 					<button

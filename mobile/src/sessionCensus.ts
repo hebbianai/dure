@@ -10,6 +10,13 @@ import { createServerNotices } from "./pairingCopy";
 import { serverName, sortServers } from "./servers";
 import type { Notice } from "./toast";
 
+interface ReadOptions {
+  /** Ask again after this phone changed something on a Hub. */
+  fresh?: boolean;
+  /** Startup may already be showing a failure to read a local store. */
+  keepBanner?: boolean;
+}
+
 interface CensusState {
   hubs: HubRow[];
   servers?: ServerRow[];
@@ -133,9 +140,9 @@ export function createSessionCensus(options: {
     force: boolean,
   ) => void;
 }): {
-  refresh: () => Promise<void>;
-  /** The Hubs only; `fresh` after this phone changed something there. */
-  hubs: (read?: { fresh?: boolean }) => Promise<void>;
+  refresh: (read?: ReadOptions) => Promise<void>;
+  /** The Hubs only. */
+  hubs: (read?: ReadOptions) => Promise<void>;
   paired: (probe: HubProbe) => void;
   /** The banner was drawn, so its failures aren't told again. */
   noticeShown: (notice: string | Notice) => void;
@@ -476,7 +483,7 @@ export function createSessionCensus(options: {
    * phone without a Hub; the spinner ends with the epoch's last such read. A
    * direct census already asking is joined rather than asked twice.
    */
-  function read(direct: boolean, fresh = false): Promise<void> {
+  function read(direct: boolean, { fresh = false, keepBanner = false }: ReadOptions = {}): Promise<void> {
     const hubs = options.current().hubs.length > 0;
     if (disposed || (!hubs && !direct)) return Promise.resolve();
     clearTimer();
@@ -488,7 +495,7 @@ export function createSessionCensus(options: {
     const answered = hubs ? readHubs(true, fresh) : servers;
     // After the reads start: this publish redraws, and a redraw with no Hub
     // read running would arm the background poll's timer.
-    options.publish({ censusBusy: true, banner: undefined }, false, active());
+    options.publish(keepBanner ? { censusBusy: true } : { censusBusy: true, banner: undefined }, false, active());
     return answered.then(() => {
       if (reading.epoch === epoch && --reading.count === 0) publish({ censusBusy: false });
     });
@@ -524,8 +531,8 @@ export function createSessionCensus(options: {
     viewport.removeEventListener("pageshow", show);
   }
   return {
-    refresh: () => read(true),
-    hubs: (hubs) => read(false, hubs?.fresh),
+    refresh: (request) => read(true, request),
+    hubs: (request) => read(false, request),
     paired: notices.paired, noticeShown: notices.shown,
     finishAt, sync, dispose,
   };

@@ -417,7 +417,11 @@ export function createJoinFlows(
 		refreshWorkspace,
 		followWaiting(organization) {
 			const again = (reader: number) => {
-				void refreshWaiting(organization).then(() => {
+				// Reuse the waiting poll. After expiry only the host can say
+				// whether the place is free or another link has replaced it.
+				const expired = snapshot.invites.get(organization)?.some((invite) => invite.expiresAtMs <= Date.now());
+				const reading = expired ? refreshWorkspace(organization) : refreshWaiting(organization);
+				void reading.then(() => {
 					if (disposed || readers.get(organization) !== reader) return;
 					waitingTimers.set(
 						organization,

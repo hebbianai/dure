@@ -79,6 +79,9 @@ describe("createClientId", () => {
 			createClientId(last, { name: "Harbor", displayName: "Mina K" }, mint),
 		).toBe("new");
 		expect(
+			createClientId(last, { ...last, agentQuestions: true }, mint),
+		).toBe("new");
+		expect(
 			createClientId(undefined, { name: "Harbor", displayName: "Mina" }, mint),
 		).toBe("new");
 	});

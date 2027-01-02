@@ -23,12 +23,39 @@ use crate::principal::OrganizationKind;
 /// not is deleted by whatever runs the host.
 pub const SEAL_WITHIN_MS: i64 = 10 * 60 * 1_000;
 
+/// The name is required at every hop. An older app or backend expecting a
+/// string rejects a Work request, even if it ignores new optional fields.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum FoundingName {
+    Team(String),
+    Questions {
+        #[serde(rename = "agentQuestions")]
+        name: String,
+    },
+}
+
+impl FoundingName {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Team(name) | Self::Questions { name } => name,
+        }
+    }
+
+    pub fn kind(&self) -> OrganizationKind {
+        match self {
+            Self::Team(_) => OrganizationKind::Team,
+            Self::Questions { .. } => OrganizationKind::AgentQuestions,
+        }
+    }
+}
+
 /// What a team organization is founded with. It names no id: the store it is
 /// founded in was made for a new one.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Founding {
-    pub name: String,
+    pub name: FoundingName,
     /// Whoever creates it, and is its first owner.
     #[serde(flatten)]
     pub root: Newcomer,
@@ -56,7 +83,7 @@ pub fn found(
         return Err(Refusal::AlreadyFounded);
     }
     let root = &founding.root;
-    check_called(&founding.name).map_err(|why| Refusal::InvalidName(why.into()))?;
+    check_called(founding.name.as_str()).map_err(|why| Refusal::InvalidName(why.into()))?;
     root.check_keys(host)?;
     root.check_said()?;
 
@@ -73,8 +100,8 @@ pub fn found(
     };
     let mut draft = Draft::new(host, ids, &caller);
     draft.changes.push(Change::Found(Charter {
-        name: founding.name.clone(),
-        kind: OrganizationKind::Team,
+        name: founding.name.as_str().to_owned(),
+        kind: founding.name.kind(),
         root: principal.clone(),
     }));
     let handle = draft.free_handle(&root.display_name);
@@ -164,7 +191,7 @@ impl Draft<'_> {
         let host = self.host;
         let organization = host.facts.organization(host.organization);
         match organization.map(|found| found.kind) {
-            Some(OrganizationKind::Team) => {}
+            Some(OrganizationKind::Team | OrganizationKind::AgentQuestions) => {}
             Some(OrganizationKind::Personal) => {
                 return Err(DenyReason::PersonalOrganization.into());
             }

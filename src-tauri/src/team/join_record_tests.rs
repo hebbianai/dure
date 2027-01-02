@@ -319,6 +319,52 @@ fn a_record_keeps_so_many_invites_and_drops_what_ran_out_long_ago() {
 }
 
 #[test]
+fn a_lost_invite_reply_allows_only_withdrawing_the_founders_signed_key() {
+    let member = member();
+    let host = TestHost::new(&member.organizations, [super::super::test_host::lost()]);
+    let client = client(&member, &host);
+    let log = led_by(&member);
+    let draft = InviteDraft {
+        role: RoleName::new(role::ORGANIZATION_MEMBER).unwrap(),
+        conversations: vec![ResourceId::new("questions").unwrap()],
+        expires_at_ms: NOW + 10_000,
+    };
+    assert!(invite(&client, &member.kept, sealed(&log), "Theo", draft, NOW).is_err());
+    let Command::Invite { statement } = sent(&host) else {
+        panic!("an invitation");
+    };
+    let kept = kept_again(&member);
+    assert_eq!(kept.joined().invites.iter().count(), 0);
+    let proof = |signed| {
+        answer_frame(Answer::PendingJoins(PendingJoinsPage {
+            joins: Vec::new(),
+            withdrawable: Some(Box::new(signed)),
+            next: None,
+        }))
+    };
+    let mut changed = statement.clone();
+    changed.statement.key = test_key(OTHER);
+    host.then(opens(1, proof(changed)));
+    assert!(withdrawable(&client, &kept, NOW).unwrap().is_none());
+    host.then(opens(2, proof(statement.clone())));
+    let listed = withdrawable(&client, &kept, NOW).unwrap().unwrap();
+    assert_eq!(listed, statement.statement);
+    host.then(opens(3, proof(statement.clone())));
+    assert!(matches!(
+        cancel(&client, &kept, sealed(&log), &test_key(OTHER), NOW),
+        Err(JoinFailed::NotAllowed(_))
+    ));
+    host.then(opens(4, proof(statement)));
+    host.then(opens(
+        5,
+        json!({ "frame": "reply", "document": { "reply": "done" } }),
+    ));
+    cancel(&client, &kept, sealed(&log), &listed.key, NOW).unwrap();
+    assert_eq!(sent(&host), Command::CancelInvite { key: listed.key });
+    assert_eq!(kept_again(&member).joined().invites.iter().count(), 0);
+}
+
+#[test]
 fn an_invite_s_link_holds_the_key_the_record_keeps() {
     let member = member();
     let invited =
@@ -791,6 +837,7 @@ fn joiner_named(id: &str) -> Joiner {
 fn pending_page(joins: Vec<PendingJoin>, next: Option<&str>) -> serde_json::Value {
     answer_frame(Answer::PendingJoins(PendingJoinsPage {
         joins,
+        withdrawable: None,
         next: next.map(|next| PrincipalId::new(next).unwrap()),
     }))
 }

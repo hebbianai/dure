@@ -115,6 +115,14 @@ const SHORTCUT_COMMANDS = {
 		keywords: ["waiting", "attention", "agent"],
 		applies: (context) => context.hasNextUp,
 	},
+	"move-pinned-up": {
+		keywords: ["pin", "reorder", "work", "order"],
+		unavailable: KEYBOARD_ONLY,
+	},
+	"move-pinned-down": {
+		keywords: ["pin", "reorder", "work", "order"],
+		unavailable: KEYBOARD_ONLY,
+	},
 	"split-right": { keywords: ["vertical"], applies: hasActivePane },
 	"split-below": { keywords: ["horizontal"], applies: hasActivePane },
 	"balance-panes": {

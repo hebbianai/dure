@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 67;
+pub const EXISTING_KINDS: usize = 64;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -31,27 +31,10 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             path: id(),
             commit: None,
         },
-        HubRequest::CreatePullRequest {
-            session_id: id(),
-            title: id(),
-            body: id(),
-            draft: true,
-        },
-        HubRequest::CommitDetail {
-            session_id: id(),
-            commit: id(),
-        },
-        HubRequest::SetReviewers {
-            session_id: id(),
-            action_id: id(),
-            number: 1,
-            add: vec![id()],
-            remove: Vec::new(),
-        },
         HubRequest::SourceControlWrite {
             session_id: id(),
             action_id: id(),
-            action: SourceControlAction::Push,
+            action: SourceControlAction::Discard { paths: vec![id()] },
         },
         HubRequest::LaunchOffer,
         HubRequest::BrowseFolder { path: None },
@@ -356,9 +339,6 @@ mod tests {
             HubRequest::Attach { .. } => 4,
             HubRequest::GitStatus { .. } => 5,
             HubRequest::FileDiff { .. } => 6,
-            HubRequest::CreatePullRequest { .. } => 7,
-            HubRequest::CommitDetail { .. } => 8,
-            HubRequest::SetReviewers { .. } => 9,
             HubRequest::SourceControlWrite { .. } => 10,
             HubRequest::LaunchOffer => 11,
             HubRequest::BrowseFolder { .. } => 12,
@@ -430,7 +410,9 @@ mod tests {
             .map(|request| place(request).expect("not a team kind"))
             .collect();
         places.sort_unstable();
-        assert_eq!(places, (0..EXISTING_KINDS).collect::<Vec<_>>());
+        // Slots 7 through 9 are retired. Later kinds keep their original numbers.
+        assert_eq!(places.len(), EXISTING_KINDS);
+        assert_eq!(places, (0..7).chain(10..=66).collect::<Vec<_>>());
 
         for request in existing_kinds() {
             let framed = encode_hello_for("dk1.qa", request.clone()).expect("fits a hello");

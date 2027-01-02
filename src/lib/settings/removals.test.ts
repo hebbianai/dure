@@ -78,6 +78,22 @@ describe("what a removal says", () => {
 		});
 	});
 
+	it("names the servers whose key went though they may have been turned on since", () => {
+		const taken = ["Build box"];
+		expect(said({ taken })).toEqual({
+			ids: ["phone.here", "taken Build box"],
+			retry: false,
+		});
+		// Nothing is left there, so it is only read and done.
+		expect(removalCopy(removal({ taken }))).toMatchObject({
+			stop: true,
+			servers: [],
+			more: false,
+			attention: true,
+		});
+		expect(said({ taken, left: [server("Lab")] }).ids).toEqual(["phone.left Lab", "taken Build box"]);
+	});
+
 	it("says when the servers could not be checked, or the rest not saved", () => {
 		expect(said({ unsure: "No Hmux" })).toEqual({ ids: ["phone.unsure"], retry: true });
 		expect(said({ unsure: "No Hmux", left: [server("Build box")] }).ids).toEqual([

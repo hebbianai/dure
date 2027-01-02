@@ -101,7 +101,7 @@ async fn ask(
     }
     let hub = BackendHub::local(app).map_err(|_| TeamError::unreachable())?;
     let failure = Failure::for_request(operation, body);
-    hub.team(operation.name(), body.take())
+    hub.call(operation.name(), body.take())
         .await
         .map_err(|error| failure.of(error.wire_code()))
 }
