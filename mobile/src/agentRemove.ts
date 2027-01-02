@@ -19,6 +19,7 @@ import { t } from "./i18n";
 import { ipc } from "./ipc";
 import { agentDraft, type ReplyKey } from "./personalKept";
 import { agentPlace } from "./personalPlaces";
+import { createRequestPresses, type RequestPresses } from "./requestPress";
 import type { RowMenuItem } from "./sessionRowMenu";
 
 export type RemovableAgent = {
@@ -38,9 +39,12 @@ interface Unsent {
 
 export type RemoveConfirmState = RemovableAgent & {
   readonly busy?: boolean;
-  /** Undefined while reading a Chat, null when it has nothing to lose. */
+  readonly checking?: "reading" | "slow";
+  readonly presses?: RequestPresses;
+  /** During a recheck, keep showing the warning that was confirmed. */
   readonly unsent?: Unsent | null;
   readonly openChat?: () => void;
+  readonly recheck?: () => Promise<boolean>;
 };
 
 /**
@@ -91,6 +95,12 @@ export function removingOpenAgent(
     currentRowKey(listing, target.source, target.sessionId);
 }
 
+function moreToLose(before: Unsent | null, after: Unsent): boolean {
+  if (after.draft && !before?.draft) return true;
+  if (before?.queued === null) return false; // Already warned about any unsent messages.
+  return after.queued === null || after.queued > (before?.queued ?? 0);
+}
+
 export function createRemovalPrompt(port: {
   current(): RemoveConfirmState | undefined;
   show(target: RemoveConfirmState): void;
@@ -99,29 +109,45 @@ export function createRemovalPrompt(port: {
   open(source: UnifiedSource): void;
 }) {
   return async (target: RemovableAgent, rowKey?: string) => {
-    port.show(target);
-    if (!target.chat) return;
-    // Read the smallest page without marking Chat seen. Every page has the queue.
-    let queued: number | null = null;
-    try {
-      const result = await ipc.hubAgentChatTimeline(target.hubId, { boxId: target.chat.boxId, agentId: target.sessionId }, undefined, 1);
-      if (result.outcome === "timeline") queued = result.timeline?.queued?.length ?? null;
-    } catch {
-      // A computer that didn't answer may still have unsent messages.
-    }
-    if (port.current() !== target) return;
+    if (!target.chat) return port.show(target);
+    const { hubId, chat, sessionId } = target;
     // This phone's draft belongs to the account, whichever computer we asked.
-    const key = { hubId: target.chat.place, agentId: target.sessionId };
-    const saved = agentDraft(key).read();
-    const draft = port.hasDraft(key) || !!saved?.text.trim() || !!saved?.replies?.length;
-    const unsent = draft || queued !== 0 ? { queued, draft } : null;
+    const key = { hubId: chat.place, agentId: sessionId };
     const openChat = () => {
       // Never discard a different Chat's open draft in order to copy this one.
       if (!rowKey || (port.hasDraft() && !port.hasDraft(key))) return;
       const source = port.rows().find((row) => row.key === rowKey)?.source;
       if (source?.kind === "hub" && source.session.agent_chat) port.open(source);
     };
-    port.show({ ...target, unsent, openChat });
+    // Another device can queue a message while the prompt is open.
+    const check = async (confirmed?: Unsent | null): Promise<boolean> => {
+      let reading: RemoveConfirmState = { ...target, checking: "reading", unsent: confirmed, openChat };
+      port.show(reading);
+      const slow = setTimeout(() => {
+        if (confirmed || port.current() !== reading) return;
+        reading = { ...reading, checking: "slow" };
+        port.show(reading);
+      }, 1000);
+      let queued: number | null = null;
+      try {
+        // Read the smallest page without marking Chat seen. Every page has the queue.
+        const result = await ipc.hubAgentChatTimeline(hubId, { boxId: chat.boxId, agentId: sessionId }, undefined, 1);
+        if (result.outcome === "timeline") queued = result.timeline?.queued?.length ?? null;
+      } catch {
+        // A computer that didn't answer may still have unsent messages.
+      } finally {
+        clearTimeout(slow);
+      }
+      if (port.current() !== reading) return false;
+      const saved = agentDraft(key).read();
+      const draft = port.hasDraft(key) || !!saved?.text.trim() || !!saved?.replies?.length;
+      if (confirmed !== undefined && !moreToLose(confirmed, { queued, draft })) return true;
+      const unsent = draft || queued !== 0 ? { queued, draft } : null;
+      const presses = unsent ? createRequestPresses() : undefined;
+      port.show({ ...target, unsent, openChat, presses, recheck: () => check(unsent) });
+      return false;
+    };
+    await check();
   };
 }
 
@@ -140,12 +166,12 @@ export function renderRemoveAgentConfirm(
   target: RemoveConfirmState,
   actions: { readonly cancel: () => void; readonly confirm: () => void },
 ): HTMLElement {
-  const checking = !!target.chat && target.unsent === undefined;
   return renderConfirmDialog(
     {
       title: t("agentRemove.confirm.title", { name: target.title }),
-      checking,
-      lead: checking ? t("agentRemove.confirm.checking") : target.unsent ? unsentWarning(target.unsent) : undefined,
+      checking: !!target.checking,
+      presses: target.presses,
+      lead: target.unsent ? unsentWarning(target.unsent) : target.checking === "slow" ? t("agentRemove.confirm.checking") : undefined,
       // A start that failed has no agent to stop.
       description: t(target.startFailedAtMs === undefined ? "agentRemove.confirm.description" : "agentRemove.confirm.failedStart"),
       confirmLabel: t("agentRemove.confirm.verb"),

@@ -7,6 +7,7 @@ import type { BiometricCheck } from "./biometricLock";
 import { t } from "./i18n";
 import { ipc } from "./ipc";
 import { agentBox, keepDraft } from "./personalKept";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 
 function hub(reachable: boolean, removable?: boolean, agentId?: string): HubSessions {
   return {
@@ -70,7 +71,7 @@ describe("Chat removal", () => {
       current: () => target, show: (next) => { target = next; }, hasDraft: () => false, rows: () => [], open: vi.fn(),
     })(chat);
     const dialog = renderRemoveAgentConfirm(target, actions);
-    expect(dialog.querySelector<HTMLButtonElement>(".confirm-dialog__button--confirm")?.disabled).toBe(false);
+    expect(dialog.querySelector<HTMLButtonElement>(".confirm-dialog__button--confirm")?.disabled).toBe(!!target.unsent);
     return dialog.querySelector(".confirm-dialog__lead")?.textContent;
   };
 
@@ -93,7 +94,7 @@ describe("Chat removal", () => {
     onTestFinished(() => { read.mockRestore(); });
     const show = vi.fn();
     await createRemovalPrompt({ current: () => undefined, show, hasDraft: () => false, rows: () => [], open: vi.fn() })(chat);
-    expect(show).toHaveBeenCalledExactlyOnceWith(chat);
+    expect(show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...chat, checking: "reading" }));
   });
 
   it("says when the queue length is unknown or the list of previews may be truncated", async () => {
@@ -110,7 +111,7 @@ describe("Chat removal", () => {
   });
 
   it("allows only Cancel while checking, and never checks a terminal or failed start", () => {
-    const checking = renderRemoveAgentConfirm(chat, actions);
+    const checking = renderRemoveAgentConfirm({ ...chat, checking: "reading" }, actions);
     expect([...checking.querySelectorAll("button")].map((button) => button.disabled)).toEqual([false, true]);
     const { hubId, agentId, title } = chat;
     for (const target of [{ ...chat, chat: undefined }, { hubId, agentId, title, startFailedAtMs: 3 }]) {
@@ -118,6 +119,44 @@ describe("Chat removal", () => {
       expect(dialog.querySelector(".confirm-dialog__lead")).toBeNull();
       expect(dialog.querySelector("button:disabled")).toBeNull();
     }
+  });
+
+  it("waits a second to explain a slow read, then keeps the warning during a recheck", async () => {
+    vi.useFakeTimers();
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      return { outcome: "timeline", timeline: { provider_id: "claude", items: [], latest: 0, history_complete: true,
+        pending: [], queued: [{ preview: "One" }] } };
+    });
+    onTestFinished(() => { read.mockRestore(); vi.useRealTimers(); });
+    let target: RemoveConfirmState = chat;
+    const lead = () => renderRemoveAgentConfirm(target, actions).querySelector(".confirm-dialog__lead")?.textContent;
+    const opening = createRemovalPrompt({
+      current: () => target, show: (next) => { target = next; }, hasDraft: () => false, rows: () => [], open: vi.fn(),
+    })(chat);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(lead()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(lead()).toBe(t("agentRemove.confirm.checking"));
+    await vi.advanceTimersByTimeAsync(100);
+    await opening;
+    const warning = lead();
+    expect(warning).toContain("lose 1 unsent message.");
+    const confirm = vi.fn();
+    const button = renderRemoveAgentConfirm(target, { cancel: vi.fn(), confirm })
+      .querySelector<HTMLButtonElement>(".confirm-dialog__button--confirm")!;
+    button.click();
+    await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS - 1);
+    button.click();
+    expect(confirm).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    button.click();
+    expect(confirm).toHaveBeenCalledOnce();
+    const checking = target.recheck?.();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lead()).toBe(warning);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await checking).toBe(true);
   });
 });
 

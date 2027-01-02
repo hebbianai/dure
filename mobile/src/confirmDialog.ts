@@ -19,6 +19,7 @@ import "./confirmDialog.css";
 
 import { element } from "./dom";
 import { t } from "./i18n";
+import type { RequestPresses } from "./requestPress";
 
 export interface ConfirmDialogModel {
   readonly title: string;
@@ -32,6 +33,8 @@ export interface ConfirmDialogModel {
   readonly plain?: boolean;
   /** Wait for the consequences before allowing confirmation. Cancel stays available. */
   readonly checking?: boolean;
+  /** A warning just appeared and moved the button under the person's finger. */
+  readonly presses?: RequestPresses;
   /** The work is already running; both buttons refuse further presses. */
   readonly busy?: boolean;
 }
@@ -82,8 +85,12 @@ export function renderConfirmDialog(
     model.confirmLabel,
   );
   confirm.type = "button";
-  confirm.disabled = busy || model.checking === true;
-  confirm.addEventListener("click", actions.confirm);
+  const disabled = busy || model.checking === true;
+  if (model.presses) model.presses.wire(confirm, "confirm", () => disabled, actions.confirm);
+  else {
+    confirm.disabled = disabled;
+    confirm.addEventListener("click", actions.confirm);
+  }
 
   overlay.addEventListener("keydown", (event) => {
     if (busy) return;

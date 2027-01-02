@@ -1,5 +1,5 @@
 import { worktreeHasConversationHolder } from "@/lib/agents/agentRemovalChat";
-import type { AgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
+import { type AgentRemovalPreview, type AgentRemovalProgress, reportAgentRemovalProgress } from "@/lib/agents/agentRemovalPreview";
 import { agentHostReferenceIds } from "@/lib/agents/agentHostReferences";
 import {
 	type AgentRemovalRegistrationIdentity,
@@ -75,40 +75,15 @@ import {
 } from "@/store";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
-export type AgentRemovalProgress =
-  | {
-      kind: "agent";
-      agentId: string;
-      status: "started" | "completed";
-    }
-  | {
-      kind: "worktree";
-      path: string;
-      status: "started" | "completed";
-    };
-
 export interface RemoveAgentWithResourcesOptions {
   onProgress?: (progress: AgentRemovalProgress) => void;
   stopCaller?: AgentRemovalStopCaller;
 }
 
-export type { AgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
+export type { AgentRemovalPreview, AgentRemovalProgress } from "@/lib/agents/agentRemovalPreview";
 
 export interface PreparedAgentRemoval {
   readonly preview: AgentRemovalPreview;
-}
-
-function reportAgentRemovalProgress(
-  observer: RemoveAgentWithResourcesOptions["onProgress"],
-  progress: AgentRemovalProgress,
-): void {
-  try {
-    observer?.(progress);
-  } catch (error) {
-    // Progress is presentation-only. A broken observer must never interrupt a
-    // destructive lifecycle operation after its stop boundary has begun.
-    console.warn("[agent removal progress] observer failed", error);
-  }
 }
 
 export interface ProjectRemovalPlan {
