@@ -905,7 +905,10 @@ async fn work_teammate_answer_checks_only_the_text_without_starting_anything() {
     );
     assert!(!format!("{refusal:?}").contains("bird.dev"));
     wire.body["note"] = json!("Next step\nSee notes.txt");
-    assert_eq!(dispatch(&state, &wire).await.unwrap(), json!({"schemaVersion":1}));
+    assert_eq!(
+        dispatch(&state, &wire).await.unwrap(),
+        json!({"schemaVersion":1})
+    );
     assert!(launcher.requests().is_empty());
     assert!(
         state

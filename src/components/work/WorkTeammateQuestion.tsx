@@ -29,6 +29,8 @@ function useAnswerCheck(draft: string | undefined) {
 			current = false;
 			clearTimeout(pause);
 			clearTimeout(deadline);
+			// Undoing an edit must wait for its own check, too.
+			setChecked(undefined);
 		};
 	}, [draft]);
 	const findings = checked?.draft === draft ? checked?.findings : undefined;

@@ -43,11 +43,9 @@ export function answerWarning(answer: string, findings: readonly PrivateFindingN
 		const detail = privateDetail(text.replace(/[`*“‘]/g, " "));
 		if (detail === "credential" || /-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:api[ _-]?key|password|passphrase|secret|token)\s*(?:is\s+|[:=]\s*)\S/i.test(text)) {
 			warnings.set(`key:${line}`, t("work.teammate.credential", { line }));
-			break;
 		}
 		if (detail === "path" || /~\/\S+|\b[A-Z]:\/\S+/i.test(text)) {
 			warnings.set(`home_path:${line}`, t("work.teammate.path", { line }));
-			break;
 		}
 	}
 	return warnings.size ? sentences([...warnings.values()]) : undefined;
