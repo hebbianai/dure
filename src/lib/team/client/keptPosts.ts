@@ -13,6 +13,7 @@ import type {
 	TeamReply,
 	TeamUnsentChange,
 } from "@/lib/team/client/contract";
+import { isQuestionPostId } from "@/lib/team/client/questionPost";
 import type { ConversationId, PrincipalId, TeamAnswers, TeamAttachment, TeamNotice } from "@/lib/team/teamModel";
 
 /** How long a post may go out by itself after it was written. */
@@ -53,6 +54,9 @@ const MORE: Readonly<Record<Exclude<keyof Post, KeptField>, true>> = { thread: t
 
 export const isPlainPost = (command: TeamCommand): command is PlainPost & Post =>
 	command.do === "post" &&
+	// Only Work can retry Ask. It checks the question and membership anew
+	// on each press, including after a lost response.
+	!isQuestionPostId(command.clientId) &&
 	Object.keys(MORE).every((field) => (command as unknown as Record<string, unknown>)[field] === undefined);
 
 /** A post without an answer. */

@@ -7,8 +7,7 @@ dure run --cloud --provider claude "Find the failing test"
 dure read NAME --json
 ```
 
-If Dure finds a private detail, it refuses `--cloud` and `--cloud-if-possible`
-and names the line. Change the task or use `--here` to keep it on this computer.
+On `cloud_task_private`, change the text, use `--here` instead of the cloud option, or ask the person to send it in Dure.
 
 A cloud agent works in Work with text only. Use `dure send` for follow-ups,
 `dure read` for results and `dure runs show NAME` for status. Keep secrets out
@@ -53,14 +52,21 @@ computer. Only a person can make this the default for a repository in the
 app. It applies when you choose no place and need no computer-only option.
 
 When Dure chooses this computer, the agent gets its own worktree from the
-last commit. Outside Git it uses the project folder. Use `--here` for local
-tools, logins or uncommitted changes in the project folder.
+project folder's last commit. Outside Git, or before the first commit, it uses
+the project folder. Use `--here` for local tools, logins or uncommitted changes
+in the project folder.
+
+With the repository default, unpushed work in the folder you start from, such
+as your own worktree, keeps the task here. The new worktree then starts from
+that folder's last commit. Commit what the agent needs first: uncommitted files
+don't come along. With `--cloud-if-possible` the task can still go to the
+cloud, and the start says what the cloud doesn't get.
 
 With `--cloud-if-possible --worktree NAME`, the local branch is `agent/NAME`.
 Dure names the cloud branch. In either place, the agent takes NAME unless
 you pass `--name`. On its own, `--worktree NAME` keeps the task here.
 
-The start says where it went and why. A retry with the same key keeps that
-choice. Dure substitutes a new agent here only after a definite cloud refusal
+The start says where it went and why. A retry with the same key finds the same
+start, even if the default, your commits or your files changed. Dure substitutes a new agent here only after a definite cloud refusal
 that left no task there. If uncertain, Dure starts nothing here. Check the
 original start before doing anything else.

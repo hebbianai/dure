@@ -329,7 +329,8 @@ export async function collectAgentRun(options = {}) {
     const asked = !options.placeChoice ? "--cloud" : options.placeChoice.context.onlyIfChosen ? "" : "--cloud-if-possible";
     error.message = "This task wasn't sent to " + cloud + "." + why +
       ` Change the text and run the command again, or ${asked ? `use --here instead of ${asked}` : "add --here"} to run it on this computer.` +
-      (options.generatedKey ? "" : " Use a new --idempotency-key when you change the text.");
+      (options.generatedKey ? "" : " Use a new --idempotency-key when you change the text.") +
+      " Only a person can send it as it is, in Dure.";
   }
   return result;
 }
@@ -459,6 +460,7 @@ async function startAgentRun({
   const unattended = nobodyThere && newAgent &&
     backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_UNATTENDED_CAPABILITY) === true;
   const fixedAccount = !appSelected || noRecovery;
+  const place = placeChoice && await import("./run-place.mjs");
   const spawn = (selectedPreference, action = "preview", prepared) => collectAgentSpawnQuery({
     action,
     previewWait,
@@ -472,7 +474,7 @@ async function startAgentRun({
     providerId: prepared?.providerId ?? providerId,
     agentName,
     agentNameSupplied,
-    worktree,
+    worktree, baseCommitSha: place?.worktreeBase(placeChoice),
     permissionOverride: automatic ? permissionOverride ?? "require_approvals" : permissionOverride,
     handOff,
     model: prepared?.model ?? model,
@@ -607,7 +609,6 @@ async function startAgentRun({
         : `Results can't reach you automatically, so follow the worker with \`${follow}\`.`;
     hostWarnings.push({ code: "run_parent_unreachable", cause: missingRoute, message });
   }
-  const place = placeChoice && await import("./run-place.mjs");
   if (accountNotice && (!checkLead || gemini) && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
   if (place && !automatic) hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: place.placeLine(placeChoice, previewReport) });
   const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({

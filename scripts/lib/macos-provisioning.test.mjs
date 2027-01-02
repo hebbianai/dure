@@ -55,19 +55,23 @@ function problems(overrides = {}, request = {}) {
 
 describe("the release entitlement switch", () => {
 	test("only the profile secret turns the entitlement on", () => {
-		expect(releaseEntitlementMode({ profileConfigured: true }).entitled).toBe(true);
+		const release = releaseEntitlementMode({ profileConfigured: true });
+		expect(release.entitled).toBe(true);
+		expect(release.summary).toContain("data-protection keychain");
 		expect(
 			releaseEntitlementMode({ profileConfigured: true, switchValue: "on" }).entitled,
 		).toBe(true);
 		const before = releaseEntitlementMode({ profileConfigured: false });
 		expect(before.entitled).toBe(false);
 		expect(before.summary).toContain("APPLE_PROVISIONING_PROFILE is not set");
+		expect(before.summary).toContain("login keychain");
 	});
 
 	test("off goes back to the unentitled build even with the secret", () => {
 		const off = releaseEntitlementMode({ profileConfigured: true, switchValue: "off" });
 		expect(off.entitled).toBe(false);
 		expect(off.summary).toContain("DURE_RELEASE_ENTITLEMENTS is off");
+		expect(off.summary).toContain("Protected team records stay inaccessible");
 	});
 
 	test("a value that is neither on nor off is refused, not read as either", () => {

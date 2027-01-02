@@ -39,7 +39,7 @@ use dure_app::{
 };
 use dure_app_sqlite::{RestartOutcomes, RestartProcess};
 use hebbian_process_sampler::{
-    ProcessRecord, SharedProcessSampler, process_has_ended, process_start_time,
+    DureWait, ProcessRecord, SharedProcessSampler, process_has_ended, process_start_time,
 };
 use hmux_client::LocalSessionCatalog;
 use serde::{Deserialize, Serialize};
@@ -922,45 +922,20 @@ fn tree_wait(
         // A listing joins arguments with spaces, even inside a path.
         // Only read exact arguments for possible launchers. Unrelated
         // tools can run under other users and be unreadable.
-        if !one.command.split_whitespace().any(|word| {
-            let name = file_name(word.trim_matches(['(', ')', '[', ']']));
-            is_node(name) || is_cli(name)
-        }) {
+        if !one
+            .command
+            .split_whitespace()
+            .any(DureWait::possible_launcher)
+        {
             continue;
         }
-        let args = argv(one.pid)?;
-        if is_dure_wait(&args, || below.iter().any(|p| p.parent_pid == one.pid)) {
+        if DureWait::from_argv(&argv(one.pid)?)
+            .is_some_and(|wait| wait.waiting(below.iter().any(|p| p.parent_pid == one.pid)))
+        {
             return Some(true);
         }
     }
     Some(false)
-}
-
-fn file_name(path: &str) -> &str {
-    std::path::Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-}
-
-fn is_node(name: &str) -> bool {
-    matches!(name, "node" | "node.exe")
-}
-
-fn is_cli(name: &str) -> bool {
-    matches!(
-        name,
-        "dure" | "dure.mjs" | "dure.exe" | "hebbian-ade" | "hebbian-ide"
-    )
-}
-
-fn is_dure_wait(argv: &[String], has_command: impl FnOnce() -> bool) -> bool {
-    let cli = match argv {
-        [node, args @ ..] if is_node(file_name(node)) => args,
-        args => args,
-    };
-    matches!(cli, [program, command, ..] if is_cli(file_name(program))
-        && (command == "wait" || (command == "turn" && !has_command())))
 }
 
 /// The complete process table, `process` in it, no older than `max_age`.
@@ -1067,26 +1042,6 @@ mod tests {
     use super::*;
 
     const PROVIDER: u32 = 10;
-
-    #[test]
-    fn a_quiet_child_wait_is_a_cli_invocation_and_never_quoted_text() {
-        let waiting = |args: &[&str]| {
-            is_dure_wait(
-                &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-                || false,
-            )
-        };
-        assert!(waiting(&["/bin/dure", "wait", "--children", "any"]));
-        assert!(waiting(&[
-            "/bin/node",
-            "/a path/dure.mjs",
-            "wait",
-            "worker"
-        ]));
-        assert!(!waiting(&["sh", "-c", "dure wait worker"]));
-        assert!(!waiting(&["node", "build.mjs", "dure", "wait"]));
-        assert!(waiting(&["dure", "turn", "build"]));
-    }
 
     #[test]
     fn quiet_child_waits_with_spaces_in_the_launcher_and_legacy_cli_names() {

@@ -32,6 +32,11 @@ adds or updates that issue and lists who overlaps. `dure claims` lists all.
 `dure claim --release --issue 245` ends just that claim. `dure claim --release`
 ends all of yours in this repository. → who, claim
 
+For exclusive time windows on a shared resource (respecting standing UTC
+blackouts), use `dure reserve NAME --for 15m` (or `--check`; exits 0 when free,
+3 when blocked). `dure reservations` lists windows, blackouts and precedence.
+→ reserve
+
 ## Start another agent
 
 ```sh
@@ -160,14 +165,9 @@ The backend keeps it and starts its runs, with the app closed too unless they
 run in a terminal. The first form starts a new agent each time, the second
 writes to one that exists. → schedules
 
-## Dated commitments
-
-When you promise a person or another agent something by a time, record it with
-`dure owe add --to person --due 09:00 "report status"` (or `--in 2h`).
-`dure owe list` lists open commitments owed by or to you, ordered by due time;
-`dure owe move ID --due ...`, `dure owe done ID` and `dure owe cancel ID`
-update them. Commitments live in the backend, survive compaction, restarts and
-account switches, and wake you when due. → owe
+For a dated promise to a person or agent, `dure owe add --to WHO --due 09:00 "text"`
+(or `--in 2h`) stores it in the backend across compaction and restarts and wakes
+you when due; `dure owe list|move|done|cancel` inspects or updates them. → owe
 
 ## Other computers
 

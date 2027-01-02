@@ -1495,67 +1495,6 @@ async fn untrusted_project_accounts_folder_fails_closed_for_starts_and_signed_ou
     assert_eq!(switches_ok[0].agent_id.as_str(), "agent-open");
 }
 
-struct CloudPreflightRuntime;
-
-impl structured_provider_runtime::StructuredProviderRuntime for CloudPreflightRuntime {
-    fn cloud_preflight(
-        &self,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'_, ()> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn open(
-        &self,
-        _: structured_provider_runtime::StructuredProviderOpenRequestV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1>
-    {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-
-    fn attach_existing<'a>(
-        &'a self,
-        _: &'a AgentRuntimeSelectionV1,
-        binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
-    {
-        Box::pin(async move { Ok(binding.clone()) })
-    }
-
-    fn open_replacement<'a>(
-        &'a self,
-        _: structured_provider_runtime::StructuredProviderOpenRequestV1,
-        _: &'a AgentRuntimeTransitionRecordV1,
-        _: hmux_runtime_contract::ProviderStateEnvironment,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
-    {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-
-    fn stop_replacement_source<'a>(
-        &'a self,
-        _: &'a AgentRuntimeTransitionRecordV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn retire_replacement_source<'a>(
-        &'a self,
-        _: &'a AgentRuntimeTransitionRecordV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        dure_app::AgentRuntimeReplacementAuthorityV1,
-    > {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-
-    fn stop_current<'a>(
-        &'a self,
-        _: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredStopFuture<'a> {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-}
-
 #[tokio::test]
 async fn cloud_choose_place_names_project_accounts_when_account_not_allowed() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;

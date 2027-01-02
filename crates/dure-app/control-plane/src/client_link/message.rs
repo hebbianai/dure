@@ -19,6 +19,7 @@ use dure_provider_hooks::native_approval::draws_as_nothing;
 use sha2::{Digest, Sha256};
 
 use crate::agent_inbox::InboxMessageIds;
+use crate::child_result_delivery::{QUIET_DETAIL, QUIET_HEADLINE};
 
 mod kind;
 pub(crate) use kind::Kind;
@@ -110,6 +111,7 @@ pub(crate) fn frame_child_result(
     let client_exit =
         response.is_some_and(|text| text.starts_with(dure_app::CODEX_CLOUD_CONTACT_LOST));
     let (headline, state, code) = match outcome {
+        ClientOutboxChildOutcomeV1::Quiet => (QUIET_HEADLINE, QUIET_DETAIL, "quiet"),
         ClientOutboxChildOutcomeV1::TurnCompleted => (
             "finished a turn",
             "finished a turn and is waiting for more work",
@@ -167,6 +169,9 @@ pub(crate) fn frame_child_result(
         format!("Read its whole answer with `dure runs response {child} --backend {profile_id}`.");
     let answer = format!("`dure send --backend {profile_id} {child} <text>`");
     let next = match outcome {
+        ClientOutboxChildOutcomeV1::Quiet => {
+            format!("Check its current terminal with `dure read {child} --backend {profile_id}`.")
+        }
         ClientOutboxChildOutcomeV1::TurnCompleted => {
             format!("{read_answer} To answer it, run {answer}.")
         }

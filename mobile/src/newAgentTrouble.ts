@@ -1,7 +1,8 @@
 /** What New says of a start that needs the person, with its facts behind a fold. */
+import { privateFindings } from "../../cli/lib/contracts/start-place.mjs";
 import { asRecord } from "@/lib/payloadGuards";
 import { givingMessage } from "@/lib/work/startOutcome";
-import { FOLDER_WAITING, providerRefusal, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
+import { FOLDER_WAITING, startRefusal, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { element, glyph } from "./dom";
 import { currentLanguage, t } from "./i18n";
@@ -44,6 +45,12 @@ export function newAgentRefusal(
 			}),
 		};
 	}
+	if (error.code === "cloud_task_private") {
+		const [first] = privateFindings(asRecord(error.details)?.findings);
+		// Elsewhere these words continue a sentence. Here they are one.
+		const why = first && t(`talk.place.why.${first.kind}`);
+		return { next: why ? why.charAt(0).toUpperCase() + why.slice(1) : t("new.cloud.notSent") };
+	}
 	if (error.code === "cloud_task_limit") {
 		const alternative = asRecord(error.details)?.alternative;
 		const other = accounts?.find(({ executionProfile: login }) =>
@@ -54,7 +61,7 @@ export function newAgentRefusal(
 			: limit };
 	}
 	if (error.code === UNPROVEN) return { next: t("new.cloud.sentAgain") };
-	const step = providerRefusal(error);
+	const step = startRefusal(error);
 	// An older computer may have sent an explanation with no details at all.
 	// The sentences name the computer, so they need one.
 	if (!step || !computer || (error.details === undefined && error.message !== error.code)) return { next: error.message };

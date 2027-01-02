@@ -111,7 +111,25 @@ fn event(id: &str) -> FeedEvent {
         text: CANARY.into(),
         sender: None,
         kept: None,
+        turn: None,
     }
+}
+
+#[test]
+fn feed_event_body_includes_turn_only_when_present() {
+    let without = feed_event_body("req-1", "s.1", event("n.1"));
+    assert!(without["notice"].get("turn").is_none());
+
+    let mut answer = event("t.1");
+    answer.turn = Some(NoticeTurn {
+        terminal_epoch: "epoch-1".into(),
+        turns: 3,
+    });
+    let with_turn = feed_event_body("req-2", "s.1", answer);
+    assert_eq!(
+        with_turn["notice"]["turn"],
+        json!({ "terminalEpoch": "epoch-1", "turns": 3 })
+    );
 }
 
 fn answered(notices: &Notices, notice: &str, subscriber: &str, status: &str, reason: Option<&str>) {

@@ -49,10 +49,12 @@ Send and check
   dure wait NAME to confirm the turn ended first. At a limit or while signed
   out, input may sit unread.
 
-  Use the printed Track command or receipt.receiptPath from --json.
-  A failed send may give error.receiptPath instead.
-    dure wait --message PATH              Wait for a read or a Chat turn to take it.
-    dure wait --message PATH --timeout 0  Check once, including queued or held.
+  Use the printed Track command or receipt.receiptPath from --json (a failed
+  send may give error.receiptPath). In --json, timeline reports queued, wake,
+  woke and read times.
+    dure wait --message PATH                     Wait for read or Chat take-up.
+    dure wait --message PATH --timeout 0         Check once with timeline.
+    dure wait --message PATH --unread-limit 15m  Exit 1 if unread past limit.
   Message accepted means stored. Read means the agent observed the inbox
   message or a Chat turn took it up. Neither proves understanding or completion.
 

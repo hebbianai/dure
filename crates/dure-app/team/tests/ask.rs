@@ -302,6 +302,32 @@ fn the_fields_answer_with_a_line_each() {
 }
 
 #[test]
+fn a_forwarded_question_cannot_answer_an_open_request() {
+    let mut ws = workspace();
+    let asked = ws.asks("Shall I proceed?", Question::default());
+    let person = ws.person();
+    let post = Command::Post {
+        conversation: ws.dm.clone(),
+        thread: None,
+        body: "Question from a teammate".into(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: ClientId::new("question-org-trial-1-0").expect("a client id"),
+        ask: None,
+        answers: None,
+        replaces: None,
+        signed: None,
+    };
+    assert!(matches!(
+        ws.host.run(&ws.policy, &person, &post),
+        Err(Refusal::InvalidAnswer(_))
+    ));
+    assert_eq!(stands(&ws, asked), (AskState::Open, None));
+    ws.post(&person, "No", None, None).expect("owner answers");
+    assert!(ws.host.run(&ws.policy, &person, &post).is_ok());
+}
+
+#[test]
 fn the_person_s_words_settle_the_one_open_question() {
     let mut ws = workspace();
     let asked = ws.asks("Which tokens?", choice());

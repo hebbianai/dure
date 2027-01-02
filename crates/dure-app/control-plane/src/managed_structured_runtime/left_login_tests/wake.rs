@@ -2,6 +2,7 @@
 //! on disk and the provider and broker at their fixture boundaries.
 use super::*;
 use crate::agent_runtime_transition_apply::{TransitionDriveOutcome, drive_locked};
+use crate::service_fixture::held_chat::*;
 use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE as HELD;
 
 pub(super) fn publish_target(
@@ -400,33 +401,6 @@ async fn recover_exited_launch(case: ExitCase, reason: &str) {
     assert_eq!(chat.asked("thread/resume"), 1);
 }
 
-fn reserve_competing_writer(state: &crate::ServiceState) -> &'static str {
-    use hmux_client::recovery_journal::managed_create_ledger::{
-        ManagedCreateLedgerState, reserve_with_rehost_recipe_and_conversation,
-    };
-
-    let session = "session-0123456789abcdef0123456789abcdef";
-    let conversation =
-        hmux_client::ProviderConversationIdentitySeed::new("codex", "thread-left").unwrap();
-    let ManagedCreateLedgerState::Prepared(mut other) =
-        reserve_with_rehost_recipe_and_conversation(
-            &state.hmux_identity.discovery_root,
-            "another-workspace",
-            session,
-            "other-start",
-            &"a".repeat(64),
-            None,
-            Some(&conversation),
-        )
-        .unwrap()
-    else {
-        panic!("expected a writer")
-    };
-    other.checkpoint_pre_spawn_absence().unwrap();
-    drop(other);
-    session
-}
-
 #[tokio::test]
 async fn a_fresh_launch_cannot_resume_a_thread_another_session_now_writes() {
     let (_root, chat, state, wake) = interrupted_with_seed(true, None).await;
@@ -434,32 +408,15 @@ async fn a_fresh_launch_cannot_resume_a_thread_another_session_now_writes() {
         .agent_operations
         .acquire(&chat.selection.agent_id)
         .await;
-    reserve_competing_writer(&state);
+    reserve_competing_writer(&state, "codex", "thread-left");
     assert_eq!(drive_locked(&state, wake, None).await.unwrap_err(), HELD);
     assert_eq!(chat.asked("thread/resume"), 0);
     assert!(chat.hmux_calls().is_empty());
 }
 
-fn release_competing_writer(state: &crate::ServiceState, session: &str) {
-    use hmux_client::recovery_journal::managed_create_ledger::{
-        ManagedCreateReconcileLedgerState, reconcile_identity,
-    };
-    let launch = hmux_client::ManagedCreateReconcileRequest::new(
-        "other-start",
-        session,
-        "another-workspace",
-    )
-    .unwrap();
-    let ManagedCreateReconcileLedgerState::PreSpawnAbsenceCheckpointed(mut other) =
-        reconcile_identity(&state.hmux_identity.discovery_root, &launch).unwrap()
-    else {
-        panic!("the other session was changed")
-    };
-    other.abandon_before_completion().unwrap();
-    drop(other);
-}
-
-async fn held_wake() -> (
+async fn held_wake(
+    message: bool,
+) -> (
     TempDir,
     Fixture,
     crate::ServiceState,
@@ -473,7 +430,10 @@ async fn held_wake() -> (
     let state = updated_backend(&old, &chat).await;
     let agent = &chat.selection.agent_id;
     let asleep = crate::service_fixture::put_to_rest(&state, agent, "rest").await;
-    let session = reserve_competing_writer(&state);
+    if message {
+        queue_message(&state, agent).await;
+    }
+    let session = reserve_competing_writer(&state, "codex", "thread-left");
     frame(
         &chat.hmux_runtime.with_extension("advance"),
         &hmux_client::ManagedCreateAdvanceBrokerResponse::refused(HELD, "held"),
@@ -497,10 +457,9 @@ async fn held_wake() -> (
 async fn ready_to_resume(
     state: &crate::ServiceState,
     chat: &Fixture,
+    updated: bool,
 ) -> (LifetimeLock, AgentInteractionBindingV1) {
     let agent = &chat.selection.agent_id;
-    // Another update after the refusal changes the command. No Hmux
-    // generation was created for this target before the refusal.
     let binding = state
         .store
         .agent_interaction_for_agent(agent)
@@ -508,7 +467,11 @@ async fn ready_to_resume(
         .unwrap()
         .unwrap();
     let files = runtime_files(&chat.manager.configuration, &binding).unwrap();
-    previous_launcher(&files);
+    if updated {
+        // Another update after the refusal changes the command. No Hmux
+        // generation was created for this target before the refusal.
+        previous_launcher(&files);
+    }
     let workspace = state
         .store
         .agent(agent)
@@ -547,57 +510,90 @@ async fn ready_to_resume(
     (host, binding)
 }
 
-async fn remove(
+async fn close_chat(
     state: &crate::ServiceState,
     chat: &Fixture,
+    removing: bool,
 ) -> Result<Value, crate::BackendDispatchError> {
-    Box::pin(crate::agent_runtime_remove_apply::apply(
-        state,
-        "remove-held",
-        crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
-            schema_version: 1,
-            agent_id: chat.selection.agent_id.clone(),
-        },
-    ))
-    .await
+    let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: chat.selection.agent_id.clone(),
+    };
+    if removing {
+        Box::pin(crate::agent_runtime_remove_apply::apply(
+            state,
+            "remove-held",
+            body,
+        ))
+        .await
+    } else {
+        Box::pin(crate::agent_runtime_close_apply::apply(
+            state,
+            "stop-held",
+            body,
+        ))
+        .await
+    }
 }
 
 #[tokio::test]
 async fn removing_a_held_chat_waits_for_the_wake_that_won_the_lock_and_stops_it() {
-    let (_root, chat, state, session, _) = Box::pin(held_wake()).await;
+    Box::pin(wake_won(true)).await;
+}
+
+#[tokio::test]
+async fn stopping_a_held_chat_waits_for_the_wake_that_won_the_lock_and_stops_it() {
+    Box::pin(wake_won(false)).await;
+}
+
+async fn wake_won(removing: bool) {
+    let (_root, chat, state, session, _) = Box::pin(held_wake(false)).await;
     let agent = &chat.selection.agent_id;
     let guard = state.agent_operations.acquire(agent).await;
     release_competing_writer(&state, session);
-    let (_host, _) = ready_to_resume(&state, &chat).await;
+    let (_host, _) = ready_to_resume(&state, &chat, true).await;
     let step = state
         .store
         .active_agent_runtime_transition(agent)
         .await
         .unwrap()
         .unwrap();
-    let mut remove = Box::pin(remove(&state, &chat));
-    assert!(futures_util::poll!(&mut remove).is_pending());
+    let mut close = Box::pin(close_chat(&state, &chat, removing));
+    assert!(futures_util::poll!(&mut close).is_pending());
     assert!(matches!(
         Box::pin(drive_locked(&state, step, None)).await.unwrap(),
         TransitionDriveOutcome::Committed(_)
     ));
     assert!(!chat.stopped());
     drop(guard);
-    remove.await.unwrap();
+    close.await.unwrap();
     assert!(chat.stopped());
-    assert!(
-        crate::agent_runtime_projection::read_locked(&state, agent)
-            .await
-            .unwrap()
-            .is_removed()
-    );
+    let observed = crate::agent_runtime_projection::read_locked(&state, agent)
+        .await
+        .unwrap();
+    assert!(observed.is_stopped());
+    assert_eq!(observed.is_removed(), removing);
 }
 
 #[tokio::test]
 async fn removal_settles_a_wake_with_a_lost_launch_reply_without_restarting_it() {
+    Box::pin(lost_reply(true)).await;
+}
+
+#[tokio::test]
+async fn stop_settles_a_wake_with_a_lost_launch_reply_without_restarting_it() {
+    Box::pin(lost_reply(false)).await;
+}
+
+async fn lost_reply(removing: bool) {
     let (_root, mut chat, state, _) = interrupted(false).await;
     let agent = &chat.selection.agent_id;
-    assert!(remove(&state, &chat).await.is_err());
+    let error = close_chat(&state, &chat, removing).await.unwrap_err();
+    assert_ne!(error.code, "agent_runtime_stop_conflict");
+    assert!(
+        chat.hmux_calls()
+            .contains(MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND)
+    );
     assert!(
         !crate::agent_runtime_projection::read_locked(&state, agent)
             .await
@@ -607,23 +603,73 @@ async fn removal_settles_a_wake_with_a_lost_launch_reply_without_restarting_it()
     let (mut launch, receipt) = chat.released.take().unwrap();
     launch.complete(receipt).unwrap();
     let reopened = updated_backend(&state, &chat).await;
-    remove(&reopened, &chat).await.unwrap();
+    close_chat(&reopened, &chat, removing).await.unwrap();
+    assert!(
+        !chat
+            .hmux_calls()
+            .contains(MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND)
+    );
     assert!(chat.stopped());
     assert_eq!(chat.asked("thread/resume"), 0);
-    assert!(
-        crate::agent_runtime_projection::read_locked(&reopened, agent)
-            .await
-            .unwrap()
-            .is_removed()
-    );
+    let observed = crate::agent_runtime_projection::read_locked(&reopened, agent)
+        .await
+        .unwrap();
+    assert!(observed.is_stopped());
+    assert_eq!(observed.is_removed(), removing);
 }
 
+#[tokio::test]
+async fn stopping_a_held_codex_chat_preserves_the_message_until_resume() {
+    let (_root, chat, state, holder, _) = Box::pin(held_wake(true)).await;
+    let agent = &chat.selection.agent_id;
+    let before = chat.hmux_calls();
+    let queued = Box::pin(stop_wait(&state, agent)).await;
+    assert_eq!(chat.hmux_calls(), before);
+    release_competing_writer(&state, holder);
+    let mut reopened = updated_backend(&state, &chat).await;
+    reopened.agent_providers = Arc::new(crate::provider_extension::test_bundled_provider_registry(
+        "codex",
+        chat.base().join("codex").to_str().unwrap(),
+        true,
+    ));
+    assert_quiet(&reopened, agent, &queued).await;
+    assert_eq!(chat.hmux_calls(), before);
+    assert_eq!(chat.asked("thread/resume"), 0);
+    frame(
+        &chat.hmux_runtime.with_extension("advance"),
+        &hmux_client::ManagedCreateAdvanceBrokerResponse::Pending,
+    );
+    Box::pin(resume_after_stop(
+        &reopened,
+        agent,
+        "managed_provider_recovery_pending",
+    ))
+    .await;
+    let (_host, binding) = ready_to_resume(&reopened, &chat, false).await;
+    let _guard = reopened.agent_operations.acquire(agent).await;
+    let step = reopened
+        .store
+        .active_agent_runtime_transition(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let result = Box::pin(drive_locked(&reopened, step, None)).await;
+    assert!(
+        matches!(result, Ok(TransitionDriveOutcome::Committed(_))),
+        "{result:?}"
+    );
+    assert_eq!(
+        binding.provider_conversation_ref.as_deref(),
+        Some("thread-left")
+    );
+    assert_eq!(chat.asked("thread/resume"), 1);
+}
 #[tokio::test]
 async fn removing_a_held_chat_retires_only_its_wake() {
     use crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1;
     use dure_app::AgentQueuedTurnStore;
 
-    let (_root, chat, state, session, _) = Box::pin(held_wake()).await;
+    let (_root, chat, state, session, _) = Box::pin(held_wake(false)).await;
     let agent = &chat.selection.agent_id;
     let binding = state
         .store
@@ -632,22 +678,7 @@ async fn removing_a_held_chat_retires_only_its_wake() {
         .unwrap()
         .unwrap();
     let queue = &binding.interaction_session_id;
-    state
-        .store
-        .enqueue_agent_turn(
-            &dure_app::AgentStartTurnIntentV1 {
-                schema_version: 1,
-                interaction_session_id: queue.clone(),
-                runtime: binding.runtime,
-                turn_id: dure_app::AgentTurnIdV1::new("waiting").unwrap(),
-                client_message_id: dure_app::AgentClientMessageIdV1::new("waiting").unwrap(),
-                input: "Still unsent".into(),
-                requested_at_ms: crate::now_ms().unwrap(),
-            },
-            None,
-        )
-        .await
-        .unwrap();
+    queue_message(&state, agent).await;
     let queued = state.store.read_queued_agent_turns(queue, 0).await.unwrap();
     assert_eq!(queued.inputs.len(), 1);
     let before = chat.hmux_calls();
@@ -655,16 +686,8 @@ async fn removing_a_held_chat_retires_only_its_wake() {
         schema_version: 1,
         agent_id: agent.clone(),
     };
-    let refused = Box::pin(crate::agent_runtime_close_apply::apply(
-        &state,
-        "stop",
-        body.clone(),
-    ))
-    .await
-    .unwrap_err();
-    assert_eq!(refused.code, "agent_runtime_stop_conflict");
-    let first = remove(&state, &chat).await.unwrap();
-    assert_eq!(first, remove(&state, &chat).await.unwrap());
+    let first = close_chat(&state, &chat, true).await.unwrap();
+    assert_eq!(first, close_chat(&state, &chat, true).await.unwrap());
     assert_eq!(
         first,
         Box::pin(crate::agent_runtime_remove_apply::apply(
@@ -722,7 +745,7 @@ async fn a_wake_held_by_another_session_names_it_once_and_leaves_it_alone() {
     use crate::agent_runtime_transition_apply::{
         AgentRuntimeInspectBodyV1, deferred::wake, inspect_projection,
     };
-    let (_root, chat, state, session, mut body) = Box::pin(held_wake()).await;
+    let (_root, chat, state, session, mut body) = Box::pin(held_wake(false)).await;
     let agent = &chat.selection.agent_id;
     let step = state
         .store
@@ -773,32 +796,7 @@ async fn a_wake_held_by_another_session_names_it_once_and_leaves_it_alone() {
     assert_eq!(observed["conversationHolderSessionId"], session);
     assert!(observed.get("conversationHolder").is_none());
     // The writer may be visible before its Agent publishes the binding.
-    let mut owner = state.store.agent(agent).await.unwrap().unwrap();
-    owner.agent_id = dure_app::AgentIdV1::new("agent-holder").unwrap();
-    owner.display_name = "Release notes".into();
-    state.store.upsert_agent(&owner).await.unwrap();
-    let generation = dure_app::WorkflowSessionGenerationV1 {
-        session_id: session.into(),
-        workspace_id: "another-workspace".into(),
-        provider_id: owner.provider_id.clone(),
-        runner_principal: "principal".into(),
-        runner_instance: "instance".into(),
-        channel_epoch: "1".into(),
-        host_instance_id: "host".into(),
-        terminal_epoch: "terminal".into(),
-    };
-    let binding = crate::service_fixture::rehost::runtime_transition_target_authority(
-        &owner.agent_id,
-        &generation,
-        1,
-        "account",
-        10,
-    );
-    state
-        .store
-        .upsert_agent_checkpoint_binding_authority(&binding)
-        .await
-        .unwrap();
+    name_holder(&state, agent, session).await;
     let named = serde_json::to_value(inspect().await.unwrap()).unwrap();
     let expected = json!({"agentId": "agent-holder", "name": "Release notes"});
     assert_eq!(named["conversationHolder"], expected);
@@ -830,7 +828,7 @@ async fn a_wake_held_by_another_session_names_it_once_and_leaves_it_alone() {
     let freed = serde_json::to_value(inspect().await.unwrap()).unwrap();
     assert!(freed.get("conversationHolderSessionId").is_none());
 
-    let (_host, binding) = ready_to_resume(&state, &chat).await;
+    let (_host, binding) = ready_to_resume(&state, &chat, true).await;
     let before = chat.hmux_calls().lines().count();
     let state = Arc::new(state);
     let recovery = tokio::spawn(Box::pin(crate::agent_runtime_recovery::run(Arc::clone(

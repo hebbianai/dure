@@ -15,10 +15,11 @@ import {
 	startWorktree,
 } from "./newAgentCheckout";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
-import { placeStart } from "./startPlace";
+import { computeTextDigest } from "@/lib/agents/promptIdentity";
+import { CloudTaskQuestion, placeStart, privateTask, taskQuestion } from "./startPlace";
 import { goOnHere, otherLogin, refusedThere } from "./goOnHere";
 import { cloudTaskLimit, unknownPlace } from "./startPlaceNotice";
-import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
+import { hereKey, PRIVATE_TASK } from "../../../cli/lib/contracts/start-place.mjs";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
@@ -59,7 +60,7 @@ import {
 import { asRecord } from "@/lib/payloadGuards";
 import { failedStep } from "./failedStart";
 import { givingMessage, keptNote, startSettled } from "./startOutcome";
-import { t } from "@/lib/i18n";
+import { sentences, t } from "@/lib/i18n";
 import type { PreparedNewAgent, StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -75,6 +76,7 @@ interface ProviderCheck {
 export type StartNewAgent = (
 	request: StartNewAgentRequest,
 	check?: ProviderCheck,
+	confirmation?: "sendAnyway",
 ) => Promise<StartedNewAgent>;
 export class NewAgentNotStarted extends Error {
 	constructor(
@@ -276,10 +278,11 @@ async function unlock(
 	);
 	await forgetNewAgentAttempt(request.requestId);
 	savedFiles.delete(request.requestId);
+	if (cause instanceof CloudTaskQuestion) throw new NewAgentNotStarted(cause);
 	throw new NewAgentNotStarted(cause, { ...request, files });
 }
 
-export const startNewAgent: StartNewAgent = async (asked, check) => {
+export const startNewAgent: StartNewAgent = async (asked, check, confirmation) => {
 	let attempt = readNewAgentAttempt();
 	let successor: PreparedNewAgent["route"] | undefined;
 	// The cloud refused this start, and it went on here under its second key.
@@ -345,7 +348,7 @@ export const startNewAgent: StartNewAgent = async (asked, check) => {
 		if (request.checkOnly)
 			throw new NewAgentNotStarted(new Error(t("work.new.notStarted")));
 		try {
-			const prepared = await placeStart(request, await prepareNewAgentStart(request));
+			const prepared = await placeStart(request, await prepareNewAgentStart(request), confirmation === "sendAnyway");
 			const { chosenPlace } = prepared;
 			attempt = {
 				schemaVersion: 1,
@@ -358,7 +361,7 @@ export const startNewAgent: StartNewAgent = async (asked, check) => {
 				uncertain: false,
 			};
 		} catch (cause) {
-			throw new NewAgentNotStarted(cause);
+			throw new NewAgentNotStarted(taskQuestion(request, cause) ?? cause);
 		}
 	}
 	return sendKept(request, attempt, check, successor);
@@ -393,6 +396,10 @@ async function sendKept(
 	const cloud = startCloud(attempt.request, attempt.prepared.chosenPlace);
 	if (cloud && !cloudWriter(attempt.request.provider))
 		throw new NewAgentNotStarted(new Error(t("work.new.backendRequired")));
+	// Never renew a stored confirmation from a draft on replay.
+	const { confirmedPromptDigest, note } = attempt.prepared.body;
+	if (attempt.uncertain && confirmedPromptDigest !== undefined && (!cloud || confirmedPromptDigest !== await computeTextDigest(note)))
+		throw invalidRunReceipt();
 	const previousUncertainty = attempt.uncertain && !awaitingProvider(attempt);
 	attempt.uncertain = true;
 	try {
@@ -411,6 +418,7 @@ async function sendKept(
 				!previousUncertainty &&
 				(dureBackendCapabilityMissing(cause, "agent_spawn.start.v1") ||
 					dureBackendCapabilityMissing(cause, PROVIDER_CHOICE) ||
+					dureBackendCapabilityMissing(cause, PRIVATE_TASK) ||
 					dureBackendCapabilityMissing(cause, "agent_spawn.cloud.v1") ||
 					dureBackendCapabilityMissing(cause, "agent_spawn.cloud_claude.v1") ||
 					dureBackendCapabilityMissing(cause, "agent_spawn.cloud_antigravity.v1") ||
@@ -428,7 +436,10 @@ async function sendKept(
 				await keepNewAgentAttempt(retained);
 				const status = await statusOf(retained);
 				if (missingReceipt(status)) {
-					const message = cloud && (cause.code === "cloud_task_limit"
+					const question = taskQuestion(retained.request, cause);
+					if (question) return unlock(retained, question);
+					const seen = privateTask(retained.request, cause);
+					const message = seen ? sentences([seen, t("work.new.notStarted")]) : cloud && (cause.code === "cloud_task_limit"
 						? cloudTaskLimit(cause.details?.alternative, useStore.getState().accounts)
 						: cloudProvider(request.provider)?.failure(cause.code));
 					return unlock(
@@ -440,6 +451,10 @@ async function sendKept(
 				await keepNewAgentAttempt(retained);
 				return status;
 			}
+			const seen = privateTask(retained.request, cause);
+			if (seen) throw new Error(sentences([seen, t("work.place.unknown", {
+				cloud: cloudProvider(retained.request.provider)?.name ?? retained.request.provider,
+			})]));
 			throw agentRunTransportError(cause);
 		});
 	if ((attempt.request.autoProvider || attempt.request.manualLogin) &&

@@ -1170,7 +1170,7 @@ fn person_message(id: String, text: String) -> InboxMessage {
 pub(crate) async fn hold_starts(
     state: &ServiceState,
     agents: &[AgentIdV1],
-) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+) -> Vec<crate::agent_operation_lock::AgentGuard> {
     state.compactions.starts.acquire_all(agents.to_vec()).await
 }
 

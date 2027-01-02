@@ -61,6 +61,8 @@ mod credential_detail_tests;
 #[cfg(test)]
 mod dormant_recovery_tests;
 mod journal;
+#[cfg(any(test, all(unix, feature = "test-support")))]
+pub mod managed_create_fixture;
 #[cfg(test)]
 mod managed_create_recovery_tests;
 mod open;
@@ -161,6 +163,7 @@ pub enum ClaudeStructuredRuntimeErrorV1 {
     SourceBusy,
     RuntimeConflict,
     RelayLaunchFailed,
+    ConversationHeld,
     ManagedCreateRecoveryPending,
     ManagedCreateRecoveryRequired,
     RelayReadinessFailed,
@@ -221,6 +224,9 @@ impl ClaudeStructuredRuntimeErrorV1 {
             Self::SourceBusy => "claude_conversation_source_busy",
             Self::RuntimeConflict => "claude_conversation_runtime_conflict",
             Self::RelayLaunchFailed => "claude_conversation_relay_launch_failed",
+            Self::ConversationHeld => {
+                hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE
+            }
             Self::ManagedCreateRecoveryPending => {
                 "claude_conversation_managed_create_recovery_pending"
             }
@@ -406,7 +412,10 @@ struct ClaudeRuntimeContext {
 /// Where a launch takes its account's environment from.
 enum LaunchCredential {
     /// The transition that admitted the launch prepared it.
-    Prepared(BTreeMap<String, String>),
+    Prepared {
+        environment: BTreeMap<String, String>,
+        waking: bool,
+    },
     /// The launch prepares it from its binding's account, found as the
     /// lookup finds it.
     Found(AccountLookup),
@@ -622,6 +631,7 @@ where
         binding: AgentInteractionBindingV1,
         workspace_id: &str,
         cwd: &Path,
+        waking: bool,
     ) -> Result<(AgentInteractionBindingV1, PreparedClaudeRuntime), ClaudeStructuredRuntimeErrorV1>
     {
         let Some(prepared) = self.read_runtime(&binding, workspace_id, cwd)? else {
@@ -674,7 +684,7 @@ where
         if prepared.journal.state() == ClaudeRuntimeLaunchStateV1::Prepared
             && prepared.capability.is_none()
         {
-            self.start_prepared_relay(&binding, workspace_id, cwd, &mut prepared)
+            self.start_prepared_relay(&binding, workspace_id, cwd, &mut prepared, waking)
                 .await?;
         }
         let cursor = self
@@ -971,6 +981,7 @@ where
         workspace_id: &str,
         cwd: &Path,
         prepared: &mut PreparedClaudeRuntime,
+        waking: bool,
     ) -> Result<SessionDescriptor, ClaudeStructuredRuntimeErrorV1> {
         match create_managed_relay(
             &self.configuration,
@@ -979,6 +990,7 @@ where
             cwd,
             &prepared.files,
             &prepared.journal,
+            waking,
         )
         .await?
         {
@@ -1268,6 +1280,7 @@ where
         launch_options: ClaudeStructuredLaunchOptionsV1,
         environment: BTreeMap<String, String>,
         workspace: Option<&dure_app::WorkspaceRecordV1>,
+        waking: bool,
     ) -> Result<ClaudeStructuredLaunchReceiptV1, ClaudeStructuredReplacementFailureV1> {
         let interaction_session_id = request.interaction_session_id.clone();
         let context = self
@@ -1278,7 +1291,10 @@ where
             .launch_context(
                 context,
                 launch_options,
-                LaunchCredential::Prepared(environment),
+                LaunchCredential::Prepared {
+                    environment,
+                    waking,
+                },
             )
             .await
         {
@@ -1416,19 +1432,25 @@ where
         // Credential resolution depends only on the exact persisted binding.
         // Keep it before runtime-directory or relay creation so a stale account
         // generation cannot leave a provider process for repair to discover.
-        let environment = match credential {
-            LaunchCredential::Prepared(environment) => environment,
-            LaunchCredential::Found(lookup) => {
+        let (environment, waking) = match credential {
+            LaunchCredential::Prepared {
+                environment,
+                waking,
+            } => (environment, waking),
+            LaunchCredential::Found(lookup) => (
                 self.prepared_environment(&binding.provider_id, &binding.execution_profile, lookup)
-                    .await?
-            }
+                    .await?,
+                false,
+            ),
         };
         let launch_settings = self.launch_settings(&binding.provider_id).await?;
 
-        let (binding, mut prepared) = self.prepare_launch(binding, &workspace_id, &cwd).await?;
+        let (binding, mut prepared) = self
+            .prepare_launch(binding, &workspace_id, &cwd, waking)
+            .await?;
         let descriptor = match prepared.journal.state() {
             ClaudeRuntimeLaunchStateV1::Prepared => {
-                self.start_prepared_relay(&binding, &workspace_id, &cwd, &mut prepared)
+                self.start_prepared_relay(&binding, &workspace_id, &cwd, &mut prepared, waking)
                     .await?
             }
             ClaudeRuntimeLaunchStateV1::RelayReady => prepared
@@ -1919,6 +1941,7 @@ where
                 ClaudeStructuredLaunchOptionsV1::from_open(&request),
                 environment,
                 workspace,
+                transition.is_requested_chat_wake(),
             )
             .await?;
         let binding = self
@@ -2263,6 +2286,9 @@ where
         transition_environment: Option<BTreeMap<String, String>>,
     ) -> Result<ClaudeStructuredOpenReceiptV1, ClaudeStructuredReplacementFailureV1> {
         let transition_authorized = authorized_native.is_some();
+        let waking = authorized_native
+            .as_ref()
+            .is_some_and(|(_, step)| step.is_requested_chat_wake());
         let authorized_native_binding = authorized_native.as_ref().map(|(binding, _)| binding);
         request
             .execution_profile
@@ -2423,6 +2449,7 @@ where
                 launch_options,
                 transition_environment.ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?,
                 None,
+                waking,
             )
             .await?
         } else {
@@ -3388,6 +3415,7 @@ async fn create_managed_relay(
     cwd: &Path,
     files: &ClaudeRuntimeFiles,
     journal: &ClaudeRuntimeLaunchJournalV1,
+    waking: bool,
 ) -> Result<ManagedRelayCreateOutcome, ClaudeStructuredRuntimeErrorV1> {
     let (source_session_id, source_idempotency_key) = journal
         .effective_managed_create_identity(&files.relay_session_id, &files.create_idempotency_key);
@@ -3447,6 +3475,14 @@ async fn create_managed_relay(
             ManagedCreateAdvanceResolution::Pending
             | ManagedCreateAdvanceResolution::AuthorityUnavailable(_),
         ) => Ok(ManagedRelayCreateOutcome::RecoveryPending),
+        // A requested wake retries this exact prepared launch when the writer leaves.
+        Err(error)
+            if waking
+                && error.code()
+                    == hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE =>
+        {
+            Err(ClaudeStructuredRuntimeErrorV1::ConversationHeld)
+        }
         Err(error) => match error.disposition() {
             ManagedCreateFailureDisposition::Rejected => Ok(ManagedRelayCreateOutcome::Rejected),
             ManagedCreateFailureDisposition::Retryable => {

@@ -6,7 +6,7 @@ import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversatio
 import { projectCanonicalAgentStopV1 } from "@/lib/agents/canonicalAgentStopLifecycle";
 import { removeAgentProjectionDurably } from "@/lib/agents/durableAgentRemoval";
 import { t } from "@/lib/i18n";
-import type { DureBackendResponse } from "@/lib/ipc/dureBackend";
+import { dureBackendRefused, type DureBackendResponse } from "@/lib/ipc/dureBackend";
 import { createDureAgentStopClient } from "@/lib/ipc/dureAgentStop";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
@@ -16,7 +16,7 @@ import type { PreparedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 import { useStore } from "@/store";
 import { launchAccountName } from "./launchAccountNotice";
 import { cloudTaskLimit } from "./startPlaceNotice";
-import { placeQuestion, placeStart } from "./startPlace";
+import { placeQuestion, placeStart, yesHolds } from "./startPlace";
 
 /** Ends the agent that waited for the task in the cloud, so nothing can send
  * the task there any more. Its conversation stays in the history. */
@@ -130,9 +130,10 @@ async function followRefusal(
 			// The cloud never used a checkout picked before it, so it doesn't keep the task here now.
 			...(chosen ? { accountId: chosen.login, accountChoice: "fixed", cloud: undefined, cloudIfPossible: true, checkouts: undefined } : {}),
 		};
+		const place = async (start: PreparedNewAgent) => placeStart(here, start, await yesHolds(prepared, start));
 		const startThere = async () => {
 			if (!chosen?.offered) return;
-			const there = await placeStart(here, await prepare(here));
+			const there = await place(await prepare(here));
 			return elsewhere(there) ? there : undefined;
 		};
 		const there = await startThere().catch((cause: unknown) => {
@@ -151,7 +152,11 @@ async function followRefusal(
 			return { released: t("work.cloud.cannotStartOn", {
 				account: launchAccountName(chosen.login, "codex", useStore.getState().accounts) ?? chosen.login,
 			}) };
-		const other = there ?? (local && refused.code === "cloud_task_limit" ? await placeStart(here, local) : undefined);
+		const other = there ?? (local && refused.code === "cloud_task_limit" ? await place(local).catch((cause: unknown) => {
+			// Without the person's yes it goes on here instead of asking: its agent has ended.
+			if (dureBackendRefused(cause, "cloud_task_private")) return undefined;
+			throw cause;
+		}) : undefined);
 		const next: NewAgentAttempt = {
 			schemaVersion: 1,
 			request: here,

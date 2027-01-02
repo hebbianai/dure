@@ -79,6 +79,14 @@ const SHORTCUT_DEFINITIONS = Object.freeze({
 		"⇧",
 		"J",
 	]),
+	"move-pinned-up": appShortcut("settings.shortcuts.cmd.movePinnedUp", [
+		"⌥",
+		"↑",
+	]),
+	"move-pinned-down": appShortcut("settings.shortcuts.cmd.movePinnedDown", [
+		"⌥",
+		"↓",
+	]),
 	"split-right": appShortcut("settings.shortcuts.cmd.splitRight", ["⌘", "D"]),
 	"split-below": appShortcut("settings.shortcuts.cmd.splitBelow", [
 		"⌘",
@@ -179,6 +187,8 @@ const SHORTCUT_GROUPS = [
 			"focus-pane-previous",
 			"focus-pane-next",
 			"go-to-next-up",
+			"move-pinned-up",
+			"move-pinned-down",
 			"split-right",
 			"split-below",
 			"balance-panes",

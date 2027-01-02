@@ -1170,6 +1170,7 @@ pub fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProvider
         Claude::CredentialStale => Kind::CredentialStale,
         Claude::SourceBusy => Kind::SourceBusy,
         Claude::RuntimeConflict => Kind::RuntimeConflict,
+        Claude::ConversationHeld => Kind::RuntimeUnavailable,
         Claude::StopFailed => Kind::StopFailed,
         Claude::RuntimeLaunchRequired
         | Claude::HostAttachFailed

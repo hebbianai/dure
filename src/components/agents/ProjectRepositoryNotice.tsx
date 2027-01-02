@@ -18,7 +18,9 @@ export function ProjectRepositoryNotice({
 						? "agents.worktree.repositoryChecking"
 						: state.status === "not_repository"
 							? "agents.worktree.notGitRepo"
-							: "agents.worktree.repositoryUnknown",
+							: state.status === "blocked"
+								? "panels.git.availability.blocked"
+								: "agents.worktree.repositoryUnknown",
 				)}
 			</p>
 			{state.status !== "checking" && (

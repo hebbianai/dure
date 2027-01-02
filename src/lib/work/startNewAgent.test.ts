@@ -1,3 +1,4 @@
+import example from "../../../crates/dure-app/control-plane/src/cloud_task/digest.json";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
@@ -6,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as backend from "@/lib/ipc/dureBackend";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
+import { hereKey, PRIVATE_KINDS } from "../../../cli/lib/contracts/start-place.mjs";
 import { readNewAgentAttempt } from "./newAgentAttempt";
 import type { NewAgentCheckout } from "./newAgentDraft";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -247,6 +248,63 @@ describe("New's account preview", () => {
 		const operations = () => fixture.request.mock.calls.map(([operation]) => operation);
 		beforeEach(() => fixture.credential.mockResolvedValue(work));
 
+		it("shows a refusal at start without keeping the words on the error", async () => {
+			const sent = asked({ body: example.note, cloud, cloudIfPossible: undefined, accountChoice: undefined });
+			fixture.request.mockRejectedValueOnce(new DureBackendRequestError("cloud_task_private", example.note, {
+				kind: "operation", disposition: "terminal",
+			}, { findings: [{ kind: "home_path", line: 2 }] }));
+			const error = await startNewAgent(sent).catch((cause: unknown) => cause);
+			expect(error).toBeInstanceOf(NewAgentNotStarted);
+			expect((error as Error).message).toContain("Codex Cloud");
+			expect(JSON.stringify(error)).not.toContain("lunarbird");
+			expect(readNewAgentAttempt()).toBeNull();
+		});
+
+		it("keeps only the confirmed digest with the exact text through a lost answer and restart", async () => {
+			const sent = asked({ body: example.note, cloud, cloudIfPossible: undefined, accountChoice: undefined });
+			fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+			await expect(startNewAgent(sent, undefined, "sendAnyway")).rejects.toThrow();
+			const kept = readNewAgentAttempt()!;
+			expect(kept.prepared.body.confirmedPromptDigest).toBe(example.digest);
+			expect(kept.request).toEqual(sent);
+			expect(JSON.stringify(kept).split("lunarbird")).toHaveLength(3); // request.body and prepared.body.note
+			expect(fixture.checkTask).not.toHaveBeenCalled();
+			await expect(startNewAgent({ ...sent, body: `${sent.body}!` })).rejects.toThrow();
+			expect(fixture.request).toHaveBeenCalledOnce();
+			fixture.request.mockResolvedValueOnce(planned(sent, work));
+			await startNewAgent(kept.request);
+			expect(fixture.request.mock.calls[1][1]).toMatchObject({ note: example.note, confirmedPromptDigest: example.digest });
+		});
+
+		const privateTask = () => new DureBackendRequestError("cloud_task_private", example.note, {
+			kind: "operation", disposition: "terminal",
+		}, { findings: [{ kind: "home_path", line: 2 }] });
+		const seen = () => t("work.cloud.checkDetails", { cloud: "Codex Cloud", details: t("work.cloud.detail.home_path", { line: 2 }) });
+
+		it("has words for every kind of private detail", () => {
+			expect(PRIVATE_KINDS).not.toHaveLength(0);
+			for (const kind of PRIVATE_KINDS) expect(t(`work.cloud.detail.${kind}`, { line: 2 })).not.toContain("work.cloud");
+		});
+
+		it("says what the cloud would see when a start that can't ask is refused", async () => {
+			const sent = asked({ cloudSetFor: "owner/name" });
+			fixture.lasting.mockResolvedValueOnce({ ...cloud, executionProfile: home, setFor: "owner/name" });
+			fixture.request.mockRejectedValueOnce(privateTask());
+			const error = await startNewAgent(sent).catch((cause: unknown) => cause);
+			expect(error).toBeInstanceOf(NewAgentNotStarted);
+			expect((error as Error).message).toBe(`${seen()} ${t("work.new.notStarted")}`);
+			expect(readNewAgentAttempt()).toBeNull();
+		});
+
+		it("says what the cloud would see when a kept start without a yes is refused", async () => {
+			const sent = asked({ cloud, cloudIfPossible: undefined, accountChoice: undefined });
+			fixture.request.mockRejectedValueOnce(new Error("lost")).mockRejectedValueOnce(privateTask());
+			await expect(startNewAgent(sent)).rejects.toThrow("lost");
+			fixture.request.mockClear();
+			await expect(startNewAgent(sent)).rejects.toThrow(`${seen()} ${t("work.place.unknown", { cloud: "Codex Cloud" })}`);
+			expect(readNewAgentAttempt()?.request.requestId).toBe(sent.requestId);
+		});
+
 		it("checks a cloud pick before keeping any pending start", async () => {
 			const sent = asked({ cloud, cloudIfPossible: undefined });
 			fixture.checkTask.mockRejectedValueOnce(new Error("This task wasn't sent to Codex Cloud."));
@@ -420,6 +478,39 @@ describe("New's account preview", () => {
 				expect(await startNewAgent(sent)).toMatchObject({ cloud: true, placeNotice: { place: other } });
 				expect(steps.slice(-2)).toEqual(["choose_place", "choose_place here"]);
 				expect(fixture.request.mock.lastCall?.[1]).toMatchObject({ executionProfile: work, worktree: other });
+			});
+
+			it.each(["the same task", "the project moved", "no yes"])("sends a confirmed task on after a task limit, and any other starts here (%s)", async (what) => {
+				fixture.projects = [{ id: "cedar", path: "/repo" }];
+				const sent = asked({ body: example.note, folderPath: undefined, projectId: "cedar" });
+				const refused = { ...refusal.refused, code: "cloud_task_limit" };
+				const limited = { ...refusal, refused };
+				const other = { kind: "cloud", environmentId: "asenvcfg_work" } as const;
+				backend(sent, [{ ...cloud, executionProfile: home }, limited, limited], failed(sent, refused.code));
+				const answer = fixture.request.getMockImplementation()!;
+				fixture.request.mockImplementation(async (operation: string, body: { idempotencyKey: string; note?: string; worktree?: unknown }) => {
+					const second = body.idempotencyKey === hereKey(sent.requestId);
+					if (operation === "agent_spawn.choose_place" && second) {
+						if (body.note !== undefined) throw privateTask();
+						return { ...other, executionProfile: work };
+					}
+					if (operation === "agent_spawn.start" && !second && what === "the project moved") fixture.projects = [{ id: "cedar", path: "/other" }];
+					if (operation === "agent_spawn.start" && second && body.worktree)
+						return planned({ ...sent, cloud: other, requestId: body.idempotencyKey }, work);
+					return answer(operation, body);
+				});
+				const started = await startNewAgent(sent, undefined, what === "no yes" ? undefined : "sendAnyway");
+				const body = fixture.request.mock.lastCall?.[1] as Record<string, unknown>;
+				expect(steps.filter((step) => step === "apply")).toHaveLength(1);
+				if (what === "the same task") {
+					expect(started.cloud).toBe(true);
+					expect(body).toMatchObject({ worktree: other, executionProfile: work, confirmedPromptDigest: example.digest });
+				} else {
+					expect(started.cloud).toBeUndefined();
+					expect(started.placeNotice?.place).toMatchObject({ kind: "here", why: { code: "cloud_task_limit" } });
+					expect(body.worktree).toBeUndefined();
+					expect(body).not.toHaveProperty("confirmedPromptDigest");
+				}
 			});
 
 			it.each([

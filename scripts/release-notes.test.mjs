@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { OLDER_READER_LIMITS } from "../cli/lib/older-readers.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import {
-  publishedReleaseNotes,
+  publishedReleases,
   releaseCompatibilityNotes,
   releaseSource,
 } from "./lib/release-notes.mjs";
@@ -152,16 +152,16 @@ describe("the notes of published releases", () => {
       [route(1)]: [entry(false, "one"), entry(true, CATALOG_NOTE), ...Array.from({ length: 98 }, () => entry(false, "x"))],
       [route(2)]: [entry(false, "two"), entry(false, null)],
     };
-    const notes = publishedReleaseNotes((path) => pages[path]);
+    const notes = publishedReleases((path) => pages[path]).map((release) => release.notes);
     expect(notes).toHaveLength(101);
     expect(notes.slice(0, 1).concat(notes.slice(-2))).toEqual(["one", "two", ""]);
     expect(notes).not.toContain(CATALOG_NOTE);
   });
 
   it("refuses a listing it can't read", () => {
-    expect(() => publishedReleaseNotes(() => null)).toThrow("release_listing_invalid");
+    expect(() => publishedReleases(() => null)).toThrow("release_listing_invalid");
     const full = Array.from({ length: 100 }, () => entry(false, "x"));
-    expect(() => publishedReleaseNotes(() => full)).toThrow("release_listing_incomplete");
+    expect(() => publishedReleases(() => full)).toThrow("release_listing_incomplete");
   });
 });
 

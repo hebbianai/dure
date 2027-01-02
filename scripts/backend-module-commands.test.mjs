@@ -13,6 +13,11 @@ describe("commands that reach the backend through their own module", () => {
       args: ["reclaim", "--yes"],
     });
     expect(backendModuleCommand("help", ["claims"])).toEqual({ name: "claims", args: ["--help"] });
+    expect(backendModuleCommand("help", ["reservations"])).toEqual({ name: "reservations", args: ["--help"] });
+    expect(backendModuleCommand("reserve", ["staging-db", "--for", "15m"])).toEqual({
+      name: "reserve",
+      args: ["staging-db", "--for", "15m"],
+    });
     expect(backendModuleCommand("goal", [])).toEqual({ name: "goal", args: [] });
     expect(backendModuleCommand("help", [])).toBeNull();
     expect(backendModuleCommand("ls", [])).toBeNull();

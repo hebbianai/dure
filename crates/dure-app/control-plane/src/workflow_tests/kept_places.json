@@ -1,0 +1,10 @@
+{
+  "folderCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "kept": { "schemaVersion": 1, "destination": { "kind": "here", "why": { "reason": "unpublished", "files": 0, "commits": 1 } } },
+  "repeated": { "schemaVersion": 1, "destination": { "kind": "here", "why": { "reason": "planned" } } },
+  "ordinary": { "schemaVersion": 1, "destination": { "kind": "here", "why": { "reason": "not_chosen" } } },
+  "folderCommits": { "schemaVersion": 1, "destination": { "kind": "here", "why": { "reason": "unpublished", "files": 0, "commits": 1, "baseCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } } },
+  "folderChanges": { "schemaVersion": 1, "destination": { "kind": "here", "why": { "reason": "unpublished", "files": 1, "commits": 1, "baseCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } } },
+  "waiting": { "schemaVersion": 1, "destination": { "kind": "here", "why": { "reason": "planned", "baseCommitSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } } },
+  "cloudFromFolder": { "schemaVersion": 1, "destination": { "kind": "cloud", "environmentId": "ws~asenvcfg_saved", "executionProfile": { "kind": "provider_default" }, "unsent": { "files": 1, "commits": 1 } } }
+}

@@ -4,6 +4,7 @@ import {
   READ, READ_CAPABILITY, conversationRequest, inspectChatInput, providerFailure, sendChatInput, unconfirmedTurn,
 } from "./chat-input.mjs";
 import { inputWaitWords, queuedForTurn, queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
+import { chatMessageTimeline } from "./delivery-timeline.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
@@ -98,7 +99,10 @@ export function chatInputObserver(tracking, {
     inputId, turnId, prompt: lastStart?.turnId === turnId ? lastStart?.clientMessageId : inputId,
   });
   let promptState;
+  let promptStartedAtMs;
+  let userMessageAtMs;
   let turnEnd;
+  let turnEndedAtMs;
   let reachedAtMs;
   let queueReadAtMs;
   // A queued input whose agent waits on its own login, or whose provider
@@ -126,12 +130,36 @@ export function chatInputObserver(tracking, {
       lastStart = tracking.runningTurn;
       turn = turnFor(inputId, receipt?.intent?.turnId);
       promptState = undefined;
+      promptStartedAtMs = undefined;
+      userMessageAtMs = undefined;
       turnEnd = undefined;
+      turnEndedAtMs = undefined;
       reachedAtMs = undefined;
     }
-    const report = (state, details = {}) => ({ receipt: { kind: "chat_input", agentId: tracking.agentId,
-      interactionSessionId: tracking.interactionSessionId, inputId, turnId: turn.turnId ?? null, state,
-      ...details } });
+    const validMs = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+    const queuedAtMs = validMs(receipt?.intent?.requestedAtMs) ?? validMs(tracking.sentAtMs);
+    const report = (state, details = {}) => {
+      const nowMs = now();
+      const wokeAtMs = ["reached", "held", "taken_up", "turn_ended"].includes(state)
+        ? (found.kind === "turn"
+          ? validMs(receipt?.updatedAtMs) ?? validMs(receipt?.intent?.requestedAtMs) ?? validMs(tracking.sentAtMs)
+          : validMs(userMessageAtMs) ?? validMs(reachedAtMs))
+        : null;
+      const readAtMs = state === "taken_up"
+        ? validMs(promptStartedAtMs) ?? validMs(turnEndedAtMs) ?? validMs(nowMs)
+        : null;
+      const base = {
+        kind: "chat_input", agentId: tracking.agentId,
+        interactionSessionId: tracking.interactionSessionId, inputId, turnId: turn.turnId ?? null, state,
+        ...details,
+      };
+      return {
+        receipt: {
+          ...base,
+          timeline: chatMessageTimeline({ ...base, queuedAtMs, wokeAtMs, readAtMs }, tracking, { nowMs }),
+        },
+      };
+    };
     if (found.kind === "queued" && receipt?.state === "queued") {
       const attention = await queueWait({ backend, deadlineMs, signal });
       return report("queued", attention.login || attention.reason || !wait ? attention : { wait });
@@ -172,11 +200,18 @@ export function chatInputObserver(tracking, {
         if (item?.clientMessageId === inputId && item.body?.type === "message" && item.body.role === "user" &&
             isDureDomainIdV1(item.turnId)) {
           turn = turnFor(inputId, item.turnId);
+          if (Number.isSafeInteger(item.createdAtMs)) userMessageAtMs = item.createdAtMs;
         }
         if (item?.clientMessageId === inputId && item.body?.type === "provider_evidence" &&
-            item.body.kind === "prompt_state") promptState = item.body.value?.state;
+            item.body.kind === "prompt_state") {
+          promptState = item.body.value?.state;
+          if (promptState === "started" && Number.isSafeInteger(item.createdAtMs)) promptStartedAtMs = item.createdAtMs;
+        }
         if ((item?.turnId === turn.turnId || item?.clientMessageId === turn.prompt) && item.body?.type === "lifecycle" &&
-            TURN_ENDS.has(item.body.state)) turnEnd = item.body.state;
+            TURN_ENDS.has(item.body.state)) {
+          turnEnd = item.body.state;
+          if (Number.isSafeInteger(item.createdAtMs)) turnEndedAtMs = item.createdAtMs;
+        }
         cursor = row.cursor;
       }
       activeTurn = read.page.activeTurn;

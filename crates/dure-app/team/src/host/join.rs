@@ -162,6 +162,37 @@ pub(super) fn join(
     })
 }
 
+impl Host<'_> {
+    /// The grant also lets an owner withdraw a link. It stays available
+    /// until the guest joins, including while a link is outstanding.
+    pub(super) fn can_invite(&self, actor: &Actor) -> bool {
+        self.questions_owner()
+            .is_none_or(|owner| actor.principal == owner && self.facts.head().seq == 1)
+    }
+
+    /// In a Work workspace at most one invitation holds the join grant.
+    /// It keeps that place even between the first and last frames of a join.
+    fn questions_invite(&self) -> Result<Option<Invite>, Refusal> {
+        if self.questions_owner().is_none() {
+            return Ok(None);
+        }
+        let role = role::of(role::INVITE_JOIN);
+        let held = self
+            .facts
+            .holders(&self.organization_ref(), Some(&role), None, 2);
+        let principal = match held.as_slice() {
+            [] => return Ok(None),
+            [one] => one,
+            _ => return Err(DenyReason::NoGrant.into()),
+        };
+        let id = InviteId::new(principal.as_str()).map_err(|_| Refusal::UnknownInvite)?;
+        self.facts
+            .invite(&id)
+            .map(Some)
+            .ok_or(Refusal::UnknownInvite)
+    }
+}
+
 impl Draft<'_> {
     pub(super) fn invite(
         &mut self,
@@ -190,6 +221,19 @@ impl Draft<'_> {
             return Err(Refusal::InvalidSignature("invite".into()));
         }
         self.check_invitation(actor, invitation)?;
+        if !host.can_invite(actor) {
+            return Err(DenyReason::NoGrant.into());
+        }
+        if let Some(prior) = host.questions_invite()? {
+            if !prior.cancelled && prior.expires_at_ms() > self.context.now_ms {
+                return Err(DenyReason::NoGrant.into());
+            }
+            // Retire the old grant and any waiting guest atomically, even
+            // if the clock later moves back before the old expiry.
+            self.end_attempt(actor, &prior);
+            let principal = PrincipalId::of_invite(&prior.id);
+            self.revoke(&principal, &[role::INVITE_JOIN], &organization);
+        }
         self.admitted(&self.invite_gate(&ORGANIZATION_INVITES), 1)?;
 
         let invite = Invite {
@@ -227,6 +271,14 @@ impl Draft<'_> {
         // One answer for every conversation that does not qualify, whether
         // it exists or not.
         let to = &invitation.conversations;
+        if self.host.questions_owner().is_some() {
+            if invitation.role.as_str() != role::ORGANIZATION_MEMBER {
+                return invalid("role");
+            }
+            if to.len() != 1 {
+                return invalid("conversations");
+            }
+        }
         if to.len() > MAX_INVITE_CONVERSATIONS || !to.iter().all(|id| self.may_bring(actor, id)) {
             return invalid("conversations");
         }
@@ -244,8 +296,18 @@ impl Draft<'_> {
         adds && found.is_some_and(|found| found.kind == ConversationKind::Channel)
     }
 
-    /// Spends an invite of the caller's own. One that a join was begun with
-    /// is spent already, and whoever joins is refused, not the invite.
+    fn end_attempt(&mut self, actor: &Actor, invite: &Invite) {
+        if let Some(attempt) = &invite.attempt
+            && let Ok((person, join, _)) = self.their_join(actor, &attempt.principal)
+            && join.invite == invite.id
+            && !self.host.was_turned_away(&person.id)
+        {
+            self.turn_away(&person.id);
+        }
+    }
+
+    /// Spends an invite of the caller's own. In a Work workspace an
+    /// outstanding handshake also has to release the sole guest place.
     pub(super) fn cancel_invite(
         &mut self,
         actor: &Actor,
@@ -258,12 +320,19 @@ impl Draft<'_> {
             .invite_by_key(key)
             .filter(|invite| invite.statement.statement.by == actor.principal)
             .ok_or(Refusal::UnknownInvite)?;
-        if invite.attempt.is_none() && !invite.cancelled {
-            self.changes.push(Change::PutInvite(Invite {
-                cancelled: true,
-                ..invite
-            }));
+        if invite.cancelled {
+            return Ok(Reply::Done);
         }
+        if invite.attempt.is_some() {
+            if self.host.questions_owner().is_none() || self.host.facts.head().seq != 1 {
+                return Ok(Reply::Done);
+            }
+            self.end_attempt(actor, &invite);
+        }
+        self.changes.push(Change::PutInvite(Invite {
+            cancelled: true,
+            ..invite
+        }));
         Ok(Reply::Done)
     }
 
@@ -553,9 +622,15 @@ impl Draft<'_> {
         principal: &PrincipalId,
     ) -> Result<Reply, Refusal> {
         self.allow(actor, action::MEMBER_CONFIRM, &self.host.organization_ref())?;
-        let (person, ..) = self.their_join(actor, principal)?;
+        let (person, _, invite) = self.their_join(actor, principal)?;
         if self.still_waits(&person.id).is_ok() {
             self.turn_away(&person.id);
+            if self.host.questions_owner().is_some() {
+                self.changes.push(Change::PutInvite(Invite {
+                    cancelled: true,
+                    ..invite
+                }));
+            }
         }
         Ok(Reply::Done)
     }
@@ -588,6 +663,10 @@ pub struct PendingJoin {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PendingJoinsPage {
     pub joins: Vec<PendingJoin>,
+    /// For the founder to withdraw a Work link whose reply was lost.
+    /// Only the signed public statement, never the link or its seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawable: Option<Box<InviteStatement>>,
     /// The `after` of the next page, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<PrincipalId>,
@@ -634,7 +713,19 @@ impl Host<'_> {
         joins.truncate(limit);
         let last = joins.last().filter(|_| more);
         let next = last.map(|join| join.request.statement.principal.clone());
-        Ok(PendingJoinsPage { joins, next })
+        let withdrawable = if after.is_none() && joins.is_empty() && self.can_invite(actor) {
+            self.questions_invite()?
+                .filter(|invite| !invite.cancelled && invite.expires_at_ms() > context.now_ms)
+                .filter(|invite| invite.statement.statement.by == actor.principal)
+                .map(|invite| Box::new(invite.statement))
+        } else {
+            None
+        };
+        Ok(PendingJoinsPage {
+            joins,
+            next,
+            withdrawable,
+        })
     }
 
     fn pending_join(&self, actor: &Actor, person: Person, now_ms: i64) -> Option<PendingJoin> {

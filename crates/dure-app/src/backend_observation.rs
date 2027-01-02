@@ -44,6 +44,7 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_unfinished.list"
             | "commitment.list"
             | "commitment.show"
+            | "resource_reservation.list"
             | "work_claim.list"
             | "work_claim.progress"
     )
@@ -94,6 +95,7 @@ mod tests {
             "agent_unfinished.list",
             "commitment.list",
             "commitment.show",
+            "resource_reservation.list",
             "work_claim.list",
             "work_claim.progress",
         ] {
@@ -124,6 +126,12 @@ mod tests {
             "commitment.done",
             "commitment.move",
             "commitment.cancel",
+            "resource_reservation.blackout_put",
+            "resource_reservation.blackout_remove",
+            "resource_reservation.precedence_remove",
+            "resource_reservation.precedence_set",
+            "resource_reservation.release",
+            "resource_reservation.reserve",
             "work_claim.put",
             "work_claim.release",
         ] {

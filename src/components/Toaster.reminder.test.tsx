@@ -32,7 +32,8 @@ vi.mock("@/lib/workspace/window/appRestart", async (original) => ({
 }));
 const now = Date.UTC(2026, 11, 27, 23);
 const version = "0.3.77";
-const saved = { version, firstSeenAt: now - day };
+const quietStart = 10 * 60_000;
+const saved = { version };
 const prefs = () => useStore.getState().uiPrefs.appUpdateReminder;
 const line = (pattern = /^Dure .* is ready$/) => screen.queryByText((_, element) =>
 	element?.getAttribute("data-slot") === "alert-description" && pattern.test(element.textContent ?? ""),
@@ -43,7 +44,9 @@ const offer = (next = "0.3.78", run = vi.fn()) => {
 };
 
 beforeEach(() => {
-	vi.useFakeTimers({ now });
+	// Dure started ten minutes ago, the time its line stays away.
+	vi.useFakeTimers({ now: now - quietStart });
+	vi.advanceTimersByTime(quietStart);
 	vi.spyOn(folders, "useFolderQuestions").mockReturnValue([]);
 	vi.spyOn(folderEvents, "onFolderTrustedOnPhone").mockResolvedValue(vi.fn());
 	setLang("en");
@@ -74,9 +77,20 @@ it("records the running version before any release is offered, only in main", ()
 	expect(prefs()).toBeUndefined();
 	main.mockReturnValue(true);
 	view.rerender(<Toaster />);
-	expect(prefs()).toEqual({ version, firstSeenAt: now });
-	act(offer);
+	// The guide was closed earlier, so this person updated to it (#5714).
+	expect(prefs()).toEqual({ version, unsaid: true });
+});
+
+it("comes ten minutes after Dure started and then a day after it was shown, not after an update", () => {
+	vi.useFakeTimers({ now });
+	useStore.getState().setUiPrefs({ appUpdateReminder: { version, shownAt: now - day } });
+	offer();
+	render(<Toaster />);
+	act(() => vi.advanceTimersByTime(quietStart - 1));
 	expect(line()).toBeNull();
+	act(() => vi.advanceTimersByTime(1));
+	expect(line()).toBeTruthy();
+	expect(prefs()).toMatchObject({ version, shownAt: now + quietStart });
 });
 
 it("keeps one showing across midnight, replacements and reload, but not an app restart", () => {
@@ -406,6 +420,8 @@ it("still offers installation after a download while the card keeps its restart 
 	expect(screen.getByRole("button", { name: "Install and restart" })).toBeTruthy();
 	act(openUpdateCard);
 	expect(screen.getByText("Ready to restart")).toBeTruthy();
+	// The rail's button says what the card says.
+	expect(updateNoticeSnapshot().notices[0].appRelease).toMatchObject({ installed: false, restarts: true });
 	expect(screen.getByRole("button", { name: "Restart Dure" })).toBeTruthy();
 });
 

@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: mocks.Channel }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 
-import { createTauriTeamClient, onTeamChatTurned } from "@/lib/ipc/teamClient";
+import { createTauriTeamClient, hubTeamTrialWorkspaces, onTeamChatTurned } from "@/lib/ipc/teamClient";
 
 const MESSAGE = {
 	id: "msg-1",
@@ -39,6 +39,24 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("the TeamClient over the device client", () => {
+	it("asks only for the trial workspace list and returns one name per workspace", async () => {
+		const named = { organizationId: "org-pier", name: "Pier" };
+		const unnamed = { organizationId: "org-bay", name: null };
+		mocks.invoke.mockResolvedValueOnce([
+			null, { name: "Unknown" }, { organizationId: "", name: "Invalid" },
+			{ ...named, name: null }, named, unnamed, named,
+		]);
+		expect(await hubTeamTrialWorkspaces()).toEqual([named, unnamed]);
+		expect(mocks.invoke.mock.calls).toEqual([["hub_team_trial_workspaces"]]);
+	});
+
+	it("shows no trial workspaces when the command is refused or the reply is malformed", async () => {
+		mocks.invoke.mockRejectedValueOnce(new Error("refused"));
+		expect(await hubTeamTrialWorkspaces()).toEqual([]);
+		mocks.invoke.mockResolvedValueOnce("invalid");
+		expect(await hubTeamTrialWorkspaces()).toEqual([]);
+	});
+
 	it("lists the workspaces the device keeps, by the name its record keeps, with whether the system prompts and it manages", async () => {
 		mocks.invoke.mockResolvedValueOnce([
 			{ id: "org-1", name: "Harbor", principal: "prn-mina", noticed: 0, untoldUses: 0, prompts: true, manages: true, founded: true },

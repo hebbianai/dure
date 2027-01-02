@@ -2,8 +2,9 @@
 
 mod support;
 
+use dure_team::conversation::Visibility;
 use dure_team::host::feature::EVERY;
-use dure_team::host::{Answer, Query};
+use dure_team::host::{Answer, FoundingName, Query};
 use dure_team::id::{KeystoreClass, ResourceId, ResourceKind};
 use dure_team::policy::Attested;
 use dure_team::resource::{ResourceRef, Scope};
@@ -26,6 +27,34 @@ fn granted(team: &Team, name: &str) -> Vec<String> {
     {
         Ok(Answer::Granted(actions)) => actions.iter().map(ToString::to_string).collect(),
         other => panic!("{name} asks what they may do: {other:?}"),
+    }
+}
+
+#[test]
+fn work_shows_only_the_grants_still_available_to_each_person() {
+    let name = FoundingName::Questions {
+        name: "Harbor".into(),
+    };
+    let mut team = Team::named("mina", name);
+    assert!(granted(&team, "mina").contains(&"conversation.create".into()));
+    team.channel("mina", "questions", Visibility::Private);
+    let owner = granted(&team, "mina");
+    assert!(owner.contains(&"member.invite".into()));
+    assert!(!owner.contains(&"conversation.create".into()));
+    let link = team.invite("theo", "organization.member", &["questions"]);
+    assert!(granted(&team, "mina").contains(&"member.invite".into()));
+    team.ask_to_join(&link);
+    team.confirm("mina", "theo");
+    for person in ["mina", "theo"] {
+        let grants = granted(&team, person);
+        for action in [
+            "conversation.create",
+            "member.invite",
+            "dm.open",
+            "agent.register",
+        ] {
+            assert!(!grants.contains(&action.to_owned()), "{person}: {grants:?}");
+        }
     }
 }
 

@@ -44,6 +44,14 @@ export function conversationOf(key: ConversationKey): {
 	return { organization, conversation };
 }
 
+/** Where a message is: what a window that shows it shows. */
+export interface ChatMessagePlace {
+	organization: OrganizationId;
+	conversation: ConversationId;
+	/** The root of the thread it is a reply in. */
+	thread?: number;
+}
+
 interface TeamOrganization {
 	id: OrganizationId;
 	/** Its name and whether it is the person's own come from the host's
@@ -655,6 +663,8 @@ export interface TeamDraftFile {
 /** A post as the composer hands it over: the text, the principals chosen in
  * the composer as mentions, and the files. */
 interface TeamDraft {
+	/** When two windows can answer the same question, both name the same post. */
+	clientId?: string;
 	body: string;
 	mentions: readonly PrincipalId[];
 	files: readonly TeamDraftFile[];
@@ -722,7 +732,8 @@ export interface TeamChannelsActions {
 	post(
 		conversation: ConversationKey,
 		draft: TeamDraft,
-		threadRoot?: number,
+		/** A visible root, or the signed root read separately for an older thread. */
+		threadRoot?: number | TeamMessage,
 	): Promise<TeamOutcome>;
 	/** Sends one's own message `seq`, which `agent` never got or may not
 	 * have, again to that agent alone as a message of its own, files

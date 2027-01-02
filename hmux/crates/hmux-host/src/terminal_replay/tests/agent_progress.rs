@@ -122,6 +122,16 @@ pub(super) fn sample(
     cpu_percent: u32,
     process_count: u32,
 ) {
+    sample_tree(replay, at, cpu_percent, process_count, Some(1));
+}
+
+fn sample_tree(
+    replay: &mut TerminalReplay,
+    at: Instant,
+    cpu_percent: u32,
+    process_count: u32,
+    tree: Option<u64>,
+) {
     replay.observe_process_load_at(
         ProcessLoadObservation {
             load: crate::local_protocol::ProcessLoadProjection {
@@ -129,6 +139,7 @@ pub(super) fn sample(
                 process_count,
                 window_ms: 4_000,
             },
+            quiet_key: tree.and_then(std::num::NonZeroU64::new),
             current_until: at + Duration::from_secs(12),
         },
         at,
@@ -276,4 +287,34 @@ fn quiet_hour_includes_the_automatic_progress_notice() {
         .unwrap()
         .unwrap();
     assert_eq!(expired.quiet_since_unix_ms, None);
+}
+
+#[test]
+fn a_deliberate_wait_and_a_replaced_command_do_not_lend_time_to_the_next_command() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let start = Instant::now();
+    let working = state_report(
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    replay.apply_agent_state_report_at(working, start).unwrap();
+    let mut notices = Vec::new();
+    for seconds in (0..=12_000).step_by(4) {
+        let now = start + Duration::from_secs(seconds);
+        // A CLI wait, a blocked command, then its replacement. The number of
+        // processes never changes and the terminal prints nothing.
+        let tree = match seconds {
+            0..4200 => None,
+            4200..8400 => Some(1),
+            _ => Some(2),
+        };
+        sample_tree(&mut replay, now, 0, 3, tree);
+        if let Some(state) = replay.expire_agent_runtime_state(now).unwrap() {
+            notices.push((seconds, state.quiet_since_unix_ms.is_some()));
+            assert_eq!(state.activity, AgentRuntimeActivity::Working);
+            assert_eq!(state.turn_completed_count, 0);
+        }
+    }
+    assert_eq!(notices, [(7800, true), (8400, false), (12_000, true)]);
 }

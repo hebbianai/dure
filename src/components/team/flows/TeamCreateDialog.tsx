@@ -4,6 +4,7 @@ import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { DialogNotice } from "@/components/common/DialogNotice";
 import { FormField } from "@/components/common/FormField";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { TeamInviteDialog } from "@/components/team/flows/TeamInviteDialog";
 import { TeamFlowDialog } from "@/components/team/flows/TeamFlowDialog";
 import {
 	useFlowRequest,
@@ -79,13 +80,15 @@ function PairedPhones({
 }
 
 function CreateForm({
+	agentName,
 	onCreated,
 }: {
-	onCreated(organization: OrganizationId, name: string): void;
+	agentName?: string;
+	onCreated(organization: OrganizationId, name: string, clientId: string): void;
 }) {
 	const { snapshot, actions } = useTeamFlows();
 	const close = useTeamFlowsView((view) => view.close);
-	const [name, setName] = useState("");
+	const [name, setName] = useState(agentName ?? "");
 	const [displayName, setDisplayName] = useState("");
 	// The last draft sent: sending it again names the same workspace.
 	const sent = useRef<TeamCreateDraft>(undefined);
@@ -105,10 +108,20 @@ function CreateForm({
 		openSettingsPage(page);
 	};
 	const phones = hosting.available ? hosting.phones : [];
-	const ready = name.trim() !== "" && displayName.trim() !== "";
+	const forAgent = agentName !== undefined;
+	const workspace = forAgent
+		? t("team.flows.inviteAgent.workspace", { agent: name.trim(), owner: displayName.trim() })
+		: name.trim();
+	// The host bounds the whole workspace name, including the two names in it.
+	const long = forAgent && new TextEncoder().encode(workspace).length > 80;
+	const ready = name.trim() !== "" && displayName.trim() !== "" && !long;
 	const create = () => {
 		if (!ready || blocked !== undefined) return;
-		const named = { name: name.trim(), displayName: displayName.trim() };
+		const named = {
+			name: workspace,
+			displayName: displayName.trim(),
+			...(forAgent && { agentQuestions: true as const }),
+		};
 		const draft = {
 			...named,
 			clientId: createClientId(sent.current, named, () => crypto.randomUUID()),
@@ -116,7 +129,7 @@ function CreateForm({
 		sent.current = draft;
 		void run(
 			() => actions.create(draft),
-			({ organization }) => onCreated(organization, draft.name),
+			({ organization }) => onCreated(organization, name.trim(), draft.clientId),
 		);
 	};
 	const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -125,19 +138,19 @@ function CreateForm({
 	return (
 		<>
 			<DialogHeader>
-				<DialogTitle>{t("team.flows.create.title")}</DialogTitle>
+				<DialogTitle>{forAgent ? t("team.flows.inviteAgent.title") : t("team.flows.create.title")}</DialogTitle>
 				<DialogDescription>
-					{t("team.flows.create.description")}
+					{forAgent ? t("team.flows.inviteAgent.description") : t("team.flows.create.description")}
 				</DialogDescription>
 			</DialogHeader>
 			<div className="grid gap-4 py-1">
-				<FormField label={t("team.flows.create.name")}>
+				<FormField label={forAgent ? t("team.flows.inviteAgent.name") : t("team.flows.create.name")}>
 					<Input
-						autoFocus
+						autoFocus={!forAgent}
 						value={name}
 						maxLength={80}
 						readOnly={busy}
-						placeholder={t("team.flows.create.namePlaceholder")}
+						placeholder={forAgent ? undefined : t("team.flows.create.namePlaceholder")}
 						onChange={(event) => setName(event.target.value)}
 						onKeyDown={submitOnEnter}
 					/>
@@ -147,6 +160,7 @@ function CreateForm({
 					description={t("team.flows.create.yourNameHint")}
 				>
 					<Input
+						autoFocus={forAgent}
 						value={displayName}
 						maxLength={80}
 						readOnly={busy}
@@ -155,6 +169,7 @@ function CreateForm({
 					/>
 				</FormField>
 			</div>
+			{long && <TeamInlineNotice notice={{ reason: "invalid_name.too_long" }} />}
 			<div className="grid gap-3">
 				<Fact icon={<Laptop aria-hidden="true" />}>
 					{t("team.flows.create.hostsHere")}
@@ -178,7 +193,7 @@ function CreateForm({
 			))}
 			<DialogActionFooter
 				onCancel={close}
-				confirmLabel={t("team.flows.create.confirm")}
+				confirmLabel={forAgent ? t("team.flows.invite.make") : t("team.flows.create.confirm")}
 				busyLabel={t("team.flows.confirming")}
 				busy={busy}
 				disabled={!ready || blocked !== undefined}
@@ -219,18 +234,21 @@ function Created({
 }
 
 /** Create a team workspace that this computer's backend hosts. */
-export function TeamCreateDialog() {
-	const [created, setCreated] = useState<{
-		organization: OrganizationId;
-		name: string;
-	}>();
+export function TeamCreateDialog({ agent }: { agent?: { agentId: string; agentName: string } }) {
+	const [created, setCreated] = useState<{ organization: OrganizationId; name: string; clientId: string }>();
+	if (created && agent) return (
+		<TeamInviteDialog organization={created.organization} agent={{
+			agentId: agent.agentId, agentName: created.name, organization: created.organization, clientId: created.clientId,
+		}} />
+	);
 	return (
 		<TeamFlowDialog>
 			{created ? (
 				<Created organization={created.organization} name={created.name} />
 			) : (
 				<CreateForm
-					onCreated={(organization, name) => setCreated({ organization, name })}
+					agentName={agent?.agentName}
+					onCreated={(organization, name, clientId) => setCreated({ organization, name, clientId })}
 				/>
 			)}
 		</TeamFlowDialog>

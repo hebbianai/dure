@@ -163,6 +163,7 @@ mod provider_model_catalog;
 mod provider_recovery_api;
 mod refusal_record;
 mod release_use;
+mod resource_reservation;
 pub use release_use::release_use;
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
@@ -2408,12 +2409,13 @@ async fn apply_agent_spawn_once(
     // generation. The persisted plan generation identifies its creator; it
     // must remain resumable by a validated successor serving the same store.
     let observed = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    let checked = checked.filter(|check| check.covers(&observed.plan.request));
     if matches!(
         observed.plan.request.worktree,
         AgentSpawnWorktreePolicyV1::Cloud { .. }
     ) && observed.state != dure_app::AgentSpawnJournalStateV1::Succeeded
         && let Some(prompt) = body.prompt.as_deref()
-        && !checked.is_some_and(|check| check.covers(&observed.plan.request))
+        && checked.is_none()
     {
         cloud_task::guard_apply(state, authority, &observed, prompt).await?;
     }
@@ -2496,9 +2498,14 @@ async fn apply_agent_spawn_once(
                 Arc::clone(&state.agent_conversations),
             )
         });
-    let keep_folder = |operation_id: &dure_app::OperationIdV1, folder| {
-        let folders = &state.folder_questions.folders;
-        folders.keep(&state.home, operation_id, folder)
+    let keep_folder = |operation_id: &dure_app::OperationIdV1,
+                       mut folder: asked_folders::AskedFolder| {
+        folder.confirmed_prompt_digest =
+            checked.as_ref().and_then(cloud_task::Checked::confirmation);
+        state
+            .folder_questions
+            .folders
+            .keep(&state.home, operation_id, folder)
     };
     let execution = if requires_external_context {
         // Only the plan is recorded, under the locked authorization: no stage
@@ -4639,6 +4646,25 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body, peer))
                 .await
         }
+        resource_reservation::RESERVE
+        | resource_reservation::RELEASE
+        | resource_reservation::LIST
+        | resource_reservation::BLACKOUT_PUT
+        | resource_reservation::BLACKOUT_REMOVE
+        | resource_reservation::PRECEDENCE_SET
+        | resource_reservation::PRECEDENCE_REMOVE => {
+            boxed_operation(|| {
+                resource_reservation::invoke(
+                    state,
+                    &request.operation,
+                    &request.body,
+                    &request.expected.required_capabilities,
+                    peer,
+                    false,
+                )
+            })
+            .await
+        }
         heavy_turn::LIST_OPERATION | heavy_turn::CONFIGURE_OPERATION => {
             boxed_operation(|| heavy_turn::invoke(state, &request.operation, &request.body)).await
         }
@@ -5436,13 +5462,17 @@ fn execution_result(
 fn request_deadline_exceeded(
     operation: &str,
     elapsed: Duration,
-    step: Option<backend_log::event::RequestStep>,
+    deadline: Option<request_execution::Deadline>,
 ) -> BackendDispatchError {
+    let holder = deadline.as_ref().and_then(|d| d.holder);
     backend_log::record(backend_log::event::request_deadline_exceeded(
         deadline_operation::named(operation),
         elapsed,
         backend_log::event::RequestDeadlineCode::BackendRequestDeadlineExceeded,
-        step,
+        deadline.as_ref().map(|d| d.step),
+        deadline.and_then(|d| d.agent),
+        holder.map(|h| h.site.into()),
+        holder.map(|h| h.since.elapsed()),
     ));
     BackendDispatchError::deadline_exceeded()
 }
@@ -5650,13 +5680,15 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                             commitments::MUTATION_OPERATIONS.contains(&request.operation.as_str());
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
+                        let reservation_peer_op =
+                            resource_reservation::needs_peer(&request.operation);
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
                                         || request.operation == commitments::LIST
-                                        || (commitment_mutation
+                                        || ((commitment_mutation || reservation_peer_op)
                                             && agent_process::is_still(
                                                 opened.as_ref(),
                                                 reader.get_ref(),
@@ -5665,10 +5697,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
-                        let commitment_via_gateway = commitment_mutation
-                            && opened
-                                .as_ref()
-                                .is_some_and(|program| program.is_gateway_peer());
+                        let via_gateway_peer = opened
+                            .as_ref()
+                            .is_some_and(|program| program.is_gateway_peer());
+                        let commitment_via_gateway = commitment_mutation && via_gateway_peer;
+                        let reservation_via_gateway = reservation_peer_op && via_gateway_peer;
                         let app_writer = opened
                             .as_ref()
                             .filter(|program| {
@@ -5734,6 +5767,19 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                             &request.body,
                                             peer.as_ref(),
                                             commitment_via_gateway,
+                                        )
+                                    })
+                                    .await;
+                                }
+                                if reservation_peer_op {
+                                    return boxed_operation(|| {
+                                        resource_reservation::invoke(
+                                            &dispatch_state,
+                                            &request.operation,
+                                            &request.body,
+                                            &request.expected.required_capabilities,
+                                            peer.as_ref(),
+                                            reservation_via_gateway,
                                         )
                                     })
                                     .await;

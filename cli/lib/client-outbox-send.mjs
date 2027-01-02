@@ -24,6 +24,7 @@ export { parseWaitForRoom };
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { ageText } from "./age-text.mjs";
+import { toClientTimeline } from "./delivery-timeline.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -508,7 +509,7 @@ function describeFull(full, nowMs = Date.now()) {
 export function formatToClient(to, receipt, { json = false } = {}) {
   if (json) {
     const recipient = to.parent ? { parent: true } : to.relay ? { relay: to.relay } : { agent: to.agent };
-    return `${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client", ...recipient, receipt })}\n`;
+    return `${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client", ...recipient, receipt, timeline: toClientTimeline(receipt) })}\n`;
   }
   const [computer, entry] = [shortId(receipt.clientId), shortId(receipt.entryId)];
   const whom = to.parent ? "the agent that started this one" : shortId(to.relay?.agentId ?? to.agent);
@@ -600,7 +601,9 @@ export async function messageStatus({ entryId, backend, environment = process.en
 
 /** The stdout report of `messageStatus`. */
 export function formatMessageStatus(message, { json = false, nowMs = Date.now() } = {}) {
-  if (json) return `${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client.status", message })}\n`;
+  if (json) {
+    return `${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client.status", message, timeline: toClientTimeline(message, { nowMs }) })}\n`;
+  }
   const ago = (at) => `${ageText(at, nowMs)} ago`;
   const entry = `Message ${shortId(message.entryId)} for computer ${shortId(message.clientId)}`;
   const sent = `sent ${ago(message.createdAtMs)}`;

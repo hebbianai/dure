@@ -732,9 +732,14 @@ log_codes! {
         BackendRequestDeadlineExceeded => "backend_request_deadline_exceeded",
     }
 
-    /// Which part of a runtime inspection was still pending at the deadline.
+    /// Which read was still pending at the request deadline.
     RequestStep {
         AgentLock => "agent_lock",
+        ActivityPage => "activity_page",
+        ActivityRests => "activity_rests",
+        ActivityTail => "activity_tail",
+        ActivityFailure => "activity_failure",
+        ActivityCompletedTurn => "activity_completed_turn",
         RuntimeSnapshot => "runtime_snapshot",
         Continuation => "continuation",
         ConversationHolder => "conversation_holder",
@@ -1257,11 +1262,15 @@ log_events! {
 
     /// A backend request passed its deadline (#3099): which operation, how
     /// long it waited, its fixed refusal code and the step when known.
+    /// For an Agent lock, where the current holder took it and for how long.
     request_deadline_exceeded(
         operation: BackendOperation,
         elapsed: Duration,
         code: RequestDeadlineCode,
         step: Option<RequestStep>,
+        agent: Option<AgentId>,
+        holder: Option<CodePlace>,
+        held_ms: Option<Duration>,
     );
 
     /// A file of Dure's own could not be read, written or removed.

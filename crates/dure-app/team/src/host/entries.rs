@@ -261,6 +261,15 @@ impl Draft<'_> {
         let Some(head) = self.host.follows(entry)? else {
             return Ok(());
         };
+        // Confirmation and a recovered log go through the same check. Entry
+        // one seals the founder. Only entry two can ever admit a guest, so
+        // removing them never opens their history to a replacement.
+        if self.host.questions_owner().is_some()
+            && head.seq != 1
+            && (head.seq != 2 || as_role.as_str() != role::ORGANIZATION_MEMBER)
+        {
+            return Err(Refusal::InvalidEntry("member".into()));
+        }
         self.record(entry, head);
         // A role of a newer build lets someone in, and gives them nothing in
         // this one.

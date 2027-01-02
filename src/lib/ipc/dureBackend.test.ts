@@ -645,3 +645,17 @@ it("never displays an account ID as the name of an unfinished Antigravity login"
 		}));
 	}
 });
+
+it("keeps only validated locations in a cloud task refusal", () => {
+	const marker = "bird@example.com";
+	const refusal = (findings: unknown) => dureBackendInvokeFailure({
+		code: "cloud_task_private", message: marker, details: { disposition: "terminal", findings, note: marker },
+	}, "transport", "common.failed");
+	const email = { kind: "email", line: 1, value: marker };
+	const error = refusal([email]);
+	expect(error.message).not.toContain(marker);
+	expect(JSON.stringify(error)).not.toContain(marker);
+	expect(error.details?.findings).toEqual([{ kind: "email", line: 1 }]);
+	expect(refusal([email, { kind: marker, line: 2 }]).details?.findings).toEqual([]);
+	expect(refusal(Array(21).fill(email)).details?.findings).toEqual([]);
+});

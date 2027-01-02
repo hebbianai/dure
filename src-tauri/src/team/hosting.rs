@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use dure_team::host::SEAL_WITHIN_MS;
+use dure_team::host::{FoundingName, SEAL_WITHIN_MS};
 use dure_team::id::{ClientId, DeviceId, DeviceKind, Handle, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{MembershipLog, PublicKey, Seen};
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ const UNKNOWN: &str = "team_organization_unknown";
 #[derive(Clone, Debug)]
 pub(crate) struct Founding {
     /// What the organization is called.
-    pub name: String,
+    pub name: FoundingName,
     /// What its first owner, this device's person, is called there.
     pub display_name: String,
     pub device_kind: DeviceKind,
@@ -248,7 +248,7 @@ pub(crate) fn found(
     };
     let joined = Joined {
         organization: created.organization_id,
-        name: founding.name.clone(),
+        name: founding.name.as_str().to_owned(),
         host: Host {
             relay_endpoint: created.host.relay,
             server_id: created.host.server_id,
@@ -275,7 +275,7 @@ pub(crate) fn found(
     let attested = client.approve(
         &kept,
         SealedState {
-            name: &founding.name,
+            name: founding.name.as_str(),
             log: &founding_log,
         },
         Management::Create {

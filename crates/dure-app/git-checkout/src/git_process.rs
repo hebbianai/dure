@@ -109,6 +109,7 @@ fn command_failure(args: &[&str], cause: CommandFailure) -> GitCheckoutInstanceE
         match cause {
             CommandFailure::Spawn
             | CommandFailure::ProgramNotFound
+            | CommandFailure::Blocked
             | CommandFailure::StdinPrepare => "worktree_git_unavailable",
             CommandFailure::OutputLimit => "worktree_git_output_too_large",
             _ => "worktree_git_failed",
