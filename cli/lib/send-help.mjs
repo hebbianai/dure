@@ -29,12 +29,14 @@ Send and check
   By default Dure types the text and Enter in the current terminal or sends
   it to the Chat conversation. A terminal receipt proves only that Dure wrote
   to the PTY. The provider may queue or ignore it. There is no read receipt.
-  --urgent       Wake the recipient now, also when it holds messages for a digest. Use it only for what it must act on before then.
+  --urgent       Wake now, even if digesting; use only for immediate action.
   --quiet        Store in the inbox without waking. Both track; choose one.
   --track        Send through the inbox or Chat and keep a tracking file.
                  Leave a message without typing into a busy terminal.
   --replaces KEY With --track in a local inbox, wake for the newest unread
                  update from you with this key and label. Older copies stay.
+  --quote REF    Attach a verifiable quote (seq, conv:seq, or quo-...; max 5).
+                 See dure quote --help.
   --from NAME    Add " · label NAME" to the header (NAME and KEY: up to 64 chars).
   --json         Print the receipt or failure on stdout without message text.
 
@@ -49,9 +51,8 @@ Send and check
   dure wait NAME to confirm the turn ended first. At a limit or while signed
   out, input may sit unread.
 
-  Use the printed Track command or receipt.receiptPath from --json (a failed
-  send may give error.receiptPath). In --json, timeline reports queued, wake,
-  woke and read times.
+  Use Track or receipt.receiptPath from --json (error.receiptPath on failure).
+  In --json, timeline reports queued, wake, woke and read times.
     dure wait --message PATH                     Wait for read or Chat take-up.
     dure wait --message PATH --timeout 0         Check once with timeline.
     dure wait --message PATH --unread-limit 15m  Exit 1 if unread past limit.
@@ -97,14 +98,13 @@ Drafts and questions (untracked input)
 From a server to a computer that uses it
   --to-client AGENT  Put this first. Leave up to 16 KiB for that name or ID
                  from an agent on this backend. The person must allow messages.
-  --parent       Use --to-client --parent to reach the agent that started you.
-  --via P ID     Use --to-client --via P ID to relay to Agent ID on profile P.
+  --parent       Reach the computer agent that started you.
+  --via P ID     Relay to Agent ID on profile P via the computer.
   --client ID    Choose a computer by ID or 6+ initial characters. Otherwise
                  use the one that started you or the only one reading here.
   --wait-for-room DUR  Retry a full outbox about every 30s for e.g. 30m (max 2h).
                  Run in the background. Other errors or a lost reply stop it.
-  --status ENTRY  Use --to-client --status ENTRY to check whether it waits,
-                 arrived or failed. Delivery to the inbox doesn't prove a read.
+  --status ENTRY Check whether it waits, arrived or failed (not read proof).
   A plain send to an unmatched Agent ID or prefix can go to a client too.
   Use the answer command on a remote message.
 

@@ -12,6 +12,7 @@ use dure_team::host::LogEntry;
 use dure_team::id::{InvalidToken, PrincipalId, ResourceId};
 use dure_team::policy::{RelationRow, SetRef, Subject};
 use dure_team::principal::{DeviceFacts, OrganizationFacts, PrincipalFacts};
+use dure_team::quote::Quote;
 use dure_team::resource::{ResourceRef, Scope};
 use rusqlite::Row;
 use serde::Serialize;
@@ -113,6 +114,17 @@ pub(crate) fn named<T: DeserializeOwned>(
 ) -> Result<T, StoreError> {
     serde_json::from_value(Value::String(row.get(column)?))
         .map_err(|why| StoreError::corrupt(column, why))
+}
+
+pub(crate) fn maybe_named<T: DeserializeOwned>(
+    row: &Row<'_>,
+    column: &'static str,
+) -> Result<Option<T>, StoreError> {
+    let text: Option<String> = row.get(column)?;
+    text.map(|text| {
+        serde_json::from_value(Value::String(text)).map_err(|why| StoreError::corrupt(column, why))
+    })
+    .transpose()
 }
 
 pub(crate) fn decoded<T: DeserializeOwned>(
@@ -274,6 +286,16 @@ pub(crate) fn decision(row: &Row<'_>) -> Result<Decision, StoreError> {
         decided_at_ms: row.get("decided_at_ms")?,
         conversation: token(row, "conversation")?,
         seq: number(row, "seq")?,
+    })
+}
+
+pub(crate) fn quote(row: &Row<'_>) -> Result<Quote, StoreError> {
+    Ok(Quote {
+        id: token(row, "id")?,
+        conversation: token(row, "conversation")?,
+        seq: number(row, "seq")?,
+        created_by: token(row, "created_by")?,
+        created_at_ms: row.get("created_at_ms")?,
     })
 }
 

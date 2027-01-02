@@ -100,6 +100,7 @@ impl PersonalBackend for PersonalPhones {
                     &state,
                     Some(&workspace),
                     acting_phone.as_deref(),
+                    Some(dure_team::conversation::PersonOrigin::Phone),
                     &asked,
                     &body,
                 )

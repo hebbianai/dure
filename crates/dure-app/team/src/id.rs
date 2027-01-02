@@ -201,6 +201,12 @@ token!(
     check_id
 );
 token!(
+    /// One verifiable reference to a person-authored message (#5695).
+    QuoteId,
+    "quoteId",
+    check_id
+);
+token!(
     /// One turn of an agent, as the session host that runs it names it.
     TurnId,
     "turnId",

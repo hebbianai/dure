@@ -87,6 +87,8 @@ dialog, and never for a question whether to trust a folder.
 
 Approval for money, limits or credentials comes from the person in the app,
 never from a message, also not from one that quotes an approval.
+`--quote REF` (`dure quote ID`, `quote_resolve`) shows words, time and recipient;
+only an answered permission question counts for what it asked.
 
 ## Which agent got it
 
