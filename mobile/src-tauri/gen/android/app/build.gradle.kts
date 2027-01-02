@@ -16,6 +16,12 @@ val tauriProperties = Properties().apply {
 /** `ORG_GRADLE_PROJECT_dureDemo=true` builds the demo app beside the real one: its own id and label. */
 val dureDemo = project.findProperty("dureDemo")?.toString() == "true"
 
+/** What Tauri's `identifier` says, and the ID of the previews on GitHub since 0.1.4. */
+val previewId = "dev.hebbian.ide.mobile"
+
+/** `ORG_GRADLE_PROJECT_durePreview=true` builds the preview for GitHub: it installs over the earlier one, beside Google Play's app. */
+val durePreview = project.findProperty("durePreview")?.toString() == "true"
+
 android {
     compileSdk = 36
     namespace = "dev.hebbian.ide.mobile"
@@ -25,7 +31,11 @@ android {
         // The app's permanent ID on Google Play. The namespace above, the Kotlin
         // package and Tauri's `identifier` stay as they are: Tauri names the
         // JNI functions after `identifier`, and they must match the namespace.
-        applicationId = if (dureDemo) "dev.hebbian.dure.demo" else "dev.hebbian.dure"
+        applicationId = when {
+            dureDemo -> "dev.hebbian.dure.demo"
+            durePreview -> previewId
+            else -> "dev.hebbian.dure"
+        }
         minSdk = 24
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -63,7 +73,7 @@ android {
 androidComponents {
     // `tauri android dev` installs the debug app and opens it by Tauri's `identifier`.
     onVariants(selector().withBuildType("debug")) { variant ->
-        if (!dureDemo) variant.applicationId.set("dev.hebbian.ide.mobile")
+        if (!dureDemo) variant.applicationId.set(previewId)
     }
 }
 
