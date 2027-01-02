@@ -1,6 +1,20 @@
 /** Asks a backend whether the provider's cloud can run a task (#4429). */
 export const CHOOSE_PLACE = "agent_spawn.choose_place.v1";
 
+export const PRIVATE_TASK = "agent_spawn.cloud_task_private.v1";
+
+const DETAILS = {
+  home_path: "a home folder path", email: "an email address", login: "a Dure login",
+  private_host: "a private host", key: "a key or token",
+};
+
+export function privateFinding({ kind, line }, index) {
+  if (typeof kind === "string" && Object.hasOwn(DETAILS, kind) && Number.isSafeInteger(line) && line > 0) {
+    const start = index === 0 ? "Line" : "line";
+    return `${start} ${line}${index > 0 ? "" : " has"} ${DETAILS[kind]}`;
+  }
+}
+
 /** Asks a backend whether the person chose the cloud for a project's tasks. */
 export const CLOUD_CHOICE = "agent_spawn.cloud_choice.v1";
 

@@ -635,6 +635,7 @@ pub(crate) async fn settle(
         UntrustedFolder::AskFromStart,
         cause,
         Attendance::Recorded,
+        None,
     )
     .await
 }

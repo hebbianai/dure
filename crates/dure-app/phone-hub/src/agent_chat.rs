@@ -44,8 +44,8 @@ use dure_app::{
     without_cut_notice,
 };
 use dure_hub_protocol::agent_chat::{
-    AgentChatAnswer, AgentChatBranchSeenBy, AgentChatChangesPlace, AgentChatContext,
-    AgentChatContextUsage, AgentChatDelivery, AgentChatItem, AgentChatItemNotice,
+    AgentChatAddressWarning, AgentChatAnswer, AgentChatBranchSeenBy, AgentChatChangesPlace,
+    AgentChatContext, AgentChatContextUsage, AgentChatDelivery, AgentChatItem, AgentChatItemNotice,
     AgentChatLatestFailure, AgentChatNoticePart, AgentChatNoticeRemote, AgentChatNoticeSender,
     AgentChatOption, AgentChatPending, AgentChatPendingKind, AgentChatQuestion, AgentChatQueued,
     AgentChatRefusal, AgentChatRefusalReason, AgentChatRole, AgentChatSkippedHook, AgentChatStatus,
@@ -1652,21 +1652,26 @@ fn deleted_message(
     }])
 }
 
+fn branch_seen_by(repository: AgentCloudRepositoryV1) -> AgentChatBranchSeenBy {
+    match repository {
+        AgentCloudRepositoryV1::Private => AgentChatBranchSeenBy::Private,
+        AgentCloudRepositoryV1::Internal => AgentChatBranchSeenBy::Internal,
+        AgentCloudRepositoryV1::Public => AgentChatBranchSeenBy::Public,
+        AgentCloudRepositoryV1::Unknown => AgentChatBranchSeenBy::Unknown,
+    }
+}
+
 /// Where a cloud agent's turn left its changes, from what the backend kept in
 /// that turn. `None` for any other body, and for a branch name too long to
 /// cross whole: a cut one would name another branch.
 fn cloud_changes(sequence: u64, body: &AgentTimelineItemBodyV1) -> Option<AgentChatItem> {
-    let (place, branch, seen_by) = if let Some(waiting) = AgentCloudChangesWaitingV1::read(body) {
-        let seen_by = match waiting.repository {
-            AgentCloudRepositoryV1::Private => AgentChatBranchSeenBy::Private,
-            AgentCloudRepositoryV1::Internal => AgentChatBranchSeenBy::Internal,
-            AgentCloudRepositoryV1::Public => AgentChatBranchSeenBy::Public,
-            AgentCloudRepositoryV1::Unknown => AgentChatBranchSeenBy::Unknown,
-        };
+    let waiting = AgentCloudChangesWaitingV1::read(body);
+    let (place, branch, seen_by, address_warning) = if let Some(waiting) = waiting {
         (
             AgentChatChangesPlace::Waiting,
             waiting.branch,
-            Some(seen_by),
+            Some(branch_seen_by(waiting.repository)),
+            None,
         )
     } else {
         let result = AgentCloudResultV1::read(body)?;
@@ -1677,13 +1682,21 @@ fn cloud_changes(sequence: u64, body: &AgentTimelineItemBodyV1) -> Option<AgentC
             AgentCloudResultStateV1::CheckedOut => AgentChatChangesPlace::CheckedOut,
             AgentCloudResultStateV1::OwnCommits => AgentChatChangesPlace::OwnCommits,
         };
-        (place, result.branch, None)
+        let warning = result.address_warning.and_then(|warning| {
+            AgentChatAddressWarning::new(
+                branch_seen_by(warning.repository),
+                warning.count as u64,
+                warning.commits,
+            )
+        });
+        (place, result.branch, None, warning)
     };
     (branch.len() <= MAX_AGENT_CHAT_LABEL_BYTES).then_some(AgentChatItem::CloudChanges {
         sequence,
         place,
         branch,
         seen_by,
+        address_warning,
     })
 }
 

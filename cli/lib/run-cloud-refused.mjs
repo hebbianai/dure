@@ -130,7 +130,7 @@ export async function startWhereTaken(options, start, removeAgent = collectRunRe
   // Known from an earlier try with this key: the refused start isn't sent
   // again, which would also overwrite why it was refused.
   const first = refusedStart(choice.destination) ? undefined : await start(options);
-  if (first && (agentSpawnQueryExitCode(first.report) === 0 || first.report.error?.remoteCode === "cloud_task_limit")) return first;
+  if (first && (agentSpawnQueryExitCode(first.report) === 0 || ["cloud_task_limit", "cloud_task_private"].includes(first.report.error?.remoteCode))) return first;
   const { next, kept, proven } = await startHere(options, choice, removeAgent, first);
   if (next) {
     const second = await start(next);

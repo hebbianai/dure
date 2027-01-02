@@ -5,7 +5,7 @@
  * agent, which pushes them; the computer then fetches the branch by itself.
  */
 
-import { withoutUnpushed } from "@/lib/agents/chat/cloudResult";
+import { addressWarning, withoutUnpushed } from "@/lib/agents/chat/cloudResult";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import iconGitBranch from "./assets/icon-git-branch.svg";
@@ -198,7 +198,10 @@ export function cloudChangesRow(
 ): HTMLElement {
 	const icon = glyph(iconGitBranch, 14, "chat__summary-icon");
 	if (changes.place !== "waiting") {
-		return foldedRow({ icon, parts: [branchSentence(RESULT[changes.place], changes.branch)], body: [] }, new Set(), "");
+		const parts = [branchSentence(RESULT[changes.place], changes.branch)];
+		const warning = addressWarning(changes.address_warning, t)?.join(" ");
+		const under = warning ? element("span", "chat__cloud-warning", warning) : undefined;
+		return foldedRow({ icon, parts, under, body: [] }, new Set(), "");
 	}
 	const copy = question ? questionKey(changes) : "chat.cloudChanges.stays";
 	const parts = [element("span", "chat__summary-part", t(copy))];

@@ -14,6 +14,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import * as toast from "@/lib/toast";
 import * as diffReview from "@/lib/ipc/diffReview";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -326,6 +327,123 @@ function directSource(app: Agent, convId: string, patch: Partial<TeamMessage> = 
 		},
 	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
 }
+
+describe("finding questions in Work", () => {
+	const key = conversationKey("org-test", "dm");
+
+	function setup() {
+		const app = agent("solo");
+		const source = directSource(app, "dm")!;
+		const row = directRow(app);
+		const message = source.snapshot.messages.get(key)![0];
+		const question: TeamMessage = { ...message, body: "Which **machine**?", ask: { state: "open" } };
+		const latest: TeamMessage = { ...message, id: "m-3", seq: 3, body: "The build passed." };
+		let finish!: () => void;
+		const showEarlier = vi.fn<TeamChannelsActions["showEarlier"]>(() =>
+			new Promise((resolve) => { finish = () => resolve({ taken: true, came: true }); }),
+		);
+		const actions = { ...source.actions, showEarlier };
+		const view = (messages: TeamMessage[], asking: number, earlier = false) => (
+			<TeamChannelsProvider source={{
+				actions,
+				snapshot: { ...source.snapshot, messages: new Map([[key, messages]]), earlier: new Set(earlier ? [key] : []) },
+			}}>
+				<WorkDirectConversation row={{ ...row, direct: { ...row.direct!, asking } }} />
+			</TeamChannelsProvider>
+		);
+		return { view, question, latest, showEarlier, settle: () => act(async () => finish()) };
+	}
+
+	it("jumps to the original question under a newer report only when asked, and clears after an answer", async () => {
+		const { view, question, latest } = setup();
+		const shown = render(view([question, latest], 1));
+		const jump = screen.getByRole("button", { name: t("work.questions.go") });
+		expect(document.querySelector("[data-highlighted=true]")).toBeNull();
+		fireEvent.click(jump);
+		await waitFor(() => expect(document.querySelector("[data-highlighted=true]")?.textContent).toContain("machine"));
+		shown.rerender(view([{ ...question, ask: { state: "answered" } }, latest], 0));
+		expect(screen.queryByRole("button", { name: t("work.questions.go") })).toBeNull();
+	});
+
+	it("reads earlier pages only on demand and jumps once the missing question arrives", async () => {
+		const { view, question, latest, showEarlier, settle } = setup();
+		const shown = render(view([latest], 1, true));
+		expect(showEarlier).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("work.questions.go") }));
+		await waitFor(() => expect(showEarlier).toHaveBeenCalledWith(key));
+		const between = { ...latest, id: "m-2", seq: 2, body: "Still building." };
+		shown.rerender(view([between, latest], 1, true));
+		// The store publishes the page before it releases the in-flight read.
+		expect(showEarlier).toHaveBeenCalledTimes(1);
+		await settle();
+		await waitFor(() => expect(showEarlier).toHaveBeenCalledTimes(2));
+		expect(document.querySelector("[data-highlighted=true]")).toBeNull();
+		shown.rerender(view([question, between, latest], 1));
+		await settle();
+		await waitFor(() => expect(document.querySelector("[data-highlighted=true]")?.textContent).toContain("machine"));
+		expect(showEarlier).toHaveBeenCalledTimes(2);
+	});
+
+	it("stops reading if the question closes or the reader leaves while a page is in flight", async () => {
+		const { view, latest, showEarlier, settle } = setup();
+		const shown = render(view([latest], 1, true));
+		fireEvent.click(screen.getByRole("button", { name: t("work.questions.go") }));
+		shown.rerender(view([latest], 0, true));
+		await settle();
+		expect(showEarlier).toHaveBeenCalledTimes(1);
+		expect(document.querySelector("[data-highlighted=true]")).toBeNull();
+	});
+
+	it.each(["go", "all"] as const)("reports a missing card when the last page arrives for %s", async (choice) => {
+		const { view, latest, settle } = setup();
+		const notice = vi.spyOn(toast, "showToast").mockReturnValue(0);
+		const shown = render(view([latest], 2, true));
+		const control = screen.getByRole("button", { name: t(choice === "go" ? "work.questions.go" : "work.questions.all") });
+		if (choice === "go") fireEvent.click(control);
+		else fireEvent.keyDown(control, { key: "Enter" });
+		expect(notice).not.toHaveBeenCalled();
+		shown.rerender(view([{ ...latest, id: "m-1", seq: 1, deletedAtMs: 10, body: "" }, latest], 2));
+		await settle();
+		expect(notice).toHaveBeenCalledExactlyOnceWith(t("team.message.notHere"));
+		expect(document.querySelector("[data-highlighted=true]")).toBeNull();
+	});
+
+	it("offers open questions oldest first and takes a choice to its own card", async () => {
+		const { view, question, latest } = setup();
+		const second = { ...question, id: "m-2", seq: 2, body: "Which date?\nExtra detail." };
+		render(view([question, second, latest], 2));
+		const strip = document.querySelector("[data-slot=work-open-questions]");
+		expect(strip?.textContent).toContain("Which machine?");
+		fireEvent.keyDown(screen.getByRole("button", { name: t("work.questions.all") }), { key: "Enter" });
+		const items = await screen.findAllByRole("menuitem");
+		expect(items.map((item) => item.querySelector("span")?.textContent)).toEqual(["Which machine?", "Which date?"]);
+		expect(items.every((item) => item.querySelector("time"))).toBe(true);
+		fireEvent.click(items[1]);
+		await waitFor(() => expect(document.querySelector("[data-highlighted=true]")?.textContent).toContain("Which date?"));
+	});
+
+	it("moves the preview without scrolling on a remote answer and hides it on withdrawal", () => {
+		const { view, question, latest } = setup();
+		const second = { ...question, id: "m-2", seq: 2, body: "Which date?" };
+		const shown = render(view([question, second, latest], 2));
+		const answered = { ...question, ask: { state: "answered" as const } };
+		shown.rerender(view([answered, second, latest], 1));
+		expect(document.querySelector("[data-slot=work-open-questions]")?.textContent).toContain("Which date?");
+		expect(document.querySelector("[data-highlighted=true]")).toBeNull();
+		shown.rerender(view([answered, { ...second, ask: { state: "withdrawn" } }, latest], 0));
+		expect(document.querySelector("[data-slot=work-open-questions]")).toBeNull();
+	});
+
+	it("leaves the latest question on its own and keeps private cards out of previews", () => {
+		const { view, question, latest } = setup();
+		const shown = render(view([question], 1));
+		expect(document.querySelector("[data-slot=work-open-questions]")).toBeNull();
+		shown.rerender(view([{ ...question, ask: { state: "open", response: { kind: "secretElsewhere" } } }, latest], 1));
+		const strip = document.querySelector("[data-slot=work-open-questions]");
+		expect(strip?.textContent).toContain(t("team.secret.value"));
+		expect(strip?.textContent).not.toContain("machine");
+	});
+});
 
 describe("suggested replies in Work", () => {
 	const key = conversationKey("org-test", "dm");

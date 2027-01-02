@@ -67,6 +67,7 @@ mod agent_unfinished;
 mod apps;
 mod boot_clock;
 mod chat_host_move;
+mod cloud_task;
 mod resume_choice;
 use agent_spawn_preview::preview_agent_spawn;
 use agent_spawn_preview::unattended_interaction_preference;
@@ -856,6 +857,7 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    cloud_tasks: cloud_task::Clean,
     provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
@@ -1753,7 +1755,15 @@ fn validate_request(
     }
     // Refused, not dropped: a request on any other route carrying the
     // person's mark is a defect of its client.
+    let required = &request.expected.required_capabilities;
+    let confirming_start = request.operation == agent_start::OPERATION
+        && request.body.get("confirmedPromptDigest").is_some()
+        && required.iter().any(|c| c == cloud_task::CAPABILITY)
+        && required
+            .iter()
+            .any(|c| c == dure_app::AGENT_PERSON_INPUT_CAPABILITY_V1);
     if request.input_origin.is_some()
+        && !confirming_start
         && !agent_conversation_api::takes_input_origin(
             &request.operation,
             &request.expected.required_capabilities,
@@ -2361,10 +2371,19 @@ async fn apply_agent_spawn_in(
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
     attendance: Attendance,
+    checked: Option<cloud_task::Checked>,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
     let applied = boxed_operation(|| {
-        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance)
+        apply_agent_spawn_once(
+            state,
+            authority,
+            body,
+            untrusted_folder,
+            cause,
+            attendance,
+            checked,
+        )
     })
     .await;
     if applied.is_err() {
@@ -2380,11 +2399,21 @@ async fn apply_agent_spawn_once(
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
     attendance: Attendance,
+    checked: Option<cloud_task::Checked>,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
     // must remain resumable by a validated successor serving the same store.
     let observed = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    if matches!(
+        observed.plan.request.worktree,
+        AgentSpawnWorktreePolicyV1::Cloud { .. }
+    ) && observed.state != dure_app::AgentSpawnJournalStateV1::Succeeded
+        && let Some(prompt) = body.prompt.as_deref()
+        && !checked.is_some_and(|check| check.covers(&observed.plan.request))
+    {
+        cloud_task::guard_apply(state, authority, &observed, prompt).await?;
+    }
     let mut locked_agent_ids = vec![observed.plan.agent_id.clone()];
     if agent_spawn_apply::requires_external_context(&observed) {
         agent_spawn_preview::require_active_provider(observed.plan.request.provider_id.as_str())?;
@@ -4752,6 +4781,17 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| agent_start::cloud_offer(state, &request.body)).await
         }
         agent_start::CHOOSE_PLACE => {
+            if request.body.get("note").is_some()
+                && !request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|cap| cap == cloud_task::CAPABILITY)
+            {
+                return Err(BackendDispatchError::terminal(
+                    "backend_capability_required",
+                ));
+            }
             boxed_operation(|| agent_start::choose_place(state, &request.body)).await
         }
         agent_spawn_preview::suggest::OPERATION => {
@@ -4774,7 +4814,11 @@ pub(crate) async fn dispatch_authorized(
                     agent_start::start(
                         state,
                         &authority,
-                        agent_start::Source::DesktopOrCli,
+                        if request.input_origin == Some(dure_app::AgentInputOriginV1::Person) {
+                            agent_start::Source::Person
+                        } else {
+                            agent_start::Source::DesktopOrCli
+                        },
                         &request.body,
                     )
                 })
@@ -4805,6 +4849,7 @@ pub(crate) async fn dispatch_authorized(
                     UntrustedFolder::Ask,
                     cause,
                     attendance,
+                    None,
                 )
             })
             .await

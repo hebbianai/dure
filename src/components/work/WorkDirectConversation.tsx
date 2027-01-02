@@ -49,6 +49,7 @@ import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationHead } from "@/components/work/WorkConversationHead";
 import { WorkFirstBox, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { WorkOpenQuestions } from "@/components/work/WorkOpenQuestions";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { useWorkAnswerAsked } from "@/components/work/useWorkAnswerAsked";
 import { useWorkReview } from "@/components/work/WorkReview";
@@ -693,6 +694,9 @@ function DirectTimeline({
 	// A file dropped anywhere on the conversation goes to its box.
 	return (
 		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
+			{messages && row.direct?.asking ? (
+				<WorkOpenQuestions key={String(key)} conversation={key} messages={messages} count={row.direct.asking} />
+			) : null}
 			{rows.length === 0 ? (
 				// Not read yet is not empty: only one that was read says so.
 				messages === undefined ? (

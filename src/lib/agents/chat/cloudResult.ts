@@ -128,7 +128,8 @@ const ADDRESS_AUDIENCE = {
 	unknown: "agents.chat.cloudAddress.unknown",
 } as const;
 
-function addressWarning(value: unknown): string | undefined {
+/** The warning's sentences, in the catalog of the client showing the branch. */
+export function addressWarning(value: unknown, translate: typeof t): string[] | undefined {
 	if (!value || typeof value !== "object") return;
 	const { repository, count, commits } = value as Record<string, unknown>;
 	const audience = repositoryOf(repository);
@@ -136,15 +137,15 @@ function addressWarning(value: unknown): string | undefined {
 		audience === "private" ||
 		typeof count !== "number" || !Number.isSafeInteger(count) ||
 		!Array.isArray(commits) || !commits.length || commits.length > Math.min(count, 20) ||
-		!commits.every((id) => typeof id === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id))
+		!commits.every((id) => typeof id === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(id))
 	) return;
 	// Three show which commits it is about. The agent that started the task has them all.
 	const ids = shortCommitIds(commits, count);
-	return sentences([
-		t(count === 1 ? "agents.chat.cloudAddress.one" : "agents.chat.cloudAddress.many", { count, ids }),
-		t(ADDRESS_AUDIENCE[audience]),
-		t("agents.chat.cloudAddress.recovery"),
-	]);
+	return [
+		translate(count === 1 ? "agents.chat.cloudAddress.one" : "agents.chat.cloudAddress.many", { count, ids }),
+		translate(ADDRESS_AUDIENCE[audience]),
+		translate("agents.chat.cloudAddress.recovery"),
+	];
 }
 
 /** The result `body` holds; undefined for any other body, and for a state
@@ -152,11 +153,12 @@ function addressWarning(value: unknown): string | undefined {
 export function readCloudResult(body: AgentTimelineItemBodyV1): CloudResult | undefined {
 	const value = branchEvidence(body, CLOUD_RESULT_EVIDENCE_KIND);
 	if (!value || !isState(value.state)) return undefined;
+	const warning = addressWarning(value.addressWarning, t);
 	return {
 		branch: value.branch,
 		here: value.state === "here",
 		copy: COPY[value.state],
-		warning: addressWarning(value.addressWarning),
+		warning: warning && sentences(warning),
 	};
 }
 

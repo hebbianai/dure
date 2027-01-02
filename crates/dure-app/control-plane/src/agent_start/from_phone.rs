@@ -32,6 +32,7 @@ pub(crate) async fn follow_choice(state: &ServiceState, body: &mut Value) -> Opt
         "accountFixed": named.is_some(),
         "place": body["place"],
         "onlyIfChosen": true,
+        "note": body["note"],
     });
     if let Some(parent) = body.get("parentClaim") {
         question["parentClaim"] = parent.clone();
@@ -68,7 +69,10 @@ fn shown(place: &Value) -> Value {
     };
     let mut shown = picked(place, &["kind", "leftPercent", "resetsAtMs", "setFor"]);
     if let Some(why) = place.get("why") {
-        shown["why"] = picked(why, &["reason", "code", "files", "commits", "name"]);
+        shown["why"] = picked(
+            why,
+            &["reason", "code", "files", "commits", "name", "kind", "line"],
+        );
     }
     shown
 }

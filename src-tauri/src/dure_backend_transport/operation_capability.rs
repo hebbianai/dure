@@ -83,6 +83,11 @@ fn names_claude(body: &serde_json::Value, list: &str) -> bool {
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
+        operations: &["agent_spawn.choose_place"],
+        applies: |body| body.get("note").is_some(),
+        capability: "agent_spawn.cloud_task_private.v1",
+    },
+    BodyCapability {
         operations: &["agent_spawn.preview"],
         applies: |body| body.get("providerConversationFork").is_some(),
         capability: "agent_spawn.conversation_fork.v1",

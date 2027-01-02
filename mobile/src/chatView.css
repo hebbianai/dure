@@ -506,6 +506,15 @@ h2.chat__heading {
   max-width: 100%;
 }
 
+.chat__cloud-warning {
+  display: block;
+  margin-top: 4px;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 /* Its question stands out from the quiet lines while it is open. */
 .chat__cloud-question {
   color: var(--foreground);

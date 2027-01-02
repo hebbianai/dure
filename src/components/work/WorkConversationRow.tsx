@@ -1,4 +1,4 @@
-import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
+import { MessageCircleQuestion, Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useSyncExternalStore } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
@@ -48,6 +48,7 @@ import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { unlistedChatAgentNow } from "@/lib/work/agentNow";
 import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
+import { questionCountLabel } from "@/lib/work/openQuestions";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
@@ -328,10 +329,14 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		readerMessageUnconfirmed(row.direct)
 			? t("work.conversations.deliveryUnconfirmed")
 			: undefined;
+	const questions = row.direct?.asking ?? 0;
+	const questionWords = questions > 0 && !failedStart && !folderWaits && !unconfirmed
+		? questionCountLabel(questions) : undefined;
 	const unfinishedWords =
 		!failedStart &&
 		!folderWaits &&
 		!unconfirmed &&
+		!questionWords &&
 		!(waitsForLead && !row.waits) &&
 		!row.waits &&
 		!markedUnread &&
@@ -342,7 +347,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		? t(startWords)
 		: folderWaits
 			? t("work.conversations.folderWaits")
-			: (unconfirmed ??
+			: (unconfirmed ?? questionWords ??
 				(waitsForLead && !row.waits
 					? t("work.conversations.waitsForLead")
 					: (unfinishedWords ?? said.words ?? rowWords(row))));
@@ -450,7 +455,12 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 										className="size-3 shrink-0 text-muted-foreground"
 									/>
 								)}
-								{compact && unread > 0 && <UnreadMark count={unread} />}
+								{compact && (questionWords ? (
+									<>
+										<MessageCircleQuestion aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+										<span className="sr-only">{questionWords}</span>
+									</>
+								) : unread > 0 && <UnreadMark count={unread} />)}
 								{row.atMs !== undefined && (
 									<time
 										className="shrink-0 text-meta text-muted-foreground tabular-nums transition-opacity group-focus-within/work-row:opacity-0 group-hover/work-row:opacity-0 group-data-[state=open]/work-row-menu:opacity-0"
@@ -467,12 +477,12 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 											"min-w-0 flex-1 text-meta",
 											unfinishedWords ? "break-words" : "[overflow-wrap:anywhere]",
 											warning ? "text-status-warn" : waits ? "text-foreground/90" : "text-muted-foreground",
-											// An unfinished-work line is a state, so it wraps whole
+											// State lines wrap whole
 											// (even onto a third line) and is never cut (#4859).
 											// Why it stopped or didn't start, that delivery was not
 											// confirmed, and a timed wait are read on up
 											// to two lines.
-											unfinishedWords
+											unfinishedWords || questionWords
 												? undefined
 												: waits || said.stopped || failedStart?.folderDeclined || unconfirmed || said.timedWait
 													? "line-clamp-2"

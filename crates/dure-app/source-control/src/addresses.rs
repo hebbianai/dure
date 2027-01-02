@@ -35,6 +35,13 @@ impl Address {
     }
 }
 
+/// Whether `value` can belong to a person: no address that GitHub or a
+/// provider gives out so that nobody is written to. A task for a cloud agent
+/// is read by the same rule as a commit.
+pub fn is_personal(value: &str) -> bool {
+    Address::personal(value).is_some()
+}
+
 fn trailer_address(value: &str) -> &str {
     value
         .rsplit_once('<')

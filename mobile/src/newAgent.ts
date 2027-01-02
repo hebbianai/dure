@@ -82,7 +82,7 @@ export interface NewResult {
 /** The place the computer chose at Send, with the account's own name. */
 export interface PlaceNotice {
 	kind: string;
-	why?: { reason: string; code?: string; files?: number; commits?: number; name?: string };
+	why?: { reason: string; kind?: string; code?: string; files?: number; commits?: number; name?: string };
 	account?: string;
 	leftPercent?: number;
 	resetsAtMs?: number;

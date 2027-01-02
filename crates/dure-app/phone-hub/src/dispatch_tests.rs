@@ -59,8 +59,50 @@ fn json(request: GitStatusRequest) -> serde_json::Value {
     serde_json::to_value(request).unwrap()
 }
 
+#[test]
+fn retired_git_requests_never_reach_the_screen_or_break_the_next_connection() {
+    let screen = Screen::answering(HubGitStatusResult::read(vec![], Default::default()));
+    let hub = TestHub::start(|services| services.reporting_status(screen.clone()));
+    for (index, raw) in [
+        r#"{"kind":"source_control_write","session_id":"s","action_id":"1","action":{"kind":"push"}}"#,
+        r#"{"kind":"source_control_write","session_id":"s","action_id":"2","action":{"kind":"create_branch","name":"topic"}}"#,
+        r#"{"kind":"source_control_write","session_id":"s","action_id":"3","action":{"kind":"checkout","branch":"main"}}"#,
+        r#"{"kind":"create_pull_request","session_id":"s","title":"Title","body":"Body","draft":true}"#,
+        r#"{"kind":"set_reviewers","session_id":"s","action_id":"4","number":7,"add":["ana"],"remove":[]}"#,
+        r#"{"kind":"commit_detail","session_id":"s","commit":"abc123"}"#,
+        r#"{"kind":"git_status","session_id":"s","want":"commits"}"#,
+        r#"{"kind":"git_status","session_id":"s","want":"pull_request"}"#,
+        r#"{"kind":"git_status","session_id":"s","want":"branches"}"#,
+        r#"{"kind":"git_status","session_id":"s","want":"reviewers"}"#,
+    ].into_iter().enumerate() {
+        let request: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let hello = serde_json::json!({
+            "hub_hello_version": dure_hub_protocol::HUB_HELLO_VERSION,
+            "token": hub.token(), "request": request,
+        });
+        let mut stream = hub.send(&frame::encode(&hello, frame::MAX_HELLO_BYTES).unwrap());
+        let mut bytes = Vec::new();
+        if let Err(error) = stream.read_to_end(&mut bytes) {
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+        assert_eq!(screen.heard().len(), index, "{raw}");
+        // Unknown top-level kinds get only the normal greeting acknowledgement.
+        let mut rest = bytes.as_slice();
+        if !rest.is_empty() {
+            dure_hub_protocol::hello::read_ack(&mut rest).unwrap();
+            assert!(rest.is_empty(), "{raw}");
+        }
+        let mut next = hub.ask(HubRequest::GitStatus {
+            session_id: "s".into(),
+            want: GitStatusWant::Changes,
+        });
+        assert_eq!(dure_hub_protocol::git_status::read(&mut next).unwrap(), screen.reply);
+        assert_eq!(screen.heard().len(), index + 1);
+    }
+}
+
 /// Every source-control kind goes to the one screen that knows the
-/// session's worktree, each as the tab and intent it stands for.
+/// session's worktree, including the action ID of each write.
 #[test]
 fn source_control_requests_reach_the_screen_as_their_intent() {
     let screen = Screen::answering(HubGitStatusResult::refused("answered by the screen"));
@@ -69,30 +111,21 @@ fn source_control_requests_reach_the_screen_as_their_intent() {
     let requests = [
         HubRequest::GitStatus {
             session_id: session(),
-            want: GitStatusWant::Commits,
+            want: GitStatusWant::Changes,
         },
-        HubRequest::CreatePullRequest {
-            session_id: session(),
-            title: "Title".into(),
-            body: "Body".into(),
-            draft: true,
-        },
-        HubRequest::CommitDetail {
-            session_id: session(),
-            commit: "abc123".into(),
-        },
-        HubRequest::SetReviewers {
+        HubRequest::SourceControlWrite {
             session_id: session(),
             action_id: "press-1".into(),
-            number: 7,
-            add: vec!["ana".into()],
-            remove: vec!["bo".into()],
+            action: SourceControlAction::Commit {
+                paths: vec!["a".into()],
+                message: "Title".into(),
+            },
         },
         HubRequest::SourceControlWrite {
             session_id: session(),
             action_id: "press-2".into(),
-            action: SourceControlAction::Checkout {
-                branch: "main".into(),
+            action: SourceControlAction::Discard {
+                paths: vec!["a".into()],
             },
         },
     ];
@@ -108,33 +141,18 @@ fn source_control_requests_reach_the_screen_as_their_intent() {
         [
             json(GitStatusRequest {
                 session_id: session(),
-                want: GitStatusWant::Commits,
+                want: GitStatusWant::Changes,
                 intent: GitStatusIntent::Read,
             }),
             json(GitStatusRequest {
                 session_id: session(),
-                want: GitStatusWant::PullRequest,
-                intent: GitStatusIntent::CreateReview {
-                    title: "Title".into(),
-                    body: "Body".into(),
-                    draft: true,
-                },
-            }),
-            json(GitStatusRequest {
-                session_id: session(),
-                want: GitStatusWant::Commits,
-                intent: GitStatusIntent::CommitDetail {
-                    commit: "abc123".into(),
-                },
-            }),
-            json(GitStatusRequest {
-                session_id: session(),
-                want: GitStatusWant::PullRequest,
-                intent: GitStatusIntent::SetReviewers {
+                want: GitStatusWant::Changes,
+                intent: GitStatusIntent::Write {
                     action_id: "press-1".into(),
-                    number: 7,
-                    add: vec!["ana".into()],
-                    remove: vec!["bo".into()],
+                    action: SourceControlAction::Commit {
+                        paths: vec!["a".into()],
+                        message: "Title".into(),
+                    },
                 },
             }),
             json(GitStatusRequest {
@@ -142,8 +160,8 @@ fn source_control_requests_reach_the_screen_as_their_intent() {
                 want: GitStatusWant::Changes,
                 intent: GitStatusIntent::Write {
                     action_id: "press-2".into(),
-                    action: SourceControlAction::Checkout {
-                        branch: "main".into(),
+                    action: SourceControlAction::Discard {
+                        paths: vec!["a".into()]
                     },
                 },
             }),
@@ -235,37 +253,11 @@ fn a_desktop_without_a_screen_refuses_each_request_with_its_reason() {
             "This desktop cannot read the change list",
         ),
         (
-            HubRequest::CreatePullRequest {
-                session_id: session(),
-                title: "Title".into(),
-                body: String::new(),
-                draft: false,
-            },
-            "This desktop cannot open reviews",
-        ),
-        (
-            HubRequest::CommitDetail {
-                session_id: session(),
-                commit: "abc123".into(),
-            },
-            "This desktop cannot read commits",
-        ),
-        (
-            HubRequest::SetReviewers {
-                session_id: session(),
-                action_id: "press-1".into(),
-                number: 7,
-                add: Vec::new(),
-                remove: Vec::new(),
-            },
-            "This desktop cannot change reviewers",
-        ),
-        (
             HubRequest::SourceControlWrite {
                 session_id: session(),
                 action_id: "press-1".into(),
-                action: SourceControlAction::Checkout {
-                    branch: "main".into(),
+                action: SourceControlAction::Discard {
+                    paths: vec!["a".into()],
                 },
             },
             "This desktop cannot modify the repository",

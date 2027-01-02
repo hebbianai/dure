@@ -59,7 +59,7 @@ afterEach(() => {
 });
 
 /** A row's button, by the words it shows. */
-const named = (key: string) => screen.getByText(`${key} says`).closest("button") as HTMLButtonElement;
+const named = (key: string) => screen.getByText(key).closest("button") as HTMLButtonElement;
 
 /** The same row for one of the app's agents, whose session is in `state`. */
 function agentRow(key: string, unread: number, state: AgentDisplayState): WorkRow {
@@ -250,6 +250,19 @@ describe("the account on a Work row (#3901)", () => {
 });
 
 describe("the Work list's rows (#2970)", () => {
+	it("gives a question priority in a compact row without counting it as unread", () => {
+		listed.rows = [row("asks", 2, { asking: 3 }, true), row("read", 2)];
+		useWorkListViewStore.setState({ showPreviews: false });
+		try {
+			render(<WorkConversationList />);
+			expect(named("asks").textContent).toContain(t("work.questions.many", { count: 3 }));
+			expect(named("asks").textContent).not.toContain(t("work.conversations.unread", { count: 2 }));
+			expect(named("read").textContent).toContain(t("work.conversations.unread", { count: 2 }));
+		} finally {
+			act(() => useWorkListViewStore.setState({ showPreviews: true }));
+		}
+	});
+
 	it("shows how many words are unread under the time from two up, and says it in words", () => {
 		listed.rows = [row("one", 1), row("three", 3), row("asks", 0, { asking: 1 }, true), row("read", 0)];
 		render(<WorkConversationList />);
@@ -259,6 +272,8 @@ describe("the Work list's rows (#2970)", () => {
 		// One unread has one orange sign, the dot on the row's mark.
 		expect(named("one").querySelector(".bg-status-warn")).toBeNull();
 		expect(dotTone("one")).toBe("attention");
+		expect(named("asks").textContent).toContain(t("work.questions.one"));
+		expect(named("one").textContent).not.toContain(t("work.questions.one"));
 		// A row that waits for an answer has its own mark, and no unread one.
 		for (const key of ["asks", "read"]) {
 			expect(named(key).querySelector(".bg-status-warn")).toBeNull();
@@ -478,7 +493,7 @@ describe("a Work row whose agent works (#2651)", () => {
 			t("agents.row.continuesOn", { to: "Codex", time: unbrokenMomentIn(currentLang(), now + 60 * MINUTE, now) }),
 		);
 		expect(words("moves")).toBe(t("agents.row.switchingAccount"));
-		expect(words("asks")).toBe("asks says");
+		expect(words("asks")).toBe(t("work.questions.one"));
 		// Nobody knows whether it has the person's message (#4301): the row
 		// says that, and a screen reader still hears why it stopped.
 		expect(words("lost")).toBe(t("work.conversations.deliveryUnconfirmed"));
@@ -849,7 +864,8 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 			["unread-away", "unknown", 2, undefined, "studio"],
 		]);
 		render(<WorkConversationList />);
-		for (const key of ["unread", "asks", "unread-away"]) expect(words(key)).toBe(`${key} says`);
+		for (const key of ["unread", "unread-away"]) expect(words(key)).toBe(`${key} says`);
+		expect(words("asks")).toBe(t("work.questions.one"));
 		for (const key of ["unread", "asks"]) expect(said(key)).toContain(t("work.conversations.notRunning"));
 		expect(said("unread-away")).toContain(t("work.conversations.unreachable"));
 	});

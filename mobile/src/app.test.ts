@@ -3135,8 +3135,6 @@ describe("방향키 패드", () => {
     await settle();
 
     expect(root.querySelector(".scm")).not.toBeNull();
-    // 탭이 없다. 변경 목록과 커밋뿐이다(2026-09-04) — 커밋 탭도, PR 탭도,
-    // 브랜치 전환도 빠졌다.
     expect(root.querySelector(".scm__tab")).toBeNull();
     expect(root.querySelector(".scm__card")).not.toBeNull();
 
