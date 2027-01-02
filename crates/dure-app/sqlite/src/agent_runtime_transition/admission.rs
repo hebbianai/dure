@@ -40,11 +40,13 @@ pub(crate) async fn admit(
         let agent = &intent.source.agent_id;
         let close = effective_close_for_agent_on(&mut connection, agent).await?;
         let active = active_transition_on(&mut connection, agent).await?;
+        // Only the exact stop of a step opens it to another start. Moving the
+        // Agent to another folder doesn't ask to start it.
         if let Some(step) = &active
-            && !(step.is_stopped_chat_wake()
-                && close.as_ref().is_some_and(|close| {
-                    close.intent.stopped_transition == step.stopped_transition_for_close()
-                }))
+            && !(intent.workspace_move.is_none()
+                && close
+                    .as_ref()
+                    .is_some_and(|close| step.is_parked_by(&close.intent)))
         {
             return Err(identity_conflict(
                 "agent runtime transition",
@@ -84,14 +86,12 @@ pub(crate) async fn admit(
                     .resting_after(rests_after_failure)
             }
         };
-        // The stopped wake may have published a new binding before Hmux
-        // refused it. Only an explicit successor of its exact close can take
-        // over that binding. Retire the parked step in this same transaction.
-        if let Some(wake) = active {
-            if let Some(chat) = binding_for_agent_on(&mut connection, agent).await? {
-                admitted = admitted.replacing_current_chat(&chat);
-            }
-            continuation::retire_wake(&mut connection, &wake, &intent.operation_id).await?;
+        // The parked step may hold, or have published, another runtime than the
+        // source. This start takes that over, and the step retires with it.
+        if let Some(step) = active {
+            let chat = binding_for_agent_on(&mut connection, agent).await?;
+            admitted = admitted.taking_over(&step, chat.as_ref())?;
+            continuation::retire_step(&mut connection, &step, &intent.operation_id).await?;
         }
         require_current_runtime_authority_on(
             &mut connection,

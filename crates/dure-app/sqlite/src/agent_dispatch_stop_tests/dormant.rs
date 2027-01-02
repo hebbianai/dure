@@ -140,6 +140,33 @@ async fn hibernated_dispatch_stop_preserves_the_journal_and_fences_wake() {
                 .agent_runtime_transition(&intent.operation_id)
                 .await
                 .unwrap(),
+            Some(current.clone())
+        );
+        reopened
+            .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: request.runtime_close_intent.operation_id.clone(),
+                expected_journal_revision: 1,
+                advance: AgentRuntimeCloseAdvanceV1::Stopped,
+                advanced_at_ms: 260,
+            })
+            .await
+            .unwrap();
+        let mut start = intent.clone();
+        start.operation_id = OperationIdV1::new("start-after-dispatch-stop").unwrap();
+        start.idempotency_key = "start-after-dispatch-stop".into();
+        start.requested_at_ms = 270;
+        let refused = reopened.admit_agent_runtime_transition(&start).await;
+        assert!(
+            matches!(&refused, Err(DomainStoreErrorV1::IdentityConflict { reason, .. })
+                if reason.contains("removal owns")),
+            "an Agent that a dispatch stop ended stays ended: {refused:?}"
+        );
+        assert_eq!(
+            reopened
+                .active_agent_runtime_transition(&intent.source.agent_id)
+                .await
+                .unwrap(),
             Some(current)
         );
     }

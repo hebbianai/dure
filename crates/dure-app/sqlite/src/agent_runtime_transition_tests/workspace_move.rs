@@ -1,6 +1,6 @@
 use super::*;
 
-async fn move_plan(store: &SqliteDomainStore) -> AgentRuntimeTransitionIntentV1 {
+pub(super) async fn move_plan(store: &SqliteDomainStore) -> AgentRuntimeTransitionIntentV1 {
     let mut plan = intent("move-project", "move-project-key");
     plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
     let source_agent = store.agent(&plan.source.agent_id).await.unwrap().unwrap();
@@ -35,7 +35,7 @@ async fn move_plan(store: &SqliteDomainStore) -> AgentRuntimeTransitionIntentV1 
     plan
 }
 
-async fn start_target(store: &SqliteDomainStore, plan: &AgentRuntimeTransitionIntentV1) {
+pub(super) async fn start_target(store: &SqliteDomainStore, plan: &AgentRuntimeTransitionIntentV1) {
     store
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
