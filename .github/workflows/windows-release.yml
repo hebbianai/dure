@@ -221,7 +221,8 @@ jobs:
           if (-not (Test-Path $signer)) { throw "This release can't be signed: its commit lacks the signing scripts. Sign a later release." }
           # Dure's own package lists its programs, so they are signed before Tauri packs it.
           foreach ($file in (Get-ChildItem src-tauri\resources\dure-cli -Recurse -Include *.exe, *.dll).FullName) {
-            if ((Get-AuthenticodeSignature -LiteralPath $file).Status -eq "Valid") { continue }
+            # Its maker has signed it, which the check below wants to see.
+            if ((Split-Path $file -Leaf) -eq "node.exe") { continue }
             pwsh -NoProfile -File $signer $file @sign
             if ($LASTEXITCODE) { throw "Signing failed: $file" }
           }
@@ -265,7 +266,7 @@ jobs:
             if ($kind -eq "archive") { throw "Nobody checks the programs in an archive: $file" }
             if ($kind -eq "program") { $file }
           }
-          foreach ($name in "dure.exe", "hmux.exe", "hmux-runtime.exe", "uninstall.exe") {
+          foreach ($name in "dure.exe", "hmux.exe", "hmux-runtime.exe", "uninstall.exe", "resources\dure-cli\versions\$new\bin\node.exe") {
             if ("$packed\$name" -notin $programs) { throw "The signed installer lacks $name" }
           }
           # The resources are the tested ones, the lists of programs for SSH hosts too.
@@ -281,18 +282,16 @@ jobs:
           $differs = Compare-Object $kept[0] $kept[1]
           if ($differs) { throw "Not the resources that were tested: $($differs.InputObject -join ', ')" }
           $signer = (Get-AuthenticodeSignature $setup).SignerCertificate.Subject
+          $node = "$packed\resources\dure-cli\versions\$new\bin\node.exe"
+          $nodeMaker = "CN=OpenJS Foundation, O=OpenJS Foundation, L=San Francisco, S=California, C=US"
           foreach ($file in @($setup) + $programs) {
-            # Tauri keeps the signature of a program's maker, such as Node's. That program is the tested one, unchanged.
-            $before = if ($file -ne $setup) { Get-AuthenticodeSignature -LiteralPath $file.Replace($packed, $tested) }
-            if ($before.Status -eq "Valid" -and $before.SignatureType -eq "Authenticode" -and $before.TimeStamperCertificate) {
-              if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $before.Path).Hash) { throw "Not the program that was tested: $file" }
-              Write-Output "Kept its maker's signature: $file"
-              continue
-            }
             $signature = Get-AuthenticodeSignature -LiteralPath $file
             Write-Output "$($signature.Status) $($signature.SignerCertificate.Subject) $file"
-            if ($signature.Status -ne "Valid" -or -not $signature.TimeStamperCertificate) { throw "Not signed with a timestamp: $file" }
-            if ($signature.SignerCertificate.Subject -ne $signer) { throw "Signed by another than the installer: $file" }
+            # Node alone keeps its maker's signature, and is the tested file.
+            $maker = if ($file -eq $node) { $nodeMaker } else { $signer }
+            if ($file -eq $node -and (Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $file.Replace($packed, $tested)).Hash) { throw "Not the Node that was tested: $file" }
+            if ($signature.Status -ne "Valid" -or $signature.SignatureType -ne "Authenticode" -or -not $signature.TimeStamperCertificate) { throw "Not signed with a timestamp: $file" }
+            if ($signature.SignerCertificate.Subject -cne $maker) { throw "Not signed by ${maker}: $file" }
           }
           # The app refuses the package when those two lists don't say what its files are.
           node --input-type=module -e "import { parseMetadata } from './cli/lib/dure-cli-channel-launcher.mjs'; parseMetadata(process.argv[1])" "$packed\resources\dure-cli\versions\$new"
