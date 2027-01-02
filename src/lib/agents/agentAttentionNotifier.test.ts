@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   notifyPrefs: vi.fn(),
   pushAgentNotification: vi.fn(),
   systemNotify: vi.fn(),
+  systemWithdraw: vi.fn(),
   storeState: {
     activeSpaceId: "desktop-a",
     agents: [{ id: "agent-a", name: "Codex", projectId: "project-a" }] as Array<
@@ -42,6 +43,8 @@ vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
   createAccountRecoveryClient: () => ({ ownsLimit: mocks.ownsLimit }),
 }));
 vi.mock("@/lib/agents/agentAttentionStore", () => ({
+  listedDisplayStates: (state: { displayStates?: Record<string, string> }) =>
+    state.displayStates ?? {},
   useAgentAttention: {
     subscribe: mocks.attentionSubscribe,
     getState: () => ({ episodes: {} }),
@@ -58,6 +61,7 @@ vi.mock("@/lib/i18n", () => ({
 vi.mock("@/lib/settings/notify", () => ({
   notifyPrefs: mocks.notifyPrefs,
   systemNotify: mocks.systemNotify,
+  systemWithdraw: mocks.systemWithdraw,
 }));
 vi.mock("@/lib/ipc/notifications", () => ({
   pushAgentNotification: mocks.pushAgentNotification,
@@ -69,9 +73,11 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
 }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({
   directConversations: () => ({
-    getState: () => ({ rows: [] }),
+    getState: () => ({ rows: [], sources: [] }),
+    subscribe: () => () => {},
     workspaceOf: () => undefined,
   }),
+  watchDirectConversations: () => () => {},
 }));
 vi.mock("@/lib/workspace/window/alertingWindow", () => ({
   isAlertingWindow: mocks.isAlertingWindow,

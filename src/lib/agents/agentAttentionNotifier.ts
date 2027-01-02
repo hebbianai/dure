@@ -7,6 +7,11 @@
 
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
+  beginTrackingAgentAlert,
+  holdAgentAlertWithdrawal,
+  isAppWaitAlertSettled,
+} from "@/lib/agents/agentAlertWithdrawal";
+import {
   type AttentionEpisodeKind,
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
@@ -371,6 +376,15 @@ export async function notifyAgentEvent(
     }
     lastNotified.set(notificationId, now);
   }
+  const tracked =
+    agent && kind !== "message" && options?.eventId
+      ? beginTrackingAgentAlert({
+          kind: "wait",
+          eventId: options.eventId,
+          agentId: agent.id,
+          wait: kind,
+        })
+      : undefined;
   const receipt = await systemNotify(options?.workTitle ?? options?.terminal?.title ?? title, body, {
     eventId: options?.eventId,
     target: agentAlertTarget({
@@ -380,6 +394,7 @@ export async function notifyAgentEvent(
       windowLabel: getCurrentWebviewWindow().label,
     }),
   });
+  tracked?.finish(receipt.accepted);
   return { agent: sender, desktop: desktopReceipt(receipt), phone };
 }
 
@@ -407,19 +422,20 @@ function alertPane(
 }
 
 /** One notification about a free terminal, titled by its agent, else as a
- * terminal, with its folder. A session no pane shows has nothing to open and tells nothing. */
+ * terminal, with its folder. A session no pane shows has nothing to open and tells nothing.
+ * Resolves to whether the desktop notification was shown. */
 export async function notifyTerminalEvent(
   sessionId: string,
   kind: Exclude<AgentNotificationKind, "message">,
   body: string,
   eventId?: string,
-): Promise<void> {
+): Promise<boolean> {
   const st = useStore.getState();
   const mounted = mountedDockviewEntries();
   const candidates = terminalPaneLocations(sessionId, st.layouts, mounted);
-  if (candidates.length === 0) return;
+  if (candidates.length === 0) return false;
   const session = shellPaneSession({ sessionId, cwd: candidates[0].cwd }, st);
-  await notifyAgentEvent(null, kind, body, {
+  const receipt = await notifyAgentEvent(null, kind, body, {
     eventId,
     terminal: {
       title: agentNotificationTitle({
@@ -429,6 +445,7 @@ export async function notifyTerminalEvent(
       pane: alertPane(st.activeSpaceId, mounted, candidates),
     },
   });
+  return receipt.desktop.status === "shown";
 }
 
 /** Whether the Agent's backend stopped it to rest it or for a change, so its
@@ -442,6 +459,8 @@ async function stoppedByItsBackend(agentId: string): Promise<boolean> {
   return runtime?.state === "dormant" || runtime?.state === "transitioning";
 }
 
+let exitedNoticeSeq = 0;
+
 /** An agent's process the Host reports gone, told once: every window sees
  * the exit, and the window that shows the app's alerts tells it. One that its
  * backend put to rest is not told (#3928): its rows say that it rests. */
@@ -451,7 +470,11 @@ export async function notifyAgentExited(agentId: string): Promise<void> {
   if (!(await isAlertingWindow().catch(() => false))) return;
   // The backend may have recorded the rest only after the read above.
   if (await stoppedByItsBackend(agentId)) return refreshAgentRecovery();
-  await notifyAgentEvent(agentId, "exited", t("app.notifications.agentProcessExited"));
+  const st = useStore.getState();
+  const agent = st.agents.find((item) => item.id === agentId);
+  const epoch = agent && st.sessionAgentRuntimeState[agent.sessionId]?.terminalEpoch;
+  const eventId = epoch ? `exited:${agentId}:${epoch}` : `exited:${agentId}:${++exitedNoticeSeq}`;
+  await notifyAgentEvent(agentId, "exited", t("app.notifications.agentProcessExited"), { eventId });
 }
 
 function limitNotificationBody(resetsAtMs?: number): string {
@@ -534,6 +557,9 @@ async function announceEpisode(
       : undefined;
     body = limitNotificationBody(resetsAtMs);
   }
+  // If the request settled while the async limit check awaited, skip showing a
+  // stale alert (#5689).
+  if (eventId && isAppWaitAlertSettled(agentId, kind, eventId)) return;
   await notifyAgentEvent(agentId, kind, body, { eventId });
 }
 
@@ -541,12 +567,13 @@ async function announceEpisode(
  * while it does. 권한 판정과 receipt는 native adapter가 소유하고, 부팅 중에는
  * 권한을 요청하지 않는다. */
 export function installAgentAttentionNotifier(): () => void {
+  const releaseWithdrawal = holdAgentAlertWithdrawal();
   // The episodes this notifier last announced from. A listener's `previous`
   // is not that: an episode the watcher records while the store dispatches an
   // earlier change (new recovery facts) reaches this listener twice, nested
   // and then with the outer change's older state.
   let announced = useAgentAttention.getState().episodes;
-  return useAgentAttention.subscribe((state) => {
+  const stopEpisodes = useAgentAttention.subscribe((state) => {
     // Display-only refreshes do not require notification work.
     if (state.episodes === announced) return;
     const previous = announced;
@@ -565,4 +592,8 @@ export function installAgentAttentionNotifier(): () => void {
       );
     }
   });
+  return () => {
+    stopEpisodes();
+    releaseWithdrawal();
+  };
 }

@@ -151,12 +151,79 @@ describe("subscribeDureAgentNotices", () => {
 			{
 				kind: "notice",
 				id,
-				kept: { organization: "org-1", conversation: id.slice(0, -2) },
+				kept: { organization: "org-1", conversation: id.slice(0, -2), seq: 9 },
 			},
 			{ kind: "notice", id, kept: null },
 			{ kind: "notice", id, kept: null },
 			{ kind: "notice", id, kept: null },
 			{ kind: "notice", id, kept: null },
+		]);
+	});
+
+	it("reads the optional turn of an answer notice and ignores malformed or non-answer turns", async () => {
+		const channel = { onmessage: (_message: unknown) => {} };
+		const { events, opened } = subscribe(
+			async (command) =>
+				command === "dure_backend_subscribe"
+					? envelope({ schemaVersion: 1, subscriber: SUBSCRIBER })
+					: true,
+			channel,
+		);
+		await opened;
+		const answerId = `t.${"a".repeat(32)}`;
+		channel.onmessage(
+			event({
+				subscriber: SUBSCRIBER,
+				notice: {
+					id: answerId,
+					text: "All green",
+					sender: null,
+					kept: null,
+					turn: { terminalEpoch: "epoch-1", turns: 3 },
+				},
+			}),
+		);
+		// Malformed turns on an answer notice or any turn on a non-answer notice are ignored without losing the notice.
+		for (const bad of [
+			{ id: answerId, turn: { terminalEpoch: "", turns: 3 } },
+			{ id: answerId, turn: { terminalEpoch: "epoch-1", turns: 0 } },
+			{ id: answerId, turn: { terminalEpoch: "epoch-1", turns: -1 } },
+			{ id: answerId, turn: "epoch-1" },
+			{ id: "n.1", turn: { terminalEpoch: "epoch-1", turns: 3 } },
+		]) {
+			channel.onmessage(
+				event({
+					subscriber: SUBSCRIBER,
+					notice: { text: "All green", sender: null, kept: null, ...bad },
+				}),
+			);
+		}
+		expect(events).toEqual([
+			{
+				kind: "notice",
+				id: answerId,
+				text: "All green",
+				subscriber: SUBSCRIBER,
+				sender: null,
+				kept: null,
+				turn: { terminalEpoch: "epoch-1", turns: 3 },
+			},
+			...Array.from({ length: 4 }, () => ({
+				kind: "notice",
+				id: answerId,
+				text: "All green",
+				subscriber: SUBSCRIBER,
+				sender: null,
+				kept: null,
+			})),
+			{
+				kind: "notice",
+				id: "n.1",
+				text: "All green",
+				subscriber: SUBSCRIBER,
+				sender: null,
+				kept: null,
+			},
 		]);
 	});
 

@@ -239,6 +239,38 @@ export function createChatAlertNotifier(
 		delivered = delivered.slice(-DELIVERED_KEPT);
 	};
 
+	const isReadInWorkspace = ({
+		organization,
+		conversation,
+		seq,
+	}: {
+		organization: OrganizationId;
+		conversation: string;
+		seq: number;
+	}) => {
+		const listed = ports.workspace(organization)?.listed.get(conversation);
+		return listed !== undefined && listed.lastReadSeq >= seq;
+	};
+
+	const withdrawRead = () => {
+		const read = delivered.filter(isReadInWorkspace);
+		if (read.length > 0) {
+			delivered = delivered.filter((each) => !read.includes(each));
+			ports.withdraw?.(read.map((each) => each.eventId));
+		}
+		unnamed = unnamed.filter((entry) => !isReadInWorkspace(entry.candidate));
+		named = named.filter((alert) => !isReadInWorkspace(alert));
+		gatheredCount = Math.min(gatheredCount, named.length);
+		if (named.length === 0) {
+			clearTimeout(gathering);
+			gathering = undefined;
+			gatheredSince = undefined;
+		}
+		for (const each of leaving) {
+			each.alerts = each.alerts.filter((alert) => !isReadInWorkspace(alert));
+		}
+	};
+
 	const send = async () => {
 		gathering = undefined;
 		gatheredSince = undefined;
@@ -246,9 +278,13 @@ export function createChatAlertNotifier(
 		const due = named;
 		named = [];
 		const wanted = !stopped && ports.wanted();
-		// Looked at meanwhile: no alert.
+		// Looked at or already read meanwhile: no alert.
 		const going = {
-			alerts: wanted ? due.filter((alert) => !ports.inView(alert)) : [],
+			alerts: wanted
+				? due.filter(
+						(alert) => !ports.inView(alert) && !isReadInWorkspace(alert),
+					)
+				: [],
 		};
 		const hadTogether = due.filter(inTogether);
 		if (going.alerts.length > 0) {
@@ -356,6 +392,7 @@ export function createChatAlertNotifier(
 				delivered = delivered.filter((each) => !changed.includes(each));
 				ports.withdraw?.(changed.map((each) => each.eventId));
 			}
+			withdrawRead();
 			// What it brings is decided here, whether it alerts or not. While
 			// the workspace is read again after a gap, the catch-up decides.
 			if (caughtUp.has(organization) && !batch.after.stale)
@@ -446,10 +483,12 @@ export function createChatAlertNotifier(
 		marks(organization: OrganizationId): AlertMarks {
 			return judged.marks(organization, waitingOf(organization));
 		},
-		/** What the store holds changed: a name may be known now, or a
-		 * conversation listed. */
+		/** What the store holds changed: a name may be known now, a
+		 * conversation listed, or a read mark raised. */
 		recheck() {
-			if (!stopped && (unnamed.length > 0 || unlisted.length > 0)) settle();
+			if (stopped) return;
+			withdrawRead();
+			if (unnamed.length > 0 || unlisted.length > 0) settle();
 		},
 		stop() {
 			stopped = true;

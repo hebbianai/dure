@@ -7,6 +7,7 @@ import {
 	noticeServer,
 	profilesOfBackend,
 	showBackendNotice,
+	trackedNoticeAlert,
 } from "@/lib/agents/agentNoticeFeed";
 import type {
 	DureAgentNoticeEventV1,
@@ -1040,5 +1041,112 @@ describe("installAgentNoticeFeed", () => {
 		stop();
 		expect(servers.withdraw.mock.calls).toEqual([[SERVER]]);
 		expect(stopViews).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("trackedNoticeAlert and showBackendNotice tracking", () => {
+	it("maps kept, summary, answer and single-agent limit notices for withdrawal and skips untrackable ones", () => {
+		const sender = { agentId: "agent-1", key: "session-1", name: "Builder" };
+		expect(
+			trackedNoticeAlert("local", "agent-1", {
+				...notice(sender),
+				id: "cnv-1:4",
+				kept: { organization: "org-1", conversation: "cnv-1", seq: 4 },
+			}),
+		).toEqual({
+			kind: "kept",
+			eventId: "notify:cnv-1:4",
+			profileId: "local",
+			organization: "org-1",
+			conversation: "cnv-1",
+			seq: 4,
+		});
+		expect(
+			trackedNoticeAlert("local", "agent-1", {
+				...notice(sender),
+				id: "cnv-1:4",
+				kept: { organization: "org-1", conversation: "cnv-1", seq: 4 },
+				summaryCount: 3,
+			}),
+		).toEqual({
+			kind: "summary",
+			eventId: "notify:cnv-1:4",
+			profileId: "local",
+			organization: "org-1",
+			conversation: "cnv-1",
+			seq: 4,
+		});
+		expect(
+			trackedNoticeAlert("local", "agent-1", {
+				...notice(sender),
+				id: `t.${"a".repeat(32)}`,
+				turn: { terminalEpoch: "epoch-1", turns: 2 },
+			}),
+		).toEqual({
+			kind: "answer",
+			eventId: `notify:t.${"a".repeat(32)}`,
+			agentId: "agent-1",
+			terminalEpoch: "epoch-1",
+			turns: 2,
+		});
+		expect(
+			trackedNoticeAlert("local", "agent-1", {
+				...notice(sender),
+				limit: { count: 1, account: "Work", window: "usage" },
+			}),
+		).toEqual({
+			kind: "limit",
+			eventId: "notify:n.7",
+			agentId: "agent-1",
+			waiting: false,
+		});
+		// Command notices, multi-agent limits, and answer notices without a turn are not tracked.
+		expect(trackedNoticeAlert("local", null, notice(null))).toBeUndefined();
+		expect(
+			trackedNoticeAlert("local", "agent-1", {
+				...notice(sender),
+				limit: { count: 2, account: "Work", window: "usage" },
+			}),
+		).toBeUndefined();
+		expect(
+			trackedNoticeAlert("local", "agent-1", {
+				...notice(sender),
+				id: `t.${"b".repeat(32)}`,
+			}),
+		).toBeUndefined();
+	});
+
+	it("tracks shown kept notices and finishes with false when desktop did not show them", async () => {
+		withAgents([{ id: "agent-1", sessionId: "session-1" }]);
+		const finish = vi.fn();
+		const track = vi.fn(() => ({ isSettled: () => false, finish }));
+		const keptNotice: DureAgentNoticeV1 = {
+			...notice({ agentId: "agent-1", key: "session-1", name: "Builder" }),
+			id: "cnv-1:5",
+			kept: { organization: "org-1", conversation: "cnv-1", seq: 5 },
+		};
+		const shownDeps = { ...dependencies(), track };
+		await showBackendNotice("local", keptNotice, shownDeps);
+		expect(track).toHaveBeenCalledWith({
+			kind: "kept",
+			eventId: "notify:cnv-1:5",
+			profileId: "local",
+			organization: "org-1",
+			conversation: "cnv-1",
+			seq: 5,
+		});
+		expect(finish).toHaveBeenLastCalledWith(true);
+
+		const hiddenDeps = {
+			...dependencies(),
+			notify: vi.fn(async () => ({
+				agent: null,
+				desktop: { status: "not_sent" as const, reason: "visible" as const },
+				phone: { status: "not_sent" as const, reason: "unsupported" as const },
+			})),
+			track,
+		};
+		await showBackendNotice("local", keptNotice, hiddenDeps);
+		expect(finish).toHaveBeenLastCalledWith(false);
 	});
 });
