@@ -34,11 +34,4 @@ export const platform: Record<string, string> = {
 	"platform.updater.prepareFailed": "No se pudo guardar el espacio de trabajo. Dure no se ha reiniciado. Inténtalo de nuevo. {error}",
 	"platform.updater.installFailed": "No se pudo instalar: {error}. Inténtalo de nuevo.",
 	"platform.updater.restartFailed": "La actualización está instalada, pero Dure no se pudo reiniciar: {error}. Intenta reiniciarlo de nuevo.",
-	"platform.whatsNew.title": "Novedades",
-	"platform.whatsNew.since": "Desde {version}",
-	"platform.whatsNew.more": "{count} más",
-	"platform.whatsNew.onlyInternalSince": "Desde la versión {version} solo ha habido cambios internos.",
-	"platform.whatsNew.onlyInternal": "La versión {version} solo incluye cambios internos.",
-	"platform.whatsNew.area.commandLine": "Línea de comandos",
-	"platform.whatsNew.area.elsewhere": "Otros",
 };

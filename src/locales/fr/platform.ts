@@ -34,11 +34,4 @@ export const platform: Record<string, string> = {
 	"platform.updater.prepareFailed": "Impossible d’enregistrer l’espace de travail. Dure n’a pas redémarré. Réessayez. {error}",
 	"platform.updater.installFailed": "Échec de l’installation : {error}. Réessayez.",
 	"platform.updater.restartFailed": "La mise à jour est installée, mais Dure n’a pas pu redémarrer : {error}. Réessayez de le redémarrer.",
-	"platform.whatsNew.title": "Nouveautés",
-	"platform.whatsNew.since": "Depuis {version}",
-	"platform.whatsNew.more": "{count} de plus",
-	"platform.whatsNew.onlyInternalSince": "Depuis la version {version}, seules des modifications internes ont été apportées.",
-	"platform.whatsNew.onlyInternal": "La version {version} ne contient que des modifications internes.",
-	"platform.whatsNew.area.commandLine": "Ligne de commande",
-	"platform.whatsNew.area.elsewhere": "Autres",
 };
