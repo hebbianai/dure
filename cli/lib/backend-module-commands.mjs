@@ -1,6 +1,6 @@
 // Commands that live in their own module and reach the selected backend:
-// `dure goal`, `dure claim`/`dure claims`, `dure reserve`/`dure reservations`,
-// `dure storage` and `dure turn`.
+// `dure goal`, `dure claim`/`dure claims`, `dure owe`/`dure owes`,
+// `dure reserve`/`dure reservations`, `dure storage` and `dure turn`.
 // Each module parses its own arguments; a usage error it throws exits 2.
 
 const COMMANDS = {
@@ -11,6 +11,10 @@ const COMMANDS = {
   claim: async (args, options, name) => {
     const { runClaimCommand } = await import("./claim-command.mjs");
     return runClaimCommand(name, args, options);
+  },
+  owe: async (args, options, name) => {
+    const { runOweCommand } = await import("./owe-command.mjs");
+    return runOweCommand(name, args, options);
   },
   reserve: async (args, options, name) => {
     const { runReserveCommand } = await import("./reserve-command.mjs");
@@ -26,6 +30,7 @@ const COMMANDS = {
   },
 };
 COMMANDS.claims = COMMANDS.claim;
+COMMANDS.owes = COMMANDS.owe;
 COMMANDS.reservations = COMMANDS.reserve;
 
 /** What `dure help` says of these commands, one block in its list. */
@@ -34,6 +39,11 @@ export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch 
                                       --release --issue N drops one issue. --release drops all for the holder.
   dure claims [--repo PATH | --all] [--json]
                                       List who claimed which issue, branch and paths
+  dure owe add --to <who> (--due <time> | --in <duration>) <text...>
+                                      Record a durable commitment; wakes the owner when due
+  dure owe [list] [--by <who>] [--to <who>] [--all] [--status open|done|cancelled|all] [--json]
+  dure owe done|move|cancel|show <id> ...
+                                      List, reschedule, complete, cancel or inspect commitments
   dure reserve <RESOURCE> --for <DURATION> [--from ISO] [--check] [--json]
                                       Reserve a named shared resource for a time window (or check availability)
   dure reservations [<RESOURCE>] [--json]

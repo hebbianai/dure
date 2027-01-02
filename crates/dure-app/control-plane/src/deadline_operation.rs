@@ -12,6 +12,7 @@ pub(super) fn named(operation: &str) -> BackendOperation {
             &phone_hub::OPERATIONS,
             &phone_hub::personal_ops::OPERATIONS,
             &phone_hub::notices::OPERATIONS,
+            &commitments::OPERATIONS,
             &[
                 pull_requests::review::REVIEW,
                 pull_requests::review::ANSWER,

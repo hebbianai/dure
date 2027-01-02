@@ -556,3 +556,7 @@ INSERT INTO resource_blackouts (blackout_id, resource, days_mask, start_minute_u
 VALUES ('blk-sample-1', 'staging-db', 0, 860, 904, 100, 'daily quiet window', 1700000000000, 1700000000000);
 INSERT INTO resource_precedence (resource, holder, precedence, note, updated_at_ms)
 VALUES ('staging-db', 'release-bot', 100, 'release priority', 1700000000000);
+
+-- step 134 -> 135
+INSERT INTO commitments (commitment_id, owner, owner_agent_id, counterpart, counterpart_kind, counterpart_agent_id, text, due_at_ms, status, note, idempotency_key, created_at_ms, updated_at_ms, closed_at_ms, woken_for_due_at_ms, woken_at_ms, wake_outcome, last_compaction_stop_ms)
+VALUES ('owe-0123456789', 'scout', 'agent-1', 'lead', 'agent', 'agent-2', 'Report release checks', 1700003600000, 'done', 'Sent after CI queue', 'owe-idem-135', 1699999980000, 1700000040000, 1700003660000, 1700003600000, 1700003601000, 'sent', 1700000100000);

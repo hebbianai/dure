@@ -26,7 +26,7 @@ use dure_app::{
     AgentIdV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, ClientLinkConsentV1,
     ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1, ClientLinkScopeV1,
     ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxRecipientV1,
-    DomainStore, agent_name_key,
+    DomainStore,
 };
 use tokio::time::Instant;
 
@@ -627,10 +627,7 @@ async fn resolve(
             found => return Ok(found),
         }
     }
-    let project_split = named.rsplit_once('/').and_then(|(project, local)| {
-        let (project_key, local_key) = (agent_name_key(project), agent_name_key(local));
-        (!project_key.is_empty() && !local_key.is_empty()).then_some((project_key, local))
-    });
+    let project_split = crate::agent_name::split_project_agent_name(named);
     let (named_here, by_local_name) = state
         .store
         .agents_named_with_fallback(named, project_split.as_ref().map(|(_, local)| *local))
@@ -643,25 +640,14 @@ async fn resolve(
         && let Some((project_key, _)) = project_split
         && !by_local_name.is_empty()
     {
-        let mut in_project = Vec::new();
-        for chunk in by_local_name.chunks(500) {
-            let origins = state.store.agent_origins(chunk).await.map_err(|_| ())?;
-            for origin in origins {
-                if origin
-                    .project_name
-                    .as_deref()
-                    .is_some_and(|display| agent_name_key(display) == project_key)
-                {
-                    in_project.push(origin.agent_id);
-                    if in_project.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
-                        break;
-                    }
-                }
-            }
-            if in_project.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
-                break;
-            }
-        }
+        let in_project = crate::agent_name::agents_in_project(
+            &state.store,
+            &by_local_name,
+            &project_key,
+            Some(CLIENT_LINK_MAX_AGENTS_NAMED_V1),
+        )
+        .await
+        .map_err(|_| ())?;
         let Some(project_fits) = in_scope(state, consent, in_project).await? else {
             return Ok(Recipient::NotHere);
         };

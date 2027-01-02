@@ -32,12 +32,9 @@ adds or updates that issue and lists who overlaps. `dure claims` lists all.
 `dure claim --release --issue 245` ends just that claim. `dure claim --release`
 ends all of yours in this repository. → who, claim
 
-For scarce shared resources that need exclusive time windows or respect
-standing UTC blackout windows (a shared host, an exclusive test slot, a service
-deploy window), ask or reserve with `dure reserve NAME --for 15m` (add
-`--check` to check without reserving). It exits 0 when free and 3 when blocked,
-naming the current holder, blocking blackout, and next clear time.
-`dure reservations` lists active windows, blackouts, and owner-set precedence.
+For exclusive time windows on a shared resource (respecting standing UTC
+blackouts), use `dure reserve NAME --for 15m` (or `--check`; exits 0 when free,
+3 when blocked). `dure reservations` lists windows, blackouts and precedence.
 → reserve
 
 ## Start another agent
@@ -167,6 +164,10 @@ dure schedule runs
 The backend keeps it and starts its runs, with the app closed too unless they
 run in a terminal. The first form starts a new agent each time, the second
 writes to one that exists. → schedules
+
+For a dated promise to a person or agent, `dure owe add --to WHO --due 09:00 "text"`
+(or `--in 2h`) stores it in the backend across compaction and restarts and wakes
+you when due; `dure owe list|move|done|cancel` inspects or updates them. → owe
 
 ## Other computers
 

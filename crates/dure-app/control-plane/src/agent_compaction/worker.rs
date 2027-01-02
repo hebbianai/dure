@@ -127,12 +127,27 @@ pub(super) async fn process(
     let changed = track
         .update(state, &id, now, change != Change::Append)
         .await;
+    let compaction_stop = if track.live {
+        let reader = track.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        reader
+            .stops
+            .iter()
+            .map(|stop| stop.end)
+            .filter(|end| *end <= now && now.saturating_sub(*end) <= 30 * 60_000)
+            .max()
+            .map(|stop_end| (track.conversation.clone(), stop_end))
+    } else {
+        None
+    };
     drop(permit);
     if changed || change == Change::Ended {
         state.agent_runtime_changes.announce(&id);
     }
     let report = track.live && (changed || change != Change::Append);
     drop(track);
+    if let Some((conversation, stop_end)) = compaction_stop {
+        crate::commitments::remind_after_compaction(state, &id, &conversation, stop_end, now).await;
+    }
     if report
         && report_current(
             state,
