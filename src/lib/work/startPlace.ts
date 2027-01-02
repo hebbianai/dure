@@ -30,20 +30,35 @@ function pickedForHere(request: StartNewAgentRequest): string[] {
 const onlyIfChosen = ({ cloudIfPossible, cloudSetFor }: StartNewAgentRequest) =>
 	!cloudIfPossible || cloudSetFor !== undefined;
 
-/** Only a hand-picked cloud can ask. Keep neither the rejected words nor
- * the backend's message in New's recovery state. */
-export class CloudTaskQuestion extends Error {}
-
-export function taskQuestion(request: StartNewAgentRequest, cause: unknown) {
+/** What the cloud would see, by kind and line: neither the rejected words nor
+ * the backend's message. Undefined for any other failure. */
+export function privateTask(request: StartNewAgentRequest, cause: unknown): string | undefined {
 	if (!(cause instanceof DureBackendRequestError) || cause.code !== "cloud_task_private") return;
-	if (!request.cloud && onlyIfChosen(request)) return;
 	const cloud = cloudProvider(request.provider)?.name ?? request.provider;
 	const facts = cause.findings;
-	if (!facts?.length) return new CloudTaskQuestion(t("work.cloud.checkTask", { cloud }));
+	if (!facts?.length) return t("work.cloud.checkTask", { cloud });
 	const shown = facts.slice(0, 3).map(({ kind, line }) => t(`work.cloud.detail.${kind}`, { line }));
 	if (facts.length > shown.length)
 		shown.push(t("work.cloud.detail.more", { count: facts.length - shown.length }));
-	return new CloudTaskQuestion(t("work.cloud.checkDetails", { cloud, details: listOf(shown) }));
+	return t("work.cloud.checkDetails", { cloud, details: listOf(shown) });
+}
+
+export class CloudTaskQuestion extends Error {}
+
+/** Only a hand-picked cloud can ask. */
+export function taskQuestion(request: StartNewAgentRequest, cause: unknown) {
+	const words = request.cloud || !onlyIfChosen(request) ? privateTask(request, cause) : undefined;
+	return words === undefined ? undefined : new CloudTaskQuestion(words);
+}
+
+/** Whether the person's yes to `attempt` holds for `next`: the same words of
+ * the same project for the same provider, on whichever login. */
+export async function yesHolds(attempt: PreparedNewAgent, next: PreparedNewAgent): Promise<boolean> {
+	const { confirmedPromptDigest, providerId, place } = attempt.body;
+	const folder = (at: typeof place) => (at.kind === "folder" ? at.path : undefined);
+	return confirmedPromptDigest !== undefined && folder(place) !== undefined &&
+		folder(next.body.place) === folder(place) && next.body.providerId === providerId &&
+		confirmedPromptDigest === await computeTextDigest(next.body.note);
 }
 
 /** What the backend is asked about a start's place. Asked again with the same

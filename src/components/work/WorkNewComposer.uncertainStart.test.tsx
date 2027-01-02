@@ -172,7 +172,7 @@ const refused = { code: "cloud_start_refused", agentId: "agent-1", operationId: 
 const proof = { kind: "cloud", refused };
 const button = () => screen.queryByRole("button", { name: "Start on Research" });
 
-async function refusedCloud(place: unknown) {
+async function refusedCloud(place: unknown, confirmed = false) {
 	useStore.setState({ accounts: [{ id: "other", name: "Research", provider: "codex", dir: "/accounts/codex-other" }] });
 	onTestFinished(() => {
 		useStore.setState({ accounts: [] });
@@ -196,7 +196,9 @@ async function refusedCloud(place: unknown) {
 	backend.status.mockResolvedValue(call);
 	backend.choose.mockResolvedValue(place);
 	backend.discard.mockResolvedValue(true);
+	if (confirmed) backend.check.mockRejectedValueOnce(privateTask(findings));
 	await send("Review this");
+	if (confirmed) await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Send anyway" })));
 	expectKept("Review this");
 	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>”");
 	expect(document.querySelector("b")).toBeNull();
@@ -211,8 +213,8 @@ it.each([{}, { ...proof, refused: { ...refused, alternative: undefined } }])(
 	},
 );
 
-it("restores a refusal, ends its agent and starts once on the named login in its own environment", async () => {
-	const failed = await refusedCloud(proof);
+it.each([false, true])("restores a refusal, ends its agent and starts once on the named login in its own environment (confirmed %s)", async (confirmed) => {
+	const failed = await refusedCloud(proof, confirmed);
 	expect(button()).toBeTruthy();
 	const key = hereKey(readNewAgentAttempt()!.request.requestId);
 	cleanup();
@@ -222,8 +224,13 @@ it("restores a refusal, ends its agent and starts once on the named login in its
 	const action = button()!;
 	expect(action).toBeTruthy();
 	const cloud = { kind: "cloud", environmentId: "asenvcfg_research" };
-	backend.choose.mockImplementation(async ({ idempotencyKey }) => idempotencyKey === key ? cloud : proof);
+	backend.choose.mockImplementation(async ({ idempotencyKey, note }) => {
+		if (idempotencyKey !== key) return proof;
+		if (confirmed && note !== undefined) throw privateTask(findings);
+		return cloud;
+	});
 	backend.start.mockImplementation(async (body) => {
+		expect("confirmedPromptDigest" in body).toBe(confirmed);
 		expect(backend.discard).toHaveBeenCalledWith("start-1");
 		return { ...uncertain(held), result: { ...uncertain(held).result, receipt: { ...failed, state: "succeeded",
 			recovery: { kind: "none" }, plan: { ...failed.plan, request: { ...failed.plan.request, ...body } } } } };
@@ -361,6 +368,16 @@ it("can edit a finding, ask again and start here once without the saved cloud ch
 	expect(body.worktree).toBeUndefined();
 	expect(body).not.toHaveProperty("confirmedPromptDigest");
 	expectFree();
+});
+
+it.each([{ folderPath: "/other" }, { projectId: "cedar" }])("drops the question when the project changes (%j)", async (change) => {
+	await askAboutTask(true);
+	expect(screen.getByRole("button", { name: "Send anyway" })).toBeTruthy();
+	act(() => useWorkNewStore.setState(({ choices }) => ({ choices: { ...choices!, ...change } })));
+	expect(screen.queryByText(/Codex Cloud would see/)).toBeNull();
+	expect(screen.queryByRole("button", { name: "Send anyway" })).toBeNull();
+	expect(backend.start).not.toHaveBeenCalled();
+	expect(box().value).toBe(words);
 });
 
 it.each([{ kind: "untrusted", line: 4 }, { kind: "email", line: 0 }, null])(

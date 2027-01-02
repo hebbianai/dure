@@ -144,6 +144,8 @@ function NewComposer({ launch = startNewAgent, queue, queueSupported, onSent, on
 	);
 	const asking = failed instanceof CloudTaskQuestion && !state.attempt && !draft.files.length &&
 		failedFor?.body === draft.body && failedFor.provider === state.choices.provider &&
+		// What the cloud would see depends on the repository, too.
+		failedFor.projectId === state.choices.projectId && failedFor.folderPath === state.choices.folderPath &&
 		failedFor.cloud === state.choices.cloud && failedFor.cloudIfPossible === state.choices.cloudIfPossible &&
 		state.choices.cloudSetFor === undefined;
 	useEffect(() => {

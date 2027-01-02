@@ -1,7 +1,9 @@
 export const CHOOSE_PLACE: string;
 export const PRIVATE_TASK: string;
 export function privateFinding(finding: { kind?: string; line?: number }, index?: number): string | undefined;
-export function privateFindings(value: unknown): { kind: "home_path" | "email" | "login" | "private_host" | "key"; line: number }[];
+type PrivateKind = "home_path" | "email" | "login" | "private_host" | "key";
+export const PRIVATE_KINDS: PrivateKind[];
+export function privateFindings(value: unknown): { kind: PrivateKind; line: number }[];
 export const CLOUD_CHOICE: string;
 /** Why a task stays on the computer; the other fields belong to one reason each. */
 export interface StartPlaceWhy {

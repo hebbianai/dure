@@ -99,6 +99,9 @@ it("explains project_accounts_not_allowed and unreadable refusals by code, never
 it.each(["home_path", "email", "login", "private_host", "key"])("uses the phone's own words for a refused cloud retry with %s", (kind) => {
 	const error = { code: "cloud_task_private", message: "Raw backend message", disposition: "terminal" } as const;
 	const refusal = (line: number) => newAgentRefusal({ ...error, details: { findings: [{ kind, line }] } }, "Laptop");
-	expect(refusal(2)).toEqual({ next: t(`talk.place.why.${kind}`) });
+	// The words continue a sentence elsewhere, and are one here.
+	const why = t(`talk.place.why.${kind}`);
+	expect(refusal(2)).toEqual({ next: `T${why.slice(1)}` });
+	if (kind === "email") expect(refusal(2).next).toBe("The task has an email address, so it wasn't sent to the cloud.");
 	expect(refusal(-1)).toEqual({ next: t("new.cloud.notSent") });
 });

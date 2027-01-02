@@ -47,7 +47,9 @@ export function newAgentRefusal(
 	}
 	if (error.code === "cloud_task_private") {
 		const [first] = privateFindings(asRecord(error.details)?.findings);
-		return { next: first ? t(`talk.place.why.${first.kind}`) : t("new.cloud.notSent") };
+		// Elsewhere these words continue a sentence. Here they are one.
+		const why = first && t(`talk.place.why.${first.kind}`);
+		return { next: why ? why.charAt(0).toUpperCase() + why.slice(1) : t("new.cloud.notSent") };
 	}
 	if (error.code === "cloud_task_limit") {
 		const alternative = asRecord(error.details)?.alternative;

@@ -16,7 +16,7 @@ import {
 } from "./newAgentCheckout";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
 import { computeTextDigest } from "@/lib/agents/promptIdentity";
-import { CloudTaskQuestion, placeStart, taskQuestion } from "./startPlace";
+import { CloudTaskQuestion, placeStart, privateTask, taskQuestion } from "./startPlace";
 import { goOnHere, otherLogin, refusedThere } from "./goOnHere";
 import { cloudTaskLimit, unknownPlace } from "./startPlaceNotice";
 import { hereKey, PRIVATE_TASK } from "../../../cli/lib/contracts/start-place.mjs";
@@ -60,7 +60,7 @@ import {
 import { asRecord } from "@/lib/payloadGuards";
 import { failedStep } from "./failedStart";
 import { givingMessage, keptNote, startSettled } from "./startOutcome";
-import { t } from "@/lib/i18n";
+import { sentences, t } from "@/lib/i18n";
 import type { PreparedNewAgent, StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -438,7 +438,8 @@ async function sendKept(
 				if (missingReceipt(status)) {
 					const question = taskQuestion(retained.request, cause);
 					if (question) return unlock(retained, question);
-					const message = cloud && (cause.code === "cloud_task_limit"
+					const seen = privateTask(retained.request, cause);
+					const message = seen ? sentences([seen, t("work.new.notStarted")]) : cloud && (cause.code === "cloud_task_limit"
 						? cloudTaskLimit(cause.details?.alternative, useStore.getState().accounts)
 						: cloudProvider(request.provider)?.failure(cause.code));
 					return unlock(
@@ -450,6 +451,10 @@ async function sendKept(
 				await keepNewAgentAttempt(retained);
 				return status;
 			}
+			const seen = privateTask(retained.request, cause);
+			if (seen) throw new Error(sentences([seen, t("work.place.unknown", {
+				cloud: cloudProvider(retained.request.provider)?.name ?? retained.request.provider,
+			})]));
 			throw agentRunTransportError(cause);
 		});
 	if ((attempt.request.autoProvider || attempt.request.manualLogin) &&
