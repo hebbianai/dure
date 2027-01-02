@@ -105,7 +105,7 @@ async fn only_the_agents_commits_count_even_with_a_stale_project() {
     let tracking = format!("refs/remotes/origin/{BRANCH}");
     git(
         root,
-        &["fetch", "-q", "origin", &format!("{BRANCH}:{tracking}")],
+        &["fetch", "-q", "origin", &format!("+{BRANCH}:{tracking}")],
     )
     .await;
     let found = result(root, &signer, Repository::Public).await;
