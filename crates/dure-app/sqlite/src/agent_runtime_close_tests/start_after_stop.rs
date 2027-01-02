@@ -175,6 +175,23 @@ async fn a_start_takes_over_the_step_its_exact_stop_names() {
 }
 
 #[tokio::test]
+async fn a_stop_that_has_not_ended_opens_nothing() {
+    for step in STEPS {
+        let root = TempDir::new().unwrap();
+        let store = initialized_store(&root.path().join("domain.sqlite")).await;
+        let parked = stand(&store, step).await;
+        let close = close_parked_transition(&parked, "stop");
+        store.admit_agent_runtime_close(&close).await.unwrap();
+        refused(&store, &start("start")).await;
+        removal::stop(&store, &close).await;
+        store
+            .admit_agent_runtime_transition(&start("start"))
+            .await
+            .unwrap_or_else(|error| panic!("{step:?}: {error:?}"));
+    }
+}
+
+#[tokio::test]
 async fn a_start_after_a_rest_for_another_account_uses_the_account_it_names() {
     let root = TempDir::new().unwrap();
     let store = initialized_store(&root.path().join("domain.sqlite")).await;

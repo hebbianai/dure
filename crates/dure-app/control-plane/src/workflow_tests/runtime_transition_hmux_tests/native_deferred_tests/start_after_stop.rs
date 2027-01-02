@@ -66,24 +66,27 @@ async fn starts_again(gave_up: bool) {
         agent_runtime_transition_apply::apply(state, key, body.clone()).await
     };
 
+    state_reporter::report(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+    );
+    let idle = observe_idle_body(&state, &hmux, &agent, &source).await;
+    let asleep = call(&state, "hibernate", "rest", idle).await.unwrap();
+    assert_eq!(asleep["deferredTarget"]["state"], "waiting");
     if gave_up {
-        stop(&state, "first-stop", &agent).await;
         // Another session really holds the conversation, so Hmux refuses.
         let holder = launch(&state, &hmux, "conversation-holder").await;
-        let refused = start(&state, "refused-start").await.unwrap_err();
-        assert_eq!(refused.code, "agent_runtime_repair_required");
+        let wake = json!({
+            "schemaVersion": 1, "agentId": agent,
+            "operationId": asleep["operationId"],
+            "expectedJournalRevision": asleep["journalRevision"],
+            "expectedProviderConversationRef": CONVERSATION,
+        });
+        assert!(call(&state, "wake", "refused-wake", wake).await.is_err());
         hmux.stop(&holder);
-    } else {
-        state_reporter::report(
-            &hmux,
-            &source,
-            AgentRuntimeActivity::Waiting,
-            AgentRuntimeAttention::None,
-            true,
-        );
-        let idle = observe_idle_body(&state, &hmux, &agent, &source).await;
-        let asleep = call(&state, "hibernate", "rest", idle).await.unwrap();
-        assert_eq!(asleep["deferredTarget"]["state"], "waiting");
     }
     let step = state
         .store
@@ -91,7 +94,23 @@ async fn starts_again(gave_up: bool) {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(step.is_dormant(), !gave_up);
+    assert_eq!(
+        (step.is_dormant(), step.state),
+        if gave_up {
+            (
+                false,
+                dure_app::AgentRuntimeTransitionStateV1::RepairRequired,
+            )
+        } else {
+            (true, dure_app::AgentRuntimeTransitionStateV1::SourceStopped)
+        }
+    );
+    let open = state
+        .store
+        .effective_agent_runtime_close(&agent)
+        .await
+        .unwrap();
+    assert_eq!(open, None, "the stop below is the first");
     assert_eq!(
         hmux.session(&source).lifecycle,
         hmux_client::SessionLifecycle::Exited
