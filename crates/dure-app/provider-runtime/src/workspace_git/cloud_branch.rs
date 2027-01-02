@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 mod addresses;
+pub use addresses::personal_address;
 
 /// The commit Dure last gave the project's branch. It says that the commit came
 /// from `origin`, also once the branch there is gone, and that nobody else has

@@ -328,13 +328,63 @@ pub(crate) async fn invoke_operation(
     required_capabilities: &[String],
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
-    da::invoke_agent_start_queue(
+    // The queue normally only takes work on this computer. Resolve a
+    // private cloud request before its durable entry is built.
+    let mut local;
+    let mut notice = None;
+    let body = if operation == da::AGENT_START_QUEUE_ENQUEUE_OPERATION
+        && body["start"]["worktree"]["kind"] == "cloud"
+    {
+        local = body.clone();
+        notice = keep_private_here(state, &mut local["start"]).await?;
+        &local
+    } else {
+        body
+    };
+    let mut answer = da::invoke_agent_start_queue(
         &QueueHost { state, authority },
         operation,
         required_capabilities,
         body,
     )
-    .await
+    .await?;
+    if let Some(place) = notice {
+        answer["placeNotice"] = place;
+    }
+    Ok(answer)
+}
+
+async fn keep_private_here(
+    state: &ServiceState,
+    body: &mut Value,
+) -> Result<Option<Value>, BackendDispatchError> {
+    if body["worktree"]["kind"] != "cloud" {
+        return Ok(None);
+    }
+    let invalid = || BackendDispatchError::terminal("agent_spawn_request_invalid");
+    let place: Place = serde_json::from_value(body["place"].clone()).map_err(|_| invalid())?;
+    let resolved = place::lookup(state, &place).await?;
+    let provider = body["providerId"].as_str().ok_or_else(invalid)?;
+    let text = body["note"].as_str().ok_or_else(invalid)?;
+    agent_start::validate_prompt(text, &[])?;
+    let findings = crate::cloud_task::check(
+        state,
+        resolved.as_ref().map(|p| p.project.root()),
+        provider,
+        text,
+    )
+    .await;
+    let Some(first) = findings.first() else {
+        return Ok(None);
+    };
+    // A fixed remote environment has no equivalent on this computer.
+    if body["worktree"].get("environmentId").is_some() || provider == "antigravity" {
+        return Err(crate::cloud_task::refusal(provider, &findings));
+    }
+    body.as_object_mut().ok_or_else(invalid)?.remove("worktree");
+    let mut why = json!(first);
+    why["reason"] = json!(crate::cloud_task::CODE);
+    Ok(Some(json!({"kind":"here","why":why})))
 }
 
 pub(crate) async fn tick(state: &ServiceState, now: i64) -> Result<(), BackendDispatchError> {
@@ -666,16 +716,24 @@ impl QueuedStartHost for QueueHost<'_> {
     fn start_agent(
         &self,
         src: da::QueuedStartSourceV1,
-        body: Value,
+        mut body: Value,
     ) -> QueueFuture<'_, Result<Value, (String, Option<Value>)>> {
         Box::pin(async move {
             let s = match src {
                 da::QueuedStartSourceV1::DesktopOrCli => agent_start::Source::DesktopOrCli,
                 da::QueuedStartSourceV1::Phone => agent_start::Source::Phone,
             };
-            agent_start::start(self.state, self.authority, s, &body)
+            // A queue written by an older backend hasn't had this check.
+            let notice = keep_private_here(self.state, &mut body)
                 .await
-                .map_err(|e| (e.code, e.details))
+                .map_err(|e| (e.code, e.details))?;
+            let mut answer = agent_start::start(self.state, self.authority, s, &body)
+                .await
+                .map_err(|e| (e.code, e.details))?;
+            if let Some(place) = notice {
+                answer["placeNotice"] = place;
+            }
+            Ok(answer)
         })
     }
 

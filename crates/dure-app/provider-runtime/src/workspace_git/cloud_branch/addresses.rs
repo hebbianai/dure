@@ -32,6 +32,10 @@ impl Address {
     }
 }
 
+pub fn personal_address(value: &str) -> bool {
+    Address::personal(value).is_some()
+}
+
 fn trailer_address(value: &str) -> &str {
     value
         .rsplit_once('<')

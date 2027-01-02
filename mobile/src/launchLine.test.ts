@@ -27,6 +27,8 @@ describe("where Dure sent a task from the phone", () => {
 	it("names the computer and why the task stayed there", () => {
 		expect(say(here({ reason: "unpublished", files: 3, commits: 0 })))
 			.toBe("Dure chose Studio: 3 changed files aren't pushed, so the cloud wouldn't see them.");
+		expect(say(here({ reason: "cloud_task_private", kind: "email", line: 3 })))
+			.toBe("Dure chose Studio: line 3 has an email address.");
 		expect(say(here({ reason: "room" })))
 			.toBe("Dure chose Studio: no account that can run this project in Codex Cloud has room.");
 		expect(say(here({ reason: "setup", code: "cloud_sign_in" }))).toContain("Sign in to Codex with a ChatGPT account");

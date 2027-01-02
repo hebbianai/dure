@@ -5,8 +5,8 @@ import {
 	type StartPlaceWhy,
 } from "../../../cli/lib/contracts/start-place.mjs";
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
-import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
-import { chooseCloudPlace, cloudProvider, startCloud } from "./cloudPlace";
+import { dureBackendCapabilityMissing, dureBackendRefused } from "@/lib/ipc/dureBackend";
+import { checkCloudTask, chooseCloudPlace, cloudProvider, startCloud } from "./cloudPlace";
 import { chosenCheckout } from "./newAgentCheckout";
 import type { PreparedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 
@@ -53,13 +53,14 @@ async function choosePlace(
 	const picked = pickedForHere(request);
 	if (picked.length) return here({ reason: "picked", picked });
 	try {
-		const place = await chooseCloudPlace(placeQuestion(request, prepared));
+		const place = await chooseCloudPlace({ ...placeQuestion(request, prepared), note: prepared.body.note });
 		const unreadable =
 			place?.kind === "cloud" &&
 			place.executionProfile !== undefined &&
 			!parseAgentExecutionProfileV1(place.executionProfile);
 		return place && !unreadable ? place : here({ reason: "backend" });
 	} catch (cause) {
+		if (dureBackendRefused(cause, "cloud_task_private")) throw cause;
 		return here({
 			reason: dureBackendCapabilityMissing(cause, CHOOSE_PLACE) ? "backend" : "unchecked",
 		});
@@ -73,11 +74,14 @@ export async function placeStart(
 ): Promise<PreparedNewAgent> {
 	// Auto and a manual login from its refusal stay on the computer shown.
 	if (request.autoProvider || request.manualLogin) return prepared;
+	if (request.cloud) {
+		await checkCloudTask({ ...placeQuestion(request, prepared), note: prepared.body.note });
+		return prepared;
+	}
 	const lasting = onlyIfChosen(request);
 	if (
 		lasting &&
 		(request.placeChosen ||
-			request.cloud ||
 			request.hostId ||
 			!cloudProvider(request.provider)?.decidable ||
 			prepared.body.place.kind === "no_project")

@@ -35,6 +35,10 @@ pub(super) struct Request {
     /// may send it to the cloud. Known since `agent_spawn.cloud_choice.v1`.
     #[serde(default)]
     only_if_chosen: bool,
+    /// Read only for this choice. Never included in the place or the offer.
+    note: Option<String>,
+    #[serde(default)]
+    check_only: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -83,6 +87,10 @@ struct Refused {
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 enum Why {
+    CloudTaskPrivate {
+        #[serde(flatten)]
+        finding: crate::cloud_task::Finding,
+    },
     /// The start names no place, and the person didn't choose this provider's
     /// cloud for the repository: an ordinary start.
     NotChosen,
@@ -141,6 +149,16 @@ pub(crate) async fn choose_place(
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     let request = parse(body)?;
+    if request.note.as_ref().is_some_and(|s| s.len() > 16 * 1024) {
+        return Err(invalid());
+    }
+    if request.check_only {
+        if request.note.is_none() || request.only_if_chosen {
+            return Err(invalid());
+        }
+        private_reason(state, &request).await?;
+        return Ok(json!({"schemaVersion":1}));
+    }
     let chosen = tokio::time::timeout(CHOOSE_PLACE_CHECKS, choose(state, &request)).await;
     let chosen = match chosen.unwrap_or(Ok(Err(Why::Unreadable)))? {
         Ok(cloud) => cloud,
@@ -149,6 +167,32 @@ pub(crate) async fn choose_place(
     let mut answer = json!({ "schemaVersion": 1 });
     answer["destination"] = json!(chosen);
     Ok(answer)
+}
+
+async fn private_reason(
+    state: &ServiceState,
+    request: &Request,
+) -> Result<Option<Why>, BackendDispatchError> {
+    let Some(note) = request.note.as_deref() else {
+        return Ok(None);
+    };
+    let project = place::lookup(state, &request.place).await?;
+    let provider = request.provider_id.as_str();
+    let findings = crate::cloud_task::check(
+        state,
+        project.as_ref().map(|p| p.project.root()),
+        provider,
+        note,
+    )
+    .await;
+    let Some(&finding) = findings.first() else {
+        return Ok(None);
+    };
+    if request.only_if_chosen {
+        Ok(Some(Why::CloudTaskPrivate { finding }))
+    } else {
+        Err(crate::cloud_task::refusal(provider, &findings))
+    }
 }
 
 async fn choose(
@@ -210,6 +254,9 @@ async fn choose(
     } else {
         None
     };
+    if let Some(why) = private_reason(state, request).await? {
+        return Ok(Err(why));
+    }
     check(state, request, request.only_if_chosen, set_for).await
 }
 

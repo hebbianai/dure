@@ -315,6 +315,25 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
 }
 
 export async function collectAgentRun(options = {}) {
+  const refused = options.placeChoice?.refusal;
+  const result = refused
+    ? { report: agentSpawnErrorReport("preview", refused.code, Date.now(), 0, refused), presentationProject: null }
+    : await runWhereChosen(options);
+  const error = result.report.error;
+  if (error?.remoteCode === "cloud_task_private") {
+    const { CLOUDS } = await import("./run-place.mjs");
+    const { privateFinding } = await import("./contracts/start-place.mjs");
+    const cloud = CLOUDS[options.providerId] ?? "the cloud";
+    const lines = (error.findings ?? []).map(privateFinding).join(", ");
+    const why = lines ? ` ${lines}.` : "";
+    error.message = "This task wasn't sent to " + cloud + "." + why +
+      " Change the text and run the command again, or add --here to run it on this computer." +
+      (options.generatedKey ? "" : " Use a new --idempotency-key when you change the text.");
+  }
+  return result;
+}
+
+async function runWhereChosen(options) {
   const start = (chosen) => withLaunchNamesakes(chosen, startAgentRun);
   if (options.placeChoice?.destination.kind !== "cloud") {
     const result = await start(options);

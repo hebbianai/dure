@@ -6,7 +6,7 @@ import {
 	cloudChoices,
 	type CloudChoices,
 } from "../../../cli/lib/contracts/cloud-environments.mjs";
-import { chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
+import { PRIVATE_TASK, chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
 import {
 	createDureBackendRequester,
 	dureBackendCapabilityMissing,
@@ -202,7 +202,22 @@ const localRequester = () =>
 export async function chooseCloudPlace(
 	body: Record<string, unknown>,
 ): Promise<ChosenPlace | undefined> {
-	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+	try {
+		return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+	} catch (cause) {
+		if (body.note === undefined || !dureBackendCapabilityMissing(cause, PRIVATE_TASK)) throw cause;
+		const { note: _note, ...older } = body;
+		return chooseCloudPlace(older);
+	}
+}
+
+/** A cloud pick is checked before New writes its pending start to storage. */
+export async function checkCloudTask(body: Record<string, unknown>): Promise<void> {
+	try {
+		await localRequester()("agent_spawn.choose_place", { ...body, checkOnly: true, onlyIfChosen: false });
+	} catch (cause) {
+		if (!dureBackendCapabilityMissing(cause, PRIVATE_TASK)) throw cause;
+	}
 }
 
 export interface CloudChoice {
