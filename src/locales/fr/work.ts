@@ -78,6 +78,7 @@ export const work: Record<string, string> = {
 	"work.teammate.send": "Envoyer à {name}",
 	"work.teammate.credential": "Avant l’envoi, vérifiez si la ligne {line} contient une clé ou un mot de passe.",
 	"work.teammate.path": "Avant l’envoi, vérifiez si la ligne {line} contient un chemin privé.",
+	"work.teammate.rulesUnread": "Impossible de lire les règles de masquage de ce projet. Avant l’envoi, vérifiez le texte vous-même.",
 	"work.conversations.unread": "{count} non lus",
 	"work.conversations.notSent": "Une de vos réponses n'a pas été envoyée",
 	"work.conversations.deliveryUnconfirmed": "Transmission non confirmée",

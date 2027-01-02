@@ -704,7 +704,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewportForScene: (scene) => scene.endsWith("-narrow") ? { width: 390, height: 680 }
       : scene === "teammate-guest" ? { width: 1190, height: 710 } : undefined,
     scenes: ["teammate-off", "teammate-invite", "teammate-link", "teammate-waiting", "teammate-question",
-      "teammate-answer", "teammate-answer-narrow", "teammate-warning", "teammate-guest"],
+      "teammate-answer", "teammate-answer-narrow", "teammate-warning", "teammate-rules", "teammate-guest"],
     about: "A teammate's question in Work, the owner reviewing it and the proposed reply",
   },
   "work-questions": {

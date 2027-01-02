@@ -14,7 +14,7 @@ import { questionPostId } from "@/lib/team/client/questionPost";
 import { conversationKey, conversationOf, dmPartner, type ConversationKey, type TeamMessage } from "@/lib/team/teamModel";
 import { openQuestions } from "@/lib/work/openQuestions";
 import {
-	confirmTeammateQuestion, type IncomingQuestion, type QuestionPair, nextTeammateQuestion, proposedAnswer, questionPair, readPostedAnswer, stillLinked,
+	confirmTeammateQuestion, type IncomingQuestion, type QuestionPair, nextTeammateQuestion, proposedAnswer, questionPair, readPostedAnswer, stillLinked, useAnswerProject,
 } from "@/lib/work/teammateQuestions";
 
 interface Destination {
@@ -79,6 +79,7 @@ function Review({ conversation, asking, agent, team, channel, pair }: {
 	pair: QuestionPair;
 }) {
 	const personal = useTeamChannels();
+	const project = useAnswerProject(channel.agentId);
 	const { key, owner, guest, lastSeq, unread } = pair;
 	const { client, actions } = team;
 	const { snapshot } = personal;
@@ -172,6 +173,7 @@ function Review({ conversation, asking, agent, team, channel, pair }: {
 					<WorkTeammateQuestion
 						key={JSON.stringify([id, question.author, question.clientId, question.body])}
 						agentName={channel.agentName}
+						project={project}
 						teammate={guest.displayName}
 						question={question.body}
 						follows={question.threadRoot !== undefined ? seen.root.body : undefined}

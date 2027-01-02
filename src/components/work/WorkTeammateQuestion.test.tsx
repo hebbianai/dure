@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, type Mock, vi } from "vitest";
 import { WorkTeammateQuestion } from "@/components/work/WorkTeammateQuestion";
-import { t } from "@/lib/i18n";
+import { sentences, t } from "@/lib/i18n";
 import * as backend from "@/lib/ipc/dureBackend";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 import { letItStand } from "@/test/letItStand";
@@ -14,8 +14,10 @@ const button = (name: string) => screen.getByRole("button", { name });
 const send = () => button(t("work.teammate.send", { name: "Kai" }));
 const ask = () => button(t("work.teammate.ask", { agent: "Pine" }));
 const taken = async (): Promise<TeamOutcome> => ({ taken: true });
+const noProject = { kind: "no_project" } as const;
+const project = { kind: "folder", path: "/work/cedar" } as const;
 const question = () => ({
-	agentName: "Pine", teammate: "Kai", question: "Which **file**?\n\u202e[link](https://example.org)", asked: false,
+	agentName: "Pine", project: noProject, teammate: "Kai", question: "Which **file**?\n\u202e[link](https://example.org)", asked: false,
 	onAsk: vi.fn(taken), onSend: vi.fn(taken), onDismiss: vi.fn(),
 });
 
@@ -44,6 +46,97 @@ it("warns about an email on the editable line without counting the agent attribu
 	} finally {
 		create.mockRestore();
 	}
+});
+
+const refused = (code: string, findings?: unknown) => new backend.DureBackendRequestError(
+	code, "Not for display", { kind: "operation", disposition: "terminal" }, findings ? { findings } : undefined,
+);
+const unread = () => t("work.teammate.rulesUnread");
+
+async function withBackend(request: Mock<ReturnType<typeof backend.createDureBackendRequester>>, run: (pass: (ms: number) => Promise<void>) => Promise<void>) {
+	vi.useFakeTimers();
+	const create = vi.spyOn(backend, "createDureBackendRequester").mockReturnValue(request);
+	try {
+		await run((ms) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }));
+	} finally {
+		create.mockRestore();
+		vi.useRealTimers();
+	}
+}
+
+it("names the line that matches a rule of the agent's project before the send", async () => {
+	const request = vi.fn().mockRejectedValue(refused("cloud_task_private", [{ kind: "project_rule", line: 2 }]));
+	await withBackend(request, async (pass) => {
+		render(<WorkTeammateQuestion {...question()} project={project} asked answer={"Next step\nA code name"} />);
+		await pass(550);
+		expect(screen.getByRole("status").textContent).toBe(t("work.place.why.project_rule", { line: 2 }));
+		expect(request).toHaveBeenCalledExactlyOnceWith("agent_spawn.choose_place", expect.objectContaining({
+			providerId: "work", checkOnly: true, place: project, note: "Next step\nA code name",
+		}));
+	});
+});
+
+it("says that the rules couldn't be read beside what the other checks find, and still sends", async () => {
+	const props = question();
+	const request = vi.fn()
+		.mockRejectedValueOnce(refused("project_redaction_unreadable"))
+		.mockRejectedValueOnce(refused("cloud_task_private", [{ kind: "email", line: 1 }]));
+	await withBackend(request, async (pass) => {
+		render(<WorkTeammateQuestion {...props} project={project} asked answer="Try sky+test@bird.dev" />);
+		await pass(550);
+		expect(screen.getByRole("status").textContent).toBe(sentences([t("work.place.why.email", { line: 1 }), unread()]));
+		expect(request.mock.calls.map(([, body]) => body.place)).toEqual([project, noProject]);
+		await pass(550);
+		await act(async () => fireEvent.click(send()));
+		expect(props.onSend).toHaveBeenCalledOnce();
+	});
+});
+
+it.each([1, 2])("has one deadline for the whole check, also while request %s has no answer", async (slow) => {
+	const request = vi.fn();
+	if (slow === 2) request.mockImplementationOnce(() => new Promise((_, reject) => {
+		setTimeout(() => reject(refused("project_redaction_unreadable")), 1_500);
+	}));
+	request.mockReturnValue(new Promise(() => {}));
+	await withBackend(request, async (pass) => {
+		render(<WorkTeammateQuestion {...question()} project={project} asked answer="All done" />);
+		await pass(1_990);
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(send()).toHaveProperty("disabled", true);
+		await pass(20);
+		expect(screen.getByRole("status").textContent).toBe(unread());
+		await pass(550);
+		expect(send()).toHaveProperty("disabled", false);
+		expect(request).toHaveBeenCalledTimes(slow);
+	});
+});
+
+it("adds no line when the check of an agent without a project takes too long", async () => {
+	await withBackend(vi.fn().mockReturnValue(new Promise(() => {})), async (pass) => {
+		render(<WorkTeammateQuestion {...question()} asked answer="All done" />);
+		await pass(2_550);
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(send()).toHaveProperty("disabled", false);
+	});
+});
+
+it("checks the same draft again for another project and drops the earlier answer", async () => {
+	const props = { ...question(), asked: true, answer: "A code name" };
+	const other = { kind: "folder", path: "/work/grove" } as const;
+	const request = vi.fn()
+		.mockRejectedValueOnce(refused("cloud_task_private", [{ kind: "project_rule", line: 1 }]))
+		.mockResolvedValueOnce({ result: { schemaVersion: 1 } });
+	await withBackend(request, async (pass) => {
+		const { rerender } = render(<WorkTeammateQuestion {...props} project={project} />);
+		await pass(550);
+		expect(screen.getByRole("status")).toBeTruthy();
+		rerender(<WorkTeammateQuestion {...props} project={other} />);
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(send()).toHaveProperty("disabled", true);
+		await pass(550);
+		expect(request.mock.calls.map(([, body]) => body.place)).toEqual([project, other]);
+		expect(send()).toHaveProperty("disabled", false);
+	});
 });
 
 it("checks only the current draft and never replays a press made during a check", async () => {

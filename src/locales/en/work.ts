@@ -79,6 +79,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.teammate.send": "Send to {name}",
 	"work.teammate.credential": "Check line {line} for a key or password before sending.",
 	"work.teammate.path": "Check line {line} for a private path before sending.",
+	"work.teammate.rulesUnread": "This project's redaction rules couldn't be read. Check the text yourself before sending.",
 	"work.conversations.unread": "{count} unread",
 	"work.conversations.notSent": "An answer of yours wasn't sent",
 	"work.conversations.deliveryUnconfirmed": "Delivery not confirmed",

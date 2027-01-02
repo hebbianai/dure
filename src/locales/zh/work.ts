@@ -78,6 +78,7 @@ export const work: Record<string, string> = {
 	"work.teammate.send": "发送给 {name}",
 	"work.teammate.credential": "发送前，请检查第 {line} 行是否有密钥或密码。",
 	"work.teammate.path": "发送前，请检查第 {line} 行是否有私人路径。",
+	"work.teammate.rulesUnread": "无法读取此项目的脱敏规则。发送前，请自行检查内容。",
 	"work.conversations.unread": "{count} 条未读",
 	"work.conversations.notSent": "有未发送的回复",
 	"work.conversations.deliveryUnconfirmed": "送达未确认",

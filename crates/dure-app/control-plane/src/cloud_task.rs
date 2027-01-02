@@ -426,6 +426,12 @@ impl Clean {
             .any(|(other, at)| other == checked && at.elapsed() < CLEAN_FOR)
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.entries.is_empty()
+    }
+
     pub(crate) fn forget(&self) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         state.entries.clear();
@@ -454,7 +460,9 @@ pub(crate) async fn first_check(
         text,
     )
     .await?;
+    // Only a cloud start looks for its entry, and only so many are held.
     if found.is_empty()
+        && matches!(provider, "antigravity" | "claude" | "codex")
         && let Some(project) = project
     {
         let digest = dure_app::AgentSpawnPromptDigestV1::sha256(text);

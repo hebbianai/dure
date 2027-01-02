@@ -1,3 +1,4 @@
+import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
 import { cloudTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { resolveText, t } from "@/lib/i18n";
 import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
@@ -217,13 +218,14 @@ async function privateTaskRefusal(body: Record<string, unknown>) {
 		await localRequester()("agent_spawn.choose_place", { ...body, checkOnly: true, onlyIfChosen: false });
 	} catch (cause) {
 		if (cause instanceof DureBackendRequestError && cause.code === "cloud_task_private") return cause;
+		throw cause;
 	}
 }
 
 /** A cloud pick is checked before New writes its pending start to storage. The
  * start checks the task itself, so a check without an answer stops nothing. */
 export async function checkCloudTask(body: Record<string, unknown>): Promise<void> {
-	const refusal = await privateTaskRefusal(body);
+	const refusal = await privateTaskRefusal(body).catch(() => undefined);
 	if (refusal) throw refusal;
 }
 
@@ -245,16 +247,58 @@ export function privateFindingNotice(value: unknown) {
 
 export type PrivateFindingNotice = NonNullable<ReturnType<typeof privateFindingNotice>>;
 
+type AnswerPlace = { kind: "folder"; path: string } | { kind: "project"; projectId: string } | { kind: "no_project" };
+
+/** What the app's record says of the project an agent works in. One kept by
+ * its place has a project the app hasn't added, or none. */
+export type AnswerProject = AnswerPlace | { kind: "kept_by_place"; agentId: string };
+
+/** The place whose rules an answer is checked by; undefined when it can't be
+ * told. Only the backend knows whether an agent kept by its place has a
+ * project: one in its own folder has its own ID there. */
+export async function answerPlace(project: AnswerProject | undefined): Promise<AnswerPlace | undefined> {
+	if (project?.kind !== "kept_by_place") return project;
+	const { agentId } = project;
+	const runtime = await inspectAgentRuntimeProjection({ agentId, backendProfileId: "local" }).catch(() => undefined);
+	const context = runtime && "projectionContext" in runtime ? runtime.projectionContext : undefined;
+	if (context?.agent.agentId !== agentId) return;
+	const { projectId } = context.project;
+	return projectId === agentId ? { kind: "no_project" } : { kind: "project", projectId };
+}
+
+export interface AnswerFindings {
+	findings: PrivateFindingNotice[];
+	/** The project's own rules were not looked at, so this is no clean check. */
+	rulesUnread: boolean;
+}
+
 /** A local read only. The check requires a provider and key even without
- * a start. No project means nothing is exempted as already published. */
-export async function privateAnswerFindings(note: string): Promise<PrivateFindingNotice[]> {
-	const refusal = await privateTaskRefusal({
-		schemaVersion: 1, idempotencyKey: "work-teammate-answer", providerId: "work",
-		executionProfile: { kind: "provider_default" }, accountFixed: false,
-		place: { kind: "no_project" }, note,
-	});
-	const findings = refusal?.details?.findings;
-	return Array.isArray(findings) ? findings.flatMap((value) => privateFindingNotice(value) ?? []) : [];
+ * a start. "work" has no cloud, so nothing is exempted as already published.
+ * Without the project's rules, the other checks still run. */
+export async function privateAnswerFindings(note: string, place: AnswerPlace | undefined): Promise<AnswerFindings> {
+	const check = async (place: AnswerPlace) => {
+		const refusal = await privateTaskRefusal({
+			schemaVersion: 1, idempotencyKey: "work-teammate-answer", providerId: "work",
+			executionProfile: { kind: "provider_default" }, accountFixed: false, place, note,
+		});
+		const listed = refusal?.details?.findings;
+		const findings = Array.isArray(listed) ? listed.flatMap((value) => privateFindingNotice(value) ?? []) : [];
+		if (refusal && !findings.length) throw refusal;
+		return findings;
+	};
+	const older = (cause: unknown) => dureBackendCapabilityMissing(cause, PRIVATE_TASK);
+	if (place) {
+		try {
+			return { findings: await check(place), rulesUnread: false };
+		} catch (cause) {
+			if (place.kind === "no_project" || older(cause)) return { findings: [], rulesUnread: false };
+		}
+	}
+	try {
+		return { findings: await check({ kind: "no_project" }), rulesUnread: true };
+	} catch (cause) {
+		return { findings: [], rulesUnread: !!place || !older(cause) };
+	}
 }
 
 export interface CloudChoice {

@@ -17,6 +17,15 @@ import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { flowsWorkspaces } from "@/lib/team/flows/workspaceHalf";
 import { createFakeTeamFlows } from "@/qa/teamFlowsFixture";
 
+/** What this computer's backend finds in the reviewed answer: nothing, or in
+ * `teammate-rules` a path, without the project's rules, which it can't read. */
+export function teammateCheck(scene: string, place?: { kind: string }) {
+	if (scene !== "teammate-rules") return { schemaVersion: 1 };
+	throw place?.kind === "no_project"
+		? { code: "cloud_task_private", details: { disposition: "terminal", findings: [{ kind: "home_path", line: 2 }] } }
+		: { code: "project_redaction_unreadable", details: { disposition: "retry_same" } };
+}
+
 export async function teammateFixture(agentId: string, agentName: string, body: string, scene = "", answer = "") {
 	const organization = "org-questions";
 	const conversation = "questions";
