@@ -230,6 +230,9 @@ fn request_deadline_exceeded_logs_known_operation_elapsed_and_fixed_code() {
             Duration::from_millis(elapsed),
             RequestDeadlineCode::BackendRequestDeadlineExceeded,
             step,
+            None,
+            None,
+            None,
         )
     };
     let deliver = "agent_conversation.deliver_input";

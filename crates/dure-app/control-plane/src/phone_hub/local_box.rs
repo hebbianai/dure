@@ -203,7 +203,7 @@ pub(crate) async fn terminal_prompt(
     state: &crate::ServiceState,
     request: &PromptRequest,
     permission: &PhonePermission,
-) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, HubAgentPromptResult> {
+) -> Result<Vec<crate::agent_operation_lock::AgentGuard>, HubAgentPromptResult> {
     use crate::agent_compaction::handover;
     use crate::agent_runtime_projection::{AgentRuntimeObservedV1 as Observed, read_locked};
     use dure_app::AgentRuntimeBindingAuthorityV1::NativeCli;

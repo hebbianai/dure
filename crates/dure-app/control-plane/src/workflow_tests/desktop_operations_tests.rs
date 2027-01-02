@@ -4,11 +4,11 @@ use crate::backend_log::event::LogField;
 #[tokio::test]
 async fn projection_deadline_identifies_the_agent_lock_only_in_the_log() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    let agent = AgentIdV1::new("busy-agent").unwrap();
+    let agent = AgentIdV1::new("agent-0123456789abcdef0123456789abcdef").unwrap();
+    tokio::time::pause();
     let _busy = state.agent_operations.acquire(&agent).await;
     let operation = "agent_runtime.projection.inspect";
     let _ = backend_log::take_recorded();
-    tokio::time::pause();
     let response = request_over_test_connection(
         Arc::new(state),
         operation,
@@ -21,6 +21,8 @@ async fn projection_deadline_identifies_the_agent_lock_only_in_the_log() {
         "backend_request_deadline_exceeded"
     );
     assert!(!response.to_string().contains("agent_lock"));
+    assert!(!response.to_string().contains(agent.as_str()));
+    assert!(!response.to_string().contains("desktop_operations_tests.rs"));
     let events = backend_log::take_recorded();
     let deadline = events
         .iter()
@@ -28,6 +30,59 @@ async fn projection_deadline_identifies_the_agent_lock_only_in_the_log() {
         .unwrap();
     assert_eq!(deadline.field("operation"), Some(&json!(operation)));
     assert_eq!(deadline.field("step"), Some(&json!("agent_lock")));
+    assert_eq!(deadline.field("agent"), Some(&json!(agent)));
+    assert!(deadline.field("held_ms").and_then(Value::as_u64).unwrap() >= 20_000);
+    assert!(
+        deadline
+            .field("holder")
+            .and_then(Value::as_str)
+            .is_some_and(|place| place.contains("desktop_operations_tests.rs:"))
+    );
+}
+
+#[tokio::test]
+async fn activity_deadline_identifies_the_snapshot_read_only_in_the_log() {
+    use crate::backend_log::event::RequestStep;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let operation = crate::agent_conversation_activity::SUBSCRIBE_OPERATION;
+    let mut request = test_request(
+        &state,
+        operation,
+        &[
+            "agent_conversation.activity.v1",
+            "backend.connection.persistent",
+        ],
+        json!({ "schemaVersion": 1 }),
+    );
+    request["connection"] = json!({ "mode": "persistent_v1" });
+    let (client, server) = crate::fixture_stream::pair().await;
+    let _ = backend_log::take_recorded();
+    tokio::time::pause();
+    crate::agent_conversation_api::serve_subscription(
+        Arc::new(state),
+        BufReader::new(server),
+        serde_json::from_value(request).unwrap(),
+        |_, _| crate::request_execution::during(RequestStep::ActivityPage, std::future::pending()),
+        |_, _, _, (): (), _| async { panic!("a timed out subscription cannot stream") },
+    )
+    .await
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(client).read_line(&mut line).await.unwrap();
+    let response: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        response["error"]["code"],
+        "backend_request_deadline_exceeded"
+    );
+    assert!(!line.contains("activity_page"));
+    let events = backend_log::take_recorded();
+    let deadline = events
+        .iter()
+        .find(|event| event.name() == "request_deadline_exceeded")
+        .unwrap();
+    assert_eq!(deadline.field("step"), Some(&json!("activity_page")));
+    assert_eq!(deadline.field("holder"), Some(&Value::Null));
 }
 
 #[test]

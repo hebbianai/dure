@@ -303,14 +303,17 @@ where
             })),
             Ok(permit) => {
                 let started = std::time::Instant::now();
-                let opened =
-                    timeout(REQUEST_DEADLINE, open(Arc::clone(&state), request.body)).await;
+                let opened = crate::request_execution::with_deadline(
+                    REQUEST_DEADLINE,
+                    open(Arc::clone(&state), request.body),
+                )
+                .await;
                 drop(permit);
                 match opened {
-                    Err(_) => error(backend_error_body(crate::request_deadline_exceeded(
+                    Err(deadline) => error(backend_error_body(crate::request_deadline_exceeded(
                         &request.operation,
                         started.elapsed(),
-                        None,
+                        deadline,
                     ))),
                     Ok(Err(failure)) => error(backend_error_body(failure)),
                     Ok(Ok((result, None))) => ok(result),

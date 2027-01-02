@@ -13,8 +13,8 @@ pub(super) async fn owned_request(
     state: &ServiceState,
     spawn: &AgentSpawnJournalReceiptV1,
     workspace_id: &WorkspaceIdV1,
-    guard: OwnedMutexGuard<()>,
-) -> Result<(GitCheckoutRemovalRequestV1, OwnedMutexGuard<()>), BackendDispatchError> {
+    guard: AgentGuard,
+) -> Result<(GitCheckoutRemovalRequestV1, AgentGuard), BackendDispatchError> {
     if let Some(registration) = &spawn.checkout_registration {
         return Ok((
             GitCheckoutRemovalRequestV1 {
@@ -110,9 +110,9 @@ fn admit(
 }
 
 async fn with_checkout<T: Send + 'static>(
-    guard: OwnedMutexGuard<()>,
+    guard: AgentGuard,
     action: impl FnOnce() -> Result<T, GitCheckoutInstanceError> + Send + 'static,
-) -> Result<(T, OwnedMutexGuard<()>), BackendDispatchError> {
+) -> Result<(T, AgentGuard), BackendDispatchError> {
     let (guard, result) = tokio::task::spawn_blocking(move || (guard, action()))
         .await
         .map_err(|_| retry("agent_dispatch_stop_checkout_unavailable"))?;
@@ -127,8 +127,8 @@ pub(super) async fn drive(
     state: &ServiceState,
     stop: &AgentDispatchStopRecordV1,
     child: &AgentRuntimeCloseRecordV1,
-    guard: OwnedMutexGuard<()>,
-) -> Result<(AgentDispatchStopTerminalTransitionV1, OwnedMutexGuard<()>), BackendDispatchError> {
+    guard: AgentGuard,
+) -> Result<(AgentDispatchStopTerminalTransitionV1, AgentGuard), BackendDispatchError> {
     if child.state == AgentRuntimeCloseStateV1::SourceRetained {
         // Recovery must release an owned permit without acquiring a new one.
         // The Git authority also handles a lost abort response or a successor permit.

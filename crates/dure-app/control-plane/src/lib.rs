@@ -5425,13 +5425,17 @@ fn execution_result(
 fn request_deadline_exceeded(
     operation: &str,
     elapsed: Duration,
-    step: Option<backend_log::event::RequestStep>,
+    deadline: Option<request_execution::Deadline>,
 ) -> BackendDispatchError {
+    let holder = deadline.as_ref().and_then(|d| d.holder);
     backend_log::record(backend_log::event::request_deadline_exceeded(
         deadline_operation::named(operation),
         elapsed,
         backend_log::event::RequestDeadlineCode::BackendRequestDeadlineExceeded,
-        step,
+        deadline.as_ref().map(|d| d.step),
+        deadline.and_then(|d| d.agent),
+        holder.map(|h| h.site.into()),
+        holder.map(|h| h.since.elapsed()),
     ));
     BackendDispatchError::deadline_exceeded()
 }
