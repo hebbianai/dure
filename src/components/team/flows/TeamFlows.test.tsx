@@ -681,6 +681,18 @@ describe("inviting", () => {
 		).toBeNull();
 	});
 
+	it("keeps invitations for a Work question workspace out of the general role picker", () => {
+		show({ initial: flows({
+			hosted: [{ id: "o", name: "Studio", state: "active", created: true, agentQuestions: true }],
+			workspaces: [{ id: "o", name: "Studio", role: "owner", manages: true, members: [] }],
+		}) });
+		fireEvent.pointerDown(screen.getByRole("button", { name: /Studio/ }), { button: 0, ctrlKey: false });
+		expect(screen.getByRole("menuitem", { name: t("team.flows.menu.create") })).toBeTruthy();
+		expect(screen.queryByRole("menuitem", {
+			name: t("team.flows.menu.invite", { name: "Studio" }),
+		})).toBeNull();
+	});
+
 	it("brings someone only into channels the inviter can add them to, and shows the link once", async () => {
 		const actions = show();
 		act(() =>
