@@ -15,7 +15,7 @@ export const RUNS_ACTIONS = Object.freeze(["list", "show", "open", "resume", "sw
   "keep-awake", "follow-pr", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]);
 /** The actions run-review.mjs reads, with the options each takes besides --backend and --json. */
 const REVIEW_OPTIONS = Object.freeze({ review: ["reader"], answer: [] });
-const EVERY_ACTION = Object.freeze([...RUNS_ACTIONS, ...Object.keys(REVIEW_OPTIONS), "parent", "queue"]);
+const EVERY_ACTION = Object.freeze([...RUNS_ACTIONS, ...Object.keys(REVIEW_OPTIONS), "parent", "queue", "scope"]);
 
 /** How long --when-idle waits by default, and at most, in seconds. */
 export const WHEN_IDLE_MAX_SECONDS = 86_400;

@@ -72,6 +72,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "contracts/protocol-identity.mjs",
   "contracts/wire-validation.mjs",
   "contracts/caller-session.mjs",
+  "contracts/caller-agent-environment.mjs",
   "orchestration-sender-claim.mjs",
   "backend-capability-accept-limit.json",
   "app-ssh-hosts.mjs",

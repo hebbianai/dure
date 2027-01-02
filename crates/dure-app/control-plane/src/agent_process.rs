@@ -149,6 +149,25 @@ pub(crate) async fn is_any_live_agent_descendant(
     state: &ServiceState,
     peer: &ProcessDescriptor,
 ) -> Result<bool, &'static str> {
+    descends_from_live_sessions(state, peer, false).await
+}
+
+/// Returns `Ok(true)` if `peer` is or descends from a started agent host or a
+/// live managed agent Hmux session (`SessionClass::Managed`), allowing a
+/// person's standalone shell pane while failing closed on unreadable catalogs
+/// or uncertain process walks.
+pub(crate) async fn is_live_managed_agent_descendant(
+    state: &ServiceState,
+    peer: &ProcessDescriptor,
+) -> Result<bool, &'static str> {
+    descends_from_live_sessions(state, peer, true).await
+}
+
+async fn descends_from_live_sessions(
+    state: &ServiceState,
+    peer: &ProcessDescriptor,
+    managed_only: bool,
+) -> Result<bool, &'static str> {
     let mut roots: Vec<ProcessDescriptor> = state
         .credential_aware_workflow_launcher
         .started_hosts_to_carry()
@@ -172,7 +191,9 @@ pub(crate) async fn is_any_live_agent_descendant(
             .list()
             .map_err(|_| "hmux_unreadable")?;
         for descriptor in descriptors {
-            if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready {
+            if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
+                && (!managed_only || descriptor.session_class == hmux_client::SessionClass::Managed)
+            {
                 roots.push(descriptor.host_process);
                 roots.push(descriptor.provider_process);
             }

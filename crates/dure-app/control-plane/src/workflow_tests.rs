@@ -100,6 +100,8 @@ mod agent_read_tests;
     path = "workflow_tests/agent_recovery_fixture.rs"
 )]
 pub(crate) mod agent_recovery_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
+mod agent_scope_tests;
 mod agent_stake_tests;
 mod child_limit_stop_tests;
 #[cfg_attr(

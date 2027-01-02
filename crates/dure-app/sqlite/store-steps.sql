@@ -2718,3 +2718,20 @@ CREATE TABLE IF NOT EXISTS agent_history_index (
 
 -- step 132 -> 133 (oldest reader 53, oldest writer 53)
 ALTER TABLE client_outbox_clients ADD COLUMN accepts_json TEXT;
+
+-- step 133 -> 134 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_scope_revisions (
+    agent_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (agent_id, revision)
+);
+CREATE TABLE IF NOT EXISTS agent_scope_mutations (
+    agent_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    PRIMARY KEY (agent_id, idempotency_key),
+    FOREIGN KEY (agent_id, revision)
+        REFERENCES agent_scope_revisions(agent_id, revision) ON DELETE CASCADE
+);

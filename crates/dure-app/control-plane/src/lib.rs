@@ -77,6 +77,7 @@ mod agent_goal;
 mod agent_inbox;
 mod agent_lifecycle;
 mod agent_recovery;
+mod agent_scope;
 mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
@@ -4681,6 +4682,20 @@ pub(crate) async fn dispatch_authorized(
         agent_lifecycle::PUT_OPERATION => {
             boxed_operation(|| agent_lifecycle::put(state, &request.body)).await
         }
+        agent_scope::GET_OPERATION
+        | agent_scope::HISTORY_OPERATION
+        | agent_scope::PUT_OPERATION => {
+            boxed_operation(|| {
+                agent_scope::invoke(
+                    state,
+                    &request.operation,
+                    &request.body,
+                    dure_app::AgentScopeWriterV1::Person,
+                    peer,
+                )
+            })
+            .await
+        }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await
         }
@@ -5163,7 +5178,7 @@ pub(crate) async fn dispatch_authorized(
         "orchestration.invoke" => {
             let body: OrchestrationInvokeBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "orchestration_request_invalid".to_string())?;
-            boxed_operation(|| invoke_orchestration(state, body)).await
+            boxed_operation(|| invoke_orchestration(state, body, peer)).await
         }
         "workflow.delegate_once" => {
             let body: DelegateOnceRequestV1 = serde_json::from_value(request.body.clone())

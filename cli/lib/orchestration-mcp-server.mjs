@@ -32,6 +32,7 @@ import {
 } from "./orchestration-next-work.mjs";
 
 import { dispatchDeadlineSetSchema, dispatchDeadlineGetSchema } from "./contracts/dispatch-deadline.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
 const identitySchema = { type: "string", minLength: 1 };
@@ -272,6 +273,51 @@ const tools = [
       additionalProperties: false,
     },
   },
+  {
+    name: "agent_scope_get",
+    description:
+      "Read the owner-authored, versioned scope card for a Dure Run: its objective, what it may decide, what it must not do, the owner's recorded words, and revision metadata. Omit agentId to read your own scope card, or pass a peer's agentId. Optionally pass revision to read an earlier revision. Scope cards are read-only for agents; only the owner edits them.",
+    inputSchema: {
+      type: "object",
+      required: ["body"],
+      properties: {
+        body: {
+          type: "object",
+          required: ["schemaVersion"],
+          properties: {
+            schemaVersion: { type: "integer", const: 1 },
+            agentId: { type: "string", minLength: 1 },
+            revision: { type: "integer", minimum: 1 },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agent_scope_history",
+    description:
+      "Read the versioned change history of a Dure Run's scope card, ordered newest-first. Omit agentId to read your own scope history, or pass a peer's agentId. Pass beforeRevision and limit (1 to 100) to paginate older revisions.",
+    inputSchema: {
+      type: "object",
+      required: ["body"],
+      properties: {
+        body: {
+          type: "object",
+          required: ["schemaVersion"],
+          properties: {
+            schemaVersion: { type: "integer", const: 1 },
+            agentId: { type: "string", minLength: 1 },
+            beforeRevision: { type: "integer", minimum: 1 },
+            limit: { type: "integer", minimum: 1, maximum: 100 },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function toolResult(receipt, supplement) {
@@ -337,6 +383,8 @@ async function currentDispatchContext(environment, dependencies) {
 export const ORCHESTRATION_MCP_TOOL_METHODS = Object.freeze({
   agent_goal_get: "agent_goal.get",
   agent_goal_put: "agent_goal.put",
+  agent_scope_get: "agent_scope.get",
+  agent_scope_history: "agent_scope.history",
   orchestration_interaction_open: "interaction.open",
   orchestration_message_open_exact_session: "interaction.message.open.exact-session",
   orchestration_interaction_get: "interaction.get",
@@ -689,8 +737,18 @@ export async function handleMcpRequest(
     method === "dispatch.complete"
       ? parseNextWorkCandidates(input.nextWorkCandidates)
       : undefined;
+  const methodBody =
+    (method === "agent_scope.get" || method === "agent_scope.history") &&
+    record(input.body) &&
+    input.body.agentId === undefined &&
+    input.body.caller === undefined
+      ? (() => {
+          const caller = callerClaim(environment);
+          return caller ? { ...input.body, caller } : input.body;
+        })()
+      : input.body;
   const request = withSenderClaim(
-    createOrchestrationRequest({ method, body: input.body }),
+    createOrchestrationRequest({ method, body: methodBody }),
     endpoint,
     environment,
   );

@@ -22,7 +22,8 @@ do instead: read that before you try something else.
 dure ls                 # every session: what it does, its load, its account
 dure whoami             # you
 dure runs list          # agents started as Runs, also those without a pane
-dure runs show NAME     # one of them: state, manager, pull request, last start
+dure runs show NAME     # one of them: state, manager, pull request, last start, scope
+dure runs scope [NAME]  # your own or a peer's owner-authored scope card (history: dure runs scope history [NAME])
 dure read NAME          # a terminal agent's screen
 dure transcript NAME    # a chat agent's conversation
 ```
