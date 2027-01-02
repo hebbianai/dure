@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkTeammateQuestion } from "@/components/work/WorkTeammateQuestion";
 import { t } from "@/lib/i18n";
+import * as backend from "@/lib/ipc/dureBackend";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 import { letItStand } from "@/test/letItStand";
 
@@ -16,6 +17,28 @@ const taken = async (): Promise<TeamOutcome> => ({ taken: true });
 const question = () => ({
 	agentName: "Pine", teammate: "Kai", question: "Which **file**?\n\u202e[link](https://example.org)", asked: false,
 	onAsk: vi.fn(taken), onSend: vi.fn(taken), onDismiss: vi.fn(),
+});
+
+it("warns about an email on the editable line without counting the agent attribution", async () => {
+	const props = question();
+	const answer = "Next step\nTry sky+test@bird.dev";
+	const request = vi.fn().mockRejectedValue(new backend.DureBackendRequestError(
+		"cloud_task_private", "Not for display", { kind: "operation", disposition: "terminal" },
+		{ findings: [{ kind: "email", line: 2 }] },
+	));
+	const create = vi.spyOn(backend, "createDureBackendRequester").mockReturnValue(request);
+	try {
+		render(<WorkTeammateQuestion {...props} asked answer={answer} />);
+		await letItStand();
+		expect(screen.getByRole("status").textContent).toBe(t("work.place.why.email", { line: 2 }));
+		expect(create).toHaveBeenCalledWith(expect.objectContaining({ profileId: "local" }));
+		expect(request).toHaveBeenCalledExactlyOnceWith("agent_spawn.choose_place", expect.objectContaining({
+			note: answer, checkOnly: true, place: { kind: "no_project" },
+		}));
+		expect(props.onSend).not.toHaveBeenCalled();
+	} finally {
+		create.mockRestore();
+	}
 });
 
 it("relays only the full plain preview, once the owner has seen and pressed Ask", async () => {
