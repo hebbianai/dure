@@ -628,6 +628,12 @@ pub(super) async fn close_interrupted(
         .max_by_key(|(sequence, _)| *sequence);
     let Some((_, commit)) = pushed else {
         let resumable = binding.provider_conversation_ref.is_some();
+        // Nobody waits for the answer of a turn that a person stopped.
+        let stop = turn_stop_asked_evidence();
+        let follow = follow
+            && !snapshot.rows.iter().any(|row| {
+                row.item.turn_id.as_ref() == Some(&turn.turn_id) && row.item.body == stop
+            });
         let follow = if follow && input.is_none() && asks_for_lost_answer(turn) {
             // The timeline keeps no message phase. Without the commit above,
             // an assistant message could still be a progress note.

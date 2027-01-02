@@ -683,6 +683,39 @@ async fn a_restart_while_the_question_waits_keeps_one_question() {
     assert!(chat.waiting().await.is_empty());
 }
 
+/// The Stop was kept, but Dure ended before the cloud's client heard of it.
+#[tokio::test]
+async fn a_turn_a_person_stopped_is_not_asked_about_after_a_restart() {
+    for question in [false, true] {
+        let mut chat = Cloud::new().await;
+        if question {
+            chat.lose().await;
+            chat.flag("free");
+            chat.flag("running");
+            chat.step().await;
+        }
+        let page = chat.page().await;
+        let turn = page.active_turn.unwrap();
+        let stop = dure_app::AgentInterruptTurnRequestV1 {
+            schema_version: 1,
+            interaction_session_id: chat.binding.interaction_session_id.clone(),
+            runtime: page.binding.runtime,
+            turn_id: turn.turn_id,
+            client_message_id: turn.client_message_id,
+            interrupt_request_id: "stop".into(),
+            requested_at_ms: 123,
+        };
+        let store = &chat.state.store;
+        assert!(store.record_agent_turn_stop_asked(&stop).await.unwrap());
+        let before = heard(&chat);
+        chat.restart().await;
+        assert_eq!(lost_reading(&chat).await, (true, false), "{question}");
+        chat.step().await;
+        assert!(chat.waiting().await.is_empty());
+        assert_eq!(heard(&chat), before);
+    }
+}
+
 async fn child_with_parent() -> (Cloud, Value, Value) {
     use crate::workflow_tests::child_result_delivery_tests::{PARENT_SESSION, PARENT_WORKSPACE};
     use crate::workflow_tests::inbox_digest_tests::worker_read;
