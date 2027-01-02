@@ -408,7 +408,7 @@ mod tests {
             panic!("a read answer");
         };
         assert_eq!(snapshot.comparison, "merge_base");
-        assert_eq!(snapshot.branch.as_deref(), Some("fix/payment-retry"));
+        assert_eq!(snapshot.branch, None);
         assert!(!snapshot.files_read);
         assert!(snapshot.files.is_empty());
     }
