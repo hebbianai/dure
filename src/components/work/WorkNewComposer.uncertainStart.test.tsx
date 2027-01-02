@@ -29,6 +29,7 @@ vi.mock("@/components/agents/ProviderInstallCommandRow", () => ({ ProviderInstal
 vi.mock("@/lib/work/cloudPlace", async (original) => ({
 	...(await original<typeof import("@/lib/work/cloudPlace")>()),
 	chooseCloudPlace: backend.choose,
+	checkCloudTask: async () => {},
 	discardStart: backend.discard,
 }));
 vi.mock("@/lib/agents/durableAgentRemoval", () => ({ removeAgentProjectionDurably: async () => {} }));

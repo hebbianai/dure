@@ -211,12 +211,13 @@ export async function chooseCloudPlace(
 	}
 }
 
-/** A cloud pick is checked before New writes its pending start to storage. */
+/** A cloud pick is checked before New writes its pending start to storage. The
+ * start checks the task itself, so a check without an answer stops nothing. */
 export async function checkCloudTask(body: Record<string, unknown>): Promise<void> {
 	try {
 		await localRequester()("agent_spawn.choose_place", { ...body, checkOnly: true, onlyIfChosen: false });
 	} catch (cause) {
-		if (!dureBackendCapabilityMissing(cause, PRIVATE_TASK)) throw cause;
+		if (dureBackendRefused(cause, "cloud_task_private")) throw cause;
 	}
 }
 
