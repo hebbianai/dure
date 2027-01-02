@@ -421,6 +421,7 @@ mod tests {
             held_hosts: false,
             told_hosts: Vec::new(),
             offline_since_unix_ms: None,
+            direct_hosts: None,
         }
     }
 

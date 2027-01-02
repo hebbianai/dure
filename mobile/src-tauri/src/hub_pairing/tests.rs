@@ -231,8 +231,91 @@ impl Phone {
     }
 
     fn pair(&self, offer: &HubOffer) -> Result<HubProbe, CommandError> {
-        pair(offer, "My phone", &self.store(), || Ok(()))
+        self.connect(offer).map(|(probe, _)| probe)
     }
+
+    fn connect(&self, offer: &HubOffer) -> Result<(HubProbe, Option<String>), CommandError> {
+        pair(
+            offer,
+            "My phone",
+            &self.store(),
+            || Ok(()),
+            || crate::server_key::public_key(&self.root.path().join("keys")),
+        )
+    }
+}
+
+#[test]
+fn only_a_redemption_that_sent_the_key_skips_the_invitation() {
+    for (flag, kept, token) in [
+        (true, true, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let hub = TestHub::start();
+        let phone = Phone::new();
+        let mut code = if token {
+            hub.desk().devices.push(("drawn".into(), "Phone".into()));
+            hub.code(OfferGrant::Token("drawn".into()))
+        } else {
+            hub.one_time_code()
+        };
+        code.server_key_v1 = flag;
+        let keys = phone.root.path().join("keys");
+        if !kept {
+            std::fs::write(&keys, b"").unwrap();
+        }
+        let (probe, invitation) = phone.connect(&code).unwrap();
+        let sent = flag && kept && !token;
+        assert_eq!(probe.sent_server_key, sent);
+        assert_eq!(invitation.is_none(), sent);
+        let applied = phone.saved().remove(0).direct_hosts;
+        assert_eq!(applied, sent.then(Vec::new));
+        if !sent {
+            assert!(invitation == code.direct_pairing_payload);
+        }
+        let desk = hub.desk();
+        match &desk.greetings[0].1 {
+            HubRequest::RedeemOfferV1 { public_key, .. } => {
+                assert_eq!(public_key.is_some(), sent);
+                if let Some(key) = public_key {
+                    let device = crate::pairing_identity(&keys).unwrap();
+                    assert!(device.public_openssh.starts_with(key.as_str()));
+                    assert_eq!(key.as_str().split_whitespace().count(), 2);
+                }
+            }
+            HubRequest::Catalog => assert!(token),
+            _ => panic!("unexpected pairing request"),
+        }
+        if !flag || token {
+            assert!(!keys.exists());
+        }
+    }
+}
+
+#[test]
+fn a_repeated_redemption_sends_the_same_key_and_skips_the_invitation() {
+    let hub = TestHub::start();
+    let phone = Phone::new();
+    let mut code = hub.one_time_code();
+    code.server_key_v1 = true;
+    hub.desk().dying.push_back(Some(Dies::Unanswered));
+    assert!(phone.connect(&code).is_err());
+    let (probe, invitation) = phone.connect(&code).unwrap();
+    assert!(probe.sent_server_key);
+    assert!(invitation.is_none());
+    let desk = hub.desk();
+    let keys: Vec<_> = desk
+        .greetings
+        .iter()
+        .filter_map(|(_, request)| match request {
+            HubRequest::RedeemOfferV1 { public_key, .. } => public_key.as_ref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1]);
 }
 
 /// The whole of it: the secret is sent once, to redeem; the computer lists the
@@ -281,6 +364,7 @@ fn a_computer_without_an_ssh_invitation_pairs_without_a_server_error() {
     assert!(scanned.direct_pairing_payload.is_none());
     let probe = phone.pair(&scanned).expect("paired through the relay");
     assert!(probe.list_error.is_none());
+    assert!(!probe.sent_server_key);
     assert!(probe.direct_pairing.is_none());
     assert!(probe.direct_pairing_error.is_none());
     assert_eq!(phone.saved()[0].endpoint, "computer.invalid:0");
@@ -415,8 +499,14 @@ fn a_pairing_ends_when_the_device_is_reset() {
             Err(crate::device_reset::DeviceResetError::MutationSuperseded.into())
         };
 
-        let ended = pair(&hub.one_time_code(), "My phone", &phone.store(), reset)
-            .expect_err("the reset ends it");
+        let ended = pair(
+            &hub.one_time_code(),
+            "My phone",
+            &phone.store(),
+            reset,
+            || None,
+        )
+        .expect_err("the reset ends it");
 
         assert_eq!(ended.code, "device_reset_superseded_mutation");
         assert_eq!(hub.desk().greetings.len(), greeted);
@@ -508,6 +598,7 @@ fn a_hosts_own_code_keeps_its_account_and_names_the_phone_at_its_computer() {
     };
     let drawn = HubOffer {
         direct_pairing_payload: None,
+        server_key_v1: true,
         host: offer::HostPairing {
             field_version: Some(offer::HOST_PAIRING_FIELDS),
             machine: Some(account.clone()),
@@ -524,9 +615,11 @@ fn a_hosts_own_code_keeps_its_account_and_names_the_phone_at_its_computer() {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&body).unwrap())
     );
 
-    phone
-        .pair(&offer::decode(&scanned).unwrap())
+    let (probe, invitation) = phone
+        .connect(&offer::decode(&scanned).unwrap())
         .expect("the Host");
+    assert!(!probe.sent_server_key);
+    assert!(invitation.is_none());
 
     let saved = phone.saved();
     let kept = |id: &str| saved.iter().find(|hub| hub.id == id).unwrap();
@@ -537,6 +630,13 @@ fn a_hosts_own_code_keeps_its_account_and_names_the_phone_at_its_computer() {
         Some("device-1")
     );
     let desk = host.desk();
+    assert!(matches!(
+        desk.greetings[0].1,
+        HubRequest::RedeemOfferV1 {
+            public_key: None,
+            ..
+        }
+    ));
     let HubRequest::RedeemOfferV1 { known_as, .. } = &desk.greetings[0].1 else {
         panic!("the Host's code is redeemed first");
     };

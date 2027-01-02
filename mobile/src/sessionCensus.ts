@@ -6,6 +6,7 @@ import { withHubOfflineSince } from "./hubQuiet";
 import { hubListing, hubTitle, lastHubFailure } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubProbe, type HubRow, type ServerRow, ipc } from "./ipc";
+import { createServerNotices } from "./pairingCopy";
 import { sortServers } from "./servers";
 import type { Notice } from "./toast";
 
@@ -116,6 +117,8 @@ export function createSessionCensus(options: {
   epoch: () => number;
   /** Work or an open chat needs the listing itself. */
   home: () => boolean;
+  /** Home itself is what the person sees, so a notice can be drawn there. */
+  homeInFront: () => boolean;
   /** A conversation shown alone needs the incoming card and count, even
    * when no screen needs the listing itself. */
   incoming?: () => boolean;
@@ -133,6 +136,9 @@ export function createSessionCensus(options: {
   refresh: () => Promise<void>;
   /** The Hubs only; `fresh` after this phone changed something there. */
   hubs: (read?: { fresh?: boolean }) => Promise<void>;
+  paired: (probe: HubProbe) => void;
+  /** The banner was drawn, so its failures aren't told again. */
+  noticeShown: (notice: string | Notice) => void;
   /** Redraw the list at its next quiet deadline without reading a Hub. */
   finishAt: (deadline: number | undefined) => void;
   sync: () => void;
@@ -150,7 +156,8 @@ export function createSessionCensus(options: {
   /** Since when Home has not been seen, while it is not. */
   let unseenSince: number | undefined;
   let readingPeriod = 0;
-  /** Latest host-label rename revision synced into screen state (#2690). */
+  const notices = createServerNotices();
+  /** Latest revision of server grants and host names shown on screen. */
   let seenLabelRevision = 0;
   function pauseTurns() {
     for (const hub of Object.values(options.current().hubSessions)) hub.turnClock?.pause();
@@ -298,7 +305,7 @@ export function createSessionCensus(options: {
         await options.reconcile(publish);
         publish({ hubSessions: {}, banner: t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다") });
       } else if (valid() && labelRevision.seen > seenLabelRevision) {
-        // A computer reported a renamed SSH host or full Host (#2690); reload
+        // A computer changed server access or a Host name. Reload
         // only the stored lists (without clearing banners or re-running push
         // sync) and sync cached labels atomically. Advance the cursor only
         // once both reads succeed while still valid so cancelled epochs or
@@ -307,7 +314,7 @@ export function createSessionCensus(options: {
           ipc.hubList().catch(() => null),
           ipc.listServers().catch(() => null),
         ]);
-        if (valid()) {
+        if (valid() && labelRevision.seen > seenLabelRevision) {
           if (hubs !== null && listing !== null) {
             seenLabelRevision = Math.max(seenLabelRevision, labelRevision.seen);
           }
@@ -332,20 +339,28 @@ export function createSessionCensus(options: {
             };
           }
           const serverLabels = new Map(nextServers?.map((server) => [server.id, server.label]));
-          const reports = latest.reports?.map((report) => {
-            const label = serverLabels.get(report.server_id);
-            return label && label !== report.server_label ? { ...report, server_label: label } : report;
-          });
-          const reportsChanged = Boolean(
-            reports && latest.reports && reports.some((report, index) => report !== latest.reports?.[index]),
-          );
-          if (hubs !== null || listing !== null || sessionsChanged || reportsChanged) {
+          const reports = latest.reports
+            ?.filter((report) => serverLabels.has(report.server_id))
+            .map((report) => {
+              const label = serverLabels.get(report.server_id);
+              return label && label !== report.server_label ? { ...report, server_label: label } : report;
+            });
+          const kept = <T>(rows: Record<string, T>) =>
+            Object.fromEntries(Object.entries(rows).filter(([id]) => serverLabels.has(id)));
+          if (hubs !== null || listing !== null || sessionsChanged) {
             publish({
               ...(hubs !== null ? { hubs: nextHubs } : {}),
               ...(listing !== null ? { servers: nextServers } : {}),
               ...(sessionsChanged ? { hubSessions } : {}),
-              ...(reportsChanged ? { reports } : {}),
+              ...(listing && {
+                reports,
+                serverListings: kept(latest.serverListings),
+                hostChecks: kept(latest.hostChecks),
+              }),
             });
+            if (listing && nextServers?.some((server) => !latest.servers?.some((old) => old.id === server.id))) {
+              void serverFlight.request(true);
+            }
           }
         }
       }
@@ -408,7 +423,10 @@ export function createSessionCensus(options: {
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: lastHubFailure(current.hubErrors[hub.id], failure) };
       const hubs = withHubOfflineSince(current.hubs, hub.id, probe ? undefined : failure, Date.now());
+      // Elsewhere nobody would see it. The first list back on Home says what still fails.
+      const banner = probe && !hub.account && options.homeInFront() && notices.read(probe, current.banner);
       const patch = {
+        ...(banner ? { banner } : {}),
         ...(hubs ? { hubs } : {}),
         hubSessions: sessions,
         hubLayouts: layouts,
@@ -433,8 +451,14 @@ export function createSessionCensus(options: {
 
   async function readServers(): Promise<void> {
     const { publish } = fence(true);
+    const before = options.current().servers;
     try {
-      const reports = await ipc.takeSessionCensus();
+      const received = await ipc.takeSessionCensus();
+      // A list may have withdrawn a grant while this SSH census was in flight.
+      const servers = options.current().servers;
+      const withdrawn = new Set(before?.map((row) => row.id));
+      for (const row of servers ?? []) withdrawn.delete(row.id);
+      const reports = received.filter((report) => !withdrawn.has(report.server_id));
       publish({
         reports,
         serverListings: rememberListings(options.current().serverListings, reports),
@@ -499,5 +523,10 @@ export function createSessionCensus(options: {
     viewport.removeEventListener("pagehide", hide);
     viewport.removeEventListener("pageshow", show);
   }
-  return { refresh: () => read(true), hubs: (hubs) => read(false, hubs?.fresh), finishAt, sync, dispose };
+  return {
+    refresh: () => read(true),
+    hubs: (hubs) => read(false, hubs?.fresh),
+    paired: notices.paired, noticeShown: notices.shown,
+    finishAt, sync, dispose,
+  };
 }

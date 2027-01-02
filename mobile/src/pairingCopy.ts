@@ -37,8 +37,8 @@ export function describePairingError(error: unknown): Notice {
  * What to say about a computer that is now paired. Nothing when all of it
  * worked.
  *
- * Servers that could not be added are a failure: nothing adds them later. A
- * session list that has not loaded is not one, because the app keeps asking for
+ * Report an invitation failure here. Servers can also arrive later with
+ * a computer's list. A missing list is temporary because the app keeps asking for
  * it and Home says so too (`unreadHubs`). So a failure is said alone. A list
  * this version can't read only confirms the pairing: Home's update line says
  * what to do, and stays until it is done (`phoneUpdate.ts`).
@@ -62,4 +62,43 @@ export function pairedNotice(probe: HubProbe): ToastModel | undefined {
     };
   }
   return undefined;
+}
+
+/** Only a redemption in this app run starts feedback. A background key request never does. */
+export function createServerNotices() {
+  /** `told`: failures whose notice was drawn. `named`: the servers in `notice`, with their names. */
+  const pairings = new Map<string, { told: Set<string>; named: Map<string, string>; notice?: ToastModel }>();
+  return {
+    paired(probe: HubProbe) {
+      if (probe.sent_server_key) pairings.set(probe.id, { told: new Set(), named: new Map() });
+      else pairings.delete(probe.id);
+    },
+    /** What to draw after a computer's list. Read it only where a notice can be drawn. */
+    read(probe: HubProbe, visible?: string | Notice): ToastModel | undefined {
+      const pairing = pairings.get(probe.id);
+      if (!pairing) return undefined;
+      const up = visible !== undefined && visible === pairing.notice;
+      // A notice that is up keeps the servers it told of.
+      const named = new Map([...pairing.named].filter(([id]) => up && pairing.told.has(id)));
+      for (const { id, label } of probe.failed_servers ?? []) if (!pairing.told.has(id)) named.set(id, label);
+      if (!named.size || (up && named.size === pairing.named.size && [...named.keys()].every((id) => pairing.named.has(id))))
+        return undefined;
+      const computer = probe.box_label;
+      const [server] = named.values();
+      pairing.named = named;
+      pairing.notice = {
+        tone: "destructive",
+        updateKey: probe.id,
+        title: named.size === 1
+          ? t("pairing.notice.serverAccessFailed", { server, computer })
+          : t("pairing.notice.severalServerAccessFailed", { count: named.size, computer }),
+      };
+      return pairing.notice;
+    },
+    /** The notice was drawn. Until then, its servers are still to be told. */
+    shown(notice: string | Notice) {
+      for (const pairing of pairings.values())
+        if (pairing.notice === notice) for (const id of pairing.named.keys()) pairing.told.add(id);
+    },
+  };
 }

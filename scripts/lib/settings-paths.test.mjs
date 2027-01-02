@@ -60,7 +60,10 @@ describe("Settings paths in the public guides", () => {
     const renamed = (path) => path === "src/locales/en/settings.ts"
       ? read(path).replace('"Phone"', '"Mobile devices"') : read(path);
     const problems = check("Settings → Phone\nSettings → Mobile devices", "en", renamed);
-    expect(problems).toHaveLength(7);
+    // The phone's own English texts name the page too.
+    const named = read("mobile/src/locales/en.ts").match(/Settings [→›] Phone\b/g) ?? [];
+    expect(named.length).toBeGreaterThan(0);
+    expect(problems).toHaveLength(1 + named.length);
     expect(problems[0]).toContain("guide.mdx:1");
     for (const problem of problems.slice(1)) expect(problem).toContain("mobile/src/locales/en.ts:");
   });

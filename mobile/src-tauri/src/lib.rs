@@ -27,6 +27,7 @@ mod device_backup;
 pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
+mod direct_hosts;
 mod foreground;
 mod held_hosts;
 mod hub_agent_context;
@@ -60,6 +61,7 @@ mod received_file;
 pub mod relay;
 pub mod server_conversation;
 mod server_follow;
+mod server_key;
 pub mod server_store;
 pub mod session_paste;
 pub mod shared_config;
@@ -275,8 +277,8 @@ fn push_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
 /// The keypair this install pairs with, minted on first use and kept until the
 /// last computer that knows it removes this phone ([`unpair::take_back_grant`])
 /// or a device reset takes the whole config directory with it.
-fn pairing_identity(app: &AppHandle) -> Result<device_key::DeviceKeypair, CommandError> {
-    let stored = identity_store::pairing_identity(&key_root(app)?, || {
+fn pairing_identity(keys: &Path) -> Result<device_key::DeviceKeypair, CommandError> {
+    let stored = identity_store::pairing_identity(keys, || {
         device_key::generate(device_key::DEVICE_KEY_COMMENT)
             .map(|minted| minted.private_openssh.to_string())
             .map_err(|error| identity_store::IdentityStoreError::Io {
@@ -1187,15 +1189,18 @@ async fn hub_probe(
         code: "hub_offer".to_string(),
         message: error.to_string(),
     })?;
-    let direct_pairing_payload = offer.direct_pairing_payload.clone();
-
     // 붙는 것은 블로킹이다. 여기서 그대로 돌면 webview 가 그동안 멈춘다.
     let path = hub_store_path(&app)?;
     let label = device_label.clone();
-    let mut probe = tauri::async_runtime::spawn_blocking(move || {
-        hub_pairing::pair(&offer, &label, &path, || {
-            Ok(device_reset::mutation_guard(generation)?)
-        })
+    let keys = key_root(&app).ok();
+    let (mut probe, direct_pairing_payload) = tauri::async_runtime::spawn_blocking(move || {
+        hub_pairing::pair(
+            &offer,
+            &label,
+            &path,
+            || Ok(device_reset::mutation_guard(generation)?),
+            || keys.as_deref().and_then(server_key::public_key),
+        )
     })
     .await
     .map_err(|error| CommandError {
@@ -1266,7 +1271,7 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
     };
     let asked_with = entry.token.clone();
 
-    let (mut probe, read, held) = match tauri::async_runtime::spawn_blocking(move || {
+    let (mut probe, read, held, entry) = match tauri::async_runtime::spawn_blocking(move || {
         let (ack, held) = read
             .fetch(|request| {
                 hub_client::fetch_catalog_with(
@@ -1277,7 +1282,12 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
                 )
             })
             .map_err(|error| hub_conversation::client_error(&error))?;
-        Ok::<_, CommandError>((probe_for(&entry, ack, &held.catalog), read, held))
+        Ok::<_, CommandError>((
+            probe_for(&entry, ack, &held.catalog),
+            read,
+            std::sync::Arc::new(held),
+            entry,
+        ))
     })
     .await
     .map_err(|error| CommandError {
@@ -1301,13 +1311,32 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
         }
     };
 
-    let _guard = device_reset::mutation_guard(generation)?;
-    read.keep(held, || {
+    let guard = device_reset::mutation_guard(generation)?;
+    let newest = read.keep(held.clone(), || {
         remember_layout(&mut probe, || layout_store_path(&app));
         probe.layout_note.is_none()
     });
-    // Also an overtaken answer: the screen counts its asks itself and may show it.
-    remember_catalog_locked(&app, &mut probe);
+    // Even an overtaken answer can be shown, but only the latest can change access.
+    let direct = held
+        .catalog
+        .direct_hosts
+        .as_deref()
+        .filter(|_| newest && entry.account.is_none())
+        .map(|rows| (asked_with.as_str(), rows));
+    remember_catalog_locked(&app, &mut probe, direct);
+    drop(guard);
+    if newest && read.key_due(std::time::Instant::now()) {
+        let _sender = tauri::async_runtime::spawn_blocking(move || {
+            let guard = || device_reset::mutation_guard(generation);
+            let saved = match (hub_store_path(&app), key_root(&app)) {
+                (Ok(hubs), Ok(keys)) => {
+                    server_key::send(&read, &entry, &hubs, &keys, guard, hub_client::dial)
+                }
+                _ => false,
+            };
+            read.key_done(saved, std::time::Instant::now());
+        });
+    }
     Ok(probe)
 }
 
@@ -1349,16 +1378,33 @@ pub(crate) fn remember_catalog(
     generation: device_reset::ConfigGeneration,
 ) {
     if let Ok(_guard) = device_reset::mutation_guard(generation) {
-        remember_catalog_locked(app, probe);
+        remember_catalog_locked(app, probe, None);
     }
 }
 
-fn remember_catalog_locked(app: &AppHandle, probe: &mut HubProbe) {
+fn remember_catalog_locked(
+    app: &AppHandle,
+    probe: &mut HubProbe,
+    direct: Option<(&str, &[dure_hub_protocol::catalog::DirectHost])>,
+) {
     let mut named_boxes = Vec::new();
     if let Ok(path) = hub_store_path(app) {
         hub_store::change_locked(&path, |document| {
-            let changed = probe.teach(document);
+            let mut changed = probe.teach(document);
             named_boxes = hub_store::named_box_labels(document);
+            if let Some((token, rows)) = direct {
+                if let (Ok(servers), Ok(keys)) = (store_path(app), key_root(app)) {
+                    changed |= direct_hosts::receive(
+                        document,
+                        &servers,
+                        &keys,
+                        &probe.id,
+                        token,
+                        rows,
+                        &mut probe.failed_servers,
+                    );
+                }
+            }
             changed
         });
     }
@@ -3171,6 +3217,8 @@ fn describe(
         // 이 함수는 저장하지 않는다. 채우는 곳은 [`remember_layout`] 한 군데다.
         layout_note: None,
         direct_pairing: None,
+        sent_server_key: false,
+        failed_servers: Vec::new(),
         direct_pairing_error: None,
         list_error: None,
         // 대답하지 못한 상자를 숨기지 않는다 — 사라진 상자는 없는 상자로 읽히고,
@@ -3334,6 +3382,11 @@ pub struct HubProbe {
     pub layout_note: Option<String>,
     pub direct_pairing: Option<PairingOutcome>,
     pub direct_pairing_error: Option<CommandError>,
+    /// Only the result of redeeming a code with the key starts pairing feedback.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sent_server_key: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_servers: Vec<direct_hosts::FailedServer>,
     /// Why the first session list of a computer that has just been paired
     /// could not be read ([`hub_pairing`]). `sessions` is then unread, not
     /// empty.
@@ -3404,7 +3457,7 @@ pub struct HubProbe {
     /// no use for it.
     #[serde(skip)]
     pub held_hosts: bool,
-    /// Monotonic revision bumped whenever a desktop catalog renames a stored
+    /// Monotonic revision bumped whenever a desktop catalog changes a stored
     /// directly-paired full Host or SSH server (#2690), so the screen reconciles
     /// level-triggered even when another path (`push`, reconnect, pairing) saved
     /// the rename first.
@@ -3633,7 +3686,8 @@ async fn pair_from_scan_attempt(
     // groups a phone's records by fingerprint, and a phone that mints a key per
     // pairing leaves one key behind on every server for each pairing it ever
     // did — keys its own "remove this phone" then cannot reach.
-    let device = pairing_identity(&app)?;
+    let keys = key_root(&app)?;
+    let device = pairing_identity(&keys)?;
     let public_key = device.public_openssh.clone();
 
     let answer = tauri::async_runtime::spawn_blocking(move || {
@@ -3645,21 +3699,13 @@ async fn pair_from_scan_attempt(
         message: error.to_string(),
     })??;
 
-    let keys = key_root(&app)?;
     let through_computer = granted_by.is_some();
     let entries: Vec<ServerEntry> = answer
         .adopted(through_computer)
         .map(|host| pairing::to_entry(host, granted_by.as_deref()))
         .collect();
     let guard = device_reset::mutation_guard(generation)?;
-    for entry in &entries {
-        // The one device key, written once per server id. The laptop appended
-        // the same public key to every `authorized_keys` it touched, so there is
-        // one private key; it is stored per server anyway, because deleting one
-        // server must not take away access to the others — which is exactly what
-        // a single shared key file would do.
-        identity_store::store(&keys, &entry.id, KeyRole::Attach, &device.private_openssh)?;
-    }
+    store_attach_keys(&keys, &entries, &device)?;
     server_store::adopt(&store_path(&app)?, entries)?;
     drop(guard);
 
@@ -3679,11 +3725,7 @@ async fn pair_from_scan_attempt(
             .iter()
             .filter_map(|host| {
                 host.refusal().map(|detail| RefusedHost {
-                    label: if host.name.trim().is_empty() {
-                        host.host.clone()
-                    } else {
-                        host.name.clone()
-                    },
+                    label: host.label(),
                     host: host.host.clone(),
                     port: host.port,
                     detail,
@@ -3693,6 +3735,18 @@ async fn pair_from_scan_attempt(
         device_id: answer.device_id,
         key_algorithm: device_key::DEVICE_KEY_ALGORITHM,
     })
+}
+
+/// Each entry has its own copy so forgetting one server leaves the others usable.
+fn store_attach_keys(
+    keys: &Path,
+    entries: &[ServerEntry],
+    device: &device_key::DeviceKeypair,
+) -> Result<(), CommandError> {
+    for entry in entries {
+        identity_store::store(keys, &entry.id, KeyRole::Attach, &device.private_openssh)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4773,6 +4827,7 @@ mod tests {
                 boxes: Vec::new(),
                 told_hosts: Vec::new(),
                 offline_since_unix_ms: None,
+                direct_hosts: None,
             },
         )
         .expect("laptop");
@@ -4793,6 +4848,7 @@ mod tests {
                 boxes: Vec::new(),
                 told_hosts: Vec::new(),
                 offline_since_unix_ms: None,
+                direct_hosts: None,
             },
         )
         .expect("host");

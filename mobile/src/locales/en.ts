@@ -423,6 +423,8 @@ export const en: Record<string, string> = {
   "pairing.error.notCode": "This is not an hmux pairing code",
   "pairing.notice.listUnread": "{computer} is paired. Dure keeps trying to load its sessions",
   "pairing.notice.paired": "{computer} is paired.",
+  "pairing.notice.serverAccessFailed": "Couldn't set up access to {server}. Try again in Settings → Phone on {computer}.",
+  "pairing.notice.severalServerAccessFailed": "Couldn't set up access to {count} servers. Try again in Settings → Phone on {computer}.",
   "pairing.createQr": "Create a pairing QR code in Settings › Phone.",
   "pairing.scanQr": "Point your camera at the QR code in Dure on your computer under Settings › Phone.",
   "sshKey.storage.iphone":

@@ -173,7 +173,7 @@ import {
 } from "./hostKeys";
 import { renderHostKeysScreen } from "./hostKeysView";
 import { renderConfirmDialog } from "./confirmDialog";
-import { asNotice, type Notice, renderToast, REPORT_MS } from "./toast";
+import { drawNotices, type Notice, REPORT_MS, updateBanner } from "./toast";
 import { createKeyboardHeightRecorder, keyboardCoverage } from "./keyboardHeight";
 import { EMPTY_LEDGER, markEntrances, type MotionLedger } from "./enterMotion";
 import {
@@ -1022,7 +1022,7 @@ export function startApp(root: HTMLElement): () => void {
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
     const isHome = toList(state.screen);
-    const full = isHome && (!background || !!state.failedStartKey || !!workQueue?.openDetailModel());
+    const full = isHome && (!background || !!patch.banner || !!state.failedStartKey || !!workQueue?.openDetailModel());
     // A replaced row cannot deliver the rest of its touch sequence, and a list
     // in sight behind a sliding page would change under it.
     if ((full || visible || workspace.sliding()) && listingRedraw.defer(full ? "screen" : "list")) { writeState(patch); return; }
@@ -1047,7 +1047,7 @@ export function startApp(root: HTMLElement): () => void {
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: needsListing,
+    home: needsListing, homeInFront: () => toList(state.screen) && homeVisible(),
     incoming: () => alone() !== undefined,
     detached: () => dispose(),
     publish: publishHome,
@@ -1140,7 +1140,11 @@ export function startApp(root: HTMLElement): () => void {
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     if (!hasWorkspace && !keeping) terminalPicture.left(false);
-    for (const child of [...view.children]) if ((!hasWorkspace || child !== workspace.node) && !child.classList.contains("work-queue-sheet")) child.remove();
+    const keptBanner = updateBanner(view, state.banner);
+    for (const child of [...view.children]) {
+      if (child === keptBanner || (hasWorkspace && child === workspace.node) || child.classList.contains("work-queue-sheet")) continue;
+      child.remove();
+    }
 
     // The camera only shows through a webview with nothing painted on it, so
     // the attribute that strips every app surface is set here — the one place
@@ -1172,14 +1176,8 @@ export function startApp(root: HTMLElement): () => void {
 
     // Notices float over the column rather than sitting in it, so the row
     // somebody pressed stays under the finger still on it (`toast.ts`).
-    for (const [key, tone] of [["banner", "destructive"], ["report", "neutral"]] as const) {
-      const notice = state[key];
-      if (!notice) continue;
-      view.insertBefore(
-        renderToast({ tone, ...asNotice(notice) }, { dismiss: () => setState({ [key]: undefined }) }),
-        workspace.node.isConnected ? workspace.node : null,
-      );
-    }
+    drawNotices(view, state, keptBanner, workspace.node.isConnected ? workspace.node : null, (key) => setState({ [key]: undefined }));
+    if (state.banner) sessionCensus.noticeShown(state.banner);
 
     // The screen a swipe leaves stays under it until its navigation is done.
     const held = slide.from(state.screen) && !home;
@@ -2712,8 +2710,8 @@ export function startApp(root: HTMLElement): () => void {
   /**
    * The hub path, after the fingerprint has been confirmed.
    *
-   * Does not join the SSH server list — a different transport, and different
-   * things work over it.
+   * The hub goes in the list of computers. Its servers can arrive with
+   * the pairing invitation or with a later session list.
    *
    * On success it goes straight to that computer's sessions. Saying "connected"
    * in a banner and staying here would make the person back out and come in
@@ -2746,6 +2744,7 @@ export function startApp(root: HTMLElement): () => void {
         });
         return;
       }
+      if (!hub.account) sessionCensus.paired(probe);
       setState({
         hubs,
         hubLayouts: rememberLayout(hub.id, probe),

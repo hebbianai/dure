@@ -7,7 +7,7 @@ import { watchCommands } from "./watchCommands";
 import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { ServerReport } from "./census";
-import type { ServerEntry, ServerLabelEdit } from "./servers";
+import type { ServerAccess, ServerEntry, ServerLabelEdit } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { EndedSessionOffers } from "./sessionResume";
@@ -83,7 +83,7 @@ export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" |
 }
 
 /** Both hub_probe and hub_open return the paired computer's identity and its answer. */
-export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> {
+export interface HubProbe extends ListedBoxes, ServerAccess, Pick<HubRow, "id" | "box_label"> {
   /** This computer's clock at reply time. Never kept in the layout. */
   now_unix_ms?: number;
   agent_spawn?: { version: 1; capabilities: string[] };
@@ -113,7 +113,7 @@ export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> 
   list_error?: CommandError;
   /** 대답하지 못한 상자. 목록에서 빼면 없는 상자로 읽힌다. */
   unreachable: string[];
-  host_labels_revision?: number; // Monotonic revision bumped on stored Host/server renames (#2690).
+  host_labels_revision?: number; // Stored Host names and direct server changes.
   /** The newest phone feature this computer serves, sent only while this phone shows less (`phoneUpdate.ts`). */
   newer_phone_feature?: number;
 }
