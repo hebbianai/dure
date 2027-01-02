@@ -42,6 +42,17 @@ function whyHere({ why, account = "" }: PlaceNotice, cloud: string): string | un
 		case "unmeasured":
 		case "default_branch":
 			return t(`talk.place.why.${why.reason}`);
+		case "cloud_task_private":
+			switch (why.kind) {
+				case "home_path":
+				case "email":
+				case "login":
+				case "private_host":
+				case "key":
+					return t(`talk.place.why.${why.kind}`);
+				default:
+					return undefined;
+			}
 		case "unpublished":
 			if (files && commits) return t("talk.place.why.filesAndCommits");
 			if (files) return t(files === 1 ? "talk.place.why.file" : "talk.place.why.files", { files });

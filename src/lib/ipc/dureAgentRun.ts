@@ -7,7 +7,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
 import { providerShutdownMessage, START_STEP_FAILED } from "@/lib/agents/startStepFailure";
-import { providerRefusal, providerSetupWords, type StartStepFailure } from "@/lib/agents/startStepWords";
+import { startRefusal, providerSetupWords, type StartStepFailure } from "@/lib/agents/startStepWords";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { t } from "@/lib/i18n";
 import {
@@ -974,7 +974,7 @@ function transportError(error: unknown): DureAgentRunError {
  *  about it depends on which one it was. */
 function runFailure(error: unknown, providerId: string): DureAgentRunError {
 	const failure = transportError(error);
-	return providerRefusal(failure)
+	return startRefusal(failure)
 		? new DureAgentRunError(failure.code, failure.message, { ...failure.details, providerId })
 		: failure;
 }

@@ -72,7 +72,7 @@ pub(super) fn current(client: &DeviceClient, organization: &OrgId) -> Kept {
 /// does.
 pub(super) fn found(owner: &DeviceClient, hub: &dyn HostingHub) -> OrgId {
     let founding = Founding {
-        name: "Harbor".into(),
+        name: dure_team::host::FoundingName::Team("Harbor".into()),
         display_name: "Ada".into(),
         device_kind: DeviceKind::new("desktop").unwrap(),
         client_id: fresh_client_id().unwrap(),

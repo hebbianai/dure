@@ -230,6 +230,21 @@ describe("Apps › Mail", () => {
 		expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: old, allow: false });
 	});
 
+	it("keeps a question and its error open when a server connects", async () => {
+		show();
+		await screen.findByText("Studio");
+		press("settings.mail.disconnect");
+		const dialog = screen.getByRole("alertdialog");
+		action.mockRejectedValueOnce("storage");
+		fireEvent.click(within(dialog).getByRole("button", { name: t("settings.mail.disconnect") }));
+		const error = await screen.findByText(t("settings.mail.storage"));
+		await act(async () => listen.mock.calls[0][1]({ payload: "server" }));
+		expect(screen.getByRole("alertdialog")).toBe(dialog);
+		expect(screen.getByText(t("settings.mail.storage"))).toBe(error);
+		expect(invoke.mock.calls.filter(([name, args]) => name === "mail_projects" && !args?.servers)).toHaveLength(1);
+		expect(action).toHaveBeenCalledTimes(1);
+	});
+
 	it("cancels stale confirmation before the next render and refreshes on native changes", async () => {
 		show();
 		await screen.findByText("Studio");
@@ -593,6 +608,53 @@ it("keeps the menu's distinguishing project label in the grant, with separate wr
 	fireEvent.click(await screen.findByRole("menuitem", { name: t("settings.apps.onServer", { name: project, server }) }));
 	expect((await screen.findByRole("alertdialog")).textContent)
 		.toContain(t("settings.mail.serverQuestion", { project, server, address: mail.address }));
+});
+
+it("asks to allow a project again only after a different key is proved", async () => {
+	const remote = { name: "Garden", server: "server-one", user: "sprout", key: "e".repeat(64),
+		target: { source: "ssh", hostId: "server-one", remote: { host: "Cedar", user: "sprout", port: 22 } } };
+	const saved = { ...mail, serverProjects: [{ ...garden, remote }] };
+	const label = t("settings.apps.onServer", { name: "\u2068Garden\u2069", server: "\u2068Cedar\u2069" });
+	const message = t("settings.apps.serverKeyChanged");
+	connections = [saved];
+	show();
+	await screen.findByText(label);
+	expect(screen.queryByText(message)).toBeNull();
+
+	const changed = { ...remote, key: "f".repeat(64) };
+	const project = { ...garden, remote: changed };
+	projects.mockResolvedValue({ ...local, projects: [...local.projects, { project, name: remote.name }] });
+	const stuck = { ...mail, serverProjects: [{ ...garden, remote: { ...remote, keyChanged: true } }] };
+	const row = screen.getByText(label);
+	let finish!: (value: unknown) => void;
+	let finishProjects!: (value: unknown) => void;
+	invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+	projects.mockReturnValueOnce(new Promise(resolve => { finishProjects = resolve; }));
+	await act(async () => listen.mock.calls[0][1]({ payload: "server" }));
+	expect(screen.getByText(label)).toBe(row);
+	expect(screen.getByText("Studio")).toBeTruthy();
+	expect(screen.queryByText(message)).toBeNull();
+	connections = [stuck];
+	await act(async () => listen.mock.calls[0][1]({ payload: "server" }));
+	await screen.findByText(message);
+	await act(async () => {
+		finish({ connections: [saved] });
+		finishProjects(local);
+	});
+	expect(screen.getByText(message)).toBeTruthy();
+	expect(screen.getByText(label)).toBe(row);
+	expect(invoke.mock.calls.filter(([name, args]) => name === "mail_projects" && args?.servers)).toHaveLength(3);
+	expect(screen.getAllByText(label)).toHaveLength(1);
+	fireEvent.keyDown(screen.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
+	fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+	const dialog = await screen.findByRole("alertdialog");
+	expect(action).not.toHaveBeenCalled();
+	action.mockResolvedValueOnce({ connections: [{ ...mail, serverProjects: [project] }] });
+	fireEvent.click(within(dialog).getByRole("button", { name: t("settings.mail.add") }));
+	await screen.findByText(label);
+	expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: garden, server: changed.key, allow: true });
+	expect(screen.queryByText(message)).toBeNull();
+	expect(screen.getAllByText(label)).toHaveLength(1);
 });
 
 it("names the login before the grant and lets the person revoke even when the server is away", async () => {

@@ -15,8 +15,10 @@ import { Button, ConfirmationButton } from "@/components/ui/button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Switch } from "@/components/ui/switch";
 import { listOf, t } from "@/lib/i18n";
+import { hubTeamTrialWorkspaces, type TrialWorkspace } from "@/lib/ipc/teamClient";
 import type { TeamHostedWorkspace, TeamMember } from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { useTrialWorkspaceNotice } from "@/lib/team/flows/useTrialWorkspaceNotice";
 import {
 	WORKSPACE_ACTIONS,
 	type WorkspaceQuestion,
@@ -392,6 +394,32 @@ function TeamChatSwitch({
 	);
 }
 
+function TrialWorkspaceNotice({ organizationId, name }: TrialWorkspace) {
+	const show = useTrialWorkspaceNotice(organizationId);
+	if (!show) return null;
+	return (
+		<p className="m-0 wrap-anywhere text-xs text-muted-foreground">
+			{t("team.flows.settings.trialWorkspace", { name: name ?? t("team.workspace.unnamed") })}
+		</p>
+	);
+}
+
+function TrialWorkspaceNotices() {
+	const [workspaces, setWorkspaces] = useState<TrialWorkspace[]>([]);
+	useEffect(() => {
+		let active = true;
+		void hubTeamTrialWorkspaces().then((listed) => {
+			if (active && listed.length > 0) setWorkspaces(listed);
+		});
+		return () => {
+			active = false;
+		};
+	}, []);
+	return workspaces.map((workspace) => (
+		<TrialWorkspaceNotice key={workspace.organizationId} {...workspace} />
+	));
+}
+
 /** Settings → Workspaces: team chat's switch where it is offered, then every
  * workspace this app is in and every one this computer hosts, with their
  * members, leaving, removing, and the host's freeze, unfreeze and delete.
@@ -404,7 +432,9 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 			<PageTitle
 				title={t("team.flows.settings.title")}
 				desc={t("team.flows.settings.description")}
-			/>
+			>
+				{space?.offered && <TrialWorkspaceNotices />}
+			</PageTitle>
 			{space?.offered && (
 				<TeamChatSwitch
 					on={space.link}

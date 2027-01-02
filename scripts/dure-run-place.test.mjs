@@ -56,6 +56,7 @@ describe("dure run --cloud-if-possible", () => {
   });
 
   it.each([
+    [{ reason: "cloud_task_private", kind: "home_path", line: 12 }, "line 12 has a home folder path."],
     [{ reason: "unpublished", files: 3, commits: 0 }, "3 changed files aren't pushed, so the cloud wouldn't see them."],
     [{ reason: "unpublished", files: 0, commits: 1 }, "1 commit isn't pushed, so the cloud wouldn't see it."],
     [{ reason: "unpublished", files: 1, commits: 2 }, "1 changed file and 2 commits aren't pushed, so the cloud wouldn't see them."],

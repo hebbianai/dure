@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { agentsEnglishTranslations as en } from "@/locales/en/agents";
+import { agents as ko } from "@/locales/ko/agents";
 import { shownItems } from "./agentChat";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
@@ -187,6 +189,69 @@ describe("a cloud agent's changes on the phone (#4429)", () => {
 		// A long name breaks only after a slash.
 		const name = container.querySelector(".chat__branch");
 		expect([...(name?.children ?? [])].map((each) => (each.tagName === "WBR" ? "|" : each.textContent)).join("")).toMatch(/^codex\/\|dure-1/);
+	});
+
+	it.each(["en", "ko"] as const)("shows the desktop address warning under the branch in %s", async (language) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		const desktop = language === "en" ? en : ko;
+		const commits = ["a".repeat(40), "b".repeat(64), "c".repeat(40)];
+		const one = { repository: "public", count: 1, commits: commits.slice(0, 1) } as const;
+		const many = { repository: "partners", count: 5, commits };
+		const { container } = await shown([
+			{ ...waiting, place: "here", address_warning: one },
+			{ ...waiting, sequence: 5, place: "checked_out", address_warning: many } as AgentChatItem,
+			{ ...waiting, sequence: 6, address_warning: one },
+		]);
+		const rows = [...container.querySelectorAll(".chat__summary-words")];
+		const words = (row: Element) => [...row.children].map((child) => child.textContent);
+		expect(words(rows[0])).toEqual([
+			t("chat.cloudChanges.here", { branch: BRANCH }),
+			[
+				desktop["agents.chat.cloudAddress.one"].replace("{ids}", "aaaaaaaa"),
+				desktop["agents.chat.cloudAddress.public"],
+				desktop["agents.chat.cloudAddress.recovery"],
+			].join(" "),
+		]);
+		expect(words(rows[1])).toEqual([
+			t("chat.cloudChanges.checkedOut", { branch: BRANCH }),
+			[
+				desktop["agents.chat.cloudAddress.many"].replace("{count}", "5").replace("{ids}", "aaaaaaaa, bbbbbbbb, cccccccc, …"),
+				desktop["agents.chat.cloudAddress.unknown"],
+				desktop["agents.chat.cloudAddress.recovery"],
+			].join(" "),
+		]);
+		expect(rows[0].querySelector("button")).toBeNull();
+		expect(rows[2].textContent).toContain(t("chat.cloudChanges.askPublic"));
+		expect(rows[2].textContent).not.toContain("aaaaaaaa");
+	});
+
+	it.each(["en", "ko"] as const)("names the internal audience for a full hexadecimal ID in %s", async (language) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		const desktop = language === "en" ? en : ko;
+		const { container } = await shown([{
+			...waiting, place: "here",
+			address_warning: { repository: "internal", count: 1, commits: ["12ABCdef".repeat(8)] },
+		}]);
+		const warning = container.querySelector(".chat__cloud-warning")?.textContent;
+		expect(warning).toContain("12ABCdef");
+		expect(warning).toContain(desktop["agents.chat.cloudAddress.internal"]);
+	});
+
+	it("keeps just the branch for a missing, private or broken address warning", async () => {
+		const id = "a".repeat(40);
+		const valid = { repository: "internal", count: 1, commits: [id] } as const;
+		const warnings = [
+			undefined, { ...valid, repository: "private" as const }, { ...valid, count: 0 },
+			{ ...valid, count: 1.5 }, { ...valid, count: Number.MAX_SAFE_INTEGER + 1 },
+			{ ...valid, commits: [] }, { ...valid, commits: [id, id] },
+			{ ...valid, commits: ["a".repeat(39)] }, { ...valid, commits: ["g".repeat(64)] },
+			{ ...valid, commits: ["redacted@example.invalid"] },
+		];
+		const { container } = await shown(warnings.map((address_warning, sequence) => ({
+			...waiting, sequence, place: "here", address_warning,
+		})));
+		expect([...container.querySelectorAll(".chat__summary")].map((row) => row.textContent))
+			.toEqual(warnings.map(() => t("chat.cloudChanges.here", { branch: BRANCH })));
 	});
 
 	it("leaves out an answer that was only the line about them", () => {

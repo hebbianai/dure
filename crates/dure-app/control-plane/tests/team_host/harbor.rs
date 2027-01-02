@@ -378,6 +378,57 @@ fn member(party: Party) -> Member {
     }
 }
 
+/// A member already watching when the app switches to protected keys loses
+/// the connection and cannot get back in, even after the relay reconnects.
+#[test]
+fn team_protection_disconnects_the_trial_member_and_refuses_reentry() {
+    use dure_team_qa::device::Ending;
+    use dure_team_qa::line::End;
+    use dure_team_qa::scenarios::Watcher;
+
+    let harbor = crate::harbor(Clocks::CONTRACT);
+    let party = harbor.join();
+    let mut watch = Watcher::open(&harbor, &member(party.clone())).unwrap();
+    let backend = harbor.backend.lock().unwrap();
+    let switched = backend.ask("phone_hub.team_protect", json!({})).unwrap();
+    assert_eq!(switched["organizations"], json!([]));
+    let (_, ending) = watch.until_end(Duration::from_secs(10));
+    assert!(matches!(
+        ending,
+        Some(Ending::After(End::Closed | End::Lost(_)))
+    ));
+    let names = || {
+        backend
+            .ask("phone_hub.team_protect", json!({ "listTrial": true }))
+            .unwrap()
+    };
+    let retired = names();
+    assert_eq!(
+        retired,
+        json!({
+            "schemaVersion": 1,
+            "organizations": [{ "organizationId": harbor.organization, "name": "Harbor" }],
+        })
+    );
+    let deadline = Instant::now() + REACHED_WITHIN;
+    loop {
+        match CommandCall::open(&harbor.team, "c-again", harbor.signs(&party)) {
+            Err(HubClientError::Silent) => break,
+            Ok(_) => panic!("the trial member was admitted again"),
+            Err(error) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the host did not return: {error:?}"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    let listed = backend.ask("phone_hub.team_list", json!({})).unwrap();
+    assert_eq!(listed["organizations"], json!([]));
+    assert_eq!(names(), retired);
+}
+
 /// What the host gave a call, which it must not have refused.
 fn took<T>(given: Result<T, HubClientError>) -> T {
     given.unwrap_or_else(|error| match error {

@@ -190,6 +190,24 @@ struct Relayed {
     at: Instant,
 }
 
+/// The exact turn an answer alert (`t.*`) was raised for, in the same count
+/// as `AgentReadMarkV1`: the Host's `terminal_epoch` for a terminal, or
+/// `<interaction session>:<timeline epoch>` for a Chat (#5689).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AnswerTurn {
+    pub(crate) terminal_epoch: String,
+    pub(crate) turns: u64,
+}
+
+impl AnswerTurn {
+    fn json(&self) -> Value {
+        json!({
+            "terminalEpoch": self.terminal_epoch,
+            "turns": self.turns,
+        })
+    }
+}
+
 /// One notice as a subscribed app is told it.
 #[derive(Clone)]
 pub(crate) struct FeedEvent {
@@ -201,6 +219,8 @@ pub(crate) struct FeedEvent {
     pub(crate) sender: Option<Sender>,
     /// Where it is kept, for an app to open it there.
     pub(crate) kept: Option<KeptAt>,
+    /// The exact turn an answer alert (`t.*`) was raised for (#5689).
+    pub(crate) turn: Option<AnswerTurn>,
 }
 
 /// Its `Debug` leaves the text out.
@@ -1150,6 +1170,7 @@ async fn kept_alert(
             sender: Some(sender.clone()),
             kept: Some(at.clone()),
             summary_count: summary.map(|s| s.count),
+            turn: None,
         };
         alert_within(state, event, None, desktop_wait).await
     } else {
@@ -1216,6 +1237,7 @@ async fn schedule_summary(state: &ServiceState, due: Instant, sender: Sender, at
                 sender: Some(sender),
                 kept: Some(at),
                 summary_count: Some(summary.count),
+                turn: None,
             };
             alert_within(&state, event, None, RECEIPT_WAIT).await;
         }
@@ -1485,6 +1507,7 @@ pub(super) async fn announce_limit(
         sender: Some(sender),
         kept: None,
         summary_count: None,
+        turn: None,
     };
     let (desktop, phone) = alert_within(state, event, None, Duration::ZERO).await;
     desktop.status != "not_sent" || phone == PhonePart::Queued
@@ -1504,6 +1527,7 @@ struct AnswerAlert {
 /// Alerts once with the beginning of an answer the person typed for, under
 /// the turn's `id`. It spends [`ANSWER_PACE`] alone, and only once an app or a
 /// phone took it. It is not kept: the answer is in the agent.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn alert_answer(
     state: &ServiceState,
     sender: Sender,
@@ -1512,6 +1536,7 @@ pub(super) async fn alert_answer(
     finished_at_ms: i64,
     from_phone: bool,
     reply: Option<NoticeReply>,
+    turn: Option<AnswerTurn>,
 ) {
     let agent = sender.agent_id.clone();
     let budgets = || {
@@ -1528,6 +1553,7 @@ pub(super) async fn alert_answer(
         sender: Some(sender),
         kept: None,
         summary_count: None,
+        turn,
     };
     let (desktop, phone) = alert_within_answer(
         state,
@@ -1594,6 +1620,7 @@ async fn alert(
         sender: sender.cloned(),
         kept: None,
         summary_count: None,
+        turn: None,
     };
     alert_within(state, event, relayed, RECEIPT_WAIT).await
 }
@@ -2022,26 +2049,34 @@ async fn stream(
         // The subscriber each event is for, so an app whose feed opened again
         // answers under the subscriber it is now. It is a random id, read
         // only by this backend's own user, and printed nowhere.
-        let mut body = json!({
-            "schemaVersion": 1,
-            "topic": TOPIC,
-            "subscriptionRequestId": request_id,
-            "subscriber": subscriber,
-            "notice": {
-                "id": event.id,
-                "text": event.text,
-                "sender": event.sender.as_ref().map_or(Value::Null, Sender::feed_json),
-                "kept": event.kept.as_ref().map_or(Value::Null, KeptAt::json),
-            },
-        });
-        if let Some(limit) = event.limit {
-            body["notice"]["limit"] = json!(limit);
-        }
-        if let Some(count) = event.summary_count {
-            body["notice"]["summaryCount"] = json!(count);
-        }
+        let body = feed_event_body(&request_id, &subscriber, event);
         write_subscription_event(&mut writer, &state, body).await?;
     }
+}
+
+fn feed_event_body(request_id: &str, subscriber: &str, event: FeedEvent) -> Value {
+    let mut body = json!({
+        "schemaVersion": 1,
+        "topic": TOPIC,
+        "subscriptionRequestId": request_id,
+        "subscriber": subscriber,
+        "notice": {
+            "id": event.id,
+            "text": event.text,
+            "sender": event.sender.as_ref().map_or(Value::Null, Sender::feed_json),
+            "kept": event.kept.as_ref().map_or(Value::Null, KeptAt::json),
+        },
+    });
+    if let Some(limit) = event.limit {
+        body["notice"]["limit"] = json!(limit);
+    }
+    if let Some(count) = event.summary_count {
+        body["notice"]["summaryCount"] = json!(count);
+    }
+    if let Some(turn) = event.turn {
+        body["notice"]["turn"] = turn.json();
+    }
+    body
 }
 
 #[cfg(test)]

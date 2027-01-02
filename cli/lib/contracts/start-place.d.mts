@@ -1,8 +1,12 @@
 export const CHOOSE_PLACE: string;
+export const PRIVATE_TASK: string;
+export function privateFinding(finding: { kind?: string; line?: number }, index?: number): string | undefined;
 export const CLOUD_CHOICE: string;
 /** Why a task stays on the computer; the other fields belong to one reason each. */
 export interface StartPlaceWhy {
   reason: string;
+  kind?: string;
+  line?: number;
   files?: number;
   commits?: number;
   name?: string;

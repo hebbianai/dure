@@ -1861,7 +1861,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   let runInterface, executionProfile, workLevel, place;
   try {
     ({ executionProfile, workLevel } = await resolveRunSelection(level, { descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext }));
-    if (!legacySpawn && !opts.whenRoom && !handOff && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
+    if (!legacySpawn && !opts.whenRoom && !handOff && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { note: task, backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined && notifyBatchMs === undefined ? opts.runtime : "terminal",
@@ -1880,7 +1880,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     return;
   }
   const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey, placeChoice: place });
-  if (opts.whenRoom || (!legacySpawn && !opts.now && !opts.cloud && runParent.startedByAgent)) if (await (await import("./lib/run-queue.mjs")).maybeQueueAgentRun(opts, { projectPath, providerId, workLevel, worktree, suppliedName, executionProfile, runInterface, runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, handOff, backend, deadlineMs })) return;
+  if (opts.whenRoom || (!legacySpawn && !opts.now && !opts.cloud && runParent.startedByAgent)) if (await (await import("./lib/run-queue.mjs")).maybeQueueAgentRun(opts, { why: place?.destination.why, projectPath, providerId, workLevel, worktree, suppliedName, executionProfile, runInterface, runParent, notify, notifyBatchMs, runPrompt, idempotencyKey, handOff, backend, deadlineMs })) return;
   const { report, presentationProject, interactionFallback, recordedLocalParent } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
     newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, explicitAccount: opts.account !== undefined, issue: opts.issue,

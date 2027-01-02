@@ -768,7 +768,7 @@ body {
  * The same scrim and the same panel as the source-control sheets — it is drawn
  * over the list it is about, for the same reason they are. What differs is
  * surface, radius and rhythm, so it takes a modifier rather than moving the
- * numbers the branch, commit and reviewer sheets are built on. Two sheets
+ * spacing of the commit sheet. Two sheets
  * over the Home list share it (2026-09-15 승연: the two read as different
  * formats), so the modifier is named for the surface, not for one sheet.
  */
@@ -1293,6 +1293,16 @@ button.scm__file-open:active {
   gap: 12px;
   padding: 0 44px;
   text-align: center;
+}
+
+.read-failed__message {
+  margin: 0 0 12px;
+  max-width: 32ch;
+  color: var(--foreground);
+  font-size: calc(16 * var(--type));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .first-run__title {
@@ -3325,12 +3335,9 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
  * they were not drawn. Dropping the clip alone put it at 778 of 649.
  *
  * So: `flex: none` so the rows keep their real height, and no clip on the list
- * that is the whole body. The commit-detail list below keeps its card and its
- * clip, and that is safe for the same reason — `flex: none` means its box is
- * always its content, so the clip never has anything to cut.
+ * that is the whole body.
  */
-.scm__list,
-.scm__files {
+.scm__list {
   flex: none;
   display: flex;
   flex-direction: column;
@@ -3343,15 +3350,6 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   padding: 8px 0 0;
 }
 
-/* The commit-detail file list keeps the card: 3051:81535 has a message above it
-   and a footer below, so the list is a block among blocks rather than the whole
-   body. */
-.scm__files {
-  border-radius: 12px;
-  background: var(--glass-bubble);
-  overflow: hidden;
-}
-
 /* 40px with a control column: a checkbox where the file can be committed, and
    the status letter where it cannot. */
 .scm__file {
@@ -3361,17 +3359,6 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   border-radius: 8px;
   padding: 10px 4px;
   min-height: 40px;
-}
-
-/* Only inside the card. On the pane the mockup's rows have nothing between
-   them — the row height is the rhythm. */
-.scm__files .scm__file {
-  padding: 10px 14px;
-  border-radius: 0;
-}
-
-.scm__files .scm__file + .scm__file {
-  box-shadow: inset 0 1px 0 0 var(--glass-hairline-soft);
 }
 
 .scm__file-chevron {
@@ -3635,18 +3622,12 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   color: var(--status-error);
 }
 
-/* The pull-request tab and its create form. Figma 3050:81530, 3051:81154,
-   3049:81587. */
-
-/* One wide control docked at the foot of the screen, over the safe area. Both
-   pull-request states offer exactly one, and which it is is the state. */
+/* The commit button and message sheet. */
 .prform__footer {
   flex: none;
   padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--glass-hairline-soft);
   background: var(--glass-shell);
-}.prform {
-  gap: 18px;
 }
 
 .prform__field {

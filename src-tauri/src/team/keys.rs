@@ -64,8 +64,8 @@ impl OrganizationKeys {
     /// neither is kept.
     pub fn generate(keystore: &Keystore) -> Result<Self, KeysError> {
         let random = SystemRandom::new();
-        let person = generate(keystore, &random)?;
-        let device = generate(keystore, &random).inspect_err(|_| {
+        let person = generate(keystore, &random, |key| Item::Key(key))?;
+        let device = generate(keystore, &random, |key| Item::Key(key)).inspect_err(|_| {
             // Unused, and nothing names it yet.
             let _ = keystore.remove(Item::Key(&person));
         })?;
@@ -134,13 +134,13 @@ impl AppKey {
         let keystore = Keystore::of_the_app(app_root)?;
         let known = known(keystore.class().name().as_str());
         if let Some(key) = known.and_then(|known| PublicKey::parse(&known).ok()) {
-            match keystore.read(Item::Key(&key)) {
+            match keystore.read(Item::AppKey(&key)) {
                 Ok(_) => return Ok(Self { keystore, key }),
                 Err(KeystoreError::Missing) => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        let key = generate(&keystore, &SystemRandom::new())?;
+        let key = generate(&keystore, &SystemRandom::new(), |key| Item::AppKey(key))?;
         Ok(Self { keystore, key })
     }
 
@@ -154,7 +154,7 @@ impl AppKey {
     }
 
     pub(crate) fn sign(&self, message: &[u8]) -> Result<String, KeysError> {
-        let seed = self.keystore.read(Item::Key(&self.key))?;
+        let seed = self.keystore.read(Item::AppKey(&self.key))?;
         sign(&seed, &self.key, message)
             .map(|signature| signature.to_string())
             .ok_or(KeysError::Keystore(KeystoreError::Unavailable))
@@ -198,12 +198,16 @@ fn sign(seed: &[u8], key: &PublicKey, message: &[u8]) -> Option<Signature> {
 
 /// A new key from the system's generator, kept in `keystore` under its
 /// public half.
-fn generate(keystore: &Keystore, random: &SystemRandom) -> Result<PublicKey, KeysError> {
+fn generate(
+    keystore: &Keystore,
+    random: &SystemRandom,
+    item: fn(&PublicKey) -> Item<'_>,
+) -> Result<PublicKey, KeysError> {
     let mut seed = Zeroizing::new([0_u8; 32]);
     random.fill(seed.as_mut()).map_err(|_| KeysError::Random)?;
     let pair = Ed25519KeyPair::from_seed_unchecked(seed.as_ref()).map_err(|_| KeysError::Random)?;
     let key = public_half(&pair).ok_or(KeysError::Random)?;
-    keystore.add(Item::Key(&key), seed.as_ref())?;
+    keystore.add(item(&key), seed.as_ref())?;
     Ok(key)
 }
 

@@ -1,3 +1,4 @@
+import { isQuestionPostId } from "@/lib/team/client/questionPost";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { rightClickSelection } from "@/components/common/rightClickSelection";
@@ -273,6 +274,7 @@ export function TeamMessageRow({
 	const said = (body: string) => (
 		<TeamMessageContent
 			body={body}
+			literalQuote={message.author === viewer && isQuestionPostId(message.clientId)}
 			mentions={mentioned}
 			viewer={viewer}
 			// An agent names files in its own folder; a person's words may

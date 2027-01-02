@@ -708,6 +708,9 @@ pub(crate) struct AgentRuntimeState {
     /// Older Hosts never say it.
     #[serde(default)]
     attention_since_unix_ms: Option<u64>,
+    /// The Host publishes this only after sustained silence and low CPU.
+    #[serde(default, deserialize_with = "readable_projection")]
+    quiet_since_unix_ms: Option<u64>,
     /// A manual compaction can hold the session between turns.
     compacting_since_unix_ms: Option<u64>,
     /// Projected beside `working` by Hosts that negotiate background work:
@@ -774,6 +777,16 @@ impl AgentRuntimeState {
 
     pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
         self.attention_since_unix_ms
+    }
+
+    pub(crate) fn quiet_since_unix_ms(&self) -> Option<u64> {
+        self.quiet_since_unix_ms.filter(|&since| {
+            since > 0
+                && self.lifecycle == AgentRuntimeLifecycle::Running
+                && self.is_turn_running()
+                && self.attention == AgentRuntimeAttention::None
+                && self.compacting_since_unix_ms.is_none()
+        })
     }
 
     pub(crate) fn has_background_work(&self) -> bool {

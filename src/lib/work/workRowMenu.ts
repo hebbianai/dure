@@ -4,7 +4,8 @@
 import { t } from "@/lib/i18n";
 
 export type WorkRowMenuAction =
-	| "resume" | "retryStart" | "removeStart" | "pin" | "unpin" | "copySessionId" | "openBeside" | "mute" | "unmute" | "openWindow"
+	| "resume" | "retryStart" | "removeStart" | "pin" | "unpin" | "movePinUp" | "movePinDown"
+	| "copySessionId" | "openBeside" | "mute" | "unmute" | "openWindow"
 	| "read" | "unread" | "copy" | "copyAgentId" | "hide" | "restore" | "delete";
 
 export interface WorkRowMenuEntry {
@@ -28,6 +29,8 @@ export interface WorkRowMenuContext {
 	/** A direct conversation can identify an agent even without a local record. */
 	readonly hasAgentId?: boolean;
 	readonly pinned?: boolean;
+	/** Set while the row stands in the Pinned group: whether it can move up or down there. */
+	readonly pinMove?: { readonly up: boolean; readonly down: boolean };
 	/** Whether the person muted its alerts; unknown for an agent this app
 	 * doesn't list. */
 	readonly notificationsMuted?: boolean;
@@ -53,6 +56,12 @@ export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRo
 		entries.push(context.pinned
 			? { action: "unpin", label: t("workspace.pane.unpin") }
 			: { action: "pin", label: t("workspace.pane.pin") });
+		if (!context.inHeader && context.pinned && context.pinMove) {
+			entries.push(
+				{ action: "movePinUp", label: t("work.row.moveUp"), disabled: !context.pinMove.up },
+				{ action: "movePinDown", label: t("work.row.moveDown"), disabled: !context.pinMove.down },
+			);
+		}
 		if (context.inHeader && context.hasSessionId) {
 			entries.push({ action: "copySessionId", label: t("work.conversation.copySessionId") });
 		}

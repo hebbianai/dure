@@ -104,6 +104,11 @@ function main(args) {
 				identity,
 				profilePath,
 				entitlementsPath,
+				reportItem({ passed, lines }) {
+					const title = `Temporary keychain item: ${passed ? "passed" : "failed"}`;
+					console.log([title, ...lines].join("\n"));
+					append("GITHUB_STEP_SUMMARY", [title, ...lines.map((line) => "- " + line)].join("\n"));
+				},
 			}),
 		);
 		fs.rmSync(workDir, { recursive: true, force: true });

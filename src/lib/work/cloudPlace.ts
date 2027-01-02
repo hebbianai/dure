@@ -6,13 +6,14 @@ import {
 	cloudChoices,
 	type CloudChoices,
 } from "../../../cli/lib/contracts/cloud-environments.mjs";
-import { chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
+import { PRIVATE_TASK, chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
 import {
 	createDureBackendRequester,
+	DureBackendRequestError,
 	dureBackendCapabilityMissing,
 	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
-import { asRecord } from "@/lib/payloadGuards";
+import { asRecord, positiveInteger } from "@/lib/payloadGuards";
 import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
@@ -202,7 +203,57 @@ const localRequester = () =>
 export async function chooseCloudPlace(
 	body: Record<string, unknown>,
 ): Promise<ChosenPlace | undefined> {
-	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+	try {
+		return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+	} catch (cause) {
+		if (body.note === undefined || !dureBackendCapabilityMissing(cause, PRIVATE_TASK)) throw cause;
+		const { note: _note, ...older } = body;
+		return chooseCloudPlace(older);
+	}
+}
+
+async function privateTaskRefusal(body: Record<string, unknown>) {
+	try {
+		await localRequester()("agent_spawn.choose_place", { ...body, checkOnly: true, onlyIfChosen: false });
+	} catch (cause) {
+		if (cause instanceof DureBackendRequestError && cause.code === "cloud_task_private") return cause;
+	}
+}
+
+/** A cloud pick is checked before New writes its pending start to storage. The
+ * start checks the task itself, so a check without an answer stops nothing. */
+export async function checkCloudTask(body: Record<string, unknown>): Promise<void> {
+	const refusal = await privateTaskRefusal(body);
+	if (refusal) throw refusal;
+}
+
+/** A private detail as both New and a teammate's answer can name it.
+ * Only the known kind and a one-based line may reach the owner. */
+export function privateFindingNotice(value: unknown) {
+	const { kind, line } = asRecord(value) ?? {};
+	if (!positiveInteger(line)) return;
+	switch (kind) {
+		case "home_path":
+		case "email":
+		case "login":
+		case "private_host":
+		case "key":
+			return { kind, line, text: t(`work.place.why.${kind}`, { line }) } as const;
+	}
+}
+
+export type PrivateFindingNotice = NonNullable<ReturnType<typeof privateFindingNotice>>;
+
+/** A local read only. The check requires a provider and key even without
+ * a start. No project means nothing is exempted as already published. */
+export async function privateAnswerFindings(note: string): Promise<PrivateFindingNotice[]> {
+	const refusal = await privateTaskRefusal({
+		schemaVersion: 1, idempotencyKey: "work-teammate-answer", providerId: "work",
+		executionProfile: { kind: "provider_default" }, accountFixed: false,
+		place: { kind: "no_project" }, note,
+	});
+	const findings = refusal?.details?.findings;
+	return Array.isArray(findings) ? findings.flatMap((value) => privateFindingNotice(value) ?? []) : [];
 }
 
 export interface CloudChoice {

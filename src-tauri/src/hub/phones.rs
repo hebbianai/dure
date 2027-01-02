@@ -15,13 +15,14 @@
 use super::backend_hub::{BackendHub, BackendPairing, PhoneHubRequests};
 use super::host_hub::{HostHub, OnHost};
 use super::open_codes::OpenCodes;
-use crate::mobile_pairing::PairingRevokeFailure;
+use super::removed_keys::Taken;
+use super::removed_phones::RemovedPhone;
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_hub_protocol::redemption::KnownAs;
 use dure_phone_hub::app_host::Route;
 use dure_phone_hub::devices::{PairedDevice, REMOVAL_UNSAVED};
 use dure_phone_hub::pairing::{self, OfferGrant};
-use dure_phone_hub::pairing_codes::{CODE_LIFETIME, Withdrawal};
+use dure_phone_hub::pairing_codes::{Withdrawal, CODE_LIFETIME};
 use dure_phone_hub::push::{PushEvent, ServiceInUse};
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::{Deserialize, Serialize};
@@ -128,13 +129,14 @@ pub(super) trait SshInvites: Sync {
         device_id: &str,
         removed_at_ms: u64,
     ) -> impl Future<Output = Result<Vec<String>, String>> + Send;
-    /// Remove the keys of `pairings` from every server. The servers it could not
-    /// reach are returned, and with `forget_unreachable` their records go too.
+    /// Remove the keys of the other pairings `phone` had from the servers they
+    /// were on then ([`super::removed_keys`]). The servers it could not reach are
+    /// returned, and with `forget_unreachable` their records go too.
     fn revoke(
         &self,
-        pairings: &[String],
+        phone: &RemovedPhone,
         forget_unreachable: bool,
-    ) -> impl Future<Output = Result<Vec<PairingRevokeFailure>, String>> + Send;
+    ) -> impl Future<Output = Result<Taken, String>> + Send;
     /// Take back the device's invite: end it if it still waits, and remove the
     /// keys it gave. What another device of the same phone has stays. The
     /// servers it could not reach are returned, as from [`Self::revoke`].
@@ -142,7 +144,7 @@ pub(super) trait SshInvites: Sync {
         &self,
         device_id: &str,
         forget_unreachable: bool,
-    ) -> impl Future<Output = Result<Vec<PairingRevokeFailure>, String>> + Send;
+    ) -> impl Future<Output = Result<Taken, String>> + Send;
     /// Write down that a one-time code was drawn for the device, before its
     /// invite starts ([`OpenCodes`]).
     fn open_code(&self, device_id: &str, invite_ssh: bool) -> Result<(), String>;
@@ -228,10 +230,7 @@ pub(super) async fn withdraw_code(
     served(hubs, route)?.withdraw_code(device_id).await
 }
 
-pub(super) async fn devices(
-    hubs: &impl Hubs,
-    route: Route,
-) -> Result<Vec<PairedDevice>, String> {
+pub(super) async fn devices(hubs: &impl Hubs, route: Route) -> Result<Vec<PairedDevice>, String> {
     served(hubs, route)?.devices().await
 }
 
@@ -316,10 +315,7 @@ async fn together<F: Future>(asks: impl Iterator<Item = F>) -> Vec<F::Output> {
 
 /// The certificate of the hub that serves this app's phones: who a phone says
 /// it is here when it redeems a Host's code (#2247). None while there is none.
-pub(super) async fn certificate(
-    hubs: &impl Hubs,
-    route: Route,
-) -> Result<Option<String>, String> {
+pub(super) async fn certificate(hubs: &impl Hubs, route: Route) -> Result<Option<String>, String> {
     served(hubs, route)?.certificate().await
 }
 
@@ -388,7 +384,11 @@ pub(super) async fn told_by_host(
     let phones = devices(hubs, route).await.unwrap_or_default();
     let (here, there): (Vec<String>, Vec<String>) = phones
         .into_iter()
-        .filter(|phone| phone.alerts.is_none_or(|alerts| alerts.may_take(alert.kind)))
+        .filter(|phone| {
+            phone
+                .alerts
+                .is_none_or(|alerts| alerts.may_take(alert.kind))
+        })
         .filter_map(|phone| {
             let held = phone
                 .held_hosts
@@ -747,23 +747,19 @@ impl SshInvites for AppInvites {
 
     async fn revoke(
         &self,
-        pairings: &[String],
+        phone: &RemovedPhone,
         forget_unreachable: bool,
-    ) -> Result<Vec<PairingRevokeFailure>, String> {
-        let (app, pairings) = (self.0.clone(), pairings.to_vec());
+    ) -> Result<Taken, String> {
+        let (app, device_id) = (self.0.clone(), phone.device_id.clone());
         // It reaches each server over SSH in turn.
         tauri::async_runtime::spawn_blocking(move || {
-            crate::mobile_pairing::revoke_ssh_pairings(&app, &pairings, forget_unreachable)
+            crate::mobile_pairing::revoke_ssh_pairings(&app, &device_id, forget_unreachable)
         })
         .await
         .map_err(|error| error.to_string())?
     }
 
-    async fn take_back(
-        &self,
-        device_id: &str,
-        forget_unreachable: bool,
-    ) -> Result<Vec<PairingRevokeFailure>, String> {
+    async fn take_back(&self, device_id: &str, forget_unreachable: bool) -> Result<Taken, String> {
         let (app, device_id) = (self.0.clone(), device_id.to_string());
         // As above.
         tauri::async_runtime::spawn_blocking(move || {
