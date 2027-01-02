@@ -2,6 +2,7 @@
 //! across backend reconnects and receives tool output even without a client.
 use std::time::{Duration, Instant};
 
+use crate::agent_runtime_transition_apply::left_work::has_dure_wait;
 use hebbian_process_sampler::{ProcessTreeUsage, SharedProcessSampler};
 use hmux_host::process_load::{ProcessLoadObservation, cpu_percent};
 use tokio::task::JoinHandle;
@@ -41,6 +42,18 @@ impl Shell {
             let now = Instant::now();
             self.next = Some(now + STEP);
             self.observe(now, sample);
+            // Before publishing, recheck possible CLI launchers with fresh
+            // arguments. A cancelled read or missing evidence retries on
+            // the next sample without exposing a provisional timestamp.
+            if before.is_none()
+                && let Some(since) = self.since_ms.take()
+            {
+                match has_dure_wait(pid).await {
+                    Some(false) => self.since_ms = Some(since),
+                    Some(true) => self.idle = None,
+                    None => {}
+                }
+            }
         }
     }
 
@@ -155,23 +168,28 @@ mod tests {
     #[test]
     fn only_an_executing_shell_counts_and_output_restarts_the_hour() {
         let mut state = State::default();
-        state
-            .on_agent(json!({"type":"tool_execution_start","toolName":"read"}))
-            .unwrap();
-        assert!(state.shell.is_none());
-        state
-            .on_agent(json!({"type":"tool_execution_start","toolName":"bash"}))
-            .unwrap();
-        idle_hour(state.shell.as_mut().unwrap(), Instant::now());
+        let event = |kind: &str, name: &str, id: &str| {
+            json!({
+                "type":format!("tool_execution_{kind}"),"toolName":name,"toolCallId":id
+            })
+        };
+        state.on_agent(event("start", "bash", "a")).unwrap();
+        state.on_agent(event("update", "read", "b")).unwrap();
+        assert!(state.shells.is_empty());
+        let update = event("update", "bash", "a");
+        assert!(state.on_agent(update.clone()).unwrap().is_empty());
+        state.on_agent(event("update", "powershell", "c")).unwrap();
+        state.on_agent(event("end", "read", "b")).unwrap();
+        state.on_agent(event("end", "powershell", "c")).unwrap();
+        assert_eq!(state.shells.len(), 1);
+        assert!(state.shells.contains("a"));
+        idle_hour(&mut state.shell, Instant::now());
         state.connect();
-        assert!(state.shell.as_ref().unwrap().since_ms.is_some());
-        let update = json!({"type":"tool_execution_update"});
+        assert!(state.shell.since_ms.is_some());
         assert_eq!(state.on_agent(update.clone()).unwrap().len(), 1);
-        assert!(state.shell.as_ref().unwrap().since_ms.is_none());
+        assert!(state.shell.since_ms.is_none());
         assert!(state.on_agent(update).unwrap().is_empty());
-        state
-            .on_agent(json!({"type":"tool_execution_end"}))
-            .unwrap();
-        assert!(state.shell.is_none());
+        state.on_agent(event("end", "bash", "a")).unwrap();
+        assert!(state.shells.is_empty());
     }
 }

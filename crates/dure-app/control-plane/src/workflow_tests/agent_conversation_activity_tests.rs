@@ -85,6 +85,7 @@ fn reading(
         attention_id: attention_id.map(str::to_owned),
         attention_since_ms: attention_id.filter(|_| attention != "error").map(|_| 10),
         compacting_since_ms: None,
+        quiet_since_ms: None,
         held_until_ms: None,
         turn_failure: None,
         timeline_epoch: binding.timeline_epoch.clone(),

@@ -6,7 +6,7 @@ import { agentIndexOf, useIndexedAgent } from "@/components/agents/useAgentIndex
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
-import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
+import { structuredAgentActivity } from "@/lib/agents/structuredAgentRuntime";
 import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -42,7 +42,7 @@ export function useAgentCompactingSince(agent: Agent | undefined, interactionSes
 		const profile = agent.interactionProfile;
 		if (profile?.kind === "structured_protocol") {
 			if (interactionSessionId && profile.interactionSessionId !== interactionSessionId) return undefined;
-			return structuredAgentTierInputs(agent, state.structuredAgentRuntimeTiers, undefined)?.hmux?.compactingSinceUnixMs;
+			return structuredAgentActivity(agent, state.structuredAgentRuntimeTiers)?.compactingSinceUnixMs;
 		}
 		const runtime = state.sessionAgentRuntimeState[agent.sessionId];
 		const observers = state.sessionAgentRuntimeObservers[agent.sessionId];
@@ -115,7 +115,7 @@ export function useAppAgentNow(
 ): AgentNow | undefined | null {
 	const agent = useStore((state) => agentOnProfile(state.agents, id, profile));
 	const sessionId = agent?.sessionId;
-	const chatSince = useAgentCompactingSince(agent?.interactionProfile ? agent : undefined);
+	const chat = useStore((state) => agent && structuredAgentActivity(agent, state.structuredAgentRuntimeTiers));
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
 	const resolved = useAgentShownState(id);
 	const runtime = useStore((state) =>
@@ -148,7 +148,7 @@ export function useAppAgentNow(
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
 		observed,
-		chatCompactingSinceMs: chatSince,
+		chat,
 		askedAtMs,
 		activityAtMs,
 		restingSinceMs,

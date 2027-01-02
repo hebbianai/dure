@@ -233,18 +233,7 @@ async fn chat_runtime(
         .filter(|code| wire_reason_code(code));
     let reason_check = activity.reason_check.filter(|_| reason_code.is_some());
     serde_json::to_value(SessionChatRuntimeV1 {
-        quiet_since_ms: if activity.activity == "working"
-            && activity.attention == "none"
-            && activity.background_work != Some(true)
-            && activity.compacting_since_ms.is_none()
-        {
-            runtimes
-                .for_stop(&binding)
-                .ok()
-                .and_then(|commands| commands.quiet_since_ms())
-        } else {
-            None
-        },
+        quiet_since_ms: activity.quiet_since_ms,
         compacting_since_ms: activity.compacting_since_ms,
         activity,
         name: name.map(|agent| agent.display_name),

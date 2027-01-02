@@ -103,17 +103,23 @@ export function structuredAgentActivity(
 		: undefined;
 }
 
-/** Keep sidebar rows stable across feed updates that leave compaction times unchanged. */
-export function createChatCompactionTimes() {
-	let previous = new Map<string, number>();
+/** Keep sidebar rows stable while neither observation has changed. */
+export function createChatTurnTimes() {
+	type Times = Pick<DureAgentActivityV1, "compactingSinceUnixMs" | "quietSinceUnixMs">;
+	let previous = new Map<string, Times>();
 	return (
 		agents: readonly Pick<Agent, "id" | "interactionProfile">[],
 		tiers: StructuredAgentRuntimeTiers,
-	): ReadonlyMap<string, number> => {
-		const next = new Map<string, number>();
+	): ReadonlyMap<string, Times> => {
+		const next = new Map<string, Times>();
 		for (const agent of agents) {
-			const since = structuredAgentActivity(agent, tiers)?.compactingSinceUnixMs;
-			if (since !== undefined) next.set(agent.id, since);
+			const reading = structuredAgentActivity(agent, tiers);
+			if (!reading) continue;
+			const { compactingSinceUnixMs, quietSinceUnixMs } = reading;
+			if (compactingSinceUnixMs === undefined && quietSinceUnixMs === undefined) continue;
+			const prior = previous.get(agent.id);
+			const times = { compactingSinceUnixMs, quietSinceUnixMs };
+			next.set(agent.id, prior && shallow(prior, times) ? prior : times);
 		}
 		if (!shallow(previous, next)) previous = next;
 		return previous;

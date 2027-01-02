@@ -376,6 +376,7 @@ async fn attached() -> (
         replies: Default::default(),
         established: AtomicBool::new(true),
         compaction: Default::default(),
+        quiet_since: Default::default(),
         idle: AtomicBool::new(false),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),

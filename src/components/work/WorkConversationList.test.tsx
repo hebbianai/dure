@@ -413,6 +413,28 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("wrote")).toBe(`${t("common.working")} · ${compactDuration([[34, "minute"]])}`);
 	});
 
+	it("dates a Chat shell from its own live conversation without a terminal reading", () => {
+		runsHere(["chat"], 90 * MINUTE);
+		const reading = {
+			agentId: "chat", interactionSessionId: "i", lifecycle: "running", activity: "working",
+			attention: "none", timelineEpoch: "t", turnCompletedSequence: "0",
+			quietSinceUnixMs: Date.now() - 65 * MINUTE - 5_000,
+		} as const;
+		useStore.setState(({ agents }) => ({
+			agents: agents.map((agent) => ({
+				...agent,
+				interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "here", interactionSessionId: "i" },
+			})),
+			sessionAgentRuntimeState: {},
+			structuredAgentRuntimeTiers: { here: { chat: reading } },
+		}));
+		listed.rows = [agentRow("chat", 0, "working")];
+		render(<WorkConversationList />);
+		expect(words("chat")).toBe(`${t("agents.progress.noOutput")} · ${compactDuration([[1, "hour"], [5, "minute"]])}`);
+		act(() => useStore.setState({ structuredAgentRuntimeTiers: { here: { chat: { ...reading, interactionSessionId: "other" } } } }));
+		expect(words("chat")).not.toContain(t("agents.progress.noOutput"));
+	});
+
 	it("dates a silent foreground turn from the Host's quiet interval without provider progress", () => {
 		runsHere(["busy"], 90 * MINUTE);
 		const runtime = useStore.getState().sessionAgentRuntimeState["session-busy"]!;
