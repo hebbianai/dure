@@ -614,8 +614,14 @@ pub(super) async fn attempt(
     cut: impl Future<Output = Result<Cut, String>>,
     computer: impl Future<Output = Result<Option<String>, String>>,
 ) -> Tried {
-    let Some(phone) = removed.get(device_id) else {
-        return Tried::Done;
+    let phone = match removed.for_a_try(device_id) {
+        Ok(Some((phone, _))) => phone,
+        Ok(None) => return Tried::Done,
+        // It was not cut off in this try, so this doesn't wait for long.
+        Err(error) => {
+            eprintln!("[hub] {error}");
+            return Tried::Soon;
+        }
     };
     if phone.waiting_for_record.is_some() {
         return Tried::Done;
@@ -642,8 +648,13 @@ pub(super) async fn attempt(
     }
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
-    let Some(mut phone) = removed.get(device_id) else {
-        return Tried::Done;
+    let mut phone = match removed.for_a_try(device_id) {
+        Ok(Some((phone, _))) => phone,
+        Ok(None) => return Tried::Done,
+        Err(error) => {
+            eprintln!("[hub] {error}");
+            return Tried::Later;
+        }
     };
     ask_servers(hubs, &mut phone, computer).await;
     let again = take_keys(&hubs.invites(), removed, &mut phone).await;

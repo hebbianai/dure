@@ -803,6 +803,32 @@ async fn a_removal_takes_the_keys_also_while_its_file_cannot_be_read_at_all() {
     assert!(hmux(&keys).lets_in().is_empty());
 }
 
+/// Nor has one that can't read it before its first question, or before its turn.
+#[tokio::test]
+async fn a_removal_goes_on_after_its_record_could_not_be_read_for_a_moment() {
+    for (before_the_cut, tried) in [(true, Tried::Soon), (false, Tried::Later)] {
+        let keys = keys(Hmux::with(
+            &[(REMOVED, &["near"]), (IN_USE, &["near"])],
+            &[],
+        ));
+        begin(&keys, REMOVED).await;
+        hmux(&keys).can_read(!before_the_cut);
+        let removed = hmux(&keys).removed();
+        let cut = async {
+            hmux(&keys).can_read(false);
+            cut().await
+        };
+        let servers = Servers::with(&keys);
+        let asks = Asks::TheApp;
+        let answer = attempt(&servers, &removed, REMOVED, asks, cut, certificate()).await;
+        assert_eq!(answer, tried);
+        hmux(&keys).can_read(true);
+        assert_eq!(hmux(&keys).lets_in(), ["near"]);
+        assert_eq!(ask(&keys).await, Tried::Done);
+        assert!(hmux(&keys).lets_in().is_empty());
+    }
+}
+
 /// The removed record says which other pairings the phone had, so it stays until
 /// those are written down.
 #[tokio::test]
