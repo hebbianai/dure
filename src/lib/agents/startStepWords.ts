@@ -68,11 +68,16 @@ const isProviderRefusal = (code: unknown): code is typeof PREFLIGHT | typeof UNA
 export const isStartFolder = (path: string): boolean =>
 	(path.startsWith("/") && path.length > 1) || isWindowsFilePath(path);
 
-/** A preview or apply refusal has no stage. Only these two errors name a
- * provider check; other operations use reasonCode for unrelated things. */
-export function providerRefusal(cause: unknown): StartStepFailure | undefined {
+/** Git is missing where the agent starts, or may not run there. */
+const GIT_UNAVAILABLE = "workspace_git_unavailable";
+
+/** A preview or apply refusal has no stage. It is about Git, or about a
+ * provider check, which only two errors name; other operations use reasonCode
+ * for unrelated things. */
+export function startRefusal(cause: unknown): StartStepFailure | undefined {
 	const error = asRecord(cause);
 	const code = error?.code;
+	if (code === GIT_UNAVAILABLE) return { stage: "", errorCode: code };
 	if (!isProviderRefusal(code)) return undefined;
 	const details = asRecord(error?.details);
 	const reasonCode = details?.reasonCode;
@@ -225,6 +230,7 @@ export function startStepSentence(step: StartStepFailure, hostName: string | nul
 		return t(step.sameAccount ? "agents.startFailure.signInSameAccount" : "agents.startFailure.signIn");
 	}
 	if (errorCode === FOLDER_GONE) return t("agents.startFailure.folderGone");
+	if (errorCode === GIT_UNAVAILABLE) return t("agents.startFailure.gitUnavailable");
 	if (errorCode === FOLDER_WAITING) return t("agents.startFailure.folderWaiting");
 	if (stage === "worktree") return worktreeSentence(step, t);
 	if (stage === "prompt_delivery" || stage === "structured_prompt_delivery") {

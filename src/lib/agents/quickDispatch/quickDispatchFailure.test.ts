@@ -87,6 +87,16 @@ describe("a provider refusing a start before a step is recorded", () => {
 });
 
 describe("what a person reads about a start that failed", () => {
+	it("says that Git can't be run, also before a step is recorded", () => {
+		const code = "workspace_git_unavailable";
+		const cause = Object.assign(new Error(code), { code });
+		for (const host of [null, "build-box"]) {
+			expect(quickDispatchFailureMessage(cause, host)).toBe(t("agents.startFailure.gitUnavailable"));
+		}
+		expect(quickDispatchFailureCode(cause)).toBe(code);
+		expect(startFailureDetails(cause)).toBe(code);
+	});
+
 	it("distinguishes a late start from an unanswered status on either computer", () => {
 		const late = "backend_transport_timeout";
 		const failed = (code: string, details = {}) => Object.assign(new Error("late"), { code, details });

@@ -12,6 +12,7 @@ describe("a start on the phone that needs the person", () => {
 	it.each([
 		["worktree", "workspace_branch_already_checked_out", undefined, "branchOpen", { branch: "agent/improve-the-sign-in" }],
 		["worktree", "workspace_git_timeout", undefined, "gitTimeout", {}],
+		["worktree", "workspace_git_unavailable", undefined, "gitUnavailable", {}],
 		["worktree", "workspace_repository_unavailable", undefined, "notRepository", {}],
 		["worktree", "some_code", undefined, "worktree", {}],
 		["structured_launch", "claude_conversation_credential_stale", undefined, "signInSameAccount", {}],
@@ -61,6 +62,14 @@ describe("a start on the phone that needs the person", () => {
 		expect(
 			newAgentTrouble({ ...receipt!, state: "inspect_before_retry", recovery: { kind: "inspect_before_retry" } }, "Laptop"),
 		).toEqual({ next });
+	});
+});
+
+it("says that the computer can't run Git before it has a receipt", () => {
+	const code = "workspace_git_unavailable";
+	expect(newAgentRefusal({ code, message: code }, "Laptop")).toEqual({
+		next: t("agents.startFailure.gitUnavailable"),
+		details: code,
 	});
 });
 

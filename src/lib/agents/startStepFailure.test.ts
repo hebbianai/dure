@@ -46,6 +46,7 @@ describe("the sentence of a failed step", () => {
 
 		expect(worktree("workspace_branch_already_checked_out")).toContain("agent/a-long-name");
 		expect(worktree("workspace_git_timeout")).toBe(t("agents.startFailure.gitTimeout"));
+		expect(worktree("workspace_git_unavailable")).toBe(t("agents.startFailure.gitUnavailable"));
 		expect(worktree("workspace_repository_unavailable")).toBe(t("agents.startFailure.notRepository"));
 		expect(worktree("workspace_lease_invalid", "evidence")).toBe(t("agents.startFailure.worktree"));
 		expect(worktree("worktree_git_failed", "fatal: disk full")).toBe(

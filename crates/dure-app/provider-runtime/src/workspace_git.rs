@@ -274,7 +274,8 @@ pub async fn resolve_base_commit(
         None,
     )
     .await
-    .map_err(|_| "agent_spawn_worktree_base_invalid".to_string())?;
+    // Git itself failed: that says nothing about the commit.
+    .map_err(|failure| failure.code)?;
     if !output.status.success() {
         return Err("agent_spawn_worktree_base_invalid".into());
     }
@@ -595,5 +596,43 @@ pub mod tests {
         }
         assert_ne!(resolve_base_commit(root, None).await.unwrap(), base);
         base
+    }
+}
+
+#[cfg(all(test, unix))]
+mod without_git_tests {
+    use super::resolve_base_commit;
+
+    const CHILD: &str = "DURE_TEST_WITHOUT_GIT";
+
+    /// Runs itself again with an empty search path: this process keeps its own,
+    /// which other tests use.
+    #[tokio::test]
+    async fn a_missing_git_is_not_taken_for_a_missing_commit() {
+        let folder = tempfile::tempdir().unwrap();
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(
+                resolve_base_commit(folder.path(), None).await,
+                Err("workspace_git_unavailable".into())
+            );
+            return;
+        }
+        // Git answers here, and there is no commit.
+        assert_eq!(
+            resolve_base_commit(folder.path(), None).await,
+            Err("agent_spawn_worktree_base_invalid".into())
+        );
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg(
+                "workspace_git::without_git_tests::a_missing_git_is_not_taken_for_a_missing_commit",
+            )
+            .env("PATH", folder.path())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
     }
 }
