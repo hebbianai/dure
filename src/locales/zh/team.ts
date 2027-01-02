@@ -525,4 +525,8 @@ export const team: Record<string, string> = {
 	"team.message.receipt.read": "已读",
 	"team.message.receipt.answered": "已回复",
 	"team.message.receipt.waits": "你的消息在等待",
+	"team.message.agentEditHint": "智能体会收到新内容。",
+	"team.message.deleteAfterRead": "智能体已读过这条消息。要删除消息并通知智能体吗？",
+	"team.message.retractionPending": "你已删除这条消息。Dure 正在通知智能体。",
+	"team.message.retractionTaken": "你已删除这条消息。已通知智能体。",
 };
