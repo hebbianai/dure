@@ -281,6 +281,10 @@ pub(crate) fn start_all(state: &Arc<ServiceState>) -> JoinSet<()> {
     }
     start!(DispatchDeadlines, crate::dispatch_deadlines::run_loop);
     start!(InteractionWake, crate::interaction_wake::retry_loop);
+    start!(
+        UnreadAlerts,
+        crate::interaction_wake::unread_alert::run_loop
+    );
     start!(AgentRuntimeAtRest, crate::agent_runtime_at_rest::run_loop);
     start!(AgentCompaction, crate::agent_compaction::run_loop);
     start!(ChildResultDelivery, crate::child_result_delivery::run_loop);

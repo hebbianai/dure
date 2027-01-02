@@ -7,13 +7,14 @@ import {
 	type ErrorIncident,
 } from "@/lib/platform/errorIncident";
 
-/** All 22 persistent backend background loops (`BackgroundLoop` in
+/** All 23 persistent backend background loops (`BackgroundLoop` in
  * `crates/dure-app/provider-runtime/src/backend_log/event.rs`), mapped to
  * plain-language Work copy so the notice never exposes internal loop names. */
 export const BACKEND_LOOP_MESSAGE_KEYS: Readonly<Record<string, string>> =
 	Object.freeze({
 		dispatch_deadlines: "work.backendLoop.loop.dispatchDeadlines",
 		interaction_wake: "work.backendLoop.loop.interactionWake",
+		unread_alerts: "work.backendLoop.loop.unreadAlerts",
 		agent_runtime_at_rest: "work.backendLoop.loop.agentRuntimeAtRest",
 		agent_compaction: "work.backendLoop.loop.agentCompaction",
 		child_result_delivery: "work.backendLoop.loop.childResultDelivery",

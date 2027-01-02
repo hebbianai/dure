@@ -1,9 +1,12 @@
 use agent_orchestration::contract::{
-    BATCH_WAKE_REASON, DeliveryReceipt, QUIET_WAKE_REASON, UNREAD_WAKE_REASON,
+    BATCH_WAKE_REASON, DeliveryReceipt, QUIET_WAKE_REASON, REPLACED_WAKE_REASON,
+    SUPERSEDED_WAKE_REASON, UNREAD_WAKE_REASON,
 };
 use sqlx::AssertSqlSafe;
 
 use super::*;
+
+const WITHDRAWN_WAKE_REASON: &str = "withdrawn";
 
 pub(crate) const ADD_WAKE_HELD_AT: &str =
     "ALTER TABLE workflow_interaction_deliveries ADD COLUMN wake_held_at_ms INTEGER";
@@ -351,6 +354,288 @@ impl crate::SqliteDomainStore {
     }
 }
 
+/// One overdue `(sender, recipient, authority_key)` pile of unread
+/// agent-to-agent terminal inbox deliveries, aggregated in SQL so one busy pair
+/// cannot starve others (#5711).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnreadAgentDeliveryV1 {
+    pub sender_agent_id: AgentIdV1,
+    pub recipient_agent_id: AgentIdV1,
+    pub authority_key: String,
+    pub interaction_id: String,
+    pub delivery: DeliveryReceipt,
+    pub recorded_at_ms: i64,
+    pub effective_since_ms: i64,
+    pub batch_ms: Option<i64>,
+    pub overdue_count: u64,
+    pub oldest_cursor: i64,
+    pub newest_cursor: i64,
+}
+
+macro_rules! json_field {
+    ($col:literal, $path:literal) => {
+        concat!(
+            "CASE WHEN json_valid(",
+            $col,
+            ") THEN json_extract(",
+            $col,
+            ", '",
+            $path,
+            "') END"
+        )
+    };
+}
+
+// Effective wait start for one delivery: intentional `--batch` holds count
+// unread age from when the digest is due (`recordedAtMs + batch_ms`). Once a
+// wake triggers (or becomes uncertain) for a batching recipient, the wait
+// start keeps `MIN(wake.updatedAtMs, recordedAtMs + batch_ms)` (floored at
+// `recordedAtMs`) so a `TriggeredBatch` flush preserves its unread grace
+// window while an immediately triggered `--urgent` wake stays at
+// `recordedAtMs`.
+macro_rules! effective_unread_since_sql {
+    () => {
+        concat!(
+            "CASE
+               WHEN ",
+            json_field!("delivery.delivery_json", "$.receipt.wake.reasonCode"),
+            " = ?3
+                 THEN ",
+            json_field!("event.event_json", "$.recordedAtMs"),
+            " + COALESCE(policy.batch_ms, 0)
+               WHEN policy.batch_ms IS NOT NULL
+                    AND ",
+            json_field!("delivery.delivery_json", "$.receipt.wake.state"),
+            " IN ('triggered', 'uncertain')
+                    AND ",
+            json_field!("delivery.delivery_json", "$.receipt.wake.updatedAtMs"),
+            " IS NOT NULL
+                 THEN MAX(
+                        ",
+            json_field!("event.event_json", "$.recordedAtMs"),
+            ",
+                        MIN(
+                          ",
+            json_field!("delivery.delivery_json", "$.receipt.wake.updatedAtMs"),
+            ",
+                          ",
+            json_field!("event.event_json", "$.recordedAtMs"),
+            " + policy.batch_ms
+                        )
+                      )
+               ELSE ",
+            json_field!("event.event_json", "$.recordedAtMs"),
+            "
+             END"
+        )
+    };
+}
+
+const UNREAD_AGENT_DELIVERIES: &str = concat!(
+    "WITH eligible AS (
+       SELECT ",
+    json_field!("interaction.record_json", "$.common.sender.agent"),
+    " AS sender_agent_id,
+              history.agent_id AS recipient_agent_id,
+              delivery.authority_key AS authority_key,
+              ",
+    json_field!("event.event_json", "$.kind.interactionId"),
+    " AS interaction_id,
+              ",
+    json_field!("delivery.delivery_json", "$.receipt"),
+    " AS receipt_json,
+              ",
+    json_field!("event.event_json", "$.recordedAtMs"),
+    " AS recorded_at_ms,
+              (",
+    effective_unread_since_sql!(),
+    ") AS effective_since_ms,
+              policy.batch_ms,
+              delivery.event_cursor
+       FROM workflow_interaction_deliveries AS delivery
+            INDEXED BY workflow_interaction_deliveries_unacknowledged
+       CROSS JOIN workflow_interaction_events AS event
+         ON event.authority_key = delivery.authority_key
+        AND event.cursor = delivery.event_cursor
+       CROSS JOIN workflow_interaction_authorities AS authority
+         ON authority.authority_key = delivery.authority_key
+        AND authority.dispatch_id = ",
+    json_field!("event.event_json", "$.target.dispatchId"),
+    "
+       CROSS JOIN workflow_interactions AS interaction
+         ON interaction.authority_key = delivery.authority_key
+        AND interaction.interaction_id = ",
+    json_field!("event.event_json", "$.kind.interactionId"),
+    "
+       CROSS JOIN agent_runtime_session_history AS history
+         ON history.session_id = ",
+    json_field!("authority.worker_session_json", "$.sessionId"),
+    "
+        AND history.runtime_workspace_id = ",
+    json_field!("authority.worker_session_json", "$.workspaceId"),
+    "
+       LEFT JOIN agent_wake_policies AS policy ON policy.agent_id = history.agent_id
+       WHERE delivery.delivery_state <> 'acknowledged'
+         AND delivery.delivery_state = 'queued'
+         AND delivery.participant = ",
+    json_field!("authority.worker_endpoint_json", "$.participant"),
+    "
+         AND json_valid(delivery.delivery_json)
+         AND ",
+    json_field!("delivery.delivery_json", "$.observed_at_ms"),
+    " IS NULL
+         AND ",
+    json_field!("event.event_json", "$.kind.kind"),
+    " = 'interaction_opened'
+         AND ",
+    json_field!("event.event_json", "$.recordedAtMs"),
+    " >= ?1
+         AND (",
+    effective_unread_since_sql!(),
+    ") <= ?2
+         AND ",
+    json_field!("event.event_json", "$.kind.interactionId"),
+    " NOT GLOB 'message.unread-alert-*'
+         AND ",
+    json_field!("event.event_json", "$.kind.interactionId"),
+    " NOT GLOB 'message.child-result.*'
+         AND ",
+    json_field!("event.event_json", "$.kind.interactionId"),
+    " NOT GLOB 'message.child-results.*'
+         AND ",
+    json_field!("interaction.record_json", "$.kind"),
+    " = 'message'
+         AND ",
+    json_field!("interaction.record_json", "$.common.sender.agent"),
+    " IS NOT NULL
+         AND ",
+    json_field!("interaction.record_json", "$.common.sender.remote"),
+    " IS NULL
+         AND ",
+    json_field!("interaction.record_json", "$.common.sender.origin"),
+    " IS NULL
+         AND (
+               ",
+    json_field!("interaction.record_json", "$.common.sender.replaceKey"),
+    " IS NULL
+               OR ",
+    json_field!("interaction.record_json", "$.common.sender.replaceKey"),
+    " NOT GLOB 'dure.child-request.*'
+             )
+         AND ",
+    json_field!("interaction.record_json", "$.common.sender.agent"),
+    " <> history.agent_id
+         AND NOT EXISTS (
+               SELECT 1 FROM agent_runtime_session_history AS other
+               WHERE other.session_id = history.session_id
+                 AND other.runtime_workspace_id = history.runtime_workspace_id
+                 AND other.agent_id <> history.agent_id
+             )
+         AND (
+               ",
+    json_field!("delivery.delivery_json", "$.receipt.wake.reasonCode"),
+    " IS NULL
+               OR ",
+    json_field!("delivery.delivery_json", "$.receipt.wake.reasonCode"),
+    " NOT IN (?4, ?5, ?6, ?7)
+             )
+     ),
+     ranked AS (
+       SELECT sender_agent_id,
+              recipient_agent_id,
+              authority_key,
+              interaction_id,
+              receipt_json,
+              recorded_at_ms,
+              effective_since_ms,
+              batch_ms,
+              ROW_NUMBER() OVER (
+                PARTITION BY sender_agent_id, recipient_agent_id, authority_key
+                ORDER BY effective_since_ms, event_cursor, interaction_id
+              ) AS rn,
+              COUNT(*) OVER (
+                PARTITION BY sender_agent_id, recipient_agent_id, authority_key
+              ) AS overdue_count,
+              MIN(event_cursor) OVER (
+                PARTITION BY sender_agent_id, recipient_agent_id, authority_key
+              ) AS oldest_cursor,
+              MAX(event_cursor) OVER (
+                PARTITION BY sender_agent_id, recipient_agent_id, authority_key
+              ) AS newest_cursor
+       FROM eligible
+     )
+     SELECT sender_agent_id,
+            recipient_agent_id,
+            authority_key,
+            interaction_id,
+            receipt_json,
+            recorded_at_ms,
+            effective_since_ms,
+            batch_ms,
+            overdue_count,
+            oldest_cursor,
+            newest_cursor
+     FROM ranked
+     WHERE rn = 1
+     ORDER BY effective_since_ms, oldest_cursor
+     LIMIT ?8"
+);
+
+impl crate::SqliteDomainStore {
+    /// Overdue unread local agent-to-agent terminal inbox piles opened after
+    /// `opened_after_ms` whose effective wait start is at or before
+    /// `effective_before_ms`, grouped per `(sender, recipient, authority_key)`.
+    /// Excludes intentional quiet, superseded, withdrawn, self-sent, remote,
+    /// channel, child-request, ambiguous-session, and alert messages.
+    pub async fn unread_agent_deliveries(
+        &self,
+        opened_after_ms: i64,
+        effective_before_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<UnreadAgentDeliveryV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query(UNREAD_AGENT_DELIVERIES)
+            .bind(opened_after_ms)
+            .bind(effective_before_ms)
+            .bind(BATCH_WAKE_REASON)
+            .bind(QUIET_WAKE_REASON)
+            .bind(SUPERSEDED_WAKE_REASON)
+            .bind(REPLACED_WAKE_REASON)
+            .bind(WITHDRAWN_WAKE_REASON)
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_unread_agent_deliveries", error))?;
+        let corrupt = |error| map_sqlx("decode_unread_agent_delivery", error);
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let sender_raw: String = row.try_get("sender_agent_id").map_err(corrupt)?;
+            let recipient_raw: String = row.try_get("recipient_agent_id").map_err(corrupt)?;
+            let Ok(sender_agent_id) = AgentIdV1::new(sender_raw) else {
+                continue;
+            };
+            let Ok(recipient_agent_id) = AgentIdV1::new(recipient_raw) else {
+                continue;
+            };
+            let receipt_json: String = row.try_get("receipt_json").map_err(corrupt)?;
+            let overdue_count: i64 = row.try_get("overdue_count").map_err(corrupt)?;
+            results.push(UnreadAgentDeliveryV1 {
+                sender_agent_id,
+                recipient_agent_id,
+                authority_key: row.try_get("authority_key").map_err(corrupt)?,
+                interaction_id: row.try_get("interaction_id").map_err(corrupt)?,
+                delivery: decode_domain(receipt_json, "unread agent delivery receipt")?,
+                recorded_at_ms: row.try_get("recorded_at_ms").map_err(corrupt)?,
+                effective_since_ms: row.try_get("effective_since_ms").map_err(corrupt)?,
+                batch_ms: row.try_get("batch_ms").map_err(corrupt)?,
+                overdue_count: u64::try_from(overdue_count).unwrap_or(1).max(1),
+                oldest_cursor: row.try_get("oldest_cursor").map_err(corrupt)?,
+                newest_cursor: row.try_get("newest_cursor").map_err(corrupt)?,
+            });
+        }
+        Ok(results)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::SqliteDomainStore;
@@ -389,6 +674,48 @@ mod tests {
             .record_held_orchestration_wake(&authority, "delivery-none", 1)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unread_agent_deliveries_uses_indexes_without_table_scans() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let plan_sql = format!("EXPLAIN QUERY PLAN {}", super::UNREAD_AGENT_DELIVERIES);
+        let rows = sqlx::query(sqlx::AssertSqlSafe(plan_sql))
+            .bind(0_i64)
+            .bind(1_000_000_i64)
+            .bind(super::BATCH_WAKE_REASON)
+            .bind(super::QUIET_WAKE_REASON)
+            .bind(super::SUPERSEDED_WAKE_REASON)
+            .bind(super::REPLACED_WAKE_REASON)
+            .bind(super::WITHDRAWN_WAKE_REASON)
+            .bind(256_i64)
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+        let details: Vec<String> = rows
+            .into_iter()
+            .map(|row| sqlx::Row::get::<String, _>(&row, "detail"))
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|line| line
+                    .contains("USING INDEX workflow_interaction_deliveries_unacknowledged")),
+            "expected unacknowledged partial index in plan: {details:?}"
+        );
+        assert!(
+            details.iter().all(|line| !line.starts_with("SCAN ")
+                || line.contains("USING INDEX ")
+                || line.contains("USING COVERING INDEX ")
+                || line.starts_with("SCAN eligible")
+                || line.starts_with("SCAN ranked")
+                || line.starts_with("SCAN (")),
+            "unexpected full table scan in unread_agent_deliveries plan: {details:?}"
+        );
+        store.close().await;
     }
 }
 
