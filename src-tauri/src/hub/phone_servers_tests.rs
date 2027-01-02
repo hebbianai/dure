@@ -416,7 +416,7 @@ fn a_phone_removed_before_the_next_try_leaves_no_displaced_key_behind() {
         }
         f.turn(&Work::new(true));
         assert!(f.removed().waiting(PHONE).is_empty());
-        assert_eq!(f.removed().ids(), [aside.clone()]);
+        assert_eq!(f.removed().ids(), std::slice::from_ref(&aside));
         assert_eq!(f.state().removals, [aside]);
         f.cleanup(true);
         assert!(f.state().rows.is_empty() && f.removed().ids().is_empty());
