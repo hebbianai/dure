@@ -2678,7 +2678,7 @@ async function cmdEnvironmentDoctor(opts) {
 }
 
 async function environmentDependencies() {
-  const [{ backendReleaseDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { skillsDependency }] = await Promise.all([
+  const [{ backendDoctorDependencies }, { orchestrationIntegrationDependency }, lifecycleExtensions, { skillsDependency }] = await Promise.all([
     import("./lib/backend-release.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
     import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/skills-dependency.mjs"),
   ]);
@@ -2690,7 +2690,7 @@ async function environmentDependencies() {
       await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
     ),
     skillsDependency({ home: homedir() }),
-    await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
+    ...(await backendDoctorDependencies({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) })), appRootDependency(),
     lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
   ];
 }

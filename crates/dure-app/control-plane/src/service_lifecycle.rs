@@ -13,7 +13,7 @@ use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
 use tokio::task::JoinSet;
 
 use crate::agent_runtime_transition_apply::deferred::idle;
-use crate::backend_log::event::{BackgroundLoop, StartStep};
+use crate::backend_log::event::StartStep;
 use crate::hub_run_record::{EndingSignals, HubLaunch, HubRun};
 use crate::installation_identity::descriptor_records_installation;
 use crate::{generation_lock, previous_backend, private_record, replacement, start_gate};
@@ -24,17 +24,17 @@ use super::{
     BACKEND_ID, ControlPlaneError, MAX_ACTIVE_CONNECTIONS, MAX_ACTIVE_REQUESTS,
     MAX_ACTIVE_SUBSCRIPTIONS, MAX_ACTIVE_TURNS, SERVICE_DESCRIPTOR_SCHEMA_VERSION, ServeOptions,
     ServiceDescriptor, ServiceState, agent_conversation, agent_conversation_api,
-    agent_operation_lock, agent_runtime_recovery, assert_owner_directory,
-    assert_owner_regular_file, candidate_descriptor_path, control_plane_build_id,
-    descriptor_hmux_identity, descriptor_socket_path_is_valid, ensure_backend_root,
-    handle_connection, now_ms, owner_file, owner_store_file, provider_credential_profile,
-    provider_extension, random_generation, read_descriptor, read_replacement_intent,
-    resolve_control_plane_executable_identity, resolve_hmux_toolchain_identity, runtime_extension,
-    schedule_runtime, structured_provider_composition, structured_provider_runtime,
-    valid_generation, valid_replacement_direction, workflow_launch, workspace_git,
-    write_descriptor,
+    agent_operation_lock, assert_owner_directory, assert_owner_regular_file,
+    candidate_descriptor_path, control_plane_build_id, descriptor_hmux_identity,
+    descriptor_socket_path_is_valid, ensure_backend_root, handle_connection, now_ms, owner_file,
+    owner_store_file, provider_credential_profile, provider_extension, random_generation,
+    read_descriptor, read_replacement_intent, resolve_control_plane_executable_identity,
+    resolve_hmux_toolchain_identity, runtime_extension, structured_provider_composition,
+    structured_provider_runtime, valid_generation, valid_replacement_direction, workflow_launch,
+    workspace_git, write_descriptor,
 };
 
+pub(crate) mod background_loops;
 mod bound_socket;
 #[cfg(windows)]
 mod closed_home;
@@ -353,7 +353,7 @@ impl PreparedControlPlane {
         start.leave();
 
         let state = Arc::clone(&runtime.state);
-        let mut background_tasks = background_loops(&state);
+        let mut background_tasks = background_loops::start_all(&state);
         // These finish once the work left by the previous backend is done.
         background_tasks.spawn(crate::chat_host_move::run_loop(Arc::clone(&state)));
         background_tasks.spawn(replacement::finish(Arc::clone(&state)));
@@ -1005,6 +1005,7 @@ async fn prepare_control_plane(
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
         heavy_turns: Arc::new(crate::heavy_turn::HeavyTurns::load(&root)),
         storage_inspection: Default::default(),
+        background_loops: background_loops::BackgroundLoopHealth::for_runtime(),
         replacement: replacement::Replacement::of(replaced),
         stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
@@ -1022,118 +1023,12 @@ async fn prepare_control_plane(
     })
 }
 
-fn background_loops(state: &Arc<ServiceState>) -> JoinSet<()> {
-    let mut tasks = JoinSet::new();
-    macro_rules! start {
-        ($name:ident, $run:path) => {{
-            let state = Arc::clone(state);
-            tasks.spawn(supervise(BackgroundLoop::$name, async move || {
-                $run(Arc::clone(&state)).await
-            }));
-        }};
-    }
-    start!(DispatchDeadlines, crate::dispatch_deadlines::run_loop);
-    start!(InteractionWake, crate::interaction_wake::retry_loop);
-    start!(AgentRuntimeAtRest, crate::agent_runtime_at_rest::run_loop);
-    start!(AgentCompaction, crate::agent_compaction::run_loop);
-    start!(ChildResultDelivery, crate::child_result_delivery::run_loop);
-    start!(StorageWarning, crate::storage_warning::run_loop);
-    start!(FirstPrompt, crate::first_prompt::run_loop);
-    start!(PullRequests, crate::pull_requests::run_loop);
-    start!(PullRequestFollow, crate::pull_requests::follow::run_loop);
-    start!(PullRequestReview, crate::pull_requests::review::run_loop);
-    start!(AgentLifecycle, crate::agent_lifecycle::run_loop);
-    start!(Schedules, schedule_runtime::run_loop);
-    start!(AgentStartQueue, crate::agent_start_queue::run_loop);
-    start!(ScheduleLifecycle, schedule_runtime::lifecycle::run_loop);
-    start!(WorkflowGraph, crate::workflow_graph::runtime::run_loop);
-    start!(AgentRuntimeRecovery, agent_runtime_recovery::run);
-    start!(ManagedRehostRecovery, crate::managed_rehost_recovery::run);
-    start!(Idle, idle::run);
-    start!(ClientLinks, crate::client_link::keep_links);
-    start!(WorktreeTrust, prune_worktree_trust_hourly);
-    start!(ChatContinuation, agent_conversation::continuation::run);
-    tasks
-}
-
-/// Keep the loop and its wait in the same task so shutdown cancels either.
-/// Only a panic retries. A normal return ends the task.
-async fn supervise(task: BackgroundLoop, mut run: impl AsyncFnMut()) {
-    use futures_util::FutureExt;
-    use std::panic::AssertUnwindSafe;
-
-    const FIRST: Duration = Duration::from_secs(1);
-    const MAX: Duration = Duration::from_secs(60);
-    let mut delay = FIRST;
-    loop {
-        let started = tokio::time::Instant::now();
-        if AssertUnwindSafe(run()).catch_unwind().await.is_ok() {
-            return;
-        }
-        if started.elapsed() >= MAX {
-            delay = FIRST;
-        }
-        crate::backend_log::record(crate::backend_log::event::background_loop_panicked(
-            task, delay,
-        ));
-        tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(MAX);
-    }
-}
-
-/// Takes back the trust of worktrees removed outside Dure, and what the person
-/// took back in agy, at the backend's start and hourly.
-async fn prune_worktree_trust_hourly(state: Arc<ServiceState>) {
-    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
-    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        hourly.tick().await;
-        state.credential_profiles.prune_worktree_trust().await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_panicked_loop_restarts_and_stops_with_the_backend() {
-        for stop_during_backoff in [true, false] {
-            let mut tasks = JoinSet::new();
-            let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
-            let mut first = true;
-            tasks.spawn(supervise(BackgroundLoop::PullRequests, async move || {
-                started.send(()).unwrap();
-                assert!(!std::mem::take(&mut first), "first attempt failed");
-                std::future::pending::<()>().await;
-            }));
-            starts.recv().await.unwrap();
-            if !stop_during_backoff {
-                starts.recv().await.expect("loop did not restart");
-            }
-            tasks.shutdown().await;
-            assert_eq!(starts.recv().await, None);
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn retries_back_off_to_a_minute_and_reset_after_a_healthy_minute() {
-        let mut waits = Vec::new();
-        let mut since = tokio::time::Instant::now();
-        supervise(BackgroundLoop::Schedules, async || {
-            waits.push(since.elapsed().as_secs());
-            if waits.len() == 8 {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-            }
-            since = tokio::time::Instant::now();
-            assert!(waits.len() >= 9, "retry");
-        })
-        .await;
-        assert_eq!(waits, [0, 1, 2, 4, 8, 16, 32, 60, 1]);
-    }
 
     fn descriptor(
         root: &Path,
