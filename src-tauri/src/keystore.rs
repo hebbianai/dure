@@ -142,11 +142,21 @@ pub(crate) fn protects_teams() -> Result<bool, KeystoreError> {
             return Ok(choice);
         }
         // Only cache a known answer. A later request may try the system again.
-        let choice = platform::class() == Class::OsBound && protected::holds_access_group()?;
+        let choice = team_store(platform::class(), protected::holds_access_group())?;
         Ok(*PROTECTED.get_or_init(|| choice))
     }
     #[cfg(not(target_os = "macos"))]
     Ok(false)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn team_store(class: Class, group: Result<bool, KeystoreError>) -> Result<bool, KeystoreError> {
+    // A positive entitlement with an unverified signature is never a
+    // reason to read unprotected records.
+    match group? {
+        true if class != Class::OsBound => Err(KeystoreError::Unavailable),
+        held => Ok(held),
+    }
 }
 
 /// What the running build may use: decided when it was compiled, and by its
@@ -990,6 +1000,17 @@ mod tests {
         }
         let unknown = KeystoreClass::new("tpm_bound").unwrap();
         assert_eq!(Class::named(&unknown), None);
+    }
+
+    #[test]
+    fn a_failed_signature_or_group_lookup_never_selects_trial_records() {
+        let failed = Err(KeystoreError::Unavailable);
+        for class in [Class::OsBound, Class::OsUnbound] {
+            assert_eq!(team_store(class, failed), failed);
+            assert_eq!(team_store(class, Ok(false)), Ok(false));
+        }
+        assert_eq!(team_store(Class::OsUnbound, Ok(true)), failed);
+        assert_eq!(team_store(Class::OsBound, Ok(true)), Ok(true));
     }
 
     /// The group every protected call names is the one the release's

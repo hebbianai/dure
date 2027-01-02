@@ -257,7 +257,7 @@ describe("a window on Channels", () => {
 describe("the switch in Settings", () => {
 	it("does not ask for trial workspace names at window startup", async () => {
 		computer({ on: true, joined: false });
-		await open();
+		await open({ settings: false });
 		expect(mocks.invoke).toHaveBeenCalledWith("hub_team_space");
 		expect(mocks.invoke).not.toHaveBeenCalledWith("hub_team_trial_workspaces");
 	});

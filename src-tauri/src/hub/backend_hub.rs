@@ -467,15 +467,14 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         if protected == Some(false) || !(switch.offered || switch.on) {
             return Ok(status);
         }
-        if protected == Some(true)
-            && status.hub.features.iter().any(|s| s == TEAM_PROTECT)
-            && self.protect(false).await.is_ok()
-        {
-            return Ok(status);
-        }
-        // Protecting the team failed or the backend predates it. Stop
-        // the old link and keep the rest of the phone status usable.
-        if switch.on {
+        if status.hub.features.iter().any(|s| s == TEAM_PROTECT) {
+            // The backend closes the trial link under its lock. A lost
+            // reply must not overwrite the person's saved choice.
+            if protected == Some(true) && self.protect(false).await.is_ok() {
+                return Ok(status);
+            }
+        } else if switch.on {
+            // Older backends can only stop the old link.
             if let Ok(off) = self.team_link(false).await {
                 status = off;
             }
@@ -1004,6 +1003,28 @@ mod tests {
             let current = hub(&replies).team_status(choice).await.unwrap();
             assert_eq!(current.hub.features, ["host.v1"]);
         }
+    }
+
+    #[tokio::test]
+    async fn losing_the_protection_reply_preserves_the_choice_for_the_next_status() {
+        let mut active = status(json!({ "running": true, "registered": true }));
+        active["features"] = json!(["host.v1", "team_protect.v1", "team_link.v1"]);
+        let replies = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(active.clone()))
+            .then(
+                "phone_hub.team_protect",
+                Err(BackendHubError::failed(
+                    "backend_transport_unavailable",
+                    "lost",
+                )),
+            )
+            .then("phone_hub.status", Ok(active))
+            .then("phone_hub.team_protect", Ok(json!({ "organizations": [] })));
+        let hub = hub(&replies);
+        let first = hub.team_status(Some(true)).await.unwrap();
+        assert_eq!(first.hub.features, ["host.v1"]);
+        let next = hub.team_status(Some(true)).await.unwrap();
+        assert!(next.hub.features.iter().any(|s| s == "team_link.v1"));
     }
 
     #[tokio::test]
