@@ -7,10 +7,9 @@
 //! device certificate, so the host and every member can see it (contract D0,
 //! section 2).
 //!
-//! On macOS a build the system binds keys to keeps them in the account's
-//! login keychain, opened by its path. The default keychain is the person's
-//! to choose, and so any program of theirs can point it at a keychain it
-//! made.
+//! A bound macOS release with the app's access group keeps team keys and
+//! seals in the data-protection keychain. Other bound items stay in the
+//! login keychain by path, independent of the user's default keychain.
 //!
 //! A key is kept under a name made of this app home and the key's own public
 //! half. Two app homes on one account never look up each other's keys, and a
@@ -27,6 +26,12 @@ use dure_team::id::KeystoreClass;
 use dure_team::identity::PublicKey;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
+
+#[cfg(target_os = "macos")]
+mod protected;
+
+#[cfg(any(target_os = "macos", test))]
+const ACCESS_GROUP: &str = "8L5WFHS4F9.io.hebbian.ade";
 
 const SERVICE: &str = "io.hebbian.ade.team";
 
@@ -114,6 +119,8 @@ impl std::error::Error for KeystoreError {}
 pub(crate) enum Item<'a> {
     /// The seed of a key, named by its public half.
     Key(&'a PublicKey),
+    /// The app's own signing key uses the same name format, outside team storage.
+    AppKey(&'a PublicKey),
     /// The key and counter that seal one record at one generation
     /// (`seal.rs`). Each generation is a new item.
     Seal { record: &'a str, generation: u64 },
@@ -123,6 +130,20 @@ pub(crate) enum Item<'a> {
     Connection(&'a dure_app::app_sign_in::ConnectionIdV1),
     /// Account labels and grants. Alternate between two add-only slots.
     MailIndex(bool),
+}
+
+/// The active team store also selects the record directory and the hub's
+/// hosting mode. A keychain error never changes this process-wide choice.
+pub(crate) fn protects_teams() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static PROTECTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            platform::class() == Class::OsBound && protected::holds_access_group()
+        });
+        *PROTECTED
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 /// What the running build may use: decided when it was compiled, and by its
@@ -210,6 +231,7 @@ fn system_call<T>(
 pub struct Keystore {
     class: Class,
     place: Place,
+    protected_teams: bool,
     /// Stands for the app home in every key's name.
     home: String,
 }
@@ -253,7 +275,12 @@ impl Keystore {
             ),
             Class::OsUnbound | Class::File => (Class::File, Place::File(root.join("app-keys"))),
         };
-        Ok(Self { class, place, home })
+        Ok(Self {
+            class,
+            place,
+            home,
+            protected_teams: false,
+        })
     }
 
     pub(crate) fn choose(
@@ -275,14 +302,40 @@ impl Keystore {
             return Ok(Self {
                 class: Class::File,
                 place: Place::File(file_directory(&root)),
+                protected_teams: false,
                 home,
             });
         }
         Ok(Self {
             class: build.system,
             place: Place::System(platform::Store::new(build.system, build.bound_keychain)),
+            protected_teams: build.system == Class::OsBound && protects_teams(),
             home,
         })
+    }
+
+    /// Both stores have the same certificate class. Never use the class
+    /// alone to open records sealed by a different store.
+    pub(crate) fn protected(&self) -> bool {
+        self.protected_teams
+    }
+
+    fn team_place(&self) -> &Place {
+        #[cfg(target_os = "macos")]
+        if self.protected() {
+            static PROTECTED: Place = Place::System(platform::Store::Protected);
+            return &PROTECTED;
+        }
+        &self.place
+    }
+
+    fn place_for(&self, item: Item<'_>) -> &Place {
+        match item {
+            Item::Key(_) | Item::Seal { .. } => self.team_place(),
+            Item::AppKey(_) | Item::MailIndex(_) | Item::Connection(_) | Item::Kept(_) => {
+                &self.place
+            }
+        }
     }
 
     /// What this keystore declares in a device certificate.
@@ -305,7 +358,7 @@ impl Keystore {
     /// could read a secret written into it.
     pub(crate) fn add(&self, item: Item<'_>, secret: &[u8]) -> Result<(), KeystoreError> {
         let name = self.name(item);
-        match &self.place {
+        match self.place_for(item) {
             Place::System(store) => system_call(|| store.add(&name, secret)),
             Place::File(directory) => file::add(directory, &name, secret),
         }
@@ -313,7 +366,7 @@ impl Keystore {
 
     pub(crate) fn read(&self, item: Item<'_>) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
         let name = self.name(item);
-        match &self.place {
+        match self.place_for(item) {
             Place::System(store) => system_call(|| store.read(&name)),
             Place::File(directory) => file::read(directory, &name),
         }
@@ -323,7 +376,7 @@ impl Keystore {
     /// Deletes an item that is there: one that is not is `Missing`.
     pub(crate) fn delete(&self, item: Item<'_>) -> Result<(), KeystoreError> {
         let name = self.name(item);
-        match &self.place {
+        match self.place_for(item) {
             Place::System(store) => system_call(|| store.delete(&name)),
             Place::File(directory) => file::remove(directory, &name),
         }
@@ -341,7 +394,7 @@ impl Keystore {
     /// their names only. `None` from a store that can't list them.
     pub(crate) fn seals(&self) -> Result<Option<Vec<(String, u64)>>, KeystoreError> {
         let prefix = format!("{}.seal.", self.home);
-        let names = match &self.place {
+        let names = match self.team_place() {
             Place::System(store) => system_call(|| store.names(&prefix))?,
             Place::File(directory) => Some(file::names(directory, &prefix)?),
         };
@@ -358,7 +411,7 @@ impl Keystore {
 
     fn name(&self, item: Item<'_>) -> String {
         match item {
-            Item::Key(key) => format!("{}.{key}", self.home),
+            Item::Key(key) | Item::AppKey(key) => format!("{}.{key}", self.home),
             Item::Seal { record, generation } => {
                 format!("{}.seal.{record}.{generation}", self.home)
             }
@@ -487,20 +540,16 @@ mod platform {
     use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
     use security_framework::os::macos::keychain::SecKeychain;
 
-    use super::{Class, KeystoreError, SERVICE};
+    use security_framework_sys::base::{
+        errSecDuplicateItem as DUPLICATE_ITEM, errSecItemNotFound as ITEM_NOT_FOUND,
+    };
 
-    const DUPLICATE_ITEM: i32 = -25299;
-    const ITEM_NOT_FOUND: i32 = -25300;
+    use super::{protected, Class, KeystoreError, SERVICE};
 
     /// A release: Developer ID, this team, this app. An item's access list
     /// names the signature of the build that made it, so a build anybody can
     /// make again protects nothing.
-    const RELEASE: &str = concat!(
-        "identifier \"io.hebbian.ade\" and anchor apple generic",
-        " and certificate 1[field.1.2.840.113635.100.6.2.6]",
-        " and certificate leaf[field.1.2.840.113635.100.6.1.13]",
-        " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
-    );
+    const RELEASE: &str = dure_code_signature::released!("io.hebbian.ade");
 
     /// The keychain this build keeps its items in. Every call names it, so
     /// none follows a default another program set.
@@ -512,6 +561,7 @@ mod platform {
         /// The account's login keychain, by path. `None`: it was not found,
         /// and nothing is kept.
         Login(Option<PathBuf>),
+        Protected,
     }
 
     impl Store {
@@ -528,13 +578,16 @@ mod platform {
                 // Opening a path that holds no keychain succeeds, and every
                 // search in it then finds nothing.
                 Self::Login(Some(path)) if path.is_file() => SecKeychain::open(path),
-                Self::Login(_) => return Err(KeystoreError::Unavailable),
+                Self::Login(_) | Self::Protected => return Err(KeystoreError::Unavailable),
             }
             .map_err(|_| KeystoreError::Unavailable)
         }
 
         /// `keyring` updates an item it finds. This only ever adds one.
         pub(crate) fn add(&self, name: &str, secret: &[u8]) -> Result<(), KeystoreError> {
+            if matches!(self, Self::Protected) {
+                return protected::add(name, secret);
+            }
             self.keychain()?
                 .add_generic_password(SERVICE, name, secret)
                 .map_err(|error| match error.code() {
@@ -544,6 +597,9 @@ mod platform {
         }
 
         pub(crate) fn read(&self, name: &str) -> Result<Vec<u8>, KeystoreError> {
+            if matches!(self, Self::Protected) {
+                return protected::read(name);
+            }
             match self.keychain()?.find_generic_password(SERVICE, name) {
                 Ok((secret, _item)) => Ok(secret.to_vec()),
                 Err(error) if error.code() == ITEM_NOT_FOUND => Err(KeystoreError::Missing),
@@ -554,6 +610,9 @@ mod platform {
         /// The system's answer: `keyring` drops the status of the delete it
         /// makes.
         pub(crate) fn delete(&self, name: &str) -> Result<(), KeystoreError> {
+            if matches!(self, Self::Protected) {
+                return protected::delete(name);
+            }
             ItemSearchOptions::new()
                 .class(ItemClass::generic_password())
                 .keychains(&[self.keychain()?])
@@ -569,6 +628,9 @@ mod platform {
         /// The names of this service's items that begin with `prefix`. Only
         /// their attributes are read, which no access list guards.
         pub(crate) fn names(&self, prefix: &str) -> Result<Option<Vec<String>>, KeystoreError> {
+            if matches!(self, Self::Protected) {
+                return protected::names(prefix).map(Some);
+            }
             let found = ItemSearchOptions::new()
                 .class(ItemClass::generic_password())
                 .keychains(&[self.keychain()?])
@@ -913,6 +975,87 @@ mod tests {
         }
         let unknown = KeystoreClass::new("tpm_bound").unwrap();
         assert_eq!(Class::named(&unknown), None);
+    }
+
+    /// The group every protected call names is the one the release's
+    /// entitlements claim, beside the App ID it equals.
+    #[test]
+    fn the_access_group_is_the_one_the_release_is_entitled_to() {
+        let entitlements = include_str!("../macos-release.entitlements");
+        let value_of = |key: &str| {
+            let after = &entitlements[entitlements.find(&format!("<key>{key}</key>")).unwrap()..];
+            let start = after.find("<string>").unwrap() + "<string>".len();
+            after[start..start + after[start..].find("</string>").unwrap()].to_string()
+        };
+        assert_eq!(value_of("keychain-access-groups"), ACCESS_GROUP);
+        assert_eq!(value_of("com.apple.application-identifier"), ACCESS_GROUP);
+        assert_eq!(
+            entitlements.matches("<string>").count(),
+            3,
+            "one group only"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_organization_keys_and_seals_switch_stores() {
+        use dure_app::app_sign_in::ConnectionIdV1;
+        let (temp, _, _) = roots();
+        let mut store = Keystore::choose(
+            temp.path(),
+            None,
+            None,
+            Build {
+                debug: false,
+                system: Class::OsBound,
+                bound_keychain: None,
+            },
+        )
+        .unwrap();
+        let key = key(1);
+        let id = ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let team = [
+            Item::Key(&key),
+            Item::Seal {
+                record: "record",
+                generation: 1,
+            },
+        ];
+        let others = [
+            Item::AppKey(&key),
+            Item::Connection(&id),
+            Item::Kept("entry"),
+            Item::MailIndex(false),
+            Item::MailIndex(true),
+        ];
+        assert!(!store.protected());
+        assert!(team.iter().chain(&others).all(|item| matches!(
+            store.place_for(*item),
+            Place::System(platform::Store::Login(_))
+        )));
+        store.protected_teams = true;
+        assert!(team.iter().all(|item| matches!(
+            store.place_for(*item),
+            Place::System(platform::Store::Protected)
+        )));
+        assert!(others.iter().all(|item| matches!(
+            store.place_for(*item),
+            Place::System(platform::Store::Login(_))
+        )));
+        assert_eq!(store.name(Item::Key(&key)), store.name(Item::AppKey(&key)));
+        // Neither mode even opens the other directory's lock.
+        let team = temp.path().join("team");
+        let legacy = team.join("organizations");
+        let protected = team.join("organizations-protected");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&protected).unwrap();
+        let list = |store| crate::team::Organizations::new(temp.path(), store).list();
+        assert!(list(store.clone()).unwrap().is_empty());
+        assert!(protected.join(".lock").exists());
+        assert!(!legacy.join(".lock").exists());
+        store.protected_teams = false;
+        assert!(list(store).unwrap().is_empty());
+        assert!(legacy.join(".lock").exists());
     }
 
     #[test]

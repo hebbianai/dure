@@ -217,6 +217,9 @@ const HOST_HUB: &str = "host_hub.v1";
 /// ([`team_switch`]): the app shows the switch only then.
 pub(crate) const TEAM_LINK_CHOICE: &str = "team_link_choice.v1";
 
+/// The app may retire trial hosting before the person turns the link on.
+const TEAM_PROTECT: &str = "team_protect.v1";
+
 /// Listed beside [`FEATURES`] while the switch is on ([`TeamSwitch::on`]), so
 /// the team organizations' link may start here. The app shows the team space,
 /// and the ways into it, only then: one switch, so nothing shows that cannot
@@ -244,7 +247,7 @@ fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
         ]);
     }
     if switch.offered.is_some() {
-        features.push(TEAM_LINK_CHOICE);
+        features.extend([TEAM_LINK_CHOICE, TEAM_PROTECT]);
     }
     if switch.on() {
         features.extend([TEAM_LINK, TEAM_HOST]);
@@ -298,7 +301,7 @@ const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
 const UNSUPPORTED_ON_WINDOWS: &str = "unsupported_on_windows";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 21] = [
+pub(crate) const OPERATIONS: [&str; 22] = [
     STATUS,
     ENABLE,
     DISABLE,
@@ -317,6 +320,7 @@ pub(crate) const OPERATIONS: [&str; 21] = [
     team_ops::CREATE,
     team_ops::SEAL,
     team_ops::LIST,
+    team_ops::PROTECT,
     team_ops::FREEZE,
     team_ops::UNFREEZE,
     team_ops::DELETE,
@@ -1008,7 +1012,7 @@ impl PhoneHubService {
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         let answer = if team_ops::OPERATIONS.contains(&operation) {
-            team_ops::dispatch(hosting, operation, body).await
+            team_ops::dispatch(hosting, &self.team, operation, body).await
         } else {
             self.hub_operation(hosting, operation, body).await
         };
@@ -1091,7 +1095,7 @@ impl PhoneHubService {
     async fn refresh_team(&self, hosting: &mut Hosting) {
         let route = team_ops::route(&hosting.state);
         hosting.team.set_route(route.clone()).await;
-        let serving = route.filter(|_| hosting.switch.on());
+        let serving = route.filter(|_| hosting.switch.on() && !hosting.team.closed());
         if serving == hosting.team_route && hosting.team_link.status().running {
             return;
         }
@@ -1522,7 +1526,7 @@ impl PhoneHubService {
         let kept = Arc::new(KeptLayout::new(&directory));
         let alerts = AlertOwner::new(&directory);
         let team = Arc::new(TeamHost::open(
-            self.team.clone(),
+            self.team.selected(),
             &lock,
             team::system_clock(),
         ));

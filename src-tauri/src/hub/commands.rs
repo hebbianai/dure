@@ -121,6 +121,8 @@ pub struct HubTeamSpace {
     pub offered: bool,
     pub link: bool,
     pub hosted: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trial_workspaces: Vec<super::backend_hub::TrialWorkspace>,
     /// Why this computer can't found a workspace now, when the hub says so
     /// before it is asked: `route` while it has no relay, which the first phone
     /// that pairs gives it.
@@ -131,7 +133,7 @@ pub struct HubTeamSpace {
 #[tauri::command]
 pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace>, String> {
     let hub = super::backend_hub::BackendHub::local(&app)?;
-    let status = match super::team_switch::status(&app, &hub).await {
+    let status = match super::team_switch::status(&app, &hub, true).await {
         Ok(status) => status,
         // A backend without a phone hub has nothing of it.
         Err(super::backend_hub::BackendHubError::Unsupported) => {
@@ -140,24 +142,24 @@ pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace
         Err(_) => return Ok(None),
     };
     let relay = status.relay.endpoint.clone();
-    Ok(Some(
-        team_space_of(&status.hub.features, relay.as_deref(), |on| async move {
-            // Where the link may start, what a founding cut short left is
-            // finished or undone as the app comes up.
-            if on {
-                let settling = app.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    super::team_commands::settle(&settling);
-                })
-                .await;
-            }
-            // Sealed ones only: one being founded is no workspace yet.
-            hub.team_list().await.map_or(0, |listed| {
-                super::team_commands::hosted_of(&listed, &Default::default()).len()
+    let mut space = team_space_of(&status.hub.features, relay.as_deref(), |on| async move {
+        // Where the link may start, what a founding cut short left is
+        // finished or undone as the app comes up.
+        if on {
+            let settling = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                super::team_commands::settle(&settling);
             })
+            .await;
+        }
+        // Sealed ones only: one being founded is no workspace yet.
+        hub.team_list().await.map_or(0, |listed| {
+            super::team_commands::hosted_of(&listed, &Default::default()).len()
         })
-        .await,
-    ))
+    })
+    .await;
+    space.trial_workspaces = status.trial_workspaces;
+    Ok(Some(space))
 }
 
 /// The switch from what the hub lists, and only where it is on or offered
@@ -173,6 +175,7 @@ async fn team_space_of<F: std::future::Future<Output = usize>>(
     HubTeamSpace {
         offered,
         link: on,
+        trial_workspaces: Vec::new(),
         hosted: if on || offered { hosted(on).await } else { 0 },
         // The hub founds a workspace only once it has a relay for its members.
         hosting: (on && relay.is_none()).then_some("route"),
@@ -793,6 +796,7 @@ mod tests {
                 offered: false,
                 link: true,
                 hosted: 2,
+                trial_workspaces: Vec::new(),
                 hosting: None,
             }
         );
@@ -810,6 +814,7 @@ mod tests {
                 offered: true,
                 link: false,
                 hosted: 2,
+                trial_workspaces: Vec::new(),
                 hosting: None,
             }
         );

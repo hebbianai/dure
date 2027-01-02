@@ -266,6 +266,15 @@ impl PhoneHubRequests for &crate::dure_backend_transport::OneMachine {
     }
 }
 
+/// Display only. These names come from the retired host, never the old
+/// client records or their keys.
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrialWorkspace {
+    pub organization_id: dure_team::id::OrgId,
+    pub name: Option<String>,
+}
+
 /// `phone_hub.status`, and what `enable` and `start_over` answer.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -273,6 +282,8 @@ pub struct BackendHubStatus {
     /// What decides where the phones live.
     #[serde(flatten)]
     pub hub: BackendStatus,
+    #[serde(skip)]
+    pub trial_workspaces: Vec<TrialWorkspace>,
     /// It is a full Host's own hub, which no app is the screen of (#2247).
     #[serde(default)]
     pub host_hub: bool,
@@ -436,6 +447,43 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         Ok(status)
     }
 
+    /// Before enabling the link or showing a hosted workspace, stop the
+    /// trial host. The desktop alone knows its keychain entitlement.
+    pub(super) async fn team_status(
+        &self,
+        protected: bool,
+        list_trial: bool,
+    ) -> Result<BackendHubStatus, BackendHubError> {
+        let mut status = self.status().await?;
+        let switch = super::team_switch::TeamSwitch::of(&status.hub.features);
+        if !protected || !(switch.offered || switch.on) {
+            return Ok(status);
+        }
+        if status.hub.features.iter().any(|s| s == "team_protect.v1") {
+            #[derive(Deserialize)]
+            struct Retired {
+                organizations: Vec<TrialWorkspace>,
+            }
+            let retired: Retired = self
+                .call("phone_hub.team_protect", json!({"listTrial": list_trial}))
+                .await?;
+            status.trial_workspaces = retired.organizations;
+        } else {
+            // A backend that predates protected hosting can only stop the
+            // old link. Keep the phone hub usable while it awaits an update.
+            if switch.on {
+                status = self.team_link(false).await?;
+            }
+            status.hub.features.retain(|s| {
+                !matches!(
+                    s.as_str(),
+                    "team_link_choice.v1" | "team_link.v1" | "team_host.v1"
+                )
+            });
+        }
+        Ok(status)
+    }
+
     /// Turn team chat on or off for this computer. The answer is the status
     /// after it.
     pub async fn team_link(&self, on: bool) -> Result<BackendHubStatus, BackendHubError> {
@@ -476,6 +524,12 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     /// The team organizations this backend hosts, as `phone_hub.team_list`
     /// lists them. Only the app's native side asks it.
     pub async fn team_list(&self) -> Result<Vec<serde_json::Value>, BackendHubError> {
+        if crate::keystore::protects_teams() {
+            let status = self.team_status(true, false).await?;
+            if !super::team_switch::TeamSwitch::of(&status.hub.features).offered {
+                return Ok(Vec::new());
+            }
+        }
         #[derive(Deserialize)]
         struct Listed {
             organizations: Vec<serde_json::Value>,
@@ -851,6 +905,37 @@ mod tests {
 
     /// Asked through the operations the app's transport sends, as every one
     /// of these is (`script`).
+    #[tokio::test]
+    async fn only_the_protected_app_retires_trial_hosting_even_with_the_link_off() {
+        let mut choice = status(json!({ "running": false, "registered": false }));
+        choice["features"] = json!(["team_link_choice.v1", "team_protect.v1"]);
+        let trial = json!({ "organizationId": "org-test", "name": "Harbor" });
+        let replies = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(choice.clone()))
+            .then("phone_hub.status", Ok(choice))
+            .then("phone_hub.team_protect", Ok(json!({ "organizations": [trial] })));
+        let hub = hub(&replies);
+        let old = hub.team_status(false, true).await.unwrap();
+        assert!(old.trial_workspaces.is_empty());
+        let current = hub.team_status(true, true).await.unwrap();
+        assert_eq!(current.trial_workspaces[0].name.as_deref(), Some("Harbor"));
+        assert_eq!(replies.asked.lock().unwrap()[2].1, json!({"schemaVersion": 1, "listTrial": true}));
+    }
+
+    #[tokio::test]
+    async fn a_protected_app_stops_a_legacy_team_link_and_keeps_phone_features() {
+        let mut active = status(json!({ "running": true, "registered": true }));
+        active["features"] = json!(["host.v1", "team_link_choice.v1", "team_link.v1"]);
+        let mut off = active.clone();
+        off["features"] = json!(["host.v1", "team_link_choice.v1"]);
+        let replies = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(active))
+            .then("phone_hub.team_link", Ok(off));
+        let current = hub(&replies).team_status(true, false).await.unwrap();
+        assert_eq!(current.hub.features, ["host.v1"]);
+        assert_eq!(replies.asked.lock().unwrap()[1].1, json!({"schemaVersion": 1, "on": false}));
+    }
+
     #[tokio::test]
     async fn turning_team_chat_on_asks_the_hub_for_it() {
         let relay = json!({ "running": true, "registered": true });

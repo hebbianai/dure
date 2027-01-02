@@ -199,7 +199,7 @@ pub(crate) fn found(
         let _ = keys.forget();
         return Err(NotFounded::Kept);
     }
-    let created = hub.team_create(&json!({
+    let mut request = json!({
         "schemaVersion": 1,
         "clientId": founding.client_id,
         "name": founding.name,
@@ -208,7 +208,12 @@ pub(crate) fn found(
         "deviceKey": keys.device().to_string(),
         "deviceKind": founding.device_kind,
         "keystoreClass": keys.class(),
-    }));
+    });
+    // An older hub must not found this workspace among the trial's.
+    if client.organizations.keystore().protected() {
+        request["protected"] = json!(true);
+    }
+    let created = hub.team_create(&request);
     // Refused, nothing was founded. Unanswered, the hub may have founded one
     // this app never learns the id of: it deletes an unsealed organization
     // once its window passes. Either way only the keys are this app's to drop.

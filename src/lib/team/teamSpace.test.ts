@@ -43,6 +43,25 @@ describe("the team space's one switch", () => {
 		expect(mocks.invoke).toHaveBeenCalledWith("hub_team_space");
 	});
 
+	it("reads each trial workspace once without counting it as hosted or opening Channels", async () => {
+		const status = { offered: true, link: false, hosted: 0 };
+		const named = { organizationId: "org-pier", name: "Pier" };
+		const unnamed = { organizationId: "org-bay", name: null };
+		mocks.invoke.mockResolvedValueOnce({
+			...status,
+			trialWorkspaces: [
+				null, { name: "Unknown" }, { organizationId: "", name: "Invalid" },
+				{ ...named, name: null }, named, unnamed, named,
+			],
+		});
+		const space = await hubTeamSpace();
+		expect(space).toEqual({ ...status, trialWorkspaces: [named, unnamed] });
+		expect(space && channelsTabShown(space, 0)).toBe(false);
+		expect(mocks.invoke).toHaveBeenCalledOnce();
+		mocks.invoke.mockResolvedValueOnce({ ...status, trialWorkspaces: "invalid" });
+		expect(await hubTeamSpace()).toEqual(status);
+	});
+
 	it("is off without the link, and unknown when the hub cannot say", async () => {
 		mocks.invoke.mockResolvedValueOnce({ link: false, hosted: 0 });
 		expect(await hubTeamSpace()).toEqual({ offered: false, link: false, hosted: 0 });

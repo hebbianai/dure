@@ -17,6 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { listOf, t } from "@/lib/i18n";
 import type { TeamHostedWorkspace, TeamMember } from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { useTrialWorkspaceNotice } from "@/lib/team/flows/useTrialWorkspaceNotice";
 import {
 	WORKSPACE_ACTIONS,
 	type WorkspaceQuestion,
@@ -28,6 +29,7 @@ import {
 	workspaceSettingsRows,
 } from "@/lib/team/flows/workspaceFlows";
 import { teamSpace } from "@/lib/team/teamSpace";
+import type { TrialWorkspace } from "@/lib/team/teamSpaceSource";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
 import { cn } from "@/lib/utils";
@@ -392,6 +394,16 @@ function TeamChatSwitch({
 	);
 }
 
+function TrialWorkspaceNotice({ organizationId, name }: TrialWorkspace) {
+	const show = useTrialWorkspaceNotice(organizationId);
+	if (!show) return null;
+	return (
+		<p className="m-0 wrap-anywhere text-xs text-muted-foreground">
+			{t("team.flows.settings.trialWorkspace", { name: name ?? t("team.workspace.unnamed") })}
+		</p>
+	);
+}
+
 /** Settings → Workspaces: team chat's switch where it is offered, then every
  * workspace this app is in and every one this computer hosts, with their
  * members, leaving, removing, and the host's freeze, unfreeze and delete.
@@ -404,7 +416,11 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 			<PageTitle
 				title={t("team.flows.settings.title")}
 				desc={t("team.flows.settings.description")}
-			/>
+			>
+				{space?.trialWorkspaces?.map((workspace) => (
+					<TrialWorkspaceNotice key={workspace.organizationId} {...workspace} />
+				))}
+			</PageTitle>
 			{space?.offered && (
 				<TeamChatSwitch
 					on={space.link}

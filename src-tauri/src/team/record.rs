@@ -581,8 +581,15 @@ pub struct Organizations {
 
 impl Organizations {
     pub fn new(app_root: &Path, keystore: Keystore) -> Self {
+        // A trial record has no seal in the protected store. Do not read it
+        // or let it claim a workspace this device may join again.
+        let folder = if keystore.protected() {
+            "organizations-protected"
+        } else {
+            "organizations"
+        };
         Self {
-            directory: app_root.join("team").join("organizations"),
+            directory: app_root.join("team").join(folder),
             keystore,
         }
     }
