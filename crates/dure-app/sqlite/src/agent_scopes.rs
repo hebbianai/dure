@@ -6,7 +6,8 @@
 //! cards work across terminal Runs, Chat Agents, planned Runs, and restarts.
 
 use dure_app::{
-    AGENT_SCOPE_MAX_HISTORY_LIMIT, AGENT_SCOPE_SCHEMA_VERSION_V1, AgentIdV1, AgentScopeCardV1,
+    AGENT_SCOPE_MAX_ENCODED_CARD_BYTES, AGENT_SCOPE_MAX_HISTORY_LIMIT,
+    AGENT_SCOPE_MAX_HISTORY_PAGE_BYTES, AGENT_SCOPE_SCHEMA_VERSION_V1, AgentIdV1, AgentScopeCardV1,
     AgentScopeHistoryPageV1, AgentScopePutRequestV1, AgentScopeQuoteInputV1, AgentScopeQuoteV1,
     AgentScopeStore, DomainStoreErrorV1, DomainStoreFuture,
 };
@@ -225,6 +226,14 @@ async fn put_on(
 
     let stored_rev = stored_revision(&request.agent_id, revision)?;
     let encoded_record = encode(&record)?;
+    if encoded_record.len() > AGENT_SCOPE_MAX_ENCODED_CARD_BYTES {
+        return Err(DomainStoreErrorV1::InvalidRecord {
+            field: "scope",
+            reason: format!(
+                "encoded scope card must be at most {AGENT_SCOPE_MAX_ENCODED_CARD_BYTES} bytes"
+            ),
+        });
+    }
     sqlx::query(
         "INSERT INTO agent_scope_revisions (agent_id, revision, record_json) \
          VALUES (?1, ?2, ?3)",
@@ -274,7 +283,7 @@ async fn history_on(
         _ => 0,
     };
 
-    let mut rows = match before_revision {
+    let rows = match before_revision {
         Some(before) if before <= 1 => Vec::new(),
         Some(before) if i64::try_from(before).is_ok() => {
             let bound = i64::try_from(before).unwrap();
@@ -303,14 +312,21 @@ async fn history_on(
         .map_err(|error| map_sqlx("read_agent_scope_history", error))?,
     };
 
-    let has_more = rows.len() > limit as usize;
-    if has_more {
-        rows.truncate(limit as usize);
+    let mut revisions = Vec::new();
+    let mut page_bytes: usize = 0;
+    let mut has_more = false;
+    for source in rows {
+        let entry_bytes = source.len().saturating_add(1);
+        if revisions.len() >= limit as usize
+            || (!revisions.is_empty()
+                && page_bytes.saturating_add(entry_bytes) > AGENT_SCOPE_MAX_HISTORY_PAGE_BYTES)
+        {
+            has_more = true;
+            break;
+        }
+        revisions.push(decode(&source)?);
+        page_bytes = page_bytes.saturating_add(entry_bytes);
     }
-    let revisions = rows
-        .iter()
-        .map(|source| decode(source))
-        .collect::<Result<Vec<_>, _>>()?;
     let next_before_revision = has_more
         .then(|| revisions.last().map(|card| card.revision))
         .flatten();
@@ -573,5 +589,88 @@ mod tests {
         let rev4 = store.put_agent_scope(&req4, 12_000).await.unwrap();
         assert_eq!(rev4.owner_quotes[0].recorded_at_ms, 1_000);
         assert_eq!(rev4.owner_quotes[1].recorded_at_ms, 12_000);
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_encoded_card_and_paginates_large_history_by_byte_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let agent = AgentIdV1::new("agent-large-scope").unwrap();
+
+        // Fields stay within per-field raw byte caps, but JSON escaping pushes
+        // the encoded card past AGENT_SCOPE_MAX_ENCODED_CARD_BYTES (128 KiB).
+        let oversized = AgentScopePutRequestV1 {
+            schema_version: AGENT_SCOPE_SCHEMA_VERSION_V1,
+            agent_id: agent.clone(),
+            expected_revision: 0,
+            idempotency_key: "oversized-1".into(),
+            objective: "\"".repeat(15_000),
+            may_decide: vec!["\"".repeat(1_800); 16],
+            must_not_do: vec!["\"".repeat(1_800); 16],
+            owner_quotes: vec![],
+            change_note: None,
+        };
+        assert!(matches!(
+            store.put_agent_scope(&oversized, 1_000).await,
+            Err(DomainStoreErrorV1::InvalidRecord { field: "scope", .. })
+        ));
+
+        // Three large (~106 KiB) cards each fit under 128 KiB, so two exceed
+        // AGENT_SCOPE_MAX_HISTORY_PAGE_BYTES (192 KiB) and paginate cleanly.
+        let large_card = |expected_revision: u64, key: &str, label: &str| AgentScopePutRequestV1 {
+            schema_version: AGENT_SCOPE_SCHEMA_VERSION_V1,
+            agent_id: agent.clone(),
+            expected_revision,
+            idempotency_key: key.into(),
+            objective: format!("{label} {}", "a".repeat(10_000)),
+            may_decide: vec!["b".repeat(1_500); 16],
+            must_not_do: vec!["c".repeat(1_500); 16],
+            owner_quotes: vec![
+                AgentScopeQuoteInputV1 {
+                    text: "d".repeat(3_200),
+                    context: Some("owner note".into()),
+                    recorded_at_ms: None,
+                };
+                15
+            ],
+            change_note: Some(label.into()),
+        };
+
+        let rev1 = store
+            .put_agent_scope(&large_card(0, "big-1", "rev1"), 1_000)
+            .await
+            .unwrap();
+        let rev2 = store
+            .put_agent_scope(&large_card(1, "big-2", "rev2"), 2_000)
+            .await
+            .unwrap();
+        let rev3 = store
+            .put_agent_scope(&large_card(2, "big-3", "rev3"), 3_000)
+            .await
+            .unwrap();
+
+        let page1 = store.agent_scope_history(&agent, None, 50).await.unwrap();
+        assert_eq!(page1.current_revision, 3);
+        assert_eq!(page1.revisions, vec![rev3]);
+        assert!(page1.has_more);
+        assert_eq!(page1.next_before_revision, Some(3));
+
+        let page2 = store
+            .agent_scope_history(&agent, page1.next_before_revision, 50)
+            .await
+            .unwrap();
+        assert_eq!(page2.revisions, vec![rev2]);
+        assert!(page2.has_more);
+        assert_eq!(page2.next_before_revision, Some(2));
+
+        let page3 = store
+            .agent_scope_history(&agent, page2.next_before_revision, 50)
+            .await
+            .unwrap();
+        assert_eq!(page3.revisions, vec![rev1]);
+        assert!(!page3.has_more);
+        assert_eq!(page3.next_before_revision, None);
     }
 }

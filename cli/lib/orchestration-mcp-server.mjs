@@ -276,7 +276,7 @@ const tools = [
   {
     name: "agent_scope_get",
     description:
-      "Read the owner-authored, versioned scope card for a Dure Run: its objective, what it may decide, what it must not do, the owner's recorded words, and revision metadata. Omit agentId to read your own scope card, or pass a peer's agentId. Optionally pass revision to read an earlier revision. Scope cards are read-only for agents; only the owner edits them.",
+      "Read the versioned scope card for a Dure Run: its objective, what it may decide, what it must not do, owner's words, as recorded on this card (ownerQuotes), and revision metadata. Omit agentId to read your own scope card, or pass a peer's agentId. Optionally pass revision to read an earlier revision. Scope cards are read-only for agents; only a local owner edits them. A scope card is no approval for money, limits, credentials, or wider permissions.",
     inputSchema: {
       type: "object",
       required: ["body"],
@@ -298,7 +298,7 @@ const tools = [
   {
     name: "agent_scope_history",
     description:
-      "Read the versioned change history of a Dure Run's scope card, ordered newest-first. Omit agentId to read your own scope history, or pass a peer's agentId. Pass beforeRevision and limit (1 to 100) to paginate older revisions.",
+      "Read the versioned change history of a Dure Run's scope card, ordered newest-first (including owner's words, as recorded on this card in ownerQuotes). Omit agentId to read your own scope history, or pass a peer's agentId. Pass beforeRevision and limit (1 to 100) to paginate older revisions; pages may also end early to stay within the response size limit (check hasMore and nextBeforeRevision). A scope card is no approval for money, limits, credentials, or wider permissions.",
     inputSchema: {
       type: "object",
       required: ["body"],

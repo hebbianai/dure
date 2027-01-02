@@ -314,8 +314,11 @@ describe("dure runs scope", () => {
     expect(selfRes.text).toContain("Objective: Own area triage and feedback triage");
     expect(selfRes.text).toContain("May decide:");
     expect(selfRes.text).toContain("Must not do:");
-    expect(selfRes.text).toContain("Owner's words:");
+    expect(selfRes.text).toContain("Owner's words, as recorded on this card:");
     expect(selfRes.text).toContain("Change note: Initial charter");
+    expect(selfRes.text).toContain(
+      "Note: a scope card is no approval for money, limits, credentials, or wider permissions.",
+    );
 
     // Peer reading by name with --revision 1.
     const peerFixture = makeFixture({
@@ -536,6 +539,10 @@ describe("dure runs scope", () => {
     expect(historyRes.report.ok).toBe(true);
     expect(historyRes.text).toContain("scope card history (current revision 2, showing 1)");
     expect(historyRes.text).toContain("rev 2");
+    expect(historyRes.text).toContain("Owner's words, as recorded on this card (1):");
+    expect(historyRes.text).toContain(
+      "Note: a scope card is no approval for money, limits, credentials, or wider permissions.",
+    );
     expect(historyRes.text).toContain("Added feedback triage");
     expect(historyRes.text).toContain("--before-revision 2");
 
@@ -704,6 +711,17 @@ describe("dure runs scope", () => {
       }
       throw new Error(`unexpected method: ${envelope.method}`);
     });
+
+    // Tool descriptions explicitly state that scope cards grant no approval and frame quotes accurately.
+    const listed = await handleMcpRequest({ jsonrpc: "2.0", id: 0, method: "tools/list", params: {} });
+    for (const toolName of ["agent_scope_get", "agent_scope_history"]) {
+      const tool = listed.tools.find((entry) => entry.name === toolName);
+      expect(tool).toBeDefined();
+      expect(tool.description).toContain(
+        "A scope card is no approval for money, limits, credentials, or wider permissions.",
+      );
+      expect(tool.description).toContain("owner's words, as recorded on this card");
+    }
 
     // Self-read omits agentId -> MCP attaches caller from environment.
     const selfGet = await handleMcpRequest(

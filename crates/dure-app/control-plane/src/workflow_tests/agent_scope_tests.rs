@@ -363,8 +363,8 @@ async fn agents_cannot_edit_scope_cards_across_mcp_claims_remote_markers_or_proc
         "agent_scope_owner_only"
     );
 
-    // 5. Missing peer on Unix fails closed so persistent connections cannot bypass OS checks.
-    #[cfg(unix)]
+    // 5. Missing peer fails closed everywhere so persistent connections and
+    //    platforms without peer identity cannot bypass OS checks.
     assert_eq!(
         error_code(
             scope_request(
@@ -378,7 +378,23 @@ async fn agents_cannot_edit_scope_cards_across_mcp_claims_remote_markers_or_proc
         "agent_scope_owner_only"
     );
 
-    // 6. Person outside any managed agent session (pid 30 -> init 1) succeeds.
+    // 6. SSH gateway requests are refused even with no `by` and no `caller` claim.
+    assert_eq!(
+        error_code(
+            agent_scope::invoke(
+                &state,
+                agent_scope::PUT_OPERATION,
+                &put_body("ssh-gateway-peer"),
+                dure_app::AgentScopeWriterV1::Person,
+                Some(&person_peer),
+                true,
+            )
+            .await
+        ),
+        "agent_scope_owner_only"
+    );
+
+    // 7. Person outside any managed agent session (pid 30 -> init 1) succeeds.
     let saved = scope_request(
         &state,
         agent_scope::PUT_OPERATION,
@@ -438,6 +454,87 @@ async fn real_unix_socket_passes_peer_and_refuses_persistent_bypass_on_scope_put
         refused["error"]["code"], "agent_scope_owner_only",
         "{refused}"
     );
+
+    // An SSH gateway request (no `by` and no `caller`) is refused on the wire.
+    let gateway = test_request(
+        &state,
+        agent_scope::PUT_OPERATION,
+        &[AGENT_SCOPE_CAPABILITY_V1, "backend.transport.ssh_gateway"],
+        json!({
+            "schemaVersion": 1,
+            "agentId": lead,
+            "expectedRevision": 1,
+            "idempotencyKey": "socket-ssh-gateway",
+            "objective": "Remote SSH edit",
+        }),
+    );
+    let refused_gateway: Value =
+        serde_json::from_slice(&exchange_over_test_connection(Arc::clone(&state), &gateway).await)
+            .unwrap();
+    assert_eq!(
+        refused_gateway["error"]["code"], "agent_scope_owner_only",
+        "{refused_gateway}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn large_scope_history_pages_fit_under_cli_256kib_wire_limit() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let lead = "agent-large-wire-scope";
+
+    for rev in 0..3_u64 {
+        let saved = request_over_test_connection(
+            Arc::clone(&state),
+            agent_scope::PUT_OPERATION,
+            AGENT_SCOPE_CAPABILITY_V1,
+            json!({
+                "schemaVersion": 1,
+                "agentId": lead,
+                "expectedRevision": rev,
+                "idempotencyKey": format!("wire-big-{rev}"),
+                "objective": format!("rev {rev} {}", "a".repeat(10_000)),
+                "mayDecide": vec!["b".repeat(1_500); 16],
+                "mustNotDo": vec!["c".repeat(1_500); 16],
+                "ownerQuotes": vec![json!({ "text": "d".repeat(3_200), "context": "owner note" }); 15],
+            }),
+        )
+        .await;
+        assert_eq!(saved["result"]["scope"]["revision"], rev + 1, "{saved}");
+    }
+
+    let mut seen = Vec::new();
+    let mut before: Option<u64> = None;
+    loop {
+        let mut body = json!({ "schemaVersion": 1, "agentId": lead, "limit": 50 });
+        if let Some(cursor) = before {
+            body["beforeRevision"] = json!(cursor);
+        }
+        let req = test_request(
+            &state,
+            agent_scope::HISTORY_OPERATION,
+            &[AGENT_SCOPE_CAPABILITY_V1],
+            body,
+        );
+        let raw = exchange_over_test_connection(Arc::clone(&state), &req).await;
+        assert!(
+            raw.len() <= 256 * 1024,
+            "history wire response exceeded 256 KiB CLI limit: {} bytes",
+            raw.len()
+        );
+        let response: Value = serde_json::from_slice(&raw).unwrap();
+        let result = &response["result"];
+        for card in result["revisions"].as_array().unwrap() {
+            seen.push(card["revision"].as_u64().unwrap());
+        }
+        if !result["hasMore"].as_bool().unwrap() {
+            break;
+        }
+        before = Some(result["nextBeforeRevision"].as_u64().unwrap());
+    }
+    assert_eq!(seen, vec![3, 2, 1]);
 }
 
 #[cfg(unix)]
@@ -806,7 +903,7 @@ async fn chat_goal_continuation_includes_scope_card_and_handles_scope_edit() {
 
     // Without a scope card, continuation prompt omits the scope block.
     let plain = crate::structured_provider_runtime::goal::continuation_input(&goal, None);
-    assert!(!plain.contains("Authoritative scope card"));
+    assert!(!plain.contains("Scope card (revision"));
 
     // With scope card rev 1 saved, continuation prompt carries its rules.
     let scope1 = state
@@ -834,11 +931,15 @@ async fn chat_goal_continuation_includes_scope_card_and_handles_scope_edit() {
 
     let with_scope1 =
         crate::structured_provider_runtime::goal::continuation_input(&goal, Some(&scope1));
-    assert!(with_scope1.contains("Authoritative scope card (revision 1):"));
+    assert!(with_scope1.contains("Scope card (revision 1):"));
     assert!(with_scope1.contains("Updated objective including reassigned triage"));
     assert!(with_scope1.contains("Approve agent UI fixtures"));
     assert!(with_scope1.contains("Edit mobile code"));
+    assert!(with_scope1.contains("Owner's words, as recorded on this card:"));
     assert!(with_scope1.contains("\"You now own feedback triage too\" (owner chat)"));
+    assert!(with_scope1.contains(
+        "A scope card is no approval for money, limits, credentials, or wider permissions."
+    ));
 
     // Prepare a goal continuation turn at cursor (epoch-1, 0) with scope rev 1.
     let cursor = AgentTimelineCursorV1 { epoch, sequence: 0 };

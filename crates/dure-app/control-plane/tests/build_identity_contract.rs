@@ -120,6 +120,23 @@ fn the_apps_answer_is_asked_for_on_macos_and_linux() {
     }
 }
 
+/// Scope card writes require OS socket peer verification, so `agent_scope.v1`
+/// is advertised on macOS and Linux only.
+#[test]
+fn agent_scope_is_advertised_on_macos_and_linux_only() {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../cli/lib/control-plane-build-identity.json"
+    ))
+    .unwrap();
+    let identity = &manifest["identity"];
+    let cap = json!(dure_app::AGENT_SCOPE_CAPABILITY_V1);
+    assert!(!identity["capabilities"].as_array().unwrap().contains(&cap));
+    for (os, offered) in [("linux", true), ("macos", true), ("windows", false)] {
+        let own = identity["platformCapabilities"][os].as_array();
+        assert_eq!(own.is_some_and(|names| names.contains(&cap)), offered);
+    }
+}
+
 #[test]
 fn runtime_lifecycle_is_fully_advertised() {
     let capabilities = &control_plane_identity().capabilities;

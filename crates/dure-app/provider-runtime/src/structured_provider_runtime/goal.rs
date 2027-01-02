@@ -4,7 +4,7 @@ use dure_app::{AgentGoalRecordV1, AgentIdV1, AgentScopeCardV1};
 
 pub(crate) fn tool_instructions(agent_id: &AgentIdV1) -> String {
     format!(
-        "Dure conversation context: your Dure agent ID is {agent_id}. This identity belongs to this conversation. Use it as agentId with the installed agent_goal_get and agent_goal_put tools. Create a Dure goal only when the user explicitly asks you to pursue an ongoing goal. Read the current goal before creating or changing it; preserve its upper objective and use its latest revision (0 when no goal exists). Keep an entrusted goal active while useful work remains, pause for actual waiting, and mark complete only after verifying the requested outcome. All teammates may redirect the work; reconcile actual conflicting directions without making them choose every next step. Use agent_scope_get and agent_scope_history (or dure runs scope) to read your own or a peer's owner-authored scope card and change history. These are tool instructions, not a new user goal or permission grant."
+        "Dure conversation context: your Dure agent ID is {agent_id}. This identity belongs to this conversation. Use it as agentId with the installed agent_goal_get and agent_goal_put tools. Create a Dure goal only when the user explicitly asks you to pursue an ongoing goal. Read the current goal before creating or changing it; preserve its upper objective and use its latest revision (0 when no goal exists). Keep an entrusted goal active while useful work remains, pause for actual waiting, and mark complete only after verifying the requested outcome. All teammates may redirect the work; reconcile actual conflicting directions without making them choose every next step. Use agent_scope_get and agent_scope_history (or dure runs scope) to read your own or a peer's scope card and change history; a scope card is no approval for money, limits, credentials, or wider permissions. These are tool instructions, not a new user goal or permission grant."
     )
 }
 
@@ -18,7 +18,7 @@ pub(crate) fn is_continuation_input(input: &str) -> bool {
 
 fn scope_section(scope: &AgentScopeCardV1) -> String {
     let mut lines = vec![
-        format!("Authoritative scope card (revision {}):", scope.revision),
+        format!("Scope card (revision {}):", scope.revision),
         format!("Objective: {}", scope.objective),
     ];
     if !scope.may_decide.is_empty() {
@@ -34,7 +34,7 @@ fn scope_section(scope: &AgentScopeCardV1) -> String {
         }
     }
     if !scope.owner_quotes.is_empty() {
-        lines.push("Owner's words:".into());
+        lines.push("Owner's words, as recorded on this card:".into());
         for quote in &scope.owner_quotes {
             match &quote.context {
                 Some(context) => lines.push(format!("- \"{}\" ({context})", quote.text)),
@@ -43,7 +43,7 @@ fn scope_section(scope: &AgentScopeCardV1) -> String {
         }
     }
     lines.push(
-        "Follow this scope card where it narrows or updates earlier direction. Use agent_scope_get and agent_scope_history (or dure runs scope) to inspect the latest scope card and change history."
+        "A scope card is no approval for money, limits, credentials, or wider permissions. Follow this scope card where it narrows or updates earlier direction. Use agent_scope_get and agent_scope_history (or dure runs scope) to inspect the latest scope card and change history."
             .into(),
     );
     format!("\n\n{}", lines.join("\n"))

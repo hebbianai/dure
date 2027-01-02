@@ -271,6 +271,9 @@ function scopeCommandLine({ selector, backendId }, subaction, ...options) {
   ]);
 }
 
+const SCOPE_NO_APPROVAL_NOTE =
+  "Note: a scope card is no approval for money, limits, credentials, or wider permissions.";
+
 function formatIsoTime(ms) {
   if (!Number.isFinite(ms) || Math.abs(ms) > 8_640_000_000_000_000) return String(ms);
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/u, "Z");
@@ -305,11 +308,12 @@ export function formatScopeCard(scope, reference, { requestedRevision } = {}) {
     lines.push("Must not do:", ...scope.mustNotDo.map((item) => `  - ${item}`));
   }
   if (scope.ownerQuotes.length > 0) {
-    lines.push("Owner's words:", ...scope.ownerQuotes.map(formatQuoteLine));
+    lines.push("Owner's words, as recorded on this card:", ...scope.ownerQuotes.map(formatQuoteLine));
   }
   if (scope.changeNote) {
     lines.push(`Change note: ${scope.changeNote}`);
   }
+  lines.push(SCOPE_NO_APPROVAL_NOTE);
   if (reference.selector) {
     lines.push(`History: ${scopeCommandLine(reference, "history")}`);
   }
@@ -339,10 +343,11 @@ export function formatScopeHistory(history, reference) {
     }
     if (rev.ownerQuotes.length > 0) {
       lines.push(
-        `  Owner's words (${rev.ownerQuotes.length}): ${rev.ownerQuotes.map((q) => `"${q.text}"`).join("; ")}`,
+        `  Owner's words, as recorded on this card (${rev.ownerQuotes.length}): ${rev.ownerQuotes.map((q) => `"${q.text}"`).join("; ")}`,
       );
     }
   }
+  lines.push(SCOPE_NO_APPROVAL_NOTE);
   if (history.hasMore && history.nextBeforeRevision !== undefined && reference.selector) {
     lines.push(
       `More history: ${scopeCommandLine(reference, "history", "--before-revision", String(history.nextBeforeRevision))}`,

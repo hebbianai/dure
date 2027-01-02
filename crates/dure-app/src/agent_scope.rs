@@ -29,6 +29,14 @@ pub const AGENT_SCOPE_MAX_QUOTE_CONTEXT_BYTES: usize = 512;
 pub const AGENT_SCOPE_MAX_QUOTES_TOTAL_BYTES: usize = 64 * 1024;
 pub const AGENT_SCOPE_MAX_CHANGE_NOTE_BYTES: usize = 2 * 1024;
 pub const AGENT_SCOPE_MAX_IDEMPOTENCY_KEY_BYTES: usize = 160;
+/// Maximum JSON-encoded byte length of a single persisted scope card (128 KiB),
+/// accounting for JSON escaping and metadata so any single card fits comfortably
+/// within the CLI's 256 KiB backend response frame limit.
+pub const AGENT_SCOPE_MAX_ENCODED_CARD_BYTES: usize = 128 * 1024;
+/// Maximum combined JSON byte budget of scope cards returned in one history
+/// page (192 KiB), leaving headroom under the 256 KiB CLI transport limit for
+/// the backend envelope and capabilities list.
+pub const AGENT_SCOPE_MAX_HISTORY_PAGE_BYTES: usize = 192 * 1024;
 pub const AGENT_SCOPE_DEFAULT_HISTORY_LIMIT: u32 = 50;
 pub const AGENT_SCOPE_MAX_HISTORY_LIMIT: u32 = 100;
 /// Maximum JavaScript safe integer (`2^53 - 1`), ensuring stored timestamps

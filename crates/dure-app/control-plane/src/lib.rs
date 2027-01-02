@@ -4685,6 +4685,11 @@ pub(crate) async fn dispatch_authorized(
         agent_scope::GET_OPERATION
         | agent_scope::HISTORY_OPERATION
         | agent_scope::PUT_OPERATION => {
+            let via_gateway = request
+                .expected
+                .required_capabilities
+                .iter()
+                .any(|cap| cap == "backend.transport.ssh_gateway");
             boxed_operation(|| {
                 agent_scope::invoke(
                     state,
@@ -4692,6 +4697,7 @@ pub(crate) async fn dispatch_authorized(
                     &request.body,
                     dure_app::AgentScopeWriterV1::Person,
                     peer,
+                    via_gateway,
                 )
             })
             .await
@@ -5652,13 +5658,26 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     && (mail
                                         || request.operation == work_claim::PUT
                                         || request.operation == inbox_wake_policy::PUT
-                                        || request.operation == agent_scope::PUT_OPERATION
+                                        || (request.operation == agent_scope::PUT_OPERATION
+                                            && agent_process::is_still(
+                                                opened.as_ref(),
+                                                reader.get_ref(),
+                                            ))
                                         || request.operation == agent_scope::GET_OPERATION
                                         || request.operation == agent_scope::HISTORY_OPERATION
                                         || request.operation == "orchestration.invoke"
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        let scope_via_gateway = request.operation == agent_scope::PUT_OPERATION
+                            && (opened
+                                .as_ref()
+                                .is_some_and(|program| program.is_gateway_peer())
+                                || request
+                                    .expected
+                                    .required_capabilities
+                                    .iter()
+                                    .any(|cap| cap == "backend.transport.ssh_gateway"));
                         let app_writer = opened
                             .as_ref()
                             .filter(|program| {
@@ -5714,6 +5733,19 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         &request.request_id,
                                         &request.expected.required_capabilities,
                                     )
+                                    .await;
+                                }
+                                if request.operation == agent_scope::PUT_OPERATION {
+                                    return boxed_operation(|| {
+                                        agent_scope::invoke(
+                                            &dispatch_state,
+                                            &request.operation,
+                                            &request.body,
+                                            dure_app::AgentScopeWriterV1::Person,
+                                            peer.as_ref(),
+                                            scope_via_gateway,
+                                        )
+                                    })
                                     .await;
                                 }
                                 dispatch_authorized(

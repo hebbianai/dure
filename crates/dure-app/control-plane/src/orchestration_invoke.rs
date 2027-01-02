@@ -28,6 +28,7 @@ pub(crate) async fn invoke_orchestration(
                 &envelope.body,
                 dure_app::AgentScopeWriterV1::Agent,
                 peer,
+                false,
             )
             .await?
         }

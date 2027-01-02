@@ -102,24 +102,27 @@ All three require one.` },
 report launch progress.` },
     { about: ["show"], text: `For live Session observations use dure ls. Use the Session/workspace from show
 with dure read <session-id> --workspace ID or dure send <session-id> --workspace ID.` },
-    { about: ["scope"], text: `Scope reads or updates a Run's owner-authored, versioned scope card: its
-objective, what it may decide, what it must not do, the owner's recorded words,
-and its full revision history. It works for both terminal Runs and Chat agents
-and stays with the Agent across restarts, stops and handovers.` },
+    { about: ["scope"], text: `Scope reads or updates a Run's versioned scope card: its objective, what it may
+decide, what it must not do, owner's words as recorded on this card, and its
+full revision history. It works for both terminal Runs and Chat agents on macOS
+and Linux and stays with the Agent across restarts, stops and handovers. A scope
+card is no approval for money, limits, credentials, or wider permissions.` },
     { about: ["scope"], text: `Show and history are readable by the owner, the agent itself (omit <agent>
 inside an agent's own session or Chat tool shell), and any peer agent. Pass
 --revision N to show an earlier revision. History lists revisions newest-first
-with --before-revision N and --limit N (1 to 100).` },
-    { about: ["scope"], text: `Only the owner can edit a scope card with set; calls from an agent's session,
-Chat tool shell or MCP are refused with agent_scope_owner_only. Pass --file PATH
-(or - for stdin) with a JSON card, or combine flags: --objective TEXT,
---may-decide / --add-may-decide / --remove-may-decide / --clear-may-decide,
---must-not-do / --add-must-not-do / --remove-must-not-do / --clear-must-not-do,
---quote / --add-quote / --remove-quote / --clear-quotes (with optional
---quote-context TEXT for one quote), and --note TEXT for the revision history.
-Unmentioned fields carry forward from the current revision; --expected-revision
-guards against concurrent edits, and --idempotency-key requires
---expected-revision (without --add-* or --remove-* flags).` },
+with --before-revision N and --limit N (1 to 100), and may end a page early to
+stay within the response size limit.` },
+    { about: ["scope"], text: `Only a local owner on the backend's computer can edit a scope card with set;
+calls over SSH, from an agent's session, Chat tool shell or MCP are refused with
+agent_scope_owner_only. Pass --file PATH (or - for stdin) with a JSON card, or
+combine flags: --objective TEXT, --may-decide / --add-may-decide /
+--remove-may-decide / --clear-may-decide, --must-not-do / --add-must-not-do /
+--remove-must-not-do / --clear-must-not-do, --quote / --add-quote /
+--remove-quote / --clear-quotes (with optional --quote-context TEXT for one
+quote), and --note TEXT for the revision history. Unmentioned fields carry
+forward from the current revision; --expected-revision guards against concurrent
+edits, and --idempotency-key requires --expected-revision (without --add-* or
+--remove-* flags).` },
     { about: ["rename"], text: `Rename gives the Agent a name in plain words, such as "Phone messages": any
 language, one line cut at ${MAX_AGENT_NAME_CHARS} characters. The backend keeps
 it (givenName in --json). Its worktree, branch, ID and the handle its Run

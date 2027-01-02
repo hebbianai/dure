@@ -45,7 +45,6 @@
       "agent_mute.v1",
       "agent_name.v1",
       "agent_read.v1",
-      "agent_scope.v1",
       "agent_unfinished.v1",
       "agent_runtime.changes.v1",
       "agent_runtime.hand_off.v1",
@@ -276,6 +275,7 @@
     "platformCapabilities": {
       "macos": [
         "agent_runtime.pr_review.person_answer.v1",
+        "agent_scope.v1",
         "apps.relay.v1",
         "apps.server.v1",
         "backend.app_answers.v1",
@@ -286,6 +286,7 @@
         "account_usage.collect.codex.v1",
         "account_usage.collect.antigravity.v1",
         "account_usage.collect.grok.v1",
+        "agent_scope.v1",
         "apps.server.v1",
         "backend.app_answers.v1"
       ]

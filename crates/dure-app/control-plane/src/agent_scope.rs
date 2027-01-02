@@ -23,6 +23,7 @@ pub(crate) const PUT_OPERATION: &str = "agent_scope.put";
 // Refusal harm (access): letting an agent rewrite its own or a peer's scope card would grant itself authority or remove owner limits.
 const OWNER_ONLY_CODE: &str = "agent_scope_owner_only";
 const OWNER_ONLY_MESSAGE: &str = "Only the owner can edit a Run's scope card. Agents may read their own and peer scope cards, but cannot modify them.";
+const GATEWAY_REFUSAL_MESSAGE: &str = "Scope cards can only be edited locally on the backend's computer, not through the SSH gateway.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,6 +81,10 @@ fn owner_only() -> BackendDispatchError {
     BackendDispatchError::terminal(OWNER_ONLY_CODE).with_message(OWNER_ONLY_MESSAGE)
 }
 
+fn gateway_refused() -> BackendDispatchError {
+    BackendDispatchError::terminal(OWNER_ONLY_CODE).with_message(GATEWAY_REFUSAL_MESSAGE)
+}
+
 async fn resolve_read_agent_id(
     state: &ServiceState,
     explicit: Option<AgentIdV1>,
@@ -130,11 +135,10 @@ async fn caller_is_agent(
             agent_process::is_live_agent_session_descendant(state, &peer.0).await,
             Ok(false)
         ),
-        // On Unix, single-request local socket connections supply a verified
-        // peer process; refuse persistent/unverified connections so an agent
-        // cannot bypass the OS ancestry check. Windows named pipes do not yet
-        // report peer identity and rely on the route/claim checks above.
-        None => cfg!(unix),
+        // Refuse whenever the socket peer cannot be verified (persistent
+        // connections, platforms without peer identity such as Windows, or
+        // exited peers) so unverified callers can never edit scope cards.
+        None => true,
     }
 }
 
@@ -144,6 +148,7 @@ pub(crate) async fn invoke(
     body: &Value,
     writer: AgentScopeWriterV1,
     peer: Option<&agent_process::Peer>,
+    via_gateway: bool,
 ) -> Result<Value, BackendDispatchError> {
     match operation {
         GET_OPERATION => {
@@ -199,6 +204,9 @@ pub(crate) async fn invoke(
         PUT_OPERATION => {
             if writer == AgentScopeWriterV1::Agent {
                 return Err(owner_only());
+            }
+            if via_gateway {
+                return Err(gateway_refused());
             }
             let request: PutBodyV1 =
                 serde_json::from_value(body.clone()).map_err(|_| invalid_request())?;
