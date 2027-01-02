@@ -17,10 +17,6 @@
  * here would have let the two drift, and a sheet that sits two pixels
  * differently from its sibling reads as a bug in the one you happen to see
  * second.
- *
- * The branch switcher and the reviewer sheet that used to live here left with
- * the rest of the git surface (2026-09-04): this screen is the changes and a
- * commit, nothing more.
  */
 
 import { element, sheetShell } from "./dom";

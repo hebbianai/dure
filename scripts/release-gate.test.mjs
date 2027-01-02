@@ -234,6 +234,7 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
       "scripts/qa/fake-provider/claude",
       "scripts/qa/fake-provider/dure-qa-fake-provider-common.sh",
       "scripts/native/keychain-access-probe.c",
+      "scripts/native/keychain-access-probe.m",
       "scripts/lib/release-cargo-workspaces.json",
       "package.json",
       "pnpm-lock.yaml",
@@ -287,6 +288,7 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
     expect(scripts).toContain("scripts/qa/macos-process-windows.swift");
     expect([...modules.keys()]).toContain("scripts/lib/release-gate.mjs");
     expect([...modules.keys()]).toContain("scripts/native/keychain-access-probe.c");
+    expect([...modules.keys()]).toContain("scripts/native/keychain-access-probe.m");
 
     const actual = [...new Set([...workflows, ...scripts, ...modules.keys()])].sort();
     const listed = [...RELEASE_TOOLING_WORKFLOW_FILES];

@@ -990,35 +990,10 @@ fn git_exec_bounded(path: String, args: Vec<String>, timeout_ms: u64) -> gitx::E
     gitx::exec_bounded(&path, &args, timeout_ms)
 }
 
-/// 이 브랜치에 열린 리뷰. 폰의 Pull Request 탭이 읽는다.
+/// The desktop team view reads the pull request for this branch.
 #[tauri::command(async)]
 fn agent_pull_request(path: String, branch: String) -> forge::ForgeReview {
     forge::review(&path, &branch)
-}
-
-/// 이 브랜치에 리뷰를 연다.
-///
-/// 폰이 일으킬 수 있는 첫 **바깥으로 나가는** 일이다 — 브랜치를 밀고 다른
-/// 사람이 보는 리뷰를 만든다. 그래서 argv 는 여기 고정이고 폰이 주는 것은 제목,
-/// 본문, 초안 여부 셋뿐이다. 브랜치와 저장소는 워크트리에서 온다.
-#[tauri::command(async)]
-fn agent_pull_request_create(
-    path: String,
-    branch: String,
-    title: String,
-    body: String,
-    draft: bool,
-) -> forge::ForgeReview {
-    forge::create_review(&path, &branch, &title, &body, draft)
-}
-
-/// 기준 브랜치 이후의 커밋들. 폰의 커밋 탭이 읽는다.
-#[tauri::command(async)]
-fn agent_commits(
-    path: String,
-    base_ref: Option<String>,
-) -> Result<Vec<dure_source_control::Commit>, String> {
-    diff::agent_commits(&path, base_ref.as_deref())
 }
 
 /// 워크트리의 fork-point(기본 브랜치와의 merge-base) 대비 파일별 numstat.
@@ -1027,48 +1002,13 @@ fn agent_diff_stat(path: String, base_ref: Option<String>) -> Result<diff::Agent
     diff::agent_diff_stat(&path, base_ref.as_deref())
 }
 
-/// 리뷰를 부탁할 만한 사람들, 최근 함께 일한 순.
-#[tauri::command(async)]
-fn agent_reviewer_candidates(path: String) -> Option<Vec<forge::Reviewer>> {
-    forge::reviewer_candidates(&path)
-}
-
-/// 이 리뷰의 리뷰어를 바꾼다. 더할 사람과 뺄 사람만.
-#[tauri::command(async)]
-fn agent_set_reviewers(
-    path: String,
-    number: u64,
-    add: Vec<String>,
-    remove: Vec<String>,
-) -> Result<(), dure_source_control::forge::ForgeUnavailable> {
-    forge::set_reviewers(&path, number, &add, &remove)
-}
-
-/// 커밋 하나의 본문과 바뀐 파일들. 폰이 커밋 목록의 한 줄을 눌렀을 때 온다.
-#[tauri::command(async)]
-fn agent_commit_detail(
-    path: String,
-    commit: String,
-) -> Result<diff::AgentCommitDetail, String> {
-    diff::agent_commit_detail(&path, &commit)
-}
-
-/// 폰이 부탁한 저장소 변경. 무엇이 허용되는지는 `scm_write.rs` 가 정한다.
-///
-/// 명령 하나에 닫힌 갈래 하나. 넷으로 나누면 각각의 인증·검증 자리가 넷이 되고,
-/// 그중 하나에서 검사를 빠뜨려도 나머지 셋은 멀쩡해 보인다.
+/// Commit or discard the files selected on a paired phone.
 #[tauri::command(async)]
 fn agent_scm_write(
     path: String,
     action: scm_write::Action,
 ) -> Result<scm_write::Receipt, String> {
     scm_write::apply(&path, &action)
-}
-
-/// 이 저장소의 브랜치들. 전환 시트가 열릴 때 한 번 읽는다.
-#[tauri::command(async)]
-fn agent_branches(path: String) -> Result<Vec<scm_write::BranchRow>, String> {
-    scm_write::branches(&path)
 }
 
 /// 파일 하나의 패치. 폰이 목록에서 한 줄을 눌렀을 때 온다.
@@ -2812,15 +2752,9 @@ pub fn run() {
             dictation_diagnostics::read_dictation_diagnostics,
             error_report::save_error_report_bundle,
             agent_pull_request,
-            agent_pull_request_create,
-            agent_commits,
             agent_diff_stat,
             agent_file_diff,
-            agent_commit_detail,
-            agent_reviewer_candidates,
-            agent_set_reviewers,
             agent_scm_write,
-            agent_branches,
             diff_review_store::diff_review_target,
             diff_review_store::diff_review_target_create,
             diff_review_store::diff_review_target_record,

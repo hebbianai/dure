@@ -13,6 +13,7 @@
  * and asks to forget the Host.
  * `?code=every-server|one-failed|several-failed` pairs with a computer, then reads
  * the servers that arrived with its next list.
+ * `?code=read-failed` cannot read the saved computers and has no SSH servers.
  */
 import "../src/styles.css";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -87,7 +88,9 @@ mockIPC((command, args) => {
   switch (command) {
     case "list_servers": return { version: 3, servers: listed ? servers.slice(failed) : [] };
     case "take_session_census": return [];
-    case "hub_list": return paired ? [computer, ...(code === "forget-host" ? [pairedHost] : [])] : [];
+    case "hub_list":
+      if (code === "read-failed") throw new Error("storage file is unreadable");
+      return paired ? [computer, ...(code === "forget-host" ? [pairedHost] : [])] : [];
     case "hub_open":
       if (!serverCase) throw unlisted;
       listed = true;
@@ -155,7 +158,7 @@ if (code === "forget-host") {
   await tapUntil(".home__settings", '.settings__row[data-row="computers"]');
   await tapUntil('.settings__row[data-row="computers"]', ".host-settings__forget");
   await tapUntil(`.host-settings__forget[data-id="${CSS.escape(pairedHost.id)}"]`, ".confirm-dialog");
-} else if (code) {
+} else if (code && code !== "read-failed") {
   (await drawn(".first-run__paste")).click();
   (await drawn<HTMLTextAreaElement>(".paste__payload")).value = PASTED[code] ?? "dure-hub:4?o=qa";
   (await drawn(".paste__submit")).click();

@@ -551,12 +551,7 @@ fn list_sessions_at(
 
 /// How long one box gets to answer what version control says about a session.
 ///
-/// Longer than a listing's because the box may spend its own budget inside the
-/// reader — five seconds there for the two local reads, twelve for the one that
-/// also asks the code host, plus the handshake and the Observer read that
-/// resolves the directory. Twelve is chosen on the box so that the slowest
-/// answer still finishes inside this, and the thing that gives up is the box,
-/// which can say why, rather than this watchdog, which cannot.
+/// Allow time for the handshake, session lookup and Git reads on the box.
 pub const DEFAULT_SOURCE_CONTROL_BUDGET: Duration = Duration::from_secs(20);
 
 /// Asks one box what version control says about one session.
@@ -571,7 +566,6 @@ pub fn source_control_status_within(
     request_id: &str,
     session_id: &str,
     workspace_id: &str,
-    want: source_control::Want,
     budget: Duration,
 ) -> Result<source_control::SourceControlDocument, RelayError> {
     let started = Instant::now();
@@ -584,7 +578,7 @@ pub fn source_control_status_within(
         budget.saturating_sub(started.elapsed()),
     );
 
-    let request = source_control::request(request_id, session_id, workspace_id, want);
+    let request = source_control::request(request_id, session_id, workspace_id);
     let request_failure = halves.writer.write_frame(&request).err();
 
     let answer = source_control::read(&mut halves.reader, FrameLimits::default().max_frame_bytes);

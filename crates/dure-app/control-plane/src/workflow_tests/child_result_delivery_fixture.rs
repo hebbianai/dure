@@ -175,6 +175,39 @@ fn report_child_at(
     .unwrap();
 }
 
+pub(super) fn report_quiet_child(
+    state: &ServiceState,
+    host: &AgentCheckpointBindingAuthorityV1,
+    since: i64,
+) {
+    report_child_at(state, host, "4", "ready", "working", ("none", None), "0");
+    rewrite_report(state, host, |session| {
+        session["provider_process"] = json!({"process_id":1234});
+        session["agentRuntimeState"]["quiet_since_unix_ms"] = json!(since);
+    });
+}
+
+pub(super) async fn quiet_pass(state: &ServiceState, deliveries: &mut ChildResultDeliveries) {
+    crate::agent_runtime_transition_apply::left_work::QUIET_WAIT
+        .scope(Some(false), child_result_delivery::tick(state, deliveries))
+        .await
+        .unwrap();
+}
+
+fn rewrite_report(
+    state: &ServiceState,
+    host: &AgentCheckpointBindingAuthorityV1,
+    change: impl FnOnce(&mut Value),
+) {
+    let path = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", host.binding.session_id));
+    let mut session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(&mut session);
+    fs::write(path, session.to_string()).unwrap();
+}
+
 /// The Host pass reads the child's Host through the fixture's probe batch:
 /// what the Host reports now, or nothing when its Host does not answer.
 pub(super) async fn host_pass_reads_child(
@@ -944,18 +977,12 @@ impl BusyLead {
     }
 
     fn rewrite_report(&self, state: &ServiceState, child: usize, change: impl FnOnce(&mut Value)) {
-        let path = state.hmux_identity.discovery_root.join(format!(
-            "session-{}.json",
-            self.children[child].binding.session_id
-        ));
-        let mut session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        change(&mut session);
-        fs::write(path, session.to_string()).unwrap();
+        rewrite_report(state, &self.children[child], change);
     }
 
     /// What waits in the lead's queue: each input's ID and the start of its
     /// text.
-    async fn queue(&self, state: &ServiceState) -> Vec<(String, String)> {
+    pub(super) async fn queue(&self, state: &ServiceState) -> Vec<(String, String)> {
         state
             .store
             .read_queued_agent_turns(&self.lead.binding.interaction_session_id, 0)
