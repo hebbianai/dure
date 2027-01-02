@@ -3,6 +3,7 @@ use super::*;
 pub(crate) async fn invoke_orchestration(
     state: &ServiceState,
     envelope: OrchestrationInvokeBody,
+    peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
     if envelope.api_version != ORCHESTRATION_API_VERSION || !valid_token(&envelope.method) {
         return Err("orchestration_request_invalid".into());
@@ -15,6 +16,19 @@ pub(crate) async fn invoke_orchestration(
                 &method,
                 &envelope.body,
                 dure_app::AgentGoalWriter::Agent,
+            )
+            .await?
+        }
+        crate::agent_scope::GET_OPERATION
+        | crate::agent_scope::HISTORY_OPERATION
+        | crate::agent_scope::PUT_OPERATION => {
+            crate::agent_scope::invoke(
+                state,
+                &method,
+                &envelope.body,
+                dure_app::AgentScopeWriterV1::Agent,
+                peer,
+                false,
             )
             .await?
         }

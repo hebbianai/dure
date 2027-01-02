@@ -6,7 +6,7 @@ import { FOLLOW_PR_HELP } from "./run-pull-requests.mjs";
 const follow = ["follow-pr", "follow-checks"];
 const form = (name, args, ...more) => ({ name, usage: [`dure runs ${name} ${args}`, ...more] });
 
-const byAgent = ["show", "open", "resume", "move", "switch-account", "rename", "recovery",
+const byAgent = ["show", "scope", "open", "resume", "move", "switch-account", "rename", "recovery",
   ...follow, "keep-awake", "lifecycle", "response", "compact", "handover", "review"];
 
 export const RUNS_COMMANDS = Object.freeze({
@@ -15,6 +15,10 @@ export const RUNS_COMMANDS = Object.freeze({
   rows: [
     form("list", "[--cursor CURSOR] [--backend ID] [--json]"),
     form("show", "<agent> [--backend ID] [--redact [--project ID] | --json]"),
+    form("scope", "[show] [<agent>] [--revision N] [--backend ID] [--json]"),
+    form("scope", "history [<agent>] [--before-revision N] [--limit N] [--backend ID] [--json]"),
+    form("scope", "set <agent> (--file PATH | --objective TEXT | ...edit flags)",
+      "                  [--note TEXT] [--expected-revision N] [--idempotency-key KEY] [--backend ID] [--json]"),
     form("rename", "<agent> NAME [--backend ID] [--json]"),
     form("open", "<agent> --space ID|NAME [--backend ID] [--json]"),
     form("resume", "<agent> [--permission-override require_approvals|auto_edit|bypass_approvals]",
@@ -77,7 +81,8 @@ the backend reports it. The pullRequests field in --json keeps the last known
 checks even after a close or merge. List and show report what became of a held
 first prompt (firstPrompt in JSON). They print the name a person or agent gave
 (givenName in --json).` },
-    { about: ["show"], text: `Show reads the current runtime selection. If the backend keeps manager links,
+    { about: ["show"], text: `Show reads the current runtime selection and, when set, summarizes the Run's
+scope card (scope in --json). If the backend keeps manager links,
 it shows the manager a person chose or, by default, the parent the Run recorded
 (managerLink and manager in --json). It says when the agent was last started
 and what started it, where its backend records that
@@ -97,6 +102,27 @@ All three require one.` },
 report launch progress.` },
     { about: ["show"], text: `For live Session observations use dure ls. Use the Session/workspace from show
 with dure read <session-id> --workspace ID or dure send <session-id> --workspace ID.` },
+    { about: ["scope"], text: `Scope reads or updates a Run's versioned scope card: its objective, what it may
+decide, what it must not do, owner's words as recorded on this card, and its
+full revision history. It works for both terminal Runs and Chat agents on macOS
+and Linux and stays with the Agent across restarts, stops and handovers. A scope
+card is no approval for money, limits, credentials, or wider permissions.` },
+    { about: ["scope"], text: `Show and history are readable by the owner, the agent itself (omit <agent>
+inside an agent's own session or Chat tool shell), and any peer agent. Pass
+--revision N to show an earlier revision. History lists revisions newest-first
+with --before-revision N and --limit N (1 to 100), and may end a page early to
+stay within the response size limit.` },
+    { about: ["scope"], text: `Only a local owner on the backend's computer can edit a scope card with set;
+calls over SSH, from an agent's session, Chat tool shell or MCP are refused with
+agent_scope_owner_only. Pass --file PATH (or - for stdin) with a JSON card, or
+combine flags: --objective TEXT, --may-decide / --add-may-decide /
+--remove-may-decide / --clear-may-decide, --must-not-do / --add-must-not-do /
+--remove-must-not-do / --clear-must-not-do, --quote / --add-quote /
+--remove-quote / --clear-quotes (with optional --quote-context TEXT for one
+quote), and --note TEXT for the revision history. Unmentioned fields carry
+forward from the current revision; --expected-revision guards against concurrent
+edits, and --idempotency-key requires --expected-revision (without --add-* or
+--remove-* flags).` },
     { about: ["rename"], text: `Rename gives the Agent a name in plain words, such as "Phone messages": any
 language, one line cut at ${MAX_AGENT_NAME_CHARS} characters. The backend keeps
 it (givenName in --json). Its worktree, branch, ID and the handle its Run
