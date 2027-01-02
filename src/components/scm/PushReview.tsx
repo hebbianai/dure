@@ -40,7 +40,11 @@ function PushDialog({ warning, force, changed, checking, answer }: Question & {
                       ? t(warning.count === 1 ? "scm.push.uncheckedOne" : "scm.push.uncheckedMany", named(warning))
                       : t(warning.count === 1 ? "scm.push.one" : "scm.push.many", named(warning))}
                   </p>
-                  <p>{t(warning.visibility === "unknown" ? "scm.push.unknown" : "scm.push.public")}</p>
+                  <p>
+                    {t(warning.visibility === "unknown"
+                      ? "scm.push.unknown"
+                      : warning.historyUnchecked ? "scm.push.uncheckedPublic" : "scm.push.public")}
+                  </p>
                   <p>{t("scm.push.next")}</p>
                 </>
               )}

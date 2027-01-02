@@ -159,6 +159,8 @@ describe("Git panel push review", () => {
     expect(dialog.textContent).toContain("Dure couldn't check whether");
     expect(dialog.textContent).toContain("this repository's history");
     expect(dialog.textContent).not.toContain("history yet");
+    expect(dialog.textContent).toContain(t("scm.push.uncheckedPublic"));
+    expect(dialog.textContent).not.toContain(t("scm.push.public"));
     for (const id of commits) expect(dialog.textContent).toContain(id.slice(0, 8));
     fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
     expect(mocks.gitExec).not.toHaveBeenCalled();
