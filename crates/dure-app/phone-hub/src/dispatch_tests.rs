@@ -587,7 +587,7 @@ fn catalog_and_personal_recent_notify_alert_wake_observer_with_pre_read_timestam
     use crate::permission::Asks;
     use crate::personal::PersonalBackend;
     use crate::test_hub::BOX_ID;
-    use dure_hub_protocol::catalog::read_catalog;
+    use dure_hub_protocol::catalog;
     use dure_hub_protocol::personal::{
         self as personal_wire, PersonalKind, PersonalQuery, PersonalRange, RecentAfter,
     };
@@ -666,7 +666,7 @@ fn catalog_and_personal_recent_notify_alert_wake_observer_with_pre_read_timestam
     // 1. Catalog read notifies `phone_read_catalog` with a timestamp from before reply completion.
     let before_catalog = Instant::now();
     let mut tls = hub.ask(HubRequest::Catalog);
-    let _catalog = read_catalog(&mut tls).unwrap();
+    let _catalog = catalog::read(&mut tls).unwrap();
     let after_catalog = Instant::now();
     drop(tls);
     // Allow dispatch thread to finish calling `phone_read_catalog`.

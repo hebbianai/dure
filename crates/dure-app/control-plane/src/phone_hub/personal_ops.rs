@@ -987,7 +987,7 @@ mod tests {
 
     #[tokio::test]
     async fn settle_personal_wakes_runs_beside_caller_without_blocking_command_answer() {
-        let wakes = ReconcileWakes::new(Arc::new(PushService::unconfigured()));
+        let wakes = ReconcileWakes::new(Arc::new(PushService::new(None)));
         let conv = ResourceId::new("c-1").unwrap();
         wakes.record_delivered(
             OpenAlert::Kept {
