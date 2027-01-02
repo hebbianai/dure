@@ -195,6 +195,76 @@ pub fn holds_known_key(text: &str) -> bool {
         })
 }
 
+/// Returns non-overlapping `(from, to)` byte spans of every secret recognized
+/// by [`PATTERNS`] in `text`, skipping only existing `[redacted]` markers
+/// outside private key blocks.
+///
+/// Locates key-block byte ranges on the complete unmodified text so splitting
+/// on `[redacted]` only happens outside key blocks. That keeps text immediately
+/// before a key block (such as `token=abc123-----BEGIN PRIVATE KEY-----`) in
+/// the same scan while preventing a `[redacted]` marker inside a key block
+/// header (such as `Comment: [redacted]`) from cutting the key block short.
+pub fn find_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut key_blocks = Vec::new();
+    let mut scan = 0;
+    while let Some(rel) = text[scan..].find(BLOCK) {
+        let at = scan + rel;
+        if let Some((from, to)) = Find::KeyBlock.at(text, at) {
+            key_blocks.push((from, to));
+            scan = to;
+        } else {
+            scan = at + BLOCK.len();
+        }
+    }
+
+    let mut spans = Vec::new();
+    let mut start = 0;
+    let mut search = 0;
+    while let Some(rel) = text[search..].find(REDACTED) {
+        let at = search + rel;
+        let inside_key_block = key_blocks
+            .iter()
+            .any(|&(kb_start, kb_end)| at >= kb_start && at < kb_end);
+        if inside_key_block {
+            search = at + REDACTED.len();
+            continue;
+        }
+        collect_spans(&text[start..at], start, &mut spans);
+        start = at + REDACTED.len();
+        search = start;
+    }
+    collect_spans(&text[start..], start, &mut spans);
+    spans
+}
+
+fn collect_spans(part: &str, base: usize, spans: &mut Vec<(usize, usize)>) {
+    let bytes = part.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let hit = may_begin(bytes, at)
+            .then(|| {
+                PATTERNS
+                    .iter()
+                    .find_map(|pattern| pattern.find.at(part, at))
+            })
+            .flatten();
+        match hit {
+            Some((from, to)) => {
+                collect_spans(&part[at..from], base + at, spans);
+                spans.push((base + from, base + to));
+                at = to;
+            }
+            None => {
+                let next = part[at..]
+                    .chars()
+                    .next()
+                    .map_or(1, |character| character.len_utf8());
+                at += next;
+            }
+        }
+    }
+}
+
 /// Writes `text` redacted, for a serialized field whose words can quote a
 /// secret the code did not write, such as a command's own error output:
 /// `#[serde(serialize_with = "dure_team::redact::serialize_redacted")]`.
@@ -737,6 +807,20 @@ mod tests {
         assert!(json.contains("qwen --version exited"), "{json}");
     }
 
+    #[test]
+    fn find_spans_covers_complete_secrets_without_splitting_on_named_markers() {
+        let text = "postgres://admin:mySecretPass[redacted:host]@db.example.com and password=\"[redacted:email]RealPass1234\"";
+        let spans = find_spans(text);
+        let values: Vec<&str> = spans.iter().map(|&(s, e)| &text[s..e]).collect();
+        assert_eq!(
+            values,
+            vec![
+                "mySecretPass[redacted:host]",
+                "[redacted:email]RealPass1234"
+            ]
+        );
+    }
+
     /// A command a card shows is refused only for a key of a known form:
     /// one that names a variable, or holds a long random word, runs.
     #[test]
@@ -959,5 +1043,43 @@ mod tests {
         // What stands for a secret is itself never taken for one.
         assert_eq!(redact(REDACTED).text, REDACTED);
         assert!(redact(REDACTED).found.is_empty());
+    }
+
+    #[test]
+    fn find_spans_covers_key_block_with_embedded_redacted_marker() {
+        let key = concat!(
+            "before\n",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\n",
+            "Comment: [redacted]\n",
+            "\n",
+            "lQOYBGSecretBodyLineOne\n",
+            "lQOYBGSecretBodyLineTwo\n",
+            "-----END PGP PRIVATE KEY BLOCK-----\n",
+            "after\n",
+        );
+        let spans = find_spans(key);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        let covered = &key[spans[0].0..spans[0].1];
+        assert!(covered.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+        assert!(covered.contains("lQOYBGSecretBodyLineOne"));
+        assert!(covered.ends_with("-----END PGP PRIVATE KEY BLOCK-----"));
+
+        // Value prefix immediately before a key block stays in the same scan
+        // so `token=abc123-----BEGIN...` covers `abc123` too.
+        let prefixed = concat!(
+            "token=abc123-----BEGIN PGP PRIVATE KEY BLOCK-----\n",
+            "Comment: [redacted]\n",
+            "lQOYBGSecretBody\n",
+            "-----END PGP PRIVATE KEY BLOCK-----\n",
+        );
+        let prefixed_spans = find_spans(prefixed);
+        assert_eq!(prefixed_spans.len(), 1, "{prefixed_spans:?}");
+        let covered_prefixed = &prefixed[prefixed_spans[0].0..prefixed_spans[0].1];
+        assert!(
+            covered_prefixed.starts_with("abc123-----BEGIN PGP PRIVATE KEY BLOCK-----"),
+            "{covered_prefixed:?}"
+        );
+        assert!(covered_prefixed.contains("lQOYBGSecretBody"));
+        assert!(covered_prefixed.ends_with("-----END PGP PRIVATE KEY BLOCK-----"));
     }
 }

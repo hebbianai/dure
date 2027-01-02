@@ -24,6 +24,7 @@ export const app: Record<string, string> = {
 	"app.errorReport.sendDetailsNotes": "报告正文",
 	"app.errorReport.sendDetailsSummary": "发送还会额外传输的内容",
 	"app.errorReport.sent": "报告已发送。参考编号：{reference}",
+	"app.errorReport.backgroundLoopNotesPlaceholder": "这条消息出现前你注意到的情况（可选）",
 	"app.menuBar.empty": "还没有对话",
 	"app.menuBar.more": "工作中还有 {count} 个…",
 	"app.menuBar.open": "打开 Dure",

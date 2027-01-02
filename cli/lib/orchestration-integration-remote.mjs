@@ -34,7 +34,8 @@ const MAX_DELIVERY_RESPONSE_BYTES = 256 * 1024;
 // compressed archive's 448 KiB fills the script to about 91%. The payload grows
 // with the CLI: #4519 took it past 80% of both archives' bounds, connecting
 // to servers from Windows (#1954) past 80% of the compressed one's, and
-// delivery timelines (#5723) + quote verification (#5695) past 80% again.
+// project redaction (#5696), delivery timelines (#5723), and quote verification
+// (#5695) past 80% of that bound again.
 const DELIVERY_BUDGETS = Object.freeze({
   decodedArchive: 1280 * 1024,
   compressedArchive: 448 * 1024,

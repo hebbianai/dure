@@ -34,6 +34,16 @@ export const PROJECTS_COMMANDS = Object.freeze({
       usage: ["dure projects accounts <id> [--backend ID] [--json] [--verbose] [--deadline-ms N]"],
       summary: ["Show which accounts this project's agents may use"],
     },
+    {
+      name: "redact",
+      usage: [
+        "dure projects redact show <project> [--backend ID] [--json]",
+        "dure projects redact add-pattern <project> <name> (--literal TEXT | --wildcard GLOB)",
+        "                       [--case-sensitive | --ignore-case] [--replacement TEXT]",
+        "dure projects redact remove <project> <name> | clear <project>",
+      ],
+      summary: ["Inspect or configure a project's redaction patterns"],
+    },
   ],
   notes: [
     {
@@ -73,6 +83,32 @@ Known limit: this keeps agents to the rule. It doesn't protect against a
 program that runs as your own user and changes Dure's files. While a project's
 record can't be read, its agents also don't retry after a provider's passing error.
 Not covered: an agent that sends text to an agent of another project.`,
+    },
+    {
+      about: ["redact"],
+      text: `Configure per-project redaction patterns layered on top of Dure's built-in
+rules (home paths, personal emails, registered logins, private hosts/IPs, and
+known keys or tokens). Profiles are stored per project on the selected backend
+and enforced by cloud task checks, dure redact, and --redact on dure read,
+dure transcript, and dure runs show.
+
+Patterns are stored readable and are not for passwords or secrets (add-pattern
+refuses text that Dure's built-in rules recognize as a key or token).
+
+  --literal TEXT      Exact substring match (case-sensitive by default; >= 3 chars).
+  --wildcard GLOB     Bounded token/path glob with * and ? (case-insensitive by
+                      default; >= 3 literal chars, no whitespace), e.g.
+                      "*.corp.internal", "https://*.corp.example", "acct-*",
+                      "*/secret-project", or "/srv/tenants/*".
+  --case-sensitive    Force case-sensitive matching.
+  --ignore-case       Force case-insensitive matching.
+  --replacement TEXT  Custom placeholder (default: [redacted:<name>]).
+
+An agent may add a pattern under a new name with the default marker (show
+records who added each rule). Setting a custom replacement, replacing an
+existing pattern, removing a rule, or clearing the profile requires a person.
+This keeps an agent from removing a rule by mistake. It doesn't protect against
+a program that runs under your own account.`,
     },
     {
       text: `  --backend ID      Select the backend (otherwise DURE_BACKEND_PROFILE or default).

@@ -1,50 +1,110 @@
 //! Whether the phone app is currently in the foreground and the device is
-//! unlocked (#5012).
+//! unlocked (#5012, #5689), plus iOS GCD main-queue dispatch.
 //!
-//! Timeline and transcript reads gate `person_views` on this native check so a
-//! read that raced the lock button or app switcher never quiets an unseen
-//! answer alert.
+//! Timeline/transcript `person_views` gates on strict active foreground
+//! (`app_in_front_and_unlocked`), while read-marking commands
+//! (`hub_mark_agent_read`, `PersonalCommand::MarkRead`) use
+//! `wait_until_active_for_mark` so a background or locked phone refuses
+//! immediately whereas a brief iOS `Inactive` foreground transition waits up
+//! to 2 seconds before refusing.
 
-/// Whether this app is active in the foreground and the device is unlocked.
-pub(crate) async fn app_in_front_and_unlocked(app: &tauri::AppHandle) -> bool {
+/// Foreground state of the phone app for gating read marks (#5689).
+/// iOS constructs all three variants; Android and desktop construct a subset.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForegroundState {
+    /// Active in the foreground and protected data is unlocked.
+    Active,
+    /// Transitioning into or out of the foreground (`UIApplicationState::Inactive`)
+    /// while unlocked.
+    Inactive,
+    /// In the background or device locked.
+    BackgroundOrLocked,
+}
+
+/// How long a read-marking command waits while iOS is transitioning through
+/// `UIApplicationState::Inactive` (e.g. returning to the foreground or opening
+/// from a notification tap) before refusing.
+const INACTIVE_WAIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+const INACTIVE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Current foreground state of the app.
+pub(crate) async fn foreground_state(app: &tauri::AppHandle) -> ForegroundState {
     let _ = app;
     #[cfg(target_os = "ios")]
     {
-        tauri::async_runtime::spawn_blocking(ios_in_front_and_unlocked)
+        tauri::async_runtime::spawn_blocking(ios_foreground_state)
             .await
-            .unwrap_or(false)
+            .unwrap_or(ForegroundState::BackgroundOrLocked)
     }
     #[cfg(target_os = "android")]
     {
-        tauri::async_runtime::spawn_blocking(android_in_front_and_unlocked)
+        if tauri::async_runtime::spawn_blocking(android_in_front_and_unlocked)
             .await
             .unwrap_or(false)
+        {
+            ForegroundState::Active
+        } else {
+            ForegroundState::BackgroundOrLocked
+        }
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
-        true
+        ForegroundState::Active
     }
 }
 
+/// Whether this app is active in the foreground and the device is unlocked.
+pub(crate) async fn app_in_front_and_unlocked(app: &tauri::AppHandle) -> bool {
+    foreground_state(app).await == ForegroundState::Active
+}
+
+/// For read-marking commands (`hub_mark_agent_read`, `PersonalCommand::MarkRead`):
+/// refuses immediately when in the background or locked, allows immediately
+/// when active, and waits up to [`INACTIVE_WAIT_BUDGET`] while iOS is briefly
+/// `Inactive` as the app comes to the front (#5689).
+pub(crate) async fn wait_until_active_for_mark(app: &tauri::AppHandle) -> bool {
+    wait_for_active_mark(INACTIVE_WAIT_BUDGET, INACTIVE_POLL_INTERVAL, || {
+        foreground_state(app)
+    })
+    .await
+}
+
+async fn wait_for_active_mark<F, Fut>(
+    budget: std::time::Duration,
+    poll_interval: std::time::Duration,
+    mut probe: F,
+) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ForegroundState>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        match probe().await {
+            ForegroundState::Active => return true,
+            ForegroundState::BackgroundOrLocked => return false,
+            ForegroundState::Inactive => {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let remaining = deadline - now;
+                tokio::time::sleep(poll_interval.min(remaining)).await;
+            }
+        }
+    }
+}
+
+/// Dispatches `work` onto libSystem's GCD main queue rather than through tao's
+/// `run_on_main_thread`: tao's observer runs only in `kCFRunLoopDefaultMode`
+/// and would stall while the user scrolls WKWebView (`UITrackingRunLoopMode`)
+/// or during a background launch without an active scene, whereas the GCD main
+/// queue drains in common modes.
 #[cfg(target_os = "ios")]
-fn ios_in_front_and_unlocked() -> bool {
+pub(crate) fn run_on_main_queue<F: FnOnce() + Send + 'static>(work: F) {
     use std::ffi::c_void;
-    use std::sync::mpsc;
 
-    fn read_on_main(mtm: objc2::MainThreadMarker) -> bool {
-        let application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
-        application.applicationState() == objc2_ui_kit::UIApplicationState::Active
-            && application.isProtectedDataAvailable()
-    }
-
-    if let Some(mtm) = objc2::MainThreadMarker::new() {
-        return read_on_main(mtm);
-    }
-
-    // Dispatch directly onto libSystem's GCD main queue rather than through
-    // tao's `run_on_main_thread`: tao's observer runs only in
-    // `kCFRunLoopDefaultMode` and would stall while the user scrolls WKWebView
-    // (`UITrackingRunLoopMode`), whereas the GCD main queue drains in common modes.
     #[repr(C)]
     struct DispatchQueue {
         _private: [u8; 0],
@@ -57,23 +117,49 @@ fn ios_in_front_and_unlocked() -> bool {
             work: unsafe extern "C" fn(*mut c_void),
         );
     }
-    unsafe extern "C" fn run(context: *mut c_void) {
+    unsafe extern "C" fn run<F: FnOnce()>(context: *mut c_void) {
         // SAFETY: `context` came from `Box::into_raw` below and runs once.
-        let sender = unsafe { Box::from_raw(context.cast::<mpsc::SyncSender<bool>>()) };
-        let active = objc2::MainThreadMarker::new().is_some_and(read_on_main);
-        let _ = sender.send(active);
+        let work = unsafe { Box::from_raw(context.cast::<F>()) };
+        work();
     }
 
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let context = Box::into_raw(Box::new(sender)).cast::<c_void>();
+    let context = Box::into_raw(Box::new(work)).cast::<c_void>();
     // SAFETY: `_dispatch_main_q` is libSystem's process-lifetime main queue,
     // and `run` reclaims `context` when executed.
     unsafe {
-        dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), context, run);
+        dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), context, run::<F>);
     }
+}
+
+#[cfg(target_os = "ios")]
+fn ios_foreground_state() -> ForegroundState {
+    use std::sync::mpsc;
+
+    fn read_on_main(mtm: objc2::MainThreadMarker) -> ForegroundState {
+        let application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
+        if !application.isProtectedDataAvailable() {
+            return ForegroundState::BackgroundOrLocked;
+        }
+        match application.applicationState() {
+            objc2_ui_kit::UIApplicationState::Active => ForegroundState::Active,
+            objc2_ui_kit::UIApplicationState::Inactive => ForegroundState::Inactive,
+            _ => ForegroundState::BackgroundOrLocked,
+        }
+    }
+
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        return read_on_main(mtm);
+    }
+
+    let (sender, receiver) = mpsc::sync_channel(1);
+    run_on_main_queue(move || {
+        let state = objc2::MainThreadMarker::new()
+            .map_or(ForegroundState::BackgroundOrLocked, read_on_main);
+        let _ = sender.send(state);
+    });
     receiver
         .recv_timeout(std::time::Duration::from_secs(1))
-        .unwrap_or(false)
+        .unwrap_or(ForegroundState::BackgroundOrLocked)
 }
 
 #[cfg(target_os = "android")]
@@ -154,5 +240,89 @@ fn android_in_front_and_unlocked() -> bool {
             let _ = env.exception_clear();
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn background_refuses_immediately_without_waiting() {
+        let calls = AtomicUsize::new(0);
+        let allowed = tauri::async_runtime::block_on(wait_for_active_mark(
+            Duration::from_secs(2),
+            Duration::from_millis(50),
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(ForegroundState::BackgroundOrLocked)
+            },
+        ));
+        assert!(!allowed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn inactive_then_active_within_budget_allows_mark() {
+        let states = [
+            ForegroundState::Inactive,
+            ForegroundState::Inactive,
+            ForegroundState::Active,
+        ];
+        let index = AtomicUsize::new(0);
+        let allowed = tauri::async_runtime::block_on(wait_for_active_mark(
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            || {
+                let i = index.fetch_add(1, Ordering::SeqCst);
+                let state = states
+                    .get(i)
+                    .copied()
+                    .unwrap_or(ForegroundState::BackgroundOrLocked);
+                std::future::ready(state)
+            },
+        ));
+        assert!(allowed);
+        assert_eq!(index.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn inactive_then_background_refuses_early() {
+        let states = [
+            ForegroundState::Inactive,
+            ForegroundState::BackgroundOrLocked,
+        ];
+        let index = AtomicUsize::new(0);
+        let allowed = tauri::async_runtime::block_on(wait_for_active_mark(
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+            || {
+                let i = index.fetch_add(1, Ordering::SeqCst);
+                let state = states
+                    .get(i)
+                    .copied()
+                    .unwrap_or(ForegroundState::BackgroundOrLocked);
+                std::future::ready(state)
+            },
+        ));
+        assert!(!allowed);
+        assert_eq!(index.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn inactive_past_budget_refuses_mark() {
+        let calls = AtomicUsize::new(0);
+        let allowed = tauri::async_runtime::block_on(wait_for_active_mark(
+            Duration::from_millis(30),
+            Duration::from_millis(10),
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(ForegroundState::Inactive)
+            },
+        ));
+        assert!(!allowed);
+        assert!(calls.load(Ordering::SeqCst) >= 2);
     }
 }
