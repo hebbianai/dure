@@ -20,7 +20,9 @@ struct Press {
     id: String,
     digest: [u8; 32],
     when: Instant,
-    used: bool,
+    /// The press that sent these words as they are. Its answer can be lost,
+    /// so the same press goes again.
+    confirmed_by: Option<String>,
     findings: Vec<Finding>,
 }
 
@@ -47,12 +49,17 @@ impl Presses {
         if found.is_empty() {
             return Vec::new();
         }
-        if let Some(p) = self
+        let mut same: Vec<_> = self
             .0
             .iter_mut()
-            .find(|p| !p.used && p.session == session && p.digest == digest)
-        {
-            p.used = true;
+            .filter(|p| p.session == session && p.digest == digest)
+            .collect();
+        if same.iter().any(|p| p.confirmed_by.as_deref() == Some(id)) {
+            return Vec::new();
+        }
+        if let Some(p) = same.iter_mut().find(|p| p.confirmed_by.is_none()) {
+            p.confirmed_by = Some(id.into());
+            p.when = now;
             return Vec::new();
         }
         if self.0.len() >= 256 {
@@ -63,7 +70,7 @@ impl Presses {
             id: id.into(),
             digest,
             when: now,
-            used: false,
+            confirmed_by: None,
             findings: found.to_vec(),
         });
         found.to_vec()
@@ -643,6 +650,8 @@ mod tests {
         assert!(!presses.confirm("a", "1", digest, now));
         assert!(!presses.confirm("b", "2", digest, now));
         assert!(presses.confirm("a", "2", digest, now));
+        assert!(presses.confirm("a", "2", digest, now));
+        assert!(!presses.confirm("a", "2", [8; 32], now));
         assert!(!presses.confirm("a", "1", digest, now));
         assert!(!presses.confirm("a", "3", digest, now));
         assert!(!presses.confirm("a", "4", digest, now + Duration::from_secs(600)));

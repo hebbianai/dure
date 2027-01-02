@@ -349,6 +349,22 @@ async fn private_messages_are_refused_before_the_phone_or_work_can_keep_them() {
         .await
         .unwrap();
     assert!(read.to_string().contains("othermarker"));
+    // Its answer was lost: the phone repeats the press, also after a restart
+    // forgot what was asked, and the kept post is not posted again.
+    for restarted in [false, true] {
+        if restarted {
+            *state.work_presses.lock().unwrap() = Default::default();
+        }
+        assert!(matches!(
+            personal_request(&phone, post("post2")).await,
+            PersonalOutcome::Result(_)
+        ));
+        let again = personal::query(&state, None, &personal::latest(&notes))
+            .await
+            .unwrap();
+        let count = |page: &Value| page.to_string().matches("othermarker").count();
+        assert_eq!(count(&again), count(&read));
+    }
 }
 
 #[tokio::test]

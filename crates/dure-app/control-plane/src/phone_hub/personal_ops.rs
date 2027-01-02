@@ -452,14 +452,23 @@ async fn check_cloud_post(
                 break;
             }
         }
-        if !cloud.is_empty() {
+        // A post that is already kept is answered as it was: its first answer
+        // can be lost, and nothing new goes out.
+        let person = matches!(who, Who::Person { .. });
+        let kept = person
+            && !cloud.is_empty()
+            && opened
+                .posted_by_person(client_id.clone())
+                .await
+                .map_err(personal_error)?;
+        if !cloud.is_empty() && !kept {
             crate::cloud_task::later::post(
                 state,
                 &cloud,
                 conversation.as_str(),
                 client_id.as_str(),
                 body,
-                matches!(who, Who::Person { .. }),
+                person,
             )
             .await?;
         }
