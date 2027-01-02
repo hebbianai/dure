@@ -21,9 +21,8 @@ import { DEFAULT_UI_PREFS, useStore } from "@/store";
 const built = vi.hoisted(() => ({ whatsNewEntries: [] as WhatsNewEntry[] }));
 vi.mock("@/lib/updates/whatsNewEntries", () => built);
 
-const day = 86_400_000;
+const quietStart = 10 * 60_000;
 const now = Date.UTC(2027, 0, 2, 9);
-const at = now - 3 * day;
 const entry = (version: string, pr: number, text: string): WhatsNewEntry => ({ version, pr, area: "work", text });
 const prefs = () => useStore.getState().uiPrefs.appUpdateReminder;
 const line = () => screen.queryByText((_, element) =>
@@ -62,7 +61,7 @@ function ranBefore(version: string | undefined, prefs = {}) {
 		projects: [], agents: [], sshHosts: [],
 		uiPrefs: {
 			...DEFAULT_UI_PREFS, onboardingDismissed: true,
-			appUpdateReminder: version ? { version, firstSeenAt: at } : undefined, ...prefs,
+			appUpdateReminder: version ? { version } : undefined, ...prefs,
 		},
 	});
 }
@@ -213,7 +212,7 @@ it("shows in the main window only, and another window spends nothing", async () 
 	const main = vi.spyOn(windows, "isMainWindow").mockReturnValue(false);
 	await start("0.3.179");
 	expect(line()).toBeNull();
-	expect(prefs()).toEqual({ version: "0.3.176", firstSeenAt: at });
+	expect(prefs()).toEqual({ version: "0.3.176" });
 	main.mockReturnValue(true);
 	await start("0.3.179");
 	expect(line()).toBe("Dure 0.3.179 is installed");
@@ -295,15 +294,42 @@ it("gives way to a newer version that is ready and doesn't come back after it", 
 	await start("0.3.179");
 	expect(line()).toBe("Dure 0.3.179 is installed");
 	act(() => {
-		vi.setSystemTime(now + 2 * day);
 		new AppUpdateSession("dure.app", new AppUpdate({ rid: 1, currentVersion: "0.3.179", version: "0.3.180" }), vi.fn()).publish();
 	});
+	await settle();
+	expect(line()).toBe("Dure 0.3.179 is installed");
+	fireEvent.click(button("What's new")!);
+	await settle();
+	// Somebody who reads the list keeps it.
+	act(() => vi.advanceTimersByTime(quietStart));
+	await settle();
+	expect(screen.getByRole("dialog", { name: "What's new" })).toBeTruthy();
+	fireEvent.keyDown(screen.getByRole("dialog", { name: "What's new" }), { key: "Escape" });
 	await settle();
 	expect(line()).toBe("Dure 0.3.180 is ready");
 	expect(screen.queryByText(/is installed/)).toBeNull();
 	fireEvent.click(button("Close")!);
 	await settle();
 	expect(line()).toBeNull();
+});
+
+it("comes before a newer version that is ready, however long the corner was taken", async () => {
+	const questions = vi.mocked(folders.useFolderQuestions).mockReturnValue([QUESTION]);
+	const view = await start("0.3.179");
+	act(() => {
+		new AppUpdateSession("dure.app", new AppUpdate({ rid: 1, currentVersion: "0.3.179", version: "0.3.180" }), vi.fn()).publish();
+		vi.advanceTimersByTime(2 * quietStart);
+	});
+	expect(line()).toBeNull();
+	questions.mockReturnValue([]);
+	view.rerender(<Toaster />);
+	await settle();
+	expect(line()).toBe("Dure 0.3.179 is installed");
+	act(() => vi.advanceTimersByTime(quietStart - 1));
+	expect(line()).toBe("Dure 0.3.179 is installed");
+	act(() => vi.advanceTimersByTime(1));
+	await settle();
+	expect(line()).toBe("Dure 0.3.180 is ready");
 });
 
 it("uses the Korean words that fit every number", async () => {

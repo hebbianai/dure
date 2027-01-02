@@ -50,7 +50,7 @@ import { type SecretEnd, useSecretEnd, whenShown } from "@/lib/team/direct/secre
 import { clearOfComposers } from "@/lib/ui/composerClearance";
 import { useModalOpen } from "@/lib/ui/modalPresence";
 import { useAppUpdateReminder } from "@/lib/updates/useAppUpdateReminder";
-import { useInstalledUpdate } from "@/lib/updates/useInstalledUpdate";
+import { type InstalledLine, useInstalledUpdate } from "@/lib/updates/useInstalledUpdate";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { cn } from "@/lib/utils";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -259,9 +259,10 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const visible = useDocumentVisible();
   const covered = modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk || signInExpiry;
   const held = !visible || covered;
-  const reminder = useAppUpdateReminder(mainWindow, updates, held);
+  const installedLine = useState<InstalledLine>({ listOpen: false, saidAt: 0 });
+  const reminder = useAppUpdateReminder(mainWindow, updates, installedLine[0], held);
   // What an update brought, unless a newer version is ready.
-  const installed = useInstalledUpdate(mainWindow, { visible, covered, ready: reminder !== null });
+  const installed = useInstalledUpdate(mainWindow, { visible, covered, ready: reminder !== null }, installedLine);
   const versionLine = reminder ?? installed.line;
   const versionLineHere = reminder !== null || installed.takesCorner;
   return (

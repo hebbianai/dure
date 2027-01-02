@@ -25,8 +25,6 @@ import { conversationKey } from "@/lib/team/teamModel";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { setLang, t } from "@/lib/i18n";
-import { AppUpdate } from "@/lib/ipc/appUpdateFeed";
-import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { readWorkConversationList } from "@/lib/work/workRows";
@@ -44,6 +42,7 @@ import {
 	updateNoticeSnapshot,
 	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
+import { stubResizeObserver } from "@/test/resizeObserver";
 
 const permissionMocks = vi.hoisted(() => ({
 	permission: null as DurePluginPermissionSnapshot | null,
@@ -394,37 +393,65 @@ describe("ActivityRail", () => {
 		expect(screen.queryByRole("button", { name: "결정함" })).toBeNull();
 	});
 
-	it("names Dure alone and counts one tool or several updates", () => {
+	const tool = () => upsertUpdateNotice({
+		sourceRef: "tool", revision: "1", title: "Tool", description: "", impact: "",
+		primaryAction: { label: "Update", progressLabel: "Updating", completion: "resolve", run: vi.fn() },
+	});
+	const dure = ({ installed = false, restarts = false } = {}) => upsertUpdateNotice({
+		sourceRef: "dure.app", revision: installed ? "2" : "1", importance: "application",
+		appRelease: { version: "0.3.78", installed, restarts },
+		title: "Card", description: "", impact: "",
+		primaryAction: { label: "Restart", progressLabel: "Restarting", completion: "retain", run: vi.fn() },
+	});
+
+	it("says Update for a newer Dure, without a count, and stays so beside tool updates", () => {
 		setLang("en");
 		try {
-			const app = new AppUpdateSession("dure.app", new AppUpdate({
-				rid: 1, currentVersion: "0.3.77", version: "0.3.78",
-			}), async () => {});
-			app.publish();
+			dure();
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
-			const mark = screen.getByRole("button", { name: "Dure 0.3.78 is ready" });
-			const tool = () => upsertUpdateNotice({
-				sourceRef: "tool", revision: "1", title: "Tool", description: "", impact: "",
-				primaryAction: { label: "Update", progressLabel: "Updating", completion: "resolve", run: vi.fn() },
-			});
+			const button = screen.getByRole("button", { name: "Update · Dure 0.3.78 is ready" });
+			expect(button.textContent).toBe("Update");
 			act(tool);
-			expect(mark.getAttribute("aria-label")).toBe("2 updates need action");
+			expect(button.getAttribute("aria-label")).toBe("Update · Dure 0.3.78 is ready");
+			expect(button.textContent).toBe("Update");
+			act(() => button.click());
+			expect(updateNoticeSnapshot()).toMatchObject({ open: true, unresolvedCount: 2 });
 			act(() => { resetUpdateNotices(); tool(); });
-			expect(screen.getByRole("button", { name: "1 update needs action" })).toBeTruthy();
+			expect(screen.getByRole("button", { name: "1 update needs action" }).textContent).toBe("1");
 		} finally {
 			setLang("ko");
 		}
 	});
 
-	it("names the installed Dure version when only a restart remains", () => {
-		upsertUpdateNotice({
-			sourceRef: "dure.app", revision: "1", importance: "application",
-			appRelease: { version: "0.3.78", installed: true },
-			title: "Card", description: "", impact: "",
-			primaryAction: { label: "Restart", progressLabel: "Restarting", completion: "retain", run: vi.fn() },
-		});
+	it("says Restart once the newer Dure only waits for one", () => {
+		dure();
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
-		expect(screen.getByRole("button", { name: "Dure 0.3.78 설치됨" })).toBeTruthy();
+		const icon = (name: string) => screen.getByRole("button", { name }).querySelector("svg")?.classList;
+		expect(icon("업데이트 · Dure 0.3.78 준비됨")?.contains("lucide-download")).toBe(true);
+		act(() => dure({ restarts: true }));
+		// The icon carries the state where the word doesn't fit.
+		expect(icon("다시 시작 · Dure 0.3.78 준비됨")?.contains("lucide-rotate-cw")).toBe(true);
+		act(() => dure({ installed: true, restarts: true }));
+		expect(screen.getByRole("button", { name: "다시 시작 · Dure 0.3.78 설치됨" }).textContent).toBe("다시 시작");
+	});
+
+	it("hides a word that the button can't hold whole", () => {
+		const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(60);
+		vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(46);
+		const resize = stubResizeObserver();
+		try {
+			dure();
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const word = screen.getByText("업데이트");
+			expect(word.classList.contains("invisible")).toBe(true);
+			expect(screen.getByRole("button", { name: "업데이트 · Dure 0.3.78 준비됨" })).toBeTruthy();
+			width.mockReturnValue(44);
+			resize(word);
+			expect(word.classList.contains("invisible")).toBe(false);
+		} finally {
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("marks a waiting update and opens and closes its card", () => {

@@ -26,7 +26,7 @@ const shown = () => screen.getAllByRole("region").map((region) => [
 beforeEach(() => {
 	setLang("en");
 	useStore.setState({
-		uiPrefs: { ...DEFAULT_UI_PREFS, appUpdateReminder: { version: "0.3.179", firstSeenAt: 1, since: "0.3.170" } },
+		uiPrefs: { ...DEFAULT_UI_PREFS, appUpdateReminder: { version: "0.3.179", since: "0.3.170" } },
 	});
 });
 afterEach(() => {
