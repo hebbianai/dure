@@ -645,11 +645,13 @@ mod without_git_tests {
             validate_preview_policy(folder.path(), &policy("not a branch"), true).await,
             Err("agent_spawn_worktree_branch_invalid".into())
         );
+        // Another crate's tests include this file under a path of their own.
+        let (_, module) = module_path!().split_once("::").unwrap();
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "--nocapture"])
-            .arg(
-                "workspace_git::without_git_tests::a_missing_git_is_not_taken_for_a_missing_commit",
-            )
+            .arg(format!(
+                "{module}::a_missing_git_is_not_taken_for_a_missing_commit"
+            ))
             .env("PATH", folder.path())
             .env(CHILD, "1")
             .output()
