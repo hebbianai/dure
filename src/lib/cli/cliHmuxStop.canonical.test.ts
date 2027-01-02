@@ -98,20 +98,24 @@ beforeEach(() => {
 });
 
 describe("CLI canonical Agent cleanup", () => {
-	it.each([true, false])(
-		"previews only counts, then removes the selected Chat on its own route (Run=%s)",
-		async (hasRun) => {
+	it.each([
+		{ hasRun: true, route: authority },
+		{ hasRun: false, route: authority },
+		{ hasRun: false, route: testDureBackendRouteAuthority("remote", "gen-1", "remote") },
+	])(
+		"previews only counts, then removes the selected Chat on $route.profileId (Run=$hasRun)",
+		async ({ hasRun, route }) => {
 			const interactionSessionId = "chat-worker";
 			const holder = agentFixture({ id: "holder", name: "holder", sessionId: "holder-session" });
 			useStore.setState({
 				agents: [holder, {
 					...agent,
 					canonicalSpawn: hasRun ? agent.canonicalSpawn : undefined,
-					interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId },
+					interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: route.profileId, interactionSessionId },
 				}],
 			});
 			backend.inspect.mockResolvedValue({
-				state: "transitioning", conversationHolderSessionId: holder.sessionId, routeAuthority: authority,
+				state: "transitioning", conversationHolderSessionId: holder.sessionId, routeAuthority: route,
 			});
 			backend.readQueue.mockResolvedValue({
 				interactionSessionId, inputs: [{ sequence: 1, preview: "private text" }], nextAfter: null,
@@ -129,13 +133,16 @@ describe("CLI canonical Agent cleanup", () => {
 				.toMatchObject({ ok: false, error: { code: "pane_changed" } });
 			expect(backend.apply).not.toHaveBeenCalled();
 			expect(backend.remove).not.toHaveBeenCalled();
-			const removed = await handleCliHmuxStop({ ...params, expected }, "remove", deps);
+			const caller = { agentId: "agent-lead" };
+			const callerClient = { clientId: "client-1234567890abcdef", agentId: "agent-lead" };
+			const removed = await handleCliHmuxStop({ ...params, expected, caller, callerClient }, "remove", deps);
 			expect(removed).toMatchObject({ ok: true, unsent: { queued: 1, draft: false } });
 			if (hasRun) {
-				expect(backend.apply).toHaveBeenCalledWith(receipt("planned"), authority);
+				expect(backend.apply).toHaveBeenCalledWith(receipt("planned"), authority, { caller });
 				expect(backend.remove).not.toHaveBeenCalled();
 			} else {
-				expect(backend.remove).toHaveBeenCalledWith(agent.id, authority);
+				expect(backend.remove).toHaveBeenCalledWith(agent.id, route,
+					route.target.source === "local" ? { caller } : { callerClient });
 				expect(backend.apply).not.toHaveBeenCalled();
 				expect(removed).toMatchObject({ removed: { agentIds: [agent.id] } });
 			}

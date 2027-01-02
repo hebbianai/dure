@@ -26,6 +26,7 @@ import { localBackend } from "./run-parent.mjs";
 import { shortForm } from "./short-id.mjs";
 
 const STOP_CALLER_CAPABILITY = "agent_runtime.stop.caller.v1";
+const UNKNOWN_UNSENT = { queued: null, draft: false };
 
 /** The optional caller fields and required capability for a backend stop or
  * removal when this process runs inside an agent and `backend` understands
@@ -263,12 +264,20 @@ async function removeSelectedAgent(request) {
   // backend first, then let the app reconcile that receipt and close panes.
   const guarded = request.cleanup && await collectRunRecordRemoval({ ...request, appReceipt: appServerMissingReceipt() });
   if (guarded && (!guarded.ok || !appServer)) return agentStopReport(guarded, true);
-  // A descriptor without a preview route can still confirm the original
-  // selector, but cannot supply a draft or a reliable queue count.
+  // An older app cannot check an expected identity. Keep an unpresented
+  // Run on its backend from preview through confirmation.
   const legacy = appServer && !appServer.capabilities?.includes("hmux.stop.preview_v1");
-  const listed = legacy ? matchingAgents(registry ?? request.loadRegistry?.(), agentId ?? selector) : [];
-  const unknown = listed.some((agent) => agent.interactionProfile?.kind === "structured_protocol")
-    ? { queued: null, draft: false } : undefined;
+  const projection = legacy && (registry ?? request.loadRegistry?.());
+  const listed = legacy ? matchingAgents(projection, agentId ?? selector).filter((agent) => !agentId || agent.id === agentId) : [];
+  const unpresented = projection?.state === "available" && !listed.length && !request.targetPanelId;
+  if (legacy && request.expected?.source === "run" && !unpresented) {
+    return agentStopReport(removalChanged(), true);
+  }
+  if (unpresented && (request.preview || request.expected?.source === "run")) {
+    return agentStopReport(await collectRunRecordRemoval({ ...request, appReceipt: appServerMissingReceipt() }), true, request.preview);
+  }
+  const unknown = legacy && (!listed.length || listed.some((agent) => agent.interactionProfile?.kind === "structured_protocol"))
+    ? UNKNOWN_UNSENT : undefined;
   if (legacy && request.preview) return { ok: true, unsent: unknown };
   const caller = appServer && !request.preview ? callerClaim(environment) : null;
   const local = request.targetKnownLocal ?? knownLocalTarget({ backendId: request.backendId, registry, selector, agentId });
@@ -286,7 +295,7 @@ async function removeSelectedAgent(request) {
   }
   if (!unlisted) {
     const report = agentStopReport(receipt, httpOk, request.preview);
-    return report.ok && unknown && !report.unsent ? { ...report, unsent: unknown } : report;
+    return report.ok && report.dispatchStop && unknown && !report.unsent ? { ...report, unsent: unknown } : report;
   }
   return agentStopReport(await collectRunRecordRemoval({ ...request, appReceipt: receipt }), true, request.preview);
 }
@@ -368,12 +377,13 @@ function noRunRecord(appReceipt, backendId, selector) {
  * backend's conversation, including when its provider has yet to wake. */
 async function runRemovalChat(backend, requestBackend, agentId) {
   const capabilities = backend.profile.expected?.capabilities ?? [];
-  if (!capabilities.includes("agent_runtime.projection.inspect")) return;
+  if (!capabilities.includes("agent_runtime.projection.inspect")) return UNKNOWN_UNSENT;
   const scope = { backend, requestBackend };
   const { observation } = await inspectAgentRuntime(scope, agentId);
   const profile = observation?.receipt?.authority?.interactionProfile ??
     observation?.targetInteractionProfile ?? observation?.source?.interactionProfile;
-  if (profile !== "structured_protocol") return;
+  if (profile === "native_cli") return;
+  if (profile !== "structured_protocol") return UNKNOWN_UNSENT;
   const call = conversationRequest(scope);
   const binding = agentRuntimeChatBinding(observation) ?? await inspectConversation(call, agentId).catch(() => undefined);
   const interactionSessionId = binding?.interactionSessionId;
@@ -381,6 +391,11 @@ async function runRemovalChat(backend, requestBackend, agentId) {
     (await call("agent_conversation.read_queue", { schemaVersion: 1, interactionSessionId, afterSequence })).page;
   const queued = interactionSessionId ? await countQueuedMessages(read, interactionSessionId) : null;
   return { interactionSessionId, queued, draft: false };
+}
+
+function removalChanged() {
+  return { ok: false, error: { code: "agent_dispatch_stop_conflict",
+    message: "The Agent or its unsent messages changed. Confirm removal again." } };
 }
 
 /** Stops one unpresented Run through its backend's dispatch.stop journal,
@@ -426,10 +441,7 @@ export async function collectRunRecordRemoval({
     const current = { source: "run", backendProfileId: backend.profile.id, agentId: run.agentId,
       operationId: run.operationId, ...chat };
     if (previewOnly) return { ok: true, agent, preview: current, unsent };
-    if (expected !== undefined && !sameRemovalPreview(expected, current)) {
-      return { ok: false, error: { code: "agent_dispatch_stop_conflict",
-        message: "The Agent or its unsent messages changed. Confirm removal again." } };
-    }
+    if (expected !== undefined && !sameRemovalPreview(expected, current)) return removalChanged();
     const { discarded, ...left } = await discardRun(run, backend, requestBackend);
     if (discarded) return { ok: true, discarded, agent };
     undiscarded = left;
@@ -523,17 +535,21 @@ export function formatAgentRemovalReport(report, name) {
 export function unsentRemovalNotice(unsent, asking) {
   if (!unsent || (unsent.queued === 0 && !unsent.draft)) return "";
   const { queued, draft } = unsent;
+  if (asking) {
+    const items = [];
+    if (queued === null) items.push("any unsent messages");
+    else if (queued) items.push(queued === 1 ? "1 unsent message" : `${queued} unsent messages`);
+    if (draft) items.push("your draft");
+    return `You’ll lose ${items.join(" and ")}. Copy anything you need first.`;
+  }
   if (queued === null) {
     const subject = draft ? "A draft and any unsent messages" : "Any unsent messages";
-    return asking ? `${subject} will be lost. Copy them first if you need them.`
-      : `${subject} were lost. The queue count was unavailable.`;
+    return `${subject} were lost. The queue count was unavailable.`;
   }
   const messages = queued === 1 ? "1 message" : `${queued} messages`;
   const subject = queued ? messages + (draft ? " and a draft" : "") : "A draft";
   const plural = queued + Number(draft) > 1;
-  if (!asking) return `${subject} ${plural ? "were" : "was"} not sent.`;
-  return `${subject} ${plural ? "haven't" : "hasn't"} been sent. ` +
-    (plural ? "They will be lost. Copy them first if you need them." : "It will be lost. Copy it first if you need it.");
+  return `${subject} ${plural ? "were" : "was"} not sent.`;
 }
 
 function formatRemovalResult(report, name) {

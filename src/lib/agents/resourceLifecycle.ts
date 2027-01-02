@@ -22,6 +22,7 @@ import {
 import {
 	type AgentRemovalDispatch,
 	type AgentRemovalPlan,
+	type AgentRemovalStopCaller,
 	AgentRemovalTargetMismatchError,
 	executeAgentRemovalDispatch,
 	executeAgentRemovalDispatches,
@@ -88,6 +89,7 @@ export type AgentRemovalProgress =
 
 export interface RemoveAgentWithResourcesOptions {
   onProgress?: (progress: AgentRemovalProgress) => void;
+  stopCaller?: AgentRemovalStopCaller;
 }
 
 export type { AgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
@@ -453,6 +455,7 @@ async function runAgentRemoval(
 			state.stopped.push(
 				await executeAgentRemovalDispatch(state.stopDispatch, {
 					resumeCanonical: retryingDispatch,
+					stopCaller: opts.stopCaller,
 				}),
 			);
       state.stopIndex += 1;

@@ -242,7 +242,9 @@ export async function handleCliHmuxStop(
 				throw new PaneCommandError("pane_changed", "The selected Chat changed.");
 			}
 			revalidateAgentPaneSelection(selection);
-			const removed = await executeAgentRemoval(operation);
+			const removed = await executeAgentRemoval(operation, {
+				stopCaller: (authority) => parseStopCaller(params, authority),
+			});
 			return { ok: true, removed, unsent, agent: agentReceipt(selected) };
 		}
 		if ("canonical" in selected) {
@@ -291,13 +293,13 @@ export async function handleCliHmuxStop(
 							`exited managed agent cleanup refused: ${cleanup.reason ?? "unknown"}`,
 					);
 				}
-				return { ok: true, cleanup, agent: agentReceipt(selected) };
+				return { ok: true, cleanup, unsent, agent: agentReceipt(selected) };
 			}
 			revalidateAgentPaneSelection(selection);
 			stopped = await deps.stop(target);
 		}
 		await deps.finalize(stopped.target, stopped.receipt);
-		return { ok: true, stop: stopped.receipt, agent: agentReceipt(selected) };
+		return { ok: true, stop: stopped.receipt, unsent, agent: agentReceipt(selected) };
 	} catch (error) {
 		if (!(await claim())) return null;
 		return {

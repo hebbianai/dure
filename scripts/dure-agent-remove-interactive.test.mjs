@@ -34,7 +34,7 @@ it.each(["n", "y"])("asks once, names only Chats with unsent work and binds the 
   if (answer === "n") await expect(run).rejects.toThrow("Nothing was stopped or removed");
   else await run;
   expect(question).toHaveBeenCalledOnce();
-  expect(question.mock.calls[0][0]).toContain("worker: 2 messages haven't been sent");
+  expect(question.mock.calls[0][0]).toContain("worker: You’ll lose 2 unsent messages. Copy anything you need first.");
   expect(question.mock.calls[0][0]).not.toContain("other:");
   const ids = ["worker", "other"];
   expect(requests).toEqual([

@@ -61,9 +61,10 @@ describe("removing a Run the app has not opened", () => {
   it("warns only for unsent work or an unreadable Chat queue", () => {
     expect(unsentRemovalNotice(undefined, true)).toBe("");
     expect(unsentRemovalNotice({ queued: 0, draft: false }, true)).toBe("");
-    expect(unsentRemovalNotice({ queued: 0, draft: true }, true)).toContain("A draft hasn't been sent");
-    expect(unsentRemovalNotice({ queued: 1, draft: false }, true)).toContain("1 message hasn't been sent");
-    expect(unsentRemovalNotice({ queued: null, draft: true }, true)).toContain("A draft and any unsent messages");
+    expect(unsentRemovalNotice({ queued: 0, draft: true }, true)).toBe("You’ll lose your draft. Copy anything you need first.");
+    expect(unsentRemovalNotice({ queued: 1, draft: false }, true)).toBe("You’ll lose 1 unsent message. Copy anything you need first.");
+    expect(unsentRemovalNotice({ queued: 2, draft: true }, true)).toBe("You’ll lose 2 unsent messages and your draft. Copy anything you need first.");
+    expect(unsentRemovalNotice({ queued: null, draft: true }, true)).toBe("You’ll lose any unsent messages and your draft. Copy anything you need first.");
     expect(unsentRemovalNotice({ queued: null, draft: false }, false)).toContain("count was unavailable");
   });
 
@@ -103,6 +104,45 @@ describe("removing a Run the app has not opened", () => {
     });
     expect(report).toMatchObject({ ok: true, unsent: { queued: null } });
     expect(requestApp).not.toHaveBeenCalled();
+  });
+
+  it("previews a Chat outside an older app and refuses a change of owner before sending any stop", async () => {
+    const f = stopWith({
+      "agent_runtime.projection.inspect": runtimeOf(run.agentId, { interactionProfile: "structured_protocol" }),
+      "agent_conversation.read_queue": ({ interactionSessionId }) =>
+        ({ page: { interactionSessionId, inputs: [{ sequence: 1 }], nextAfter: null } }),
+    });
+    const request = { selector: run.name, environment: {}, requestApp: vi.fn(), requestBackend: f.requestBackend,
+      appServer: { port: 1, token: "t" }, registry: { state: "available", agents: [] },
+      resolveBackend: async () => ({ profile: { ...backend.profile,
+        expected: { capabilities: ["agent_runtime.projection.inspect", "agent_conversation.read_queue"] } } }) };
+    const preview = await collectAgentRemoval({ ...request, preview: true });
+    expect(preview).toMatchObject({ ok: true, unsent: { queued: 1, draft: false },
+      preview: { source: "run", agentId: run.agentId, operationId: run.operationId } });
+    const result = await collectAgentRemoval({ ...request, expected: preview.preview, agentId: run.agentId,
+      registry: { state: "available", agents: [{ id: run.agentId, name: run.name }] } });
+    expect(result).toMatchObject({ ok: false, error: { code: "agent_dispatch_stop_conflict" } });
+    expect(request.requestApp).not.toHaveBeenCalled();
+    expect(f.operations()).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect", "agent_conversation.read_queue"]);
+  });
+
+  it.each(["missing capability", "failed inspection", "known Terminal"])("handles a Run with %s", async (state) => {
+    const capabilities = state === "missing capability" ? [] : ["agent_runtime.projection.inspect"];
+    const f = stopWith({
+      "agent_runtime.projection.inspect": () => {
+        if (state === "failed inspection") throw new Error("timeout");
+        return runtimeOf(run.agentId, { interactionProfile: "native_cli", sessionId: "session-1" });
+      },
+      "dispatch.stop.status": stopResult({ status: "workspace_preserved", runtime: {} }, 3),
+    });
+    const request = { agentId: run.agentId, environment: {}, requestBackend: f.requestBackend,
+      resolveBackend: async () => ({ profile: { ...backend.profile, expected: { capabilities } } }) };
+    const preview = await collectAgentRemoval({ ...request, preview: true });
+    expect(unsentRemovalNotice(preview.unsent, true)).toBe(state === "known Terminal"
+      ? "" : "You’ll lose any unsent messages. Copy anything you need first.");
+    const receipt = await collectAgentRemoval({ ...request, expected: preview.preview });
+    expect(receipt.ok).toBe(true);
+    expect(receipt.unsent).toEqual(preview.unsent);
   });
 
   it("lets the app forget a presentation only after the guarded backend removal", async () => {
