@@ -1973,15 +1973,12 @@ impl<'a> WindowsInput<'a> {
 
 /// The Job supplies load even when the census is unavailable. Only a quiet
 /// Job with a child needs the sampler's check for deliberate CLI waits.
-/// Windows cannot exec a new command in place: the lifetime and active
-/// counts together tell us when to repeat that check.
 fn observe_process_load(observer: std::sync::Weak<WindowsServerState>) {
     use hebbian_process_sampler::SharedProcessSampler;
-    use hmux_host::terminal_replay::ProcessLoadObservation;
-    use process_load::{LOAD_WINDOW, ProcessLoadMeter};
+    use process_load::{JobWaitCheck, LOAD_WINDOW, ProcessLoadMeter};
 
     let mut meter = ProcessLoadMeter::default();
-    let mut checked = None;
+    let mut waits = JobWaitCheck::default();
     loop {
         thread::sleep(LOAD_WINDOW);
         let Some(state) = observer.upgrade() else {
@@ -1990,24 +1987,17 @@ fn observe_process_load(observer: std::sync::Weak<WindowsServerState>) {
         if state.stopping.load(Ordering::Acquire) {
             return;
         }
-        let Some(mut reading) =
-            meter.measure(Instant::now(), LOAD_WINDOW, || state.provider.job_usage())
+        let now = Instant::now();
+        let Some(mut reading) = meter.measure(now, LOAD_WINDOW, || state.provider.job_usage())
         else {
             continue;
         };
-        let count = reading.load.process_count;
-        if count >= 2 && reading.load.cpu_percent < ProcessLoadObservation::IDLE_CPU_PERCENT {
-            let members = (reading.quiet_key, count);
-            if !matches!(checked, Some((previous, _)) if previous == members) {
-                checked = SharedProcessSampler::host_default()
-                    .and_then(|sampler| sampler.process_tree_usage(state.provider.process_id()))
-                    .ok()
-                    .flatten()
-                    .filter(|tree| tree.process_count == count)
-                    .map(|tree| (members, tree.quiet_key));
-            }
-            reading.quiet_key = checked.and_then(|(_, key)| key);
-        }
+        waits.check(now, &mut reading, || {
+            SharedProcessSampler::host_default()
+                .and_then(|sampler| sampler.process_tree_usage(state.provider.process_id()))
+                .ok()
+                .flatten()
+        });
         let Ok(mut host) = state.host.lock() else {
             return;
         };

@@ -5,10 +5,10 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle as JobHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
@@ -81,6 +81,8 @@ pub(crate) enum ProviderPriority {
 pub(crate) struct ConPtyProcess {
     process_id: u32,
     input: Mutex<Option<File>>,
+    // Accounting must not wait behind the provider exit poll in control.
+    job: Arc<JobHandle>,
     control: Mutex<ConPtyControl>,
 }
 
@@ -94,7 +96,7 @@ impl ConPtyProcess {
         columns: u16,
         priority: ProviderPriority,
     ) -> io::Result<SuspendedConPty> {
-        let job = configured_job(priority)?;
+        let job = Arc::new(configured_job(priority)?);
         let (console_input, host_input) = inheritable_pipe(PipeHostEnd::Write)?;
         let (host_output, console_output) = inheritable_pipe(PipeHostEnd::Read)?;
         let coordinates = coordinates(rows, columns)?;
@@ -116,7 +118,7 @@ impl ConPtyProcess {
         let pseudo_console = OwnedPseudoConsole::new(pseudo_console)?;
 
         let mut attributes =
-            AttributeList::with_pseudo_console_and_job(pseudo_console.raw(), job.raw())?;
+            AttributeList::with_pseudo_console_and_job(pseudo_console.raw(), job.as_raw_handle())?;
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>())
             .expect("extended startup structure size fits in u32");
@@ -187,6 +189,7 @@ impl ConPtyProcess {
             process: ConPtyProcess {
                 process_id,
                 input: Mutex::new(Some(input)),
+                job: Arc::clone(&job),
                 control: Mutex::new(ConPtyControl {
                     pseudo_console: Some(pseudo_console),
                     process,
@@ -215,16 +218,12 @@ impl ConPtyProcess {
             QueryInformationJobObject,
         };
 
-        let control = self
-            .control
-            .lock()
-            .map_err(|_| io::Error::other("ConPTY control lock was poisoned"))?;
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        // SAFETY: the control guard keeps the Job handle open and the buffer
+        // SAFETY: self keeps the Job handle open and the buffer
         // is exactly the accounting structure requested.
         if unsafe {
             QueryInformationJobObject(
-                control.job.raw(),
+                self.job.as_raw_handle(),
                 JobObjectBasicAccountingInformation,
                 (&raw mut info).cast::<c_void>(),
                 size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
@@ -305,7 +304,9 @@ impl ConPtyProcess {
         if control.terminated {
             return Ok(());
         }
-        if unsafe { TerminateJobObject(control.job.raw(), JOB_TERMINATION_EXIT_CODE) } == 0 {
+        if unsafe { TerminateJobObject(control.job.as_raw_handle(), JOB_TERMINATION_EXIT_CODE) }
+            == 0
+        {
             return Err(io::Error::last_os_error());
         }
         control.terminated = true;
@@ -339,7 +340,7 @@ impl ConPtyProcess {
             .lock()
             .map_err(|_| io::Error::other("ConPTY control lock was poisoned"))?;
         let timeout = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
-        match unsafe { WaitForSingleObject(control.job.raw(), timeout) } {
+        match unsafe { WaitForSingleObject(control.job.as_raw_handle(), timeout) } {
             WAIT_OBJECT_0 => Ok(()),
             WAIT_TIMEOUT => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -390,7 +391,7 @@ fn write_all_with_progress<W: Write + ?Sized>(
 struct ConPtyControl {
     pseudo_console: Option<OwnedPseudoConsole>,
     process: OwnedHandle,
-    job: OwnedHandle,
+    job: Arc<JobHandle>,
     terminated: bool,
 }
 
@@ -398,16 +399,20 @@ impl Drop for ConPtyControl {
     fn drop(&mut self) {
         if !self.terminated {
             unsafe {
-                TerminateJobObject(self.job.raw(), JOB_TERMINATION_EXIT_CODE);
+                TerminateJobObject(self.job.as_raw_handle(), JOB_TERMINATION_EXIT_CODE);
             }
         }
         self.pseudo_console.take();
     }
 }
 
-fn configured_job(priority: ProviderPriority) -> io::Result<OwnedHandle> {
-    let job = OwnedHandle::from_nullable(unsafe { CreateJobObjectW(null(), null()) })
-        .ok_or_else(io::Error::last_os_error)?;
+fn configured_job(priority: ProviderPriority) -> io::Result<JobHandle> {
+    let job = unsafe { CreateJobObjectW(null(), null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateJobObjectW returned a new handle owned by this process.
+    let job = unsafe { JobHandle::from_raw_handle(job) };
     // A program may leave that is started to do so, as one can leave a terminal
     // elsewhere. Dure's backend does when an agent's command starts it, since
     // the other agents need it longer.
@@ -418,7 +423,7 @@ fn configured_job(priority: ProviderPriority) -> io::Result<OwnedHandle> {
         lowered.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
         if unsafe {
             SetInformationJobObject(
-                job.raw(),
+                job.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 (&raw const lowered).cast::<c_void>(),
                 u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
@@ -433,7 +438,7 @@ fn configured_job(priority: ProviderPriority) -> io::Result<OwnedHandle> {
     limits.BasicLimitInformation.LimitFlags = base_flags;
     if unsafe {
         SetInformationJobObject(
-            job.raw(),
+            job.as_raw_handle(),
             JobObjectExtendedLimitInformation,
             (&raw const limits).cast::<c_void>(),
             u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
@@ -927,11 +932,11 @@ mod tests {
         use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass};
 
-        let query = |job: &OwnedHandle| {
+        let query = |job: &JobHandle| {
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             let queried = unsafe {
                 QueryInformationJobObject(
-                    job.raw(),
+                    job.as_raw_handle(),
                     JobObjectExtendedLimitInformation,
                     (&raw mut info).cast::<c_void>(),
                     u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap(),
