@@ -2,8 +2,13 @@ package dev.hebbian.ide.mobile
 
 import android.graphics.Color
 import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebViewCompat
 
 class MainActivity : TauriActivity() {
   private var secret: SecretSheet? = null
@@ -37,5 +42,36 @@ class MainActivity : TauriActivity() {
     val dark = SystemBarStyle.dark(Color.TRANSPARENT)
     enableEdgeToEdge(statusBarStyle = dark, navigationBarStyle = dark)
     super.onCreate(savedInstanceState)
+    if (webViewMajor() < WEBVIEW_MAKES_ROOM) makeRoomForBarsAndKeyboard()
+  }
+
+  // An older WebView draws the page under the status bar and the keyboard, and
+  // the page can't tell. So the window keeps both off it.
+  private fun makeRoomForBarsAndKeyboard() {
+    // Before Android 11 the keyboard is an inset only with this mode.
+    @Suppress("DEPRECATION")
+    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    val content = findViewById<View>(android.R.id.content)
+    content.setBackgroundColor(PAGE_COLOR)
+    ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+      val room = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or
+          WindowInsetsCompat.Type.displayCutout() or
+          WindowInsetsCompat.Type.ime()
+      )
+      view.setPadding(room.left, room.top, room.right, room.bottom)
+      WindowInsetsCompat.CONSUMED
+    }
+  }
+
+  private fun webViewMajor(): Int =
+    WebViewCompat.getCurrentWebViewPackage(this)
+      ?.versionName?.substringBefore('.')?.toIntOrNull() ?: WEBVIEW_MAKES_ROOM
+
+  private companion object {
+    // From 139 the WebView shrinks the visual viewport by the keyboard, and
+    // from 136 it tells the page the bars as safe-area insets.
+    const val WEBVIEW_MAKES_ROOM = 139
+    const val PAGE_COLOR = 0xFF242424.toInt()
   }
 }
