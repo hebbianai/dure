@@ -50,14 +50,24 @@ fn file_name(path: &str) -> &str {
 }
 
 fn is_node(name: &str) -> bool {
-    matches!(name, "node" | "node.exe")
+    program_matches(name, &["node", "node.exe"])
 }
 
 fn is_cli(name: &str) -> bool {
-    matches!(
+    program_matches(
         name,
-        "dure" | "dure.mjs" | "dure.exe" | "hebbian-ade" | "hebbian-ide"
+        &["dure", "dure.mjs", "dure.exe", "hebbian-ade", "hebbian-ide"],
     )
+}
+
+fn program_matches(name: &str, programs: &[&str]) -> bool {
+    programs.iter().any(|program| {
+        if cfg!(windows) {
+            name.eq_ignore_ascii_case(program)
+        } else {
+            name == *program
+        }
+    })
 }
 
 #[cfg(test)]

@@ -264,6 +264,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cli_wait_is_visible_to_the_sampler_before_arguments_are_joined() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("NODE.EXE");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let child = Running(
+            Command::new(&program)
+                .args([
+                    r"C:\two words\dure.mjs",
+                    "wait",
+                    "--exact",
+                    "os::windows::tests::a_child_waits_for_its_input",
+                ])
+                .env(WAITS, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let (_, wait) = crate::os::listing::command_line(child.0.id()).unwrap();
+        assert!(crate::DureWait::possible_launcher("NODE"));
+        assert_eq!(wait, Some(crate::DureWait::Wait));
+    }
+
+    #[test]
     fn a_process_that_ended_is_no_longer_read_while_its_handle_is_open() {
         let mut child = waiting(&std::env::current_exe().unwrap());
         let pid = child.0.id();

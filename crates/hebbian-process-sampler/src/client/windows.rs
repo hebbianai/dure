@@ -1,9 +1,8 @@
 //! The client on Windows: a census of this process's own.
 //!
-//! Elsewhere every Hmux Host polls the machine's processes, so they share one
-//! census over a socket. A Host on Windows takes no census, so the backend is
-//! its one reader and has nobody to share it with: no socket is opened and no
-//! other process is asked.
+//! Windows Hosts measure load from their own Job. They consult the census
+//! for deliberate waits when a quiet Job changes membership. No socket is
+//! opened and no other process is asked.
 
 use crate::census::{LiveProcessSource, SharedSamplerState};
 use crate::{AgentProcess, ForegroundProcess, ProcessSnapshot, ProcessTreeUsage};

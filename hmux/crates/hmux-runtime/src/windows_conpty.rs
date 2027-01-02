@@ -204,6 +204,50 @@ impl ConPtyProcess {
         self.process_id
     }
 
+    /// The Job includes CPU used by commands that finished between samples.
+    /// Its lifetime process count advances even when a new command replaces
+    /// another and the number of active processes stays the same.
+    pub(crate) fn job_usage(
+        &self,
+    ) -> io::Result<Option<hebbian_process_sampler::ProcessTreeUsage>> {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+            QueryInformationJobObject,
+        };
+
+        let control = self
+            .control
+            .lock()
+            .map_err(|_| io::Error::other("ConPTY control lock was poisoned"))?;
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the control guard keeps the Job handle open and the buffer
+        // is exactly the accounting structure requested.
+        if unsafe {
+            QueryInformationJobObject(
+                control.job.raw(),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast::<c_void>(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let nanos = info
+            .TotalKernelTime
+            .checked_add(info.TotalUserTime)
+            .and_then(|ticks| u64::try_from(ticks).ok())
+            .and_then(|ticks| ticks.checked_mul(100));
+        Ok(nanos.filter(|_| info.ActiveProcesses > 0).map(|ns| {
+            hebbian_process_sampler::ProcessTreeUsage {
+                process_count: info.ActiveProcesses,
+                cpu_time: Duration::from_nanos(ns),
+                quiet_key: std::num::NonZeroU64::new(u64::from(info.TotalProcesses)),
+            }
+        }))
+    }
+
     pub(crate) fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
         self.write_with_progress(bytes).1
     }

@@ -1,10 +1,10 @@
 //! How much the Host's provider process tree is using, measured over windows.
 //!
-//! The shared sampler answers with a tree's cumulative CPU time; a rate needs
+//! The sampler or Windows Job supplies cumulative CPU time; a rate needs
 //! two readings. The Host keeps the earlier one here and turns each pair into
 //! one reading of CPU share and process count for its snapshots.
 
-use hebbian_process_sampler::{ProcessTreeUsage, SharedProcessSampler};
+use hebbian_process_sampler::ProcessTreeUsage;
 use hmux_host::local_protocol::ProcessLoadProjection;
 use hmux_host::terminal_replay::ProcessLoadObservation;
 use std::time::{Duration, Instant};
@@ -19,21 +19,20 @@ pub struct ProcessLoadMeter {
 }
 
 impl ProcessLoadMeter {
-    /// Samples the tree under `root_pid` once a window has passed and returns
+    /// Samples the provider once a window has passed and returns
     /// the reading for the window that ended now. `interval` is the wait of
     /// the inspection's current step; the next one comes at most twice that
     /// later.
     pub fn measure(
         &mut self,
-        root_pid: u32,
-        sampler: &SharedProcessSampler,
         now: Instant,
         interval: Duration,
+        sample: impl FnOnce() -> std::io::Result<Option<ProcessTreeUsage>>,
     ) -> Option<ProcessLoadObservation> {
         if !self.due(now) {
             return None;
         }
-        match sampler.process_tree_usage(root_pid) {
+        match sample() {
             Ok(Some(usage)) => self.observe(now, usage, interval),
             Ok(None) => {
                 self.previous = None;
@@ -56,7 +55,9 @@ impl ProcessLoadMeter {
         interval: Duration,
     ) -> Option<ProcessLoadObservation> {
         let (at, earlier) = self.previous.replace((now, usage))?;
-        let window = now.checked_duration_since(at).filter(|window| !window.is_zero())?;
+        let window = now
+            .checked_duration_since(at)
+            .filter(|window| !window.is_zero())?;
         // A process that left the tree without being reaped inside it takes
         // its time along; that window reads low rather than negative.
         let used = usage.cpu_time.saturating_sub(earlier.cpu_time);
@@ -122,10 +123,7 @@ mod tests {
             }
         );
         // Through one missed window and the next inspection, as before.
-        assert_eq!(
-            reading.current_until,
-            end + Duration::from_millis(6_750)
-        );
+        assert_eq!(reading.current_until, end + Duration::from_millis(6_750));
     }
 
     /// While the Host waits longer between inspections, a reading lasts

@@ -1621,6 +1621,12 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     let output_thread = thread::spawn(move || output_loop(spawned.output, output_state));
     discovery.publish_ready(&lifetime_lock, ready)?;
 
+    // A slow process lookup must never delay input, expiry or provider exit.
+    let observer = Arc::downgrade(&state);
+    let _ = thread::Builder::new()
+        .name("process-load".into())
+        .spawn(move || observe_process_load(observer));
+
     let mut terminated = false;
     let mut next_agent_runtime_expiry = Instant::now() + AGENT_RUNTIME_EXPIRY_POLL;
     let exit_code = loop {
@@ -1962,6 +1968,50 @@ impl<'a> WindowsInput<'a> {
                 }
             }
         }
+    }
+}
+
+/// The Job supplies load even when the census is unavailable. Only a quiet
+/// Job with a child needs the sampler's check for deliberate CLI waits.
+/// Windows cannot exec a new command in place: the lifetime and active
+/// counts together tell us when to repeat that check.
+fn observe_process_load(observer: std::sync::Weak<WindowsServerState>) {
+    use hebbian_process_sampler::SharedProcessSampler;
+    use hmux_host::terminal_replay::ProcessLoadObservation;
+    use process_load::{LOAD_WINDOW, ProcessLoadMeter};
+
+    let mut meter = ProcessLoadMeter::default();
+    let mut checked = None;
+    loop {
+        thread::sleep(LOAD_WINDOW);
+        let Some(state) = observer.upgrade() else {
+            return;
+        };
+        if state.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(mut reading) =
+            meter.measure(Instant::now(), LOAD_WINDOW, || state.provider.job_usage())
+        else {
+            continue;
+        };
+        let count = reading.load.process_count;
+        if count >= 2 && reading.load.cpu_percent < ProcessLoadObservation::IDLE_CPU_PERCENT {
+            let members = (reading.quiet_key, count);
+            if !matches!(checked, Some((previous, _)) if previous == members) {
+                checked = SharedProcessSampler::host_default()
+                    .and_then(|sampler| sampler.process_tree_usage(state.provider.process_id()))
+                    .ok()
+                    .flatten()
+                    .filter(|tree| tree.process_count == count)
+                    .map(|tree| (members, tree.quiet_key));
+            }
+            reading.quiet_key = checked.and_then(|(_, key)| key);
+        }
+        let Ok(mut host) = state.host.lock() else {
+            return;
+        };
+        let _ = host.observe_process_load(&state.fence, reading);
     }
 }
 
