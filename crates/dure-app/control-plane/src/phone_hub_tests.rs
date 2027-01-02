@@ -1,5 +1,4 @@
 use super::test_support::{Phone, operation, relay, turn_on, wait_registered};
-#[cfg(unix)]
 use super::test_support::{Socket, attach_as};
 use super::*;
 use dure_hub_protocol::frame::FrameError;
@@ -8,22 +7,17 @@ use dure_hub_protocol::hello::{HelloError, HubRequest};
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
-#[cfg(unix)]
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
-#[cfg(unix)]
 use dure_phone_hub::devices::DeviceRegistry;
-#[cfg(unix)]
 use dure_phone_hub::host::ListedBox;
 use dure_phone_hub::identity;
 use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::push::{Answer, PushHttp, SignedRequest, Unreachable};
-#[cfg(unix)]
 use dure_phone_hub::screen_link::{
     self,
     screen::{AttachError, Attachment},
     wire::{CHAT_REQUEST, Refusal},
 };
-#[cfg(unix)]
 use dure_phone_hub::terminal_width::Snapshot;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -110,7 +104,7 @@ async fn a_backend_that_does_not_host_answers_nothing() {
     }
 }
 
-/// Windows draws only one-time codes, also before phones can come there.
+/// Windows draws only one-time codes.
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_registers_no_phone_ahead() {
@@ -121,20 +115,57 @@ async fn windows_registers_no_phone_ahead() {
     assert_eq!(refused.code, CODES_ONLY);
 }
 
-/// While phones can't come to a computer, nothing is opened there for an app to
-/// attach to: neither as the backend starts to host nor when it is asked.
+/// No computer turns Windows' own hub on over SSH yet, and no list of phones from
+/// an app's folder is taken over there: one that lies in it holds tokens.
+#[cfg(windows)]
 #[tokio::test]
-async fn an_app_has_somewhere_to_attach_only_where_phones_can_come() {
+async fn windows_takes_no_hub_of_its_own_and_no_list_from_an_app() {
+    let dure_home = crate::fixture_files::private_root();
+    let service = hosting(dure_home.path()).await;
+    let relay = relay();
+    for (operation, body) in [
+        (ENABLE, json!({ "relayEndpoint": relay, "host": true })),
+        (START_OVER, json!({ "host": true })),
+    ] {
+        let mut body = body;
+        body["schemaVersion"] = json!(1);
+        let refused = service.dispatch(operation, &body).await.unwrap_err();
+        assert_eq!(refused.code, UNSUPPORTED_ON_WINDOWS, "{operation}");
+    }
+    assert!(!dure_home.path().join("phone-hub").exists());
+
+    let app_data = crate::fixture_files::private_root();
+    let app = identity::load_or_create_certificate(app_data.path()).unwrap();
+    identity::load_or_create_server_id(app_data.path()).unwrap();
+    let listed = DeviceRegistry::new(app_data.path());
+    listed.register("somebody's".into()).unwrap();
+    let on = json!({
+        "schemaVersion": 1,
+        "relayEndpoint": relay,
+        "ownerChannel": "stable",
+        "appData": app_data.path(),
+    });
+    let status = operation(&service, ENABLE, on).await;
+    assert_eq!(status["home"], "hosted");
+    assert_eq!(status["devices"], 0);
+    assert_ne!(status["fingerprint"], app.fingerprint());
+    service.shutdown().await;
+}
+
+/// An app finds where to attach as soon as the backend hosts, and each time it
+/// asks.
+#[tokio::test]
+async fn an_app_has_somewhere_to_attach() {
     let dure_home = crate::fixture_files::private_root();
     let service = hosting(dure_home.path()).await;
     let opened = {
         let hosting = service.hosting.lock().await;
         hosting.as_ref().unwrap().screen.status() != Value::Null
     };
-    assert_eq!(opened, PHONES);
+    assert!(opened);
     for _ in 0..2 {
         let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
-        assert_eq!(status["screen"] != Value::Null, PHONES, "{status}");
+        assert_ne!(status["screen"], Value::Null, "{status}");
     }
 }
 
@@ -144,10 +175,6 @@ async fn an_app_has_somewhere_to_attach_only_where_phones_can_come() {
 /// is no part of the hub's own folder: one written before the hub has an
 /// identity leaves the home absent, and turning the hub on keeps it.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_status_names_the_push_service_the_dure_home_says() {
     let dure_home = crate::fixture_files::private_root();
     let service = hosting_with(
@@ -182,18 +209,14 @@ async fn the_status_names_the_push_service_the_dure_home_says() {
 /// Turning the hub on with no identity anywhere mints one, registers with
 /// the relay, and pairs, lists and revokes phones as their one writer.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn turning_the_hub_on_registers_and_pairs_phones() {
     let dure_home = tempfile::tempdir().unwrap();
     let relay = relay();
     let service = hosting(dure_home.path()).await;
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(
-        status["features"],
-        json!([
+        FEATURES,
+        [
             "host.v1",
             "screen.v1",
             "alerts.v1",
@@ -203,8 +226,9 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
             "held_mutes.v1",
             "live_states.v1",
             "server_key.v1"
-        ])
+        ]
     );
+    assert_eq!(status["features"], with_features(&[]));
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
 
@@ -212,22 +236,17 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     assert_eq!(status["home"], "hosted");
     assert_eq!(status["devices"], 0);
 
-    let paired = operation(
-        &service,
-        PAIR,
-        json!({ "schemaVersion": 1, "label": "phone" }),
-    )
-    .await;
-    assert_eq!(paired["serverId"], status["serverId"]);
-    assert_eq!(paired["fingerprint"], status["fingerprint"]);
-    assert_eq!(paired["relayEndpoint"], relay);
+    let paired = Phone::pair(&service).await;
+    assert_eq!(status["serverId"], paired.field("serverId"));
+    assert_eq!(status["fingerprint"], paired.field("fingerprint"));
+    assert_eq!(relay, paired.field("relayEndpoint"));
     let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
-    assert_eq!(devices["devices"][0]["device_id"], paired["deviceId"]);
+    assert_eq!(devices["devices"][0]["device_id"], paired.field("deviceId"));
 
     let revoked = operation(
         &service,
         REVOKE,
-        json!({ "schemaVersion": 1, "deviceId": paired["deviceId"] }),
+        json!({ "schemaVersion": 1, "deviceId": paired.field("deviceId") }),
     )
     .await;
     assert_eq!(revoked["revoked"], true);
@@ -241,10 +260,6 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
 /// relay is registered under the id the code reserved, also after the relay
 /// link was started again, and no second phone is.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_drawn_code_registers_the_one_phone_that_redeems_it() {
     let dure_home = tempfile::tempdir().unwrap();
     let relay = relay();
@@ -317,10 +332,6 @@ async fn a_drawn_code_registers_the_one_phone_that_redeems_it() {
 /// its screen last published, without what that screen observed live. A
 /// remote server in it is named, with the reason the phone cannot reach it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_restarted_backend_still_sends_the_kept_sidebar() {
     let dure_home = tempfile::tempdir().unwrap();
     let first = hosting(dure_home.path()).await;
@@ -367,10 +378,6 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
 /// The backend that starts after a reboot registers its phones' hub again,
 /// also where macOS gave the volume another device number meanwhile.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn phones_reach_the_hub_again_after_a_reboot_renumbers_the_volume() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -523,10 +530,6 @@ async fn hosting_on_relay(dure_home: &Path, push: PushService) -> PhoneHubServic
 /// backend sends them: to the phones that accept the kind, until the phone is
 /// revoked.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
     let dure_home = tempfile::tempdir().unwrap();
     let (push, service) = RecordedPush::answering(|| Ok(202));
@@ -565,10 +568,6 @@ async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_subscription_the_push_service_retires_is_not_sent_to_again() {
     let dure_home = tempfile::tempdir().unwrap();
     let (push, service) = RecordedPush::answering(|| Ok(410));
@@ -586,10 +585,6 @@ async fn a_subscription_the_push_service_retires_is_not_sent_to_again() {
 /// A service that fails for a while must not cost a phone its alerts: only
 /// the answer that says the subscription is gone retires it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_push_service_that_fails_keeps_every_subscription() {
     let dure_home = tempfile::tempdir().unwrap();
     let answer = Arc::new(std::sync::Mutex::new(Ok(202)));
@@ -635,10 +630,6 @@ async fn a_push_service_that_fails_keeps_every_subscription() {
 /// What a home sent stays with that home: after starting over, an episode
 /// goes out again, from the new identity to the phones paired with it.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn starting_over_begins_with_nothing_sent() {
     let dure_home = tempfile::tempdir().unwrap();
     let (push, service) = RecordedPush::answering(|| Ok(202));
@@ -666,10 +657,6 @@ async fn starting_over_begins_with_nothing_sent() {
 /// making when it let the lock go writes nothing over what the next backend
 /// recorded.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_send_that_outlives_its_host_writes_nothing() {
     let dure_home = tempfile::tempdir().unwrap();
     let (reached, sending) = mpsc::channel();
@@ -709,10 +696,6 @@ async fn a_send_that_outlives_its_host_writes_nothing() {
 /// that learned the Host told it leaves its own copy out, for that phone
 /// alone. Nobody is sent the alert later either (#2247).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_phone_its_host_told_is_not_sent_the_alert_again() {
     let dure_home = tempfile::tempdir().unwrap();
     let (push, service) = RecordedPush::answering(|| Ok(202));
@@ -785,10 +768,6 @@ async fn a_phone_its_host_told_is_not_sent_the_alert_again() {
 /// The hub's state is not held while an alert goes out, so a phone can be
 /// revoked between two of its sends. It is sent nothing.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_phone_revoked_while_an_alert_goes_out_is_not_sent_it() {
     let dure_home = tempfile::tempdir().unwrap();
     let (reached, sending) = mpsc::channel();
@@ -828,10 +807,6 @@ async fn a_phone_revoked_while_an_alert_goes_out_is_not_sent_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_slow_push_service_does_not_hold_up_the_hub() {
     let dure_home = tempfile::tempdir().unwrap();
     let (reached, sending) = mpsc::channel();
@@ -867,10 +842,6 @@ async fn a_slow_push_service_does_not_hold_up_the_hub() {
 /// An identity that went missing is reported: an alert signed by a new one
 /// would replace the hub every paired phone pins.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn an_alert_never_mints_an_identity() {
     let dure_home = tempfile::tempdir().unwrap();
     let (push, service) = RecordedPush::answering(|| Ok(202));
@@ -894,10 +865,6 @@ async fn an_alert_never_mints_an_identity() {
 /// A copied home holds the phones' subscriptions too. Until the person turns
 /// the hub on there, it sends them nothing.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_copied_home_sends_no_alerts() {
     let dure_home = tempfile::tempdir().unwrap();
     let (_, service) = RecordedPush::answering(|| Ok(202));
@@ -946,17 +913,15 @@ async fn a_copied_home_sends_no_alerts() {
 }
 
 /// A screen that answers nothing and hands on the widths it is told.
-#[cfg(unix)]
 struct Watching(std::sync::Mutex<mpsc::Sender<Snapshot>>);
 
-#[cfg(unix)]
 impl screen_link::screen::Answers for Watching {
     fn serves(&self) -> Vec<String> {
         vec!["probe".into()]
     }
 
     /// Takes the question and says nothing, until the hub ends it.
-    fn answer(&self, _: &str, mut stream: std::os::unix::net::UnixStream) {
+    fn answer(&self, _: &str, mut stream: dure_phone_hub::screen_link::LinkStream) {
         let _ = std::io::Read::read(&mut stream, &mut [0]);
     }
 
@@ -970,7 +935,6 @@ impl screen_link::screen::Answers for Watching {
 }
 
 /// Attach as the app does: at the address `phone_hub.status` gives now.
-#[cfg(unix)]
 async fn attach(
     service: &PhoneHubService,
     channel: &str,
@@ -981,7 +945,6 @@ async fn attach(
     Ok((attachment, widths))
 }
 
-#[cfg(unix)]
 async fn attached(service: &PhoneHubService) -> Value {
     operation(service, STATUS, json!({ "schemaVersion": 1 })).await["screen"]["attached"].clone()
 }
@@ -998,7 +961,6 @@ async fn until(what: &str, mut reached: impl AsyncFnMut() -> bool) {
 
 /// The app of the home's channel becomes the screen: phones get the sidebar it
 /// published, and keep it when it leaves. An app of another channel does not.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owners_app_is_the_screen_and_phones_get_its_layout() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -1006,13 +968,16 @@ async fn the_owners_app_is_the_screen_and_phones_get_its_layout() {
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(status["ownerChannel"], "stable");
     assert_eq!(status["screen"]["attached"], false);
-    let mode = std::fs::metadata(status["screen"]["socket"].as_str().unwrap())
-        .unwrap()
-        .permissions();
-    assert_eq!(
-        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(status["screen"]["socket"].as_str().unwrap())
+            .unwrap()
+            .permissions();
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+            0o600
+        );
+    }
 
     let refused = attach(&service, "dev").await.expect_err("not the owner");
     assert!(matches!(refused, AttachError::Refused(Refusal::NotOwner)));
@@ -1050,13 +1015,15 @@ async fn the_owners_app_is_the_screen_and_phones_get_its_layout() {
     assert_eq!(order().await, Some(vec!["Workspace".to_string()]));
     let socket = status["screen"]["socket"].as_str().unwrap().to_string();
     service.shutdown().await;
-    assert!(!Path::new(&socket).exists(), "the socket goes with the hub");
+    let gone = dure_phone_hub::screen_link::LinkStream::connect(Path::new(&socket));
+    assert!(gone.is_err(), "the socket goes with the hub");
+    #[cfg(unix)]
+    assert!(!Path::new(&socket).exists());
 }
 
 /// What the screen publishes is what the hub keeps: once the screen leaves,
 /// phones get its seats without what it observed live, and so does the next
 /// host.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screens_layout_is_kept_once_it_leaves() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -1098,16 +1065,14 @@ async fn the_screens_layout_is_kept_once_it_leaves() {
 /// A screen that lists every remote box it is asked for, and whose other
 /// backends know no agent. It keeps which of them was asked.
 #[derive(Default)]
-#[cfg(unix)]
 struct Reaching(std::sync::Mutex<Vec<String>>);
 
-#[cfg(unix)]
 impl screen_link::screen::Answers for Reaching {
     fn serves(&self) -> Vec<String> {
         vec![CHAT_REQUEST.into()]
     }
 
-    fn answer(&self, _: &str, stream: std::os::unix::net::UnixStream) {
+    fn answer(&self, _: &str, stream: dure_phone_hub::screen_link::LinkStream) {
         screen_link::chats::answer_request(stream, self);
     }
 
@@ -1125,7 +1090,6 @@ impl screen_link::screen::Answers for Reaching {
     fn terminal_widths(&self, _: Snapshot) {}
 }
 
-#[cfg(unix)]
 impl ChatBackend for Reaching {
     fn request(
         &self,
@@ -1152,7 +1116,6 @@ impl ChatBackend for Reaching {
 /// another backend that the sidebar shows, and reaches them through the app.
 /// Without it, the server is named with the reason. The agent is not listed, and
 /// a phone that still shows it hears the reason, not that the agent is gone.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -1243,7 +1206,6 @@ async fn a_reaped_address_is_back_with_the_next_status() {
 
 /// Turning the hub off waits for the threads that serve phones. One of them
 /// may be waiting for a screen that says nothing; it is answered at once.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn turning_the_hub_off_does_not_wait_for_a_silent_screen() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -1278,10 +1240,6 @@ async fn turning_the_hub_off_does_not_wait_for_a_silent_screen() {
 /// A home that cannot be read has one way out, which deletes nothing and
 /// touches no home that can.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn starting_over_sets_a_broken_home_aside() {
     let dure_home = tempfile::tempdir().unwrap();
     let begin = json!({ "schemaVersion": 1, "ownerChannel": "stable" });
@@ -1326,10 +1284,6 @@ async fn starting_over_sets_a_broken_home_aside() {
 /// reads as broken: the person is told, and may start over. Before, the hub
 /// said that it hosted and only the log knew that no link ran.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_certificate_that_cannot_serve_is_a_broken_home() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -1405,7 +1359,6 @@ async fn a_move_that_failed_after_the_home_was_made_is_one() {
 /// Whether the hub dials its relay is what its record says, also after a request
 /// that failed half way. This one stopped the link and could not write the
 /// record: the phones would be cut off until the next start.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_hub_whose_record_could_not_be_written_goes_on() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -1414,7 +1367,21 @@ async fn a_hub_whose_record_could_not_be_written_goes_on() {
     let off = json!({ "schemaVersion": 1 });
 
     let home = dure_home.path().join("phone-hub");
+    #[cfg(unix)]
     let refused = read_only(&home, service.dispatch(DISABLE, &off)).await;
+    #[cfg(windows)]
+    let refused = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // Open without the right to delete or replace it: reading and writing only.
+        let record = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(home.join("hub-autostart.json"))
+            .unwrap();
+        let refused = service.dispatch(DISABLE, &off).await;
+        drop(record);
+        refused
+    };
 
     let code = refused.unwrap_err().code;
     assert!(code.starts_with("phone_hub_storage_failed"), "{code}");
@@ -1425,10 +1392,6 @@ async fn a_hub_whose_record_could_not_be_written_goes_on() {
 /// A home can be put right while this backend runs, from a backup say. It is
 /// then used as it is, relay and all, and no request may still set it aside.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_home_put_right_on_disk_is_used_again() {
     for asks in [STATUS, START_OVER] {
         let dure_home = tempfile::tempdir().unwrap();
@@ -1499,10 +1462,6 @@ fn work_sidebar() -> SidebarLayout {
 /// to the new home and tells its sidebar, which the first phone that pairs there
 /// is sent, by the next backend too.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn starting_over_saves_the_sidebar_with_the_next_phone() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = broken_with_a_kept_sidebar(dure_home.path(), &work_sidebar()).await;
@@ -1566,10 +1525,6 @@ async fn a_start_over_that_failed_after_the_move_keeps_the_sidebar() {
 /// A home that breaks while its hub is on is still dialed for. Starting over
 /// ends that: the old identity is not this computer's any more.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn starting_over_ends_the_link_of_the_old_identity() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
@@ -1590,10 +1545,8 @@ async fn starting_over_ends_the_link_of_the_old_identity() {
 }
 
 /// A screen that answers the change list, and says so.
-#[cfg(unix)]
 struct ChangeLists(std::sync::Mutex<mpsc::Sender<Value>>);
 
-#[cfg(unix)]
 impl screen_link::screen::Answers for ChangeLists {
     fn serves(&self) -> Vec<String> {
         vec![
@@ -1602,7 +1555,7 @@ impl screen_link::screen::Answers for ChangeLists {
         ]
     }
 
-    fn answer(&self, _: &str, stream: std::os::unix::net::UnixStream) {
+    fn answer(&self, _: &str, stream: dure_phone_hub::screen_link::LinkStream) {
         let asked = self.0.lock().unwrap().clone();
         screen_link::screen::answer_round_trip(stream, |question, _, _| {
             let _ = asked.send(question);
@@ -1620,7 +1573,6 @@ impl screen_link::screen::Answers for ChangeLists {
 /// What only the desktop answers reaches the phone from the owner's screen:
 /// the launch offer it published and the change list it reads. With no
 /// screen, the phone hears at once that nobody can answer.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
     use dure_hub_protocol::hello::GitStatusWant;
@@ -1679,10 +1631,6 @@ async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
 /// organization over the backend transport. Its members reach it under the team's own name at
 /// the relay, never the phones', and only once the hub's relay is on.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_teams(dure_home.path()).await;
@@ -1823,7 +1771,12 @@ fn yes_for(home: &Path, version: u16, more: &str) -> String {
 }
 
 fn with_features(more: &[&str]) -> Value {
-    json!([&FEATURES[..], more].concat())
+    let mut here = FEATURES.to_vec();
+    if cfg!(windows) {
+        here.retain(|feature| *feature != "host_hub.v1");
+        here.push("phones_on_windows.v1");
+    }
+    json!([&here, more].concat())
 }
 
 /// A build that offers nothing shows no switch and takes no "on", also where
@@ -1914,10 +1867,6 @@ async fn a_choice_that_is_no_plain_yes_is_off_and_can_be_made_again() {
 /// neither the offer nor the choice: that computer was offered nothing, and
 /// turning its phone connection on starts no team link.
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_copied_folder_carries_neither_the_offer_nor_the_choice() {
     let first = tempfile::tempdir().unwrap();
     let endpoint = relay();
@@ -2078,10 +2027,6 @@ async fn saved_on(service: &PhoneHubService, dure_home: &Path) -> bool {
 /// Off, members find this computer offline, as when it sleeps, while its
 /// phones are not touched; on again, they reach it at the same address.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn turning_team_chat_off_takes_only_the_team_link_from_the_relay() {
     let dure_home = tempfile::tempdir().unwrap();
     let relay = relay();
@@ -2177,10 +2122,6 @@ async fn turning_team_chat_off_takes_only_the_team_link_from_the_relay() {
 /// can still be listed, frozen and deleted: an incident is never blocked
 /// (D0 6).
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn while_team_chat_is_off_only_what_takes_away_works() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_teams(dure_home.path()).await;
@@ -2274,10 +2215,6 @@ async fn a_build_without_a_trial_takes_no_offer() {
 /// organization hosted here all the same, and it is frozen once the hub is
 /// on again (lead review of #1514).
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn the_home_owner_freezes_with_the_hub_off() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_teams(dure_home.path()).await;
@@ -2346,10 +2283,6 @@ fn to_phones_but(
 /// The push of an agent's message a desktop was told of goes once its wait
 /// is over, and not at all when a desktop read the message meanwhile (#2968).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
     use super::personal_direct::KeptAt;
     let home = tempfile::tempdir().unwrap();
@@ -2445,10 +2378,6 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
 /// takes messages, registered with it, and an agent the person did not
 /// silence (#1246 S3 PR 7, change 3).
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(
-    windows,
-    ignore = "the phone hub can't be turned on on Windows yet (#1954)"
-)]
 async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
     use notices::PhonePart::{NotSent, Queued};
     // A backend the CLI started has no push service.

@@ -907,7 +907,6 @@ export const settingsEnglishTranslations = {
 	"settings.accounts.recovery.profileUntouched": "The existing profile was not changed",
 	"settings.shortcuts.cmd.pinpointBrowser": "Open my app and pinpoint (enter a URL)",
 	"settings.hubRelay.defaultDeviceName": "My phone",
-	"settings.hubRelay.notOnWindows": "Dure can't connect a phone on Windows yet. A Mac or Linux computer with Dure can.",
 	"settings.macosPerms.localNetwork.desc": "Discover and access networks and dev servers",
 	"settings.macosPerms.automation.desc": "Apple Events for scripts that control other local apps",
 	"settings.appearance.theme.dark": "Dark",

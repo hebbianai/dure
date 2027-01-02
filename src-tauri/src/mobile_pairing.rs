@@ -390,7 +390,7 @@ pub fn network_choices() -> Result<Vec<NetworkChoice>, String> {
         .map_err(|error| format!("Could not read this computer's network addresses: {error}"))
 }
 
-const NOT_ON_WINDOWS: &str = "Dure can't connect a phone on Windows yet";
+const NOT_ON_WINDOWS: &str = "On Windows, a phone reaches Dure through the relay only";
 
 /// Windows offers a phone none of its addresses: it comes through the relay.
 #[cfg(windows)]

@@ -395,6 +395,6 @@ fn transport_failure(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "desktop_host_tests.rs"]
 pub(super) mod tests;

@@ -5,7 +5,7 @@
 
 mod autostart;
 mod backend_hub;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod handshake_tests;
 mod held_watches;
 pub(crate) use backend_hub::{ask, BackendHubError};

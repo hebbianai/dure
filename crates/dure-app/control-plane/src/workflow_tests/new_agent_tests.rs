@@ -1765,7 +1765,6 @@ async fn is_here(state: &ServiceState, run: &dure_app::AgentSpawnJournalReceiptV
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_match_the_desktop_cutoff_and_folder_wait() {
     let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
     state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
@@ -1801,7 +1800,6 @@ async fn phone_failed_starts_match_the_desktop_cutoff_and_folder_wait() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_without_a_direct_message_never_appear() {
     use super::child_result_delivery_tests::{apply_registered_child, register_child_project};
     let (root, state, _, _) = fixture(vec![
@@ -1837,7 +1835,6 @@ async fn phone_failed_starts_without_a_direct_message_never_appear() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_with_fifty_conversations_in_five_thousand_runs() {
     let (_root, mut state, launcher, _) = fixture(
         (0..50)
@@ -1884,7 +1881,6 @@ async fn phone_failed_starts_with_fifty_conversations_in_five_thousand_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_refill_the_page_and_isolate_broken_records() {
     let (_root, mut state, launcher, _) = fixture(
         (0..66)
@@ -1941,7 +1937,6 @@ async fn phone_failed_starts_refill_the_page_and_isolate_broken_records() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_wake_the_personal_watch_on_failure_and_discard() {
     let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
     state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
@@ -1962,7 +1957,6 @@ async fn phone_failed_starts_wake_the_personal_watch_on_failure_and_discard() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_follow_the_run_with_and_without_a_screen() {
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::hello::HubRequest;
@@ -2066,7 +2060,6 @@ async fn phone_failed_starts_include_chat_before_its_runtime_is_recorded() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(windows, ignore = "no phone hub yet (#1954)")]
 async fn phone_failed_starts_removed_on_desktop_leave_no_conversation_row() {
     let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
     state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));

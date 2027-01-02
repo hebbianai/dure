@@ -678,7 +678,6 @@ mod tests {
         BackendHub::new(script, "stable".to_string())
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_failure_does_not_name_the_jump_host_that_stopped_the_way_there() {
         let stopped = crate::hub::desktop_host::tests::stopped_at_jump_host();

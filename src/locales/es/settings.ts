@@ -902,7 +902,6 @@ export const settings: Record<string, string> = {
 	"settings.accounts.recovery.profileUntouched": "El perfil existente no se modificó",
 	"settings.shortcuts.cmd.pinpointBrowser": "Abrir mi app y señalar (escribe una URL)",
 	"settings.hubRelay.defaultDeviceName": "Mi teléfono",
-	"settings.hubRelay.notOnWindows": "Dure todavía no puede conectar un teléfono en Windows. Un equipo Mac o Linux con Dure sí puede.",
 	"settings.macosPerms.localNetwork.desc": "Descubre y accede a redes y servidores de desarrollo",
 	"settings.macosPerms.automation.desc": "Eventos de Apple para scripts que controlan otras apps locales",
 	"settings.appearance.theme.dark": "Oscuro",
