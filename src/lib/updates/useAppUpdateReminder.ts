@@ -3,25 +3,23 @@ import { t, tAround } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { appUpdateCheckSnapshot, subscribeAppUpdateChecks } from "@/lib/platform/updater";
 import { type AppUpdateReminder, planAppReminder } from "@/lib/updates/appUpdateReminder";
+import { keepOpenLine, readOpenLine, whenLineShown } from "@/lib/updates/updateLine";
 import { appReleaseMessageKey, performUpdateNoticeAction, type UpdateNoticeSnapshot } from "@/lib/updates/updateNotice";
 import { useStore } from "@/store";
 
-// Only the open state belongs to the window. It survives a WebView reload,
-// unlike a restart. The times themselves always come from settings.
 const OPEN = "dure:open-update-reminder";
 
-function readOpenVersion() {
-	try {
-		return sessionStorage.getItem(OPEN);
-	} catch {
-		return null;
-	}
+/** Whether what is stored shows that somebody used Dure before this start. */
+function usedDure({ projects, agents, sshHosts, uiPrefs }: ReturnType<typeof useStore.getState>): boolean {
+	return !!uiPrefs.onboardingDismissed || [projects, agents, sshHosts].some((list) => list.length > 0);
 }
 
 export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapshot, held: boolean) {
 	const version = useBackendCompatibilityStore((s) => main && s.compatibility?.backend?.packageVersion);
 	const saved = useStore((s) => s.uiPrefs.appUpdateReminder);
-	const [open, setOpen] = useState(() => main ? readOpenVersion() : null);
+	const [open, setOpen] = useState(() => main ? readOpenLine(OPEN) : null);
+	// Read as the window starts, before a first run adds anything.
+	const [usedBefore] = useState(() => usedDure(useStore.getState()));
 	const check = useSyncExternalStore(subscribeAppUpdateChecks, appUpdateCheckSnapshot);
 	const hadOffer = useRef(false);
 	// Only the first uninterrupted appearance is live. Restoring the same
@@ -31,28 +29,24 @@ export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapsho
 	const release = notice?.appRelease;
 	const waiting = notice && notice.phase !== "running" && !notice.primaryAction.disabled;
 	const now = Date.now();
-	const plan = version ? planAppReminder(saved, version, waiting ? release?.version : undefined, now) : null;
+	const plan = version ? planAppReminder(saved, version, waiting ? release?.version : undefined, now, usedBefore) : null;
 	const continuing = open === version && saved?.version === version && saved.shownAt !== undefined;
 	const record = plan?.record;
 
 	function remember(value: string | null) {
 		setOpen(value);
-		try {
-			if (value) sessionStorage.setItem(OPEN, value);
-			else sessionStorage.removeItem(OPEN);
-		} catch {
-			// Storage unavailable: keep the line until this page unloads.
-		}
+		keepOpenLine(OPEN, value);
 	}
 
 	// Stamp both ends. If the app stops with the line still open, only the
 	// first stamp exists. A close or an install starts a fresh quiet day.
+	// This line is the newer one: what it follows needs no line of its own.
 	function stamp(record: AppUpdateReminder, showing: boolean) {
 		const state = useStore.getState();
 		if (state.uiPrefs.appUpdateReminder !== saved) return;
 		setAnnouncing(showing);
 		remember(showing ? record.version : null);
-		state.setUiPrefs({ appUpdateReminder: { ...record, shownAt: Date.now() } });
+		state.setUiPrefs({ appUpdateReminder: { ...record, unsaid: undefined, shownAt: Date.now() } });
 	}
 
 	useEffect(() => {
@@ -98,21 +92,13 @@ export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapsho
 	const [before, after] = tAround(appReleaseMessageKey(release), "version");
 	return {
 		silent: continuing && !announcing,
-		observe: continuing ? undefined : (node: HTMLDivElement | null) => {
-			if (!node) return;
-			if (typeof IntersectionObserver === "undefined") return shown();
-			const observer = new IntersectionObserver(([entry]) => {
-				if (node.isConnected && entry.isIntersecting && document.visibilityState === "visible") shown();
-			});
-			observer.observe(node);
-			return () => observer.disconnect();
-		},
+		observe: continuing ? undefined : whenLineShown(shown),
 		before,
 		version: release.version,
 		after,
 		label: t(release.installed ? "platform.updater.restart" : "platform.updater.installRestart"),
 		dismiss,
-		install: () => {
+		run: () => {
 			dismiss();
 			void performUpdateNoticeAction(notice.sourceRef);
 		},

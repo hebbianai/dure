@@ -195,6 +195,7 @@ export const RELEASE_TOOLING_WORKFLOW_FILES = Object.freeze([
   "scripts/lib/script-test-graph-paths.mjs",
   "scripts/lib/startable-command.mjs",
   "scripts/lib/warm-build-output.mjs",
+  "scripts/lib/whats-new.mjs",
   "scripts/lib/windows-private-storage.mjs",
   "scripts/lib/windows-process-identity.mjs",
   "scripts/lib/worktree-inventory.mjs",
