@@ -13,6 +13,15 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("shows a project awaiting renewed server access in both widths", () => {
+    for (const fixture of ["apps-server", "apps-server-narrow"]) {
+      const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
+      for (const scene of ["server-key-changed", "server-key-changed-ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
   it("shows push decisions and the company notice in English and Korean", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["git-push"]);
     for (const state of ["public", "unknown", "internal", "force", "force-checking"]) {

@@ -17,6 +17,7 @@ export const settings: Record<string, string> = {
 	"settings.custom.serverQuestion": "{server}의 {project}에서 비공개 터미널 에이전트가 {address}의 내용을 읽고 변경을 요청하도록 허용할까요?",
 	"settings.issues.serverQuestion": "{server}의 {project}에서 비공개 터미널 에이전트가 {address}의 이슈를 검색하고 읽도록 허용할까요?",
 	"settings.mail.serverQuestion": "{server}의 {project}에서 비공개 터미널 에이전트가 {address}의 메일을 읽도록 허용할까요?",
+	"settings.apps.serverKeyChanged": "이 서버가 이제 다른 키를 씁니다. 이 프로젝트를 다시 허용하세요.",
 	"settings.apps.serverLastUsed": "마지막 사용: {server}의 {agent} · {time}",
 	"settings.custom.grant": "서비스가 에이전트를 속일 수 있고, 에이전트가 읽은 내용을 다른 곳에 전달할 수 있습니다. {project}의 에이전트가 이 컴퓨터의 비공개 터미널 세션에서 {address}의 내용을 읽고 변경을 요청하도록 허용할까요?",
 	"settings.custom.disconnect": "모든 프로젝트가 {host}에 접근할 수 없게 됩니다. 연결을 해제할까요?",

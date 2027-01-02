@@ -150,7 +150,7 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 				<div className={connection.rules.length ? "flex flex-col items-start gap-3" : "flex flex-wrap items-center gap-2"}>
 					{!selected.length && <span className="text-muted-foreground">{t("settings.apps.none")}</span>}
 					{granted.map(({ key, label, project, rules }) => (
-						<div key={key} className={rules.length || project.remote?.used ? "flex w-full flex-col items-start gap-1" : "contents"}>
+						<div key={key} className={rules.length || project.remote?.used || project.remote?.keyChanged ? "flex w-full flex-col items-start gap-1" : "contents"}>
 							<span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
 								<span className={removing ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
 								{!removing && (
@@ -160,6 +160,9 @@ function ConnectionRow({ connection, saved, issuesHost, projects, disabled, conf
 									</IconButton>
 								)}
 							</span>
+							{project.remote?.keyChanged && (
+								<span className="text-status-warn">{t("settings.apps.serverKeyChanged")}</span>
+							)}
 							{project.remote?.used && (
 								<span className="text-muted-foreground">
 									{t("settings.apps.serverLastUsed", {
@@ -262,7 +265,7 @@ export function AppsPage({ targetRule, targetConnection }: { targetRule?: string
 		}
 		// Last use changes no grants. Keep the confirmation in place.
 		let usage = 0;
-		const stop = watchMailConnections(refresh, { used: () => {
+		const stop = watchMailConnections(refresh, { remote: true, used: () => {
 			const seen = latest.current;
 			const read = ++usage;
 			void mailConnections({ command: "mail_connections" }).then(list => {

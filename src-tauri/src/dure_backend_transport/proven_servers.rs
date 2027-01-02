@@ -8,7 +8,7 @@
 //! anybody signs in there, so a key that isn't the server's costs no login.
 //!
 //! Over a route it costs one at the jump host, which each new connection signs in
-//! to first. There only the first pinned key is tried, and once it missed, none
+//! to first. There only the first choice is tried, and once it missed, none
 //! for the rest of the app's run: the server stays without a proof.
 //!
 //! A proof is kept for this run of the app alone, and ends with what it was
@@ -17,8 +17,9 @@
 
 use dure_backend_client::pinned_keys::PinnedKey;
 use dure_backend_client::{pinned_keys_of, SelectedProfile};
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
 /// How often a key is tried before the next one is: the way to the server can
@@ -33,9 +34,20 @@ pub(crate) struct ProvenServer {
     pub(crate) key: PinnedKey,
 }
 
-/// The tries, of keys in the order a profile pins them, that the server
-/// answered without.
-type Missed = BTreeMap<String, (SelectedProfile, usize)>;
+pub(crate) type PreferredKeys = BTreeMap<String, BTreeSet<[u8; 32]>>;
+
+pub(crate) fn key_digest(key: &PinnedKey) -> [u8; 32] {
+    let bytes = serde_json::to_vec(&(&key.key_type, &key.blob)).expect("two strings");
+    Sha256::digest(bytes).into()
+}
+
+struct Tries {
+    selected: SelectedProfile,
+    // Reordering the pins must not give an exhausted key more tries.
+    missed: BTreeMap<[u8; 32], usize>,
+    // Overlapping connections share this allocation until a miss or proof.
+    current: Option<Arc<PinnedKey>>,
+}
 
 /// Whether each connection to `selected` first signs in somewhere else, or runs a
 /// command of the person's own: it follows an SSH config alias's route.
@@ -44,10 +56,39 @@ fn goes_over_a_route(selected: &SelectedProfile) -> bool {
     references.is_some_and(|references| references.ssh_config_alias.is_some())
 }
 
-#[derive(Default)]
 pub(super) struct ProvenServers {
     proven: watch::Sender<BTreeMap<String, ProvenServer>>,
-    missed: Mutex<Missed>,
+    tries: Mutex<BTreeMap<String, Tries>>,
+    preferred: watch::Sender<Option<PreferredKeys>>,
+}
+
+impl Default for ProvenServers {
+    fn default() -> Self {
+        Self {
+            proven: watch::Sender::default(),
+            tries: Mutex::default(),
+            preferred: watch::channel(Some(PreferredKeys::new())).0,
+        }
+    }
+}
+
+impl super::DureBackendTransportState {
+    pub(crate) fn prefer_keys(&self, keys: PreferredKeys) {
+        self.proven.preferred.send_replace(Some(keys));
+    }
+
+    // The first SSH request waits for the initial read, even if it fails.
+    pub(crate) fn loading_key_preferences(&self) -> impl FnOnce() + 'static {
+        let preferred = self.proven.preferred.clone();
+        preferred.send_replace(None);
+        move || {
+            preferred.send_if_modified(|keys| {
+                let pending = keys.is_none();
+                keys.get_or_insert_default();
+                pending
+            });
+        }
+    }
 }
 
 impl ProvenServers {
@@ -63,41 +104,75 @@ impl ProvenServers {
             profile_ids.contains(id)
                 && (*id != selected.profile.id || made_with.same_connection_identity(selected))
         };
+        let mut tries = self.tries();
         self.proven.send_if_modified(|proven| {
             let before = proven.len();
             proven.retain(|id, server| stands(id, &server.selected));
             proven.len() != before
         });
-        self.missed().retain(|id, (made_with, _)| {
-            stands(id, made_with) || goes_over_a_route(made_with) && profile_ids.contains(id)
+        tries.retain(|id, tried| {
+            stands(id, &tried.selected)
+                || goes_over_a_route(&tried.selected)
+                    && !tried.missed.is_empty()
+                    && profile_ids.contains(id)
         });
     }
 
-    /// The key to try a new connection with: the one the server proved, or the
-    /// next it may prove. None for this computer's own backend, and where no
-    /// key the profile pins by itself is the server's.
-    pub(super) fn key_to_try(&self, selected: &SelectedProfile) -> Option<PinnedKey> {
+    /// Preferences only order keys this profile already pins.
+    pub(super) async fn key_to_try(&self, selected: &SelectedProfile) -> Option<Arc<PinnedKey>> {
         selected.ssh_references.as_ref()?;
-        if let Some(server) = self.proven.borrow().get(&selected.profile.id) {
-            return Some(server.key.clone());
-        }
-        let missed = self
-            .missed()
-            .get(&selected.profile.id)
-            .map_or(0, |(_, missed)| *missed);
-        if missed > 0 && goes_over_a_route(selected) {
+        let mut preferences = self.preferred.subscribe();
+        let keys = preferences.wait_for(Option::is_some).await.ok()?;
+        let id = &selected.profile.id;
+        let preferred = keys.as_ref()?.get(id);
+        let pins = pinned_keys_of(selected).ok()?;
+        let mut tries = self.tries();
+        let tried = tries.entry(id.clone()).or_insert_with(|| Tries {
+            selected: selected.clone(),
+            missed: BTreeMap::new(),
+            current: None,
+        });
+        let routed = goes_over_a_route(selected);
+        if routed && !tried.missed.is_empty() {
             return None;
         }
-        pinned_keys_of(selected)
-            .ok()?
+        let proven = self.proven.borrow();
+        let proved = proven.get(id).map(|server| &server.key);
+        let only = proved.or(tried.current.as_deref()).filter(|_| routed);
+        let key = pins
             .into_iter()
-            .nth(missed / TRIES_OF_A_KEY)
+            .filter(|key| only.is_none_or(|first| first == key))
+            .filter_map(|key| {
+                let digest = key_digest(&key);
+                let misses = tried.missed.get(&digest).copied().unwrap_or(0);
+                let wanted = preferred.is_some_and(|keys| keys.contains(&digest));
+                let rank = if wanted {
+                    0
+                } else if Some(&key) == proved {
+                    1
+                } else {
+                    2
+                };
+                (misses < TRIES_OF_A_KEY).then_some((rank, key))
+            })
+            .min_by_key(|(rank, _)| *rank)?
+            .1;
+        if tried.current.as_deref() != Some(&key) {
+            tried.current = Some(Arc::new(key));
+        }
+        tried.current.clone()
     }
 
     /// The server of `selected` answered on a connection held to `key`.
     pub(super) fn proved(&self, selected: &SelectedProfile, key: &PinnedKey) {
         let id = &selected.profile.id;
-        self.missed().remove(id);
+        let mut tries = self.tries();
+        if let Some(tried) = tries.get_mut(id) {
+            tried.current = None;
+            if !tried.missed.is_empty() && !goes_over_a_route(selected) {
+                tried.missed.remove(&key_digest(key));
+            }
+        }
         self.proven.send_if_modified(|proven| {
             if proven.get(id).is_some_and(|server| server.key == *key) {
                 return false;
@@ -113,23 +188,36 @@ impl ProvenServers {
 
     /// The server of `selected` didn't answer with the one key it was tried
     /// with, and then did with all of them: it may be another machine.
-    pub(super) fn did_not_prove(&self, selected: &SelectedProfile) {
+    pub(super) fn did_not_prove(&self, selected: &SelectedProfile, attempt: Arc<PinnedKey>) {
         let id = &selected.profile.id;
-        self.proven
-            .send_if_modified(|proven| proven.remove(id).is_some());
-        self.missed()
-            .entry(id.clone())
-            .or_insert_with(|| (selected.clone(), 0))
-            .1 += 1;
+        let mut tries = self.tries();
+        let Some(tried) = tries.get_mut(id) else {
+            return;
+        };
+        if tried
+            .current
+            .take_if(|key| Arc::ptr_eq(key, &attempt))
+            .is_none()
+        {
+            return;
+        }
+        *tried.missed.entry(key_digest(&attempt)).or_default() += 1;
+        self.proven.send_if_modified(|proven| {
+            if proven.get(id).is_some_and(|server| server.key == *attempt) {
+                proven.remove(id);
+                return true;
+            }
+            false
+        });
     }
 
-    fn missed(&self) -> MutexGuard<'_, Missed> {
-        self.missed.lock().unwrap_or_else(PoisonError::into_inner)
+    fn tries(&self) -> MutexGuard<'_, BTreeMap<String, Tries>> {
+        self.tries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::super::one_machine::tests::{both, home, server, FIRST, SECOND};
     use super::super::{DureBackendRouteV1, DureBackendTransportState};
     use super::*;
@@ -139,7 +227,7 @@ mod tests {
     use std::path::Path;
 
     /// One request to the server, over a new connection or the kept one.
-    async fn ask(state: &DureBackendTransportState, root: &Path) -> Result<(), String> {
+    pub(crate) async fn ask(state: &DureBackendTransportState, root: &Path) -> Result<(), String> {
         let route = DureBackendRouteV1::Selected {
             profile_id: Some("remote".into()),
         };
@@ -171,6 +259,136 @@ mod tests {
         let next = root.join("next");
         write_owner_file(&next, copy.as_bytes(), false);
         std::fs::rename(next, root.join("known-hosts")).unwrap();
+    }
+
+    pub(crate) fn two_key_server(
+        both_pinned: bool,
+    ) -> (
+        tempfile::TempDir,
+        DureBackendTransportState,
+        SelectedProfile,
+    ) {
+        let dir = home();
+        let copy = if both_pinned {
+            both()
+        } else {
+            "build.example.test ssh-rsa AAAAsecond\n".into()
+        };
+        // The fixture matches the key it holds with grep. Accept either.
+        let state = server(dir.path(), "AAAA.*", &copy);
+        let selected =
+            dure_backend_client::selected_profile(dir.path(), &state.config, Some("remote"))
+                .unwrap();
+        (dir, state, selected)
+    }
+
+    fn prefer(state: &DureBackendTransportState, keys: &[PinnedKey]) {
+        state.prefer_keys(BTreeMap::from([(
+            "remote".into(),
+            keys.iter().map(key_digest).collect(),
+        )]));
+    }
+
+    #[tokio::test]
+    async fn preferences_only_reorder_pins_and_keep_their_relative_order() {
+        let (home, state, selected) = two_key_server(true);
+        let keys = pinned_keys_of(&selected).unwrap();
+        let loaded = state.loading_key_preferences();
+        let first = state.proven.key_to_try(&selected);
+        tokio::pin!(first);
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!("chose before preferences arrived"),
+            () = tokio::task::yield_now() => (),
+        }
+        prefer(&state, &keys[1..]);
+        loaded();
+        assert_eq!(first.await.unwrap().as_ref(), &keys[1]);
+        assert_eq!(proven(&state), None);
+        prefer(&state, &keys);
+        assert_eq!(
+            state.proven.key_to_try(&selected).await.unwrap().as_ref(),
+            &keys[0]
+        );
+        prefer(&state, &keys[1..]);
+        ask(&state, home.path()).await.unwrap();
+        assert_eq!(tried(home.path()), [SECOND]);
+        assert_eq!(proven(&state).as_deref(), Some(SECOND));
+        state.close().await;
+
+        pin(home.path(), "build.example.test ssh-ed25519 AAAAfirst\n");
+        ask(&state, home.path()).await.unwrap();
+        assert_eq!(tried(home.path()), [FIRST]);
+        assert_eq!(proven(&state).as_deref(), Some(FIRST));
+        state.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_late_miss_cannot_undo_a_new_try_or_a_proof() {
+        let (_home, state, selected) = two_key_server(true);
+        let servers = &state.proven;
+        let first = servers.key_to_try(&selected).await.unwrap();
+        let late = servers.key_to_try(&selected).await.unwrap();
+        servers.did_not_prove(&selected, first);
+        let next = servers.key_to_try(&selected).await.unwrap();
+        servers.did_not_prove(&selected, late);
+        assert_eq!(
+            servers.key_to_try(&selected).await.unwrap().as_ref(),
+            next.as_ref()
+        );
+        servers.proved(&selected, &next);
+        servers.did_not_prove(&selected, next);
+        assert_eq!(proven(&state).as_deref(), Some(FIRST));
+    }
+
+    #[tokio::test]
+    async fn a_route_spends_its_only_try_on_the_preference() {
+        let home = home();
+        let root = home.path();
+        let state = behind_a_jump_host(root, FIRST);
+        let selected =
+            dure_backend_client::selected_profile(root, &state.config, Some("remote")).unwrap();
+        prefer(&state, &pinned_keys_of(&selected).unwrap()[1..]);
+        ask(&state, root).await.unwrap();
+        assert_eq!(tried(root), [SECOND, FIRST, SECOND]);
+        assert_eq!(logins(root), 2);
+        state.close().await;
+        state.prefer_keys(BTreeMap::new());
+        ask(&state, root).await.unwrap();
+        assert_eq!(tried(root), [FIRST, SECOND]);
+        assert_eq!(logins(root), 1);
+        assert_eq!(proven(&state), None);
+        state.close().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_misses_spend_one_try() {
+        let home = home();
+        let root = home.path();
+        let state = server(root, SECOND, &both());
+        // Neither single-key connection may finish before both have started.
+        let ssh = root.join("ssh-fixture");
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        let barrier = format!(
+            "while [ \"$(wc -l < '{}')\" -lt 2 ]; do sleep 0.01; done\ngrep -q",
+            root.join("tried").display()
+        );
+        crate::fixture_executable::write_fixture_executable(
+            &ssh,
+            script.replace("grep -q", &barrier),
+        );
+        let (left, right) = tokio::join!(ask(&state, root), ask(&state, root));
+        left.unwrap();
+        right.unwrap();
+        assert_eq!(proven(&state), None);
+        assert_eq!(tried(root).len(), 6);
+        state.close().await;
+
+        crate::fixture_executable::write_fixture_executable(&ssh, script.replace(SECOND, "AAAA.*"));
+        ask(&state, root).await.unwrap();
+        assert_eq!(tried(root), [FIRST]);
+        assert_eq!(proven(&state).as_deref(), Some(FIRST));
+        state.close().await;
     }
 
     /// The connection of an ordinary request proves the key, and no other is

@@ -6,7 +6,9 @@ use super::{
     relay::{self, Project},
     writes, Answer, ConnectionIdV1, Result,
 };
-use crate::dure_backend_transport::{app_root, DureBackendTransportState, ProvenServer};
+use crate::dure_backend_transport::{
+    app_root, key_digest, DureBackendTransportState, PreferredKeys, ProvenServer,
+};
 use dure_app::app_sign_in::{
     relay::{
         valid_issue_id, valid_search, valid_tool_arguments, valid_tool_name, ActionV1 as Action,
@@ -18,8 +20,8 @@ use dure_app::app_sign_in::{
     },
 };
 use dure_backend_client::{
-    selected_profile, server_apps, AppsStream, ProfileEndpoint, ProfileTransport, RuntimeConfig,
-    WipedBytes, MAX_RESPONSE_BYTES, SERVER_APPS,
+    pinned_keys_of, selected_profile, server_apps, AppsStream, ProfileEndpoint, ProfileTransport,
+    RuntimeConfig, SelectedProfile, WipedBytes, MAX_RESPONSE_BYTES, SERVER_APPS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -66,13 +68,17 @@ impl Server {
         profiles
     }
     pub(super) fn of(proof: &ProvenServer) -> Option<Self> {
+        Self::at(&proof.selected, key_digest(&proof.key))
+    }
+
+    fn at(selected: &SelectedProfile, key: [u8; 32]) -> Option<Self> {
         let ProfileTransport::Ssh {
             host,
             port,
             user,
             endpoint: ProfileEndpoint::UnixSocket { .. },
             ..
-        } = &proof.selected.profile.transport
+        } = &selected.profile.transport
         else {
             return None;
         };
@@ -80,9 +86,28 @@ impl Server {
             address: host.clone(),
             port: *port,
             user: user.clone(),
-            key: Sha256::digest(serde_json::to_vec(&(&proof.key.key_type, &proof.key.blob)).ok()?)
-                .into(),
+            key,
         })
+    }
+
+    fn pinned_by(&self, selected: &SelectedProfile) -> Option<bool> {
+        if Self::at(selected, self.key).as_ref() != Some(self) {
+            return Some(false);
+        }
+        Some(
+            pinned_keys_of(selected)
+                .ok()?
+                .iter()
+                .any(|key| key_digest(key) == self.key),
+        )
+    }
+
+    fn still_pinned(&self, profile: &str) -> Option<bool> {
+        match selected_profile(&app_root().ok()?, &RuntimeConfig::default(), Some(profile)) {
+            Ok(selected) => self.pinned_by(&selected),
+            Err(error) if error.code() == "backend_transport_profile_unavailable" => Some(false),
+            Err(_) => None,
+        }
     }
 }
 
@@ -113,11 +138,14 @@ impl Grant {
         let key = serde_json::to_vec(&(&self.server, &self.project)).expect("grant");
         format!("{:x}", Sha256::digest(key))
     }
-    pub fn view(&self) -> Value {
+    pub fn view(&self, proved: &BTreeMap<String, Server>) -> Value {
+        let changed = route(&self.server, [&self.profile], proved, |name| {
+            self.server.still_pinned(name)
+        }) == Route::OtherKey;
         let mut project = json!(self.project);
         project["remote"] = json!({"key":self.key(),"server":self.profile,"user":self.server.user,
             "target":self.server.target(&self.profile,self.host.as_deref()),
-            "name":self.name,"used":self.used.as_ref().map(|(agent,at)|json!({"agent":agent,"at":at}))});
+            "name":self.name,"keyChanged":changed,"used":self.used.as_ref().map(|(agent,at)|json!({"agent":agent,"at":at}))});
         project
     }
     pub fn proved(&self, app: &AppHandle) -> bool {
@@ -139,7 +167,11 @@ pub(super) fn edit(
         if row.needs_sign_in || g.key() != key || row.servers.iter().any(|s| s.key() == key) {
             return Err("unavailable");
         }
-        book.edit(id, |a| a.servers.push(g))
+        book.edit(id, |a| {
+            a.servers
+                .retain(|old| old.profile != g.profile || old.project != g.project);
+            a.servers.push(g);
+        })
     } else {
         if !row.servers.iter().any(|s| s.key() == key) {
             return Err("unavailable");
@@ -271,16 +303,41 @@ pub(super) fn changed() {
     CHANGED.notify_one();
 }
 
+pub(super) fn preferred_keys(book: &Accounts<impl Vault>) -> PreferredKeys {
+    let mut keys = PreferredKeys::new();
+    for grant in book.rows().iter().flat_map(|row| &row.servers) {
+        keys.entry(grant.profile.clone())
+            .or_default()
+            .insert(grant.server.key);
+    }
+    keys
+}
+
+pub(super) fn proved_servers(app: &AppHandle) -> BTreeMap<String, Server> {
+    let proofs = app.state::<DureBackendTransportState>().proven_servers();
+    let profiles: Vec<_> = proofs.borrow().keys().cloned().collect();
+    profiles
+        .into_iter()
+        .filter_map(|profile| {
+            let identity = Server::of(&proof_for(app, &profile)?)?;
+            Some((profile, identity))
+        })
+        .collect()
+}
+
 type Versions = Vec<(ConnectionIdV1, u64)>;
 fn wanted(book: &Accounts<impl Vault>) -> BTreeMap<Server, (BTreeSet<String>, Versions)> {
     let mut hosts = BTreeMap::<Server, (BTreeSet<String>, Versions)>::new();
-    for row in book.rows().iter().filter(|row| row.active()) {
+    for row in book.rows() {
         for g in &row.servers {
             let (profiles, ids) = hosts.entry(g.server.clone()).or_default();
             profiles.insert(g.profile.clone());
-            ids.push((row.id.clone(), row.revision));
+            if row.active() {
+                ids.push((row.id.clone(), row.revision));
+            }
         }
     }
+    hosts.retain(|_, (_, ids)| !ids.is_empty());
     hosts
 }
 
@@ -288,23 +345,34 @@ fn wanted(book: &Accounts<impl Vault>) -> BTreeMap<Server, (BTreeSet<String>, Ve
 enum Route<'a> {
     Proved(&'a str),
     Missing,
+    OtherKey,
     Replaced,
 }
 
 // A profile is a way to reach a server, not part of the grant. A change
 // to one route cannot retire a server still proved through another route.
-fn route<'a>(
+fn route<'a, 'b>(
     server: &Server,
-    saved: &BTreeSet<String>,
+    saved: impl IntoIterator<Item = &'b String> + Copy,
     proved: &'a BTreeMap<String, Server>,
+    pinned: impl Fn(&str) -> Option<bool>,
 ) -> Route<'a> {
     if let Some((profile, _)) = proved.iter().find(|(_, key)| *key == server) {
-        Route::Proved(profile)
-    } else if saved.iter().any(|name| proved.contains_key(name)) {
-        Route::Replaced
-    } else {
-        Route::Missing
+        return Route::Proved(profile);
     }
+    if !saved.into_iter().any(|name| proved.contains_key(name)) {
+        return Route::Missing;
+    }
+    // Only a known absence on every saved route can retire this server.
+    let mut decision = Route::Replaced;
+    for name in saved {
+        match pinned(name) {
+            Some(true) if proved.contains_key(name) => return Route::OtherKey,
+            Some(false) => (),
+            _ => decision = Route::Missing,
+        }
+    }
+    decision
 }
 
 struct Worker {
@@ -318,6 +386,10 @@ struct Worker {
 
 // Changes on another server leave this registration and all its cards alone.
 pub(super) fn start(app: AppHandle) {
+    let mut loaded = Some(
+        app.state::<DureBackendTransportState>()
+            .loading_key_preferences(),
+    );
     tauri::async_runtime::spawn(async move {
         let mut proofs = app.state::<DureBackendTransportState>().proven_servers();
         let mut workers = BTreeMap::<Server, Worker>::new();
@@ -327,32 +399,29 @@ pub(super) fn start(app: AppHandle) {
                 crate::keystore::without_prompts(|| access(&owner, || {}, |book| Ok(wanted(book))))
             })
             .await;
+            if let Some(done) = loaded.take() {
+                done();
+            }
             if let Ok(Ok(next)) = next {
                 workers.retain(|key, worker| {
                     next.get(key).is_some_and(|(_, v)| *v == worker.versions)
                         && current(&app, &worker.proof)
                         && !worker.task.is_finished()
                 });
-                let profiles: Vec<_> = proofs.borrow().keys().cloned().collect();
-                let proved = profiles
-                    .into_iter()
-                    .filter_map(|profile| {
-                        let identity = Server::of(&proof_for(&app, &profile)?)?;
-                        Some((profile, identity))
-                    })
-                    .collect();
+                let proved = proved_servers(&app);
                 for (server, (saved, versions)) in next {
                     if workers.contains_key(&server) {
                         continue;
                     }
-                    let profile = match route(&server, &saved, &proved) {
-                        Route::Proved(profile) => profile,
-                        Route::Missing => continue,
-                        Route::Replaced => {
-                            remove_stale(&app, &server, Change::ServerReplaced);
-                            continue;
-                        }
-                    };
+                    let profile =
+                        match route(&server, &saved, &proved, |name| server.still_pinned(name)) {
+                            Route::Proved(profile) => profile,
+                            Route::Missing | Route::OtherKey => continue,
+                            Route::Replaced => {
+                                remove_stale(&app, &server, Change::ServerReplaced);
+                                continue;
+                            }
+                        };
                     let Some(proof) = proof_for(&app, profile)
                         .filter(|p| Server::of(p).as_ref() == Some(&server))
                     else {
@@ -940,6 +1009,160 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn granted_on(proof: &ProvenServer) -> Grant {
+        let mut grant = test_grant(&proof.selected.profile.id, project());
+        grant.server = Server::of(proof).unwrap();
+        grant
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_pin_keeps_the_grant_but_cannot_use_it() {
+        use crate::dure_backend_transport::{ask, two_key_server};
+        let (home, state, selected) = two_key_server(true);
+        let pins = pinned_keys_of(&selected).unwrap();
+        let original = granted_on(&ProvenServer {
+            selected: selected.clone(),
+            key: pins[1].clone(),
+        });
+        let server = &original.server;
+        let (mut book, id) = custom_book("https://library.example/mcp", project());
+        edit(&mut book, &id, &original.key(), Some(original.clone())).unwrap();
+        let saved = wanted(&book).remove(server).unwrap().0;
+        let pinned = |_: &str| server.pinned_by(&selected);
+        let mut proved = BTreeMap::new();
+        assert_eq!(route(server, &saved, &proved, pinned), Route::Missing);
+
+        ask(&state, home.path()).await.unwrap();
+        let other = Server::of(&state.proven_servers().borrow()[&original.profile]).unwrap();
+        proved.insert(original.profile.clone(), other.clone());
+        assert_eq!(route(server, &saved, &proved, pinned), Route::OtherKey);
+        assert!(!wanted(&book).contains_key(&other));
+        let row = book.find(&id).unwrap();
+        assert!(!row.allows(Service::Custom, &project(), Some(&other)));
+        assert!(row.allows(Service::Custom, &project(), Some(server)));
+        assert!(json!(original).get("keyChanged").is_none());
+
+        proved.insert("another".into(), server.clone());
+        assert_eq!(
+            route(server, &saved, &proved, pinned),
+            Route::Proved("another")
+        );
+        proved.remove("another");
+        let mut pair = saved.clone();
+        pair.insert("another".into());
+        for other_pin in [Some(true), None] {
+            assert_eq!(
+                route(server, &pair, &proved, |name| {
+                    if name == "another" {
+                        other_pin
+                    } else {
+                        Some(false)
+                    }
+                }),
+                Route::Missing
+            );
+        }
+        std::fs::remove_file(home.path().join("known-hosts")).unwrap();
+        assert_eq!(pinned(&original.profile), None);
+        assert_eq!(route(server, &saved, &proved, pinned), Route::Missing);
+        state.close().await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn losing_the_pin_or_changing_the_login_retires_the_grant() {
+        use crate::dure_backend_transport::two_key_server;
+        let (_home, _state, selected) = two_key_server(true);
+        let pins = pinned_keys_of(&selected).unwrap();
+        let proof = |key| ProvenServer {
+            selected: selected.clone(),
+            key,
+        };
+        let current = granted_on(&proof(pins[0].clone()));
+        let proved = BTreeMap::from([(current.profile.clone(), current.server.clone())]);
+        for change in 0..4 {
+            let mut old = granted_on(&proof(pins[1].clone()));
+            match change {
+                0 => old.server.key = [7; 32],
+                1 => old.server.address = "fir.example".into(),
+                2 => old.server.port = 2000,
+                _ => old.server.user = "leaf".into(),
+            }
+            let (mut book, id) = custom_book("https://library.example/mcp", project());
+            edit(&mut book, &id, &old.key(), Some(old.clone())).unwrap();
+            let saved = wanted(&book).remove(&old.server).unwrap().0;
+            let decision = route(&old.server, &saved, &proved, |_| {
+                old.server.pinned_by(&selected)
+            });
+            assert_eq!(decision, Route::Replaced);
+            reconcile(&mut book, &old.server, Change::ServerReplaced).unwrap();
+            assert!(book.find(&id).unwrap().servers.is_empty());
+        }
+    }
+
+    #[test]
+    fn allowing_again_changes_only_that_apps_project_on_that_profile() {
+        let (mut book, id) = custom_book("https://library.example/mcp", project());
+        let another = book.rows()[0].id.clone();
+        let old = test_grant("Cedar", project());
+        let mut other_project = old.clone();
+        other_project.project.root_id = "other".into();
+        let other_profile = test_grant("Fir", project());
+        for grant in [&old, &other_project, &other_profile] {
+            edit(&mut book, &id, &grant.key(), Some(grant.clone())).unwrap();
+        }
+        edit(&mut book, &another, &old.key(), Some(old.clone())).unwrap();
+        let mut now = old.clone();
+        now.server.key = [8; 32];
+        let before = book.last_revision;
+        edit(&mut book, &id, &now.key(), Some(now.clone())).unwrap();
+        assert_eq!(book.last_revision, before + 1);
+        let row = book.find(&id).unwrap();
+        assert_eq!(row.servers.len(), 3);
+        assert!(!row.granted(&old.project, Some(&old.server)));
+        for grant in [&now, &other_project, &other_profile] {
+            assert!(row.granted(&grant.project, Some(&grant.server)));
+        }
+        assert!(book
+            .find(&another)
+            .unwrap()
+            .granted(&old.project, Some(&old.server)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restart_proves_the_granted_key_when_the_server_holds_both() {
+        use crate::dure_backend_transport::{ask, two_key_server};
+        let (home, state, _) = two_key_server(false);
+        ask(&state, home.path()).await.unwrap();
+        let grant = granted_on(&state.proven_servers().borrow()["remote"]);
+        let (mut book, id) = custom_book("https://library.example/mcp", project());
+        edit(&mut book, &id, &grant.key(), Some(grant.clone())).unwrap();
+        state.close().await;
+
+        let mut book = crate::mail::accounts::tests::reopen(book);
+        let (home, state, selected) = two_key_server(true);
+        state.prefer_keys(preferred_keys(&book));
+        ask(&state, home.path()).await.unwrap();
+        let proof = state.proven_servers().borrow()["remote"].clone();
+        assert_eq!(proof.key, pinned_keys_of(&selected).unwrap()[1]);
+        let server = Server::of(&proof).unwrap();
+        let machine = state
+            .one_machine_in(home.path().to_owned(), "remote", Some(&proof))
+            .await
+            .unwrap();
+        assert!(machine.matches_server(&proof));
+        assert!(book
+            .find(&id)
+            .unwrap()
+            .allows(Service::Custom, &project(), Some(&server)));
+        edit(&mut book, &id, &grant.key(), None).unwrap();
+        assert!(preferred_keys(&book).is_empty());
+        state.close().await;
+    }
+
     #[test]
     fn reconnect_only_retires_missing_projects_in_the_answering_backend() {
         let (mut book, id) = custom_book("https://library.example/mcp", project());
@@ -993,15 +1216,18 @@ mod tests {
 
         let saved = wanted(&book).remove(&first.server).unwrap().0;
         let mut proved = BTreeMap::new();
-        assert_eq!(route(&first.server, &saved, &proved), Route::Missing);
+        assert_eq!(
+            route(&first.server, &saved, &proved, |_| Some(false)),
+            Route::Missing
+        );
         proved.insert(second.profile.clone(), second.server.clone());
         assert_eq!(
-            route(&first.server, &saved, &proved),
+            route(&first.server, &saved, &proved, |_| Some(false)),
             Route::Proved(&second.profile)
         );
         proved.insert(first.profile.clone(), fixture("Fir").server);
         assert_eq!(
-            route(&first.server, &saved, &proved),
+            route(&first.server, &saved, &proved, |_| Some(false)),
             Route::Proved(&second.profile)
         );
         // Also cover a pair of entries already saved by an earlier build.
@@ -1014,7 +1240,10 @@ mod tests {
             .allows(Service::Custom, &project, Some(&first.server)));
         assert!(!wanted(&book).contains_key(&first.server));
         proved.remove(&second.profile);
-        assert_eq!(route(&first.server, &saved, &proved), Route::Replaced);
+        assert_eq!(
+            route(&first.server, &saved, &proved, |_| Some(false)),
+            Route::Replaced
+        );
     }
 
     #[tokio::test]
@@ -1065,7 +1294,10 @@ mod tests {
         let restored = serde_json::from_value::<crate::mail::accounts::Account>(future).unwrap();
         assert_eq!(restored.servers.len(), 1);
         assert_eq!(restored.servers[0].key(), key);
-        assert_eq!(row.servers[0].view()["remote"]["used"]["agent"], "Robin");
+        assert_eq!(
+            row.servers[0].view(&BTreeMap::new())["remote"]["used"]["agent"],
+            "Robin"
+        );
         assert!(!row.permits(Service::Custom, &p));
         assert!(row.allows(Service::Custom, &p, Some(&g.server)));
         for change in 0..8 {

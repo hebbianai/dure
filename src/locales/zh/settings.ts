@@ -17,6 +17,7 @@ export const settings: Record<string, string> = {
 	"settings.custom.serverQuestion": "允许 {server} 上 {project} 中的私密终端智能体读取 {address} 的内容并请求更改吗？",
 	"settings.issues.serverQuestion": "允许 {server} 上 {project} 中的私密终端智能体搜索和阅读 {address} 的议题吗？",
 	"settings.mail.serverQuestion": "允许 {server} 上 {project} 中的私密终端智能体阅读 {address} 的邮件吗？",
+	"settings.apps.serverKeyChanged": "此服务器现已改用另一把密钥。请重新授权此项目。",
 	"settings.apps.serverLastUsed": "上次由 {server} 上的 {agent} 使用 · {time}",
 	"settings.custom.grant": "服务可能误导智能体，智能体也可能分享读取的内容。允许 {project} 中的智能体在此计算机的私密终端会话中读取 {address} 的内容并请求更改吗？",
 	"settings.custom.disconnect": "所有项目都将失去对 {host} 的访问权限。要断开连接吗？",

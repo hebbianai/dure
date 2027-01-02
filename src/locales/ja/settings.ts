@@ -17,6 +17,7 @@ export const settings: Record<string, string> = {
 	"settings.custom.serverQuestion": "{server} の {project} の非公開ターミナルのエージェントに、{address} の読み取りと変更のリクエストを許可しますか？",
 	"settings.issues.serverQuestion": "{server} の {project} の非公開ターミナルのエージェントに、{address} の課題の検索と閲覧を許可しますか？",
 	"settings.mail.serverQuestion": "{server} の {project} の非公開ターミナルのエージェントに、{address} のメールの閲覧を許可しますか？",
+	"settings.apps.serverKeyChanged": "このサーバーは現在、別の鍵を使用しています。このプロジェクトをもう一度許可してください。",
 	"settings.apps.serverLastUsed": "最後に使用したのは {server} の {agent} · {time}",
 	"settings.custom.grant": "サービスがエージェントを誤誘導したり、エージェントが読み取った内容を共有したりする可能性があります。このコンピューターの非公開ターミナルセッションで、{project} のエージェントに {address} の読み取りと変更のリクエストを許可しますか？",
 	"settings.custom.disconnect": "すべてのプロジェクトが {host} にアクセスできなくなります。接続を解除しますか？",

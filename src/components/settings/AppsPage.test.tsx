@@ -595,6 +595,37 @@ it("keeps the menu's distinguishing project label in the grant, with separate wr
 		.toContain(t("settings.mail.serverQuestion", { project, server, address: mail.address }));
 });
 
+it("asks to allow a project again only after a different key is proved", async () => {
+	const remote = { name: "Garden", server: "server-one", user: "sprout", key: "e".repeat(64),
+		target: { source: "ssh", hostId: "server-one", remote: { host: "Cedar", user: "sprout", port: 22 } } };
+	const saved = { ...mail, serverProjects: [{ ...garden, remote }] };
+	const label = t("settings.apps.onServer", { name: "\u2068Garden\u2069", server: "\u2068Cedar\u2069" });
+	const message = t("settings.apps.serverKeyChanged");
+	connections = [saved];
+	show();
+	await screen.findByText(label);
+	expect(screen.queryByText(message)).toBeNull();
+
+	const changed = { ...remote, key: "f".repeat(64) };
+	const project = { ...garden, remote: changed };
+	projects.mockResolvedValue({ ...local, projects: [...local.projects, { project, name: remote.name }] });
+	const stuck = { ...mail, serverProjects: [{ ...garden, remote: { ...remote, keyChanged: true } }] };
+	connections = [stuck];
+	await act(async () => listen.mock.calls[0][1]({ payload: "server" }));
+	await screen.findByText(message);
+	expect(screen.getAllByText(label)).toHaveLength(1);
+	fireEvent.keyDown(screen.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
+	fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+	const dialog = await screen.findByRole("alertdialog");
+	expect(action).not.toHaveBeenCalled();
+	action.mockResolvedValueOnce({ connections: [{ ...mail, serverProjects: [project] }] });
+	fireEvent.click(within(dialog).getByRole("button", { name: t("settings.mail.add") }));
+	await screen.findByText(label);
+	expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: garden, server: changed.key, allow: true });
+	expect(screen.queryByText(message)).toBeNull();
+	expect(screen.getAllByText(label)).toHaveLength(1);
+});
+
 it("names the login before the grant and lets the person revoke even when the server is away", async () => {
 	const remote = { name: "Garden", server: "server-one", user: "sprout", key: "e".repeat(64),
 		target: { source: "ssh", hostId: "server-one", remote: { host: "Cedar", user: "sprout", port: 22 } } };
