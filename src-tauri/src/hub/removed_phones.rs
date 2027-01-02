@@ -49,6 +49,9 @@ const LONGEST_REASON: usize = 300;
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct RemovedPhone {
     device_id: String,
+    /// Until record answers for this phone the ID could still receive a key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_for_record: Option<String>,
     /// Its name on the list. None for a code nobody paired with.
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
@@ -235,7 +238,62 @@ impl<'a> RemovedPhones<'a> {
     /// Their device ids, the oldest first.
     pub(super) fn ids(&self) -> Vec<String> {
         let phones = self.all(&self.lock());
-        phones.into_iter().map(|phone| phone.device_id).collect()
+        phones
+            .into_iter()
+            .filter(|p| p.waiting_for_record.is_none())
+            .map(|phone| phone.device_id)
+            .collect()
+    }
+
+    pub(super) fn waiting(&self, id: &str) -> Vec<String> {
+        self.all(&self.lock())
+            .into_iter()
+            .filter(|p| p.waiting_for_record.as_deref() == Some(id))
+            .map(|p| p.device_id)
+            .collect()
+    }
+
+    /// The phones whose `record` has not answered yet, each once.
+    pub(super) fn waited_for(&self) -> std::collections::BTreeSet<String> {
+        self.all(&self.lock())
+            .into_iter()
+            .filter_map(|p| p.waiting_for_record)
+            .collect()
+    }
+
+    /// A failed write here must stop record, even if the app could remember
+    /// the removal for this run.
+    pub(super) fn wait_for_record(&self, id: &str, new: &str) -> Result<(), String> {
+        let guard = self.lock();
+        if self.all(&guard).iter().any(|p| p.device_id == new) {
+            return Err("The removal ID is already in use".into());
+        }
+        let mut phone = RemovedPhone::code(new);
+        phone.waiting_for_record = Some(id.into());
+        self.kept()?.change(|listed| listed.phones.push(phone))
+    }
+
+    /// A positive answer fences every older try, and so does the phone leaving
+    /// the list: nothing records for it any more. Only the ID explicitly
+    /// returned unused can be forgotten without looking it up in Hmux.
+    pub(super) fn answered(&self, id: &str, unused: Option<&str>) -> Result<Vec<String>, String> {
+        let _guard = self.lock();
+        let mut ready = Vec::new();
+        self.kept()?.change(|listed| {
+            listed.phones.retain_mut(|phone| {
+                if phone.waiting_for_record.as_deref() != Some(id) {
+                    return true;
+                }
+                if Some(phone.device_id.as_str()) == unused {
+                    return false;
+                }
+                phone.waiting_for_record = None;
+                phone.cut = Some(Cut::Saved);
+                ready.push(phone.device_id.clone());
+                true
+            });
+        })?;
+        Ok(ready)
     }
 
     /// What Settings lists of them. `knows` says whether Dure still has a
@@ -248,6 +306,7 @@ impl<'a> RemovedPhones<'a> {
         let unwritten = self.lock();
         let phones = self.all(&unwritten).into_iter();
         phones
+            .filter(|phone| phone.waiting_for_record.is_none())
             .filter_map(|phone| {
                 let saved = phone.cut != Some(Cut::Unsaved)
                     && !unwritten.iter().any(|one| one.device_id == phone.device_id);
@@ -316,7 +375,16 @@ impl<'a> RemovedPhones<'a> {
         self.update(device_id, |phone| phone.cut = Some(cut));
     }
 
-    fn is_written(&self, device_id: &str) -> bool {
+    pub(super) fn available(&self, id: &str) -> bool {
+        let guard = self.lock();
+        !guard.iter().any(|p| p.device_id == id)
+            && self
+                .kept()
+                .and_then(Kept::read)
+                .is_ok_and(|listed| !listed.phones.iter().any(|p| p.device_id == id))
+    }
+
+    pub(super) fn is_written(&self, device_id: &str) -> bool {
         let unwritten = self.lock();
         !unwritten.iter().any(|phone| phone.device_id == device_id)
     }
@@ -411,9 +479,11 @@ pub(super) fn settle_code(
 ) -> bool {
     // A missing record and Gone together mean a previous call settled it.
     // A live code with a lost record may still have given a key.
-    let left = !invites.relay_only()
+    let left = invites.takes_keys()
         && outcome != Withdrawal::Redeemed
-        && invited.unwrap_or(outcome == Withdrawal::Withdrawn);
+        && invited.map_or(outcome == Withdrawal::Withdrawn, |invited| {
+            invited || invites.recording()
+        });
     if left {
         removed.begin(RemovedPhone::code(device_id));
         // A code is in no list, so there is nothing to save.
@@ -462,6 +532,9 @@ pub(super) async fn attempt(
     let Some(phone) = removed.get(device_id) else {
         return Tried::Done;
     };
+    if phone.waiting_for_record.is_some() {
+        return Tried::Done;
+    }
     // Before its turn: another one's servers may take their time.
     match cut.await {
         Ok(cut) => removed.is_cut(device_id, cut),
@@ -497,7 +570,7 @@ pub(super) async fn attempt(
         (_, false) => Tried::Soon,
         (false, true) => Tried::Later,
         // Only where this computer has an SSH side.
-        (true, true) if removed.looks_again && !hubs.invites().relay_only() => Tried::Later,
+        (true, true) if removed.looks_again && hubs.invites().takes_keys() => Tried::Later,
         (true, true) if needs_acknowledgement => Tried::Done,
         (true, true) => {
             if let Err(error) = removed.drop(device_id) {
@@ -559,7 +632,7 @@ async fn take_keys(
     phone: &mut RemovedPhone,
 ) {
     phone.unsure = None;
-    if invites.relay_only() {
+    if !invites.takes_keys() {
         phone.pairings = Some(Vec::new());
         return;
     }
@@ -567,7 +640,16 @@ async fn take_keys(
     if phone.pairings.is_none() {
         match invites.pairings(&device_id, phone.removed_at_ms).await {
             Ok(mut pairings) => {
-                pairings.retain(|id| *id != device_id);
+                // Hmux knows all pairings of the key, including terminal
+                // pairings. Only a pending set-aside must wait for its own
+                // removal, which record releases when it answers.
+                let removals = removed.all(&removed.lock());
+                pairings.retain(|id| {
+                    *id != device_id
+                        && !removals
+                            .iter()
+                            .any(|p| p.device_id == *id && p.waiting_for_record.is_some())
+                });
                 // Before its own goes, whose record says which phone it is.
                 removed.update(&device_id, |before| {
                     before.pairings = Some(pairings.clone());
@@ -611,7 +693,7 @@ pub(super) async fn stop(
     let Some(phone) = removed.get(device_id) else {
         return Ok(());
     };
-    if phone.cut != Some(Cut::Saved) {
+    if phone.waiting_for_record.is_some() || phone.cut != Some(Cut::Saved) {
         return Err("The phone connection has not saved the removal yet".into());
     }
     // Acknowledging a warning only clears it. The next try ends the removal.
@@ -623,7 +705,7 @@ pub(super) async fn stop(
     if phone.asked && phone.is_done() {
         return Ok(());
     }
-    if invites.relay_only() {
+    if !invites.takes_keys() {
         return Ok(());
     }
     let others = phone.pairings.unwrap_or_default();

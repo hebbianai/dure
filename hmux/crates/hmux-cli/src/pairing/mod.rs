@@ -937,6 +937,8 @@ fn redeem_detail(refusal: &RedeemRefusal) -> &'static str {
     }
 }
 
+const NOT_ATTEMPTED: &str = "pairing was interrupted before this host was attempted";
+
 fn pending_record(host: &InventoryHost) -> PairedHostRecord {
     let ssh_config_alias = match &host.target {
         HostTarget::Remote(SshInvocation::ConfigAlias(alias)) => Some(alias.clone()),
@@ -954,7 +956,7 @@ fn pending_record(host: &InventoryHost) -> PairedHostRecord {
         host_key_fingerprint: None,
         this_laptop: matches!(&host.target, HostTarget::ThisLaptop),
         installed: false,
-        failure: Some("pairing was interrupted before this host was attempted".into()),
+        failure: Some(NOT_ATTEMPTED.into()),
     }
 }
 
@@ -1038,6 +1040,11 @@ pub(crate) fn list(args: &PairListArgs, json: bool) -> CommandResult {
                 .iter()
                 .zip(value["hosts"].as_array_mut().into_iter().flatten())
             {
+                // A prewritten invitation row is not a failed installation.
+                // An Off association has neither a failure nor an installation.
+                let pending = host.failure.as_deref() == Some(NOT_ATTEMPTED);
+                value["pending"] = pending.into();
+                value["failed"] = (!host.installed && !pending && host.failure.is_some()).into();
                 value["key_unchecked"] =
                     unchecked(device, host).map_or(serde_json::Value::Null, Into::into);
             }

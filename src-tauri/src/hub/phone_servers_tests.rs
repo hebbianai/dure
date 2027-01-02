@@ -1,0 +1,836 @@
+use super::super::removed_phones::Unwritten;
+use super::*;
+use dure_phone_hub::identity::ServerKeyFacts;
+use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const PHONE: &str = "phone";
+const KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+
+fn phone(id: &str, source: serde_json::Value) -> PairedDevice {
+    let mut p: PairedDevice = serde_json::from_value(json!({
+        "device_id":id,"label":"--phone","connected":true,
+        "redeemed":{"at_ms":1,"connected":true}
+    }))
+    .unwrap();
+    p.server_key = Some(KEY.parse().unwrap());
+    p.servers = serde_json::from_value(source).unwrap();
+    p
+}
+
+fn server(id: &str, installed: bool) -> DirectHost {
+    DirectHost {
+        id: id.into(),
+        name: id.into(),
+        host: "example.invalid".into(),
+        port: 22,
+        user: "user".into(),
+        installed,
+        host_key_fingerprint: installed.then(|| format!("SHA256:{}", "A".repeat(43))),
+    }
+}
+
+fn pairing(id: &str, key: &str, hosts: &[&str]) -> Pairing {
+    Pairing {
+        device_id: id.into(),
+        fingerprint: key.into(),
+        hosts: hosts
+            .iter()
+            .map(|id| Row {
+                host: server(id, true),
+                this_laptop: false,
+                failed: false,
+                pending: false,
+            })
+            .collect(),
+    }
+}
+
+#[derive(Default)]
+struct State {
+    phones: Vec<PairedDevice>,
+    rows: Vec<Pairing>,
+    attempts: Vec<Option<String>>,
+    grants: Vec<String>,
+    invitations: Vec<String>,
+    removals: Vec<String>,
+    published: Vec<(String, Vec<DirectHost>)>,
+    asks: Vec<bool>,
+    changed: bool,
+    incomplete: bool,
+    fail_at: Option<&'static str>,
+    no_answer: bool,
+    remove_at: Option<&'static str>,
+    reads: usize,
+}
+
+struct Fake {
+    home: tempfile::TempDir,
+    memory: Unwritten,
+    state: Mutex<State>,
+    old: AtomicBool,
+}
+
+impl Fake {
+    fn new() -> Self {
+        let phone = phone(PHONE, json!({"source":"redemption"}));
+        Self {
+            home: tempfile::tempdir().unwrap(),
+            memory: Unwritten::default(),
+            old: AtomicBool::new(false),
+            state: Mutex::new(State {
+                phones: vec![phone],
+                ..State::default()
+            }),
+        }
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+    fn codes(&self) -> OpenCodes {
+        OpenCodes::new(self.home.path())
+    }
+    fn removed(&self) -> RemovedPhones<'_> {
+        RemovedPhones::new(Ok(self.home.path().to_owned()), &self.memory)
+    }
+    fn turn(&self, work: &Work) {
+        work.changed();
+        let _ = work.run(self, self, &self.codes(), &self.removed(), Instant::now);
+    }
+    fn code(&self, work: &Work) {
+        assert!(work.reserve(
+            self,
+            PHONE,
+            &["build".into()],
+            Instant::now() + Duration::from_secs(300)
+        ));
+    }
+    fn cleanup(&self, reachable: bool) {
+        let mut s = self.state();
+        for id in self.removed().ids() {
+            s.phones.retain(|phone| phone.device_id != id);
+            if reachable {
+                s.rows.retain(|r| r.device_id != id);
+                self.removed().drop(&id).unwrap();
+            }
+        }
+    }
+
+    fn wrong_key(&self) {
+        let mut s = self.state();
+        s.invitations.push(PHONE.into());
+        s.rows.push(pairing(PHONE, "invitation", &["old"]));
+    }
+    fn late(&self, id: &str) {
+        let mut s = self.state();
+        if let Some(row) = s.rows.iter_mut().find(|r| r.device_id == PHONE) {
+            if row.fingerprint == "phone-key" {
+                return;
+            }
+            row.device_id = id.into();
+        }
+        s.rows.push(pairing(PHONE, "phone-key", &[]));
+    }
+}
+
+impl Hub for Fake {
+    fn phones(&self) -> Result<Vec<PairedDevice>, ()> {
+        Ok(self.state().phones.clone())
+    }
+    fn ask(&self, id: &str, ask: bool) -> Result<(), ()> {
+        let mut s = self.state();
+        if s.fail_at == Some("ask") && id == PHONE {
+            return Err(());
+        }
+        s.phones
+            .iter_mut()
+            .find(|p| p.device_id == id)
+            .unwrap()
+            .servers
+            .needs_server_key = ask;
+        s.asks.push(ask);
+        Ok(())
+    }
+    fn publish(&self, id: &str, hosts: &[DirectHost]) -> Result<(), ()> {
+        let mut s = self.state();
+        if s.fail_at == Some("publish") && id == PHONE {
+            return Err(());
+        }
+        s.phones
+            .iter_mut()
+            .find(|p| p.device_id == id)
+            .unwrap()
+            .direct_hosts = Some(hosts.to_owned());
+        s.published.push((id.into(), hosts.to_owned()));
+        Ok(())
+    }
+    fn remove(&self, id: &str) {
+        assert!(self.removed().ids().contains(&id.to_owned()));
+        self.state().removals.push(id.into());
+    }
+}
+
+impl Hmux for Fake {
+    fn inventory(&self) -> Result<Option<Vec<Destination>>, ()> {
+        if self.old.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        Ok(Some(
+            ["build", "down"]
+                .iter()
+                .map(|id| Destination {
+                    id: (*id).into(),
+                    name: (*id).into(),
+                    host: "example.invalid".into(),
+                    port: 22,
+                    user: "user".into(),
+                    destination_sha256: if self.state().changed { "b" } else { "a" }.repeat(64),
+                })
+                .collect(),
+        ))
+    }
+    fn list(&self) -> Result<Vec<Pairing>, ()> {
+        let mut s = self.state();
+        s.reads += 1;
+        if s.incomplete || (s.fail_at == Some("list") && s.reads == 2) {
+            Err(())
+        } else {
+            Ok(s.rows.clone())
+        }
+    }
+    fn inviting(&self, id: &str) -> bool {
+        self.state().invitations.iter().any(|i| i == id)
+    }
+    fn end(&self, id: &str) {
+        let mut s = self.state();
+        assert!(s
+            .rows
+            .iter()
+            .any(|r| r.device_id == id && r.fingerprint == "phone-key"));
+        assert!(self.removed().waiting(id).is_empty());
+        s.invitations.retain(|i| i != id);
+    }
+    fn record(&self, phone: &PairedDevice, aside: Option<&str>) -> Result<Recorded, ()> {
+        let id = &phone.device_id;
+        assert!(self.codes().recordings().unwrap().contains(id));
+        if let Some(new) = aside {
+            assert!(self.removed().waiting(id).contains(&new.to_owned()));
+            assert!(!self.removed().ids().contains(&new.to_owned()));
+        }
+        assert!(phone.server_key.as_ref().unwrap().as_str() == KEY);
+        let mut s = self.state();
+        s.attempts.push(aside.map(str::to_string));
+        if s.no_answer && id == PHONE {
+            return Err(());
+        }
+        if s.remove_at == Some("record") {
+            self.removed().begin(RemovedPhone::code(id));
+        }
+        let mut moved = false;
+        if let Some(existing) = s.rows.iter_mut().find(|r| &r.device_id == id) {
+            if existing.fingerprint == "phone-key" {
+                return Ok(Recorded {
+                    outcome: Outcome::Known,
+                    set_aside: false,
+                });
+            }
+            let Some(new) = aside else {
+                return Ok(Recorded {
+                    outcome: Outcome::Conflict,
+                    set_aside: false,
+                });
+            };
+            existing.device_id = new.into();
+            moved = true;
+        }
+        s.rows.push(pairing(id, "phone-key", &[]));
+        Ok(Recorded {
+            outcome: Outcome::Recorded,
+            set_aside: moved,
+        })
+    }
+    fn grant(&self, id: &str, host: &str, digest: &str) -> Result<AccessOutcome, ()> {
+        let mut s = self.state();
+        assert!(!s.invitations.contains(&id.to_owned()));
+        s.grants.push(host.into());
+        if s.fail_at == Some("grant") && id == PHONE {
+            return Err(());
+        }
+        if s.remove_at == Some("grant") {
+            s.phones.clear()
+        }
+        if s.changed && digest == "a".repeat(64) {
+            return Ok(AccessOutcome::DestinationChanged);
+        }
+        if host == "down" {
+            return Ok(AccessOutcome::NotSent);
+        }
+        let r = s.rows.iter_mut().find(|r| r.device_id == id).unwrap();
+        assert_eq!(r.fingerprint, "phone-key");
+        r.hosts
+            .push(pairing(id, "phone-key", &[host]).hosts.remove(0));
+        Ok(AccessOutcome::Added)
+    }
+}
+
+#[test]
+fn disabled_or_old_hmux_does_no_work() {
+    for enabled in [false, true] {
+        let f = Fake::new();
+        f.old.store(enabled, Ordering::Relaxed);
+        let work = Work::new(enabled);
+        assert!(!work.reserve(&f, PHONE, &[], Instant::now() + Duration::from_secs(1)));
+        assert!(work
+            .run(&f, &f, &f.codes(), &f.removed(), Instant::now)
+            .is_ok());
+        let s = f.state();
+        assert!(s.attempts.is_empty() && s.asks.is_empty() && s.published.is_empty());
+    }
+}
+
+#[test]
+fn a_redemption_uses_the_choice_once_with_or_without_an_invitation() {
+    for invited in [true, false] {
+        let f = Fake::new();
+        let work = Work::new(true);
+        if invited {
+            f.state().invitations.push(PHONE.into())
+        }
+        f.code(&work);
+        f.turn(&work);
+        f.turn(&work);
+        let s = f.state();
+        assert_eq!(s.grants, ["build"]);
+        assert_eq!(s.published.last().unwrap().1, [server("build", true)]);
+        assert!(s.invitations.is_empty() && f.removed().ids().is_empty());
+    }
+}
+
+#[test]
+fn another_invitations_key_waits_for_its_server_without_cutting_the_phone() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    f.wrong_key();
+    f.code(&work);
+    f.turn(&work);
+    f.cleanup(false);
+    let s = f.state();
+    let moved = s.attempts[0].clone().unwrap();
+    assert_eq!(s.removals, std::slice::from_ref(&moved));
+    assert!(s
+        .rows
+        .iter()
+        .any(|row| row.device_id == moved && row.fingerprint == "invitation"));
+    assert_eq!(s.published.last().unwrap().1, [server("build", true)]);
+    drop(s);
+    f.cleanup(true);
+    let s = f.state();
+    assert_eq!(s.rows.len(), 1);
+    assert_eq!(s.phones[0].connected, Some(true));
+    assert_eq!(s.rows[0].device_id, PHONE);
+    assert_eq!(s.rows[0].fingerprint, "phone-key");
+}
+
+#[test]
+fn restart_after_each_record_step_retires_only_the_displaced_key() {
+    for step in 1..=4 {
+        let f = Fake::new();
+        f.wrong_key();
+        f.codes().recording(PHONE, true).unwrap();
+        f.removed().wait_for_record(PHONE, "aside").unwrap();
+        if step >= 2 {
+            f.late("aside")
+        }
+        if step >= 3 {
+            f.removed().answered(PHONE, None).unwrap();
+        }
+        if step >= 4 {
+            f.end(PHONE);
+            f.codes().recording(PHONE, false).unwrap();
+        }
+        f.turn(&Work::new(true));
+        let s = f.state();
+        assert!(s.invitations.is_empty());
+        assert!(s
+            .rows
+            .iter()
+            .any(|r| r.device_id == PHONE && r.fingerprint == "phone-key"));
+        assert!(f.removed().waiting(PHONE).is_empty());
+        assert!(f.removed().ids().contains(&"aside".to_string()));
+        assert!(s
+            .rows
+            .iter()
+            .filter(|r| r.fingerprint == "invitation")
+            .all(|r| f.removed().ids().contains(&r.device_id)));
+        assert!(s.grants.is_empty());
+        drop(s);
+        f.cleanup(true);
+        assert_eq!(f.state().rows.len(), 1);
+        assert_eq!(f.state().rows[0].device_id, PHONE);
+    }
+}
+
+#[test]
+fn losing_the_answer_fences_removal_even_after_restart_and_a_late_move() {
+    let f = Fake::new();
+    f.wrong_key();
+    f.state().no_answer = true;
+    f.turn(&Work::new(true));
+    let first = f.removed().waiting(PHONE)[0].clone();
+    assert!(f.state().reads >= 2);
+    assert!(f.removed().ids().is_empty());
+    assert!(f.inviting(PHONE));
+    let restarted = Work::new(true);
+    f.turn(&restarted);
+    assert_eq!(f.removed().waiting(PHONE).len(), 2);
+    assert!(f.removed().ids().is_empty() && f.state().removals.is_empty());
+    f.late(&first);
+    f.state().no_answer = false;
+    f.turn(&restarted);
+    let s = f.state();
+    assert_eq!(s.attempts.len(), 3);
+    assert_ne!(s.attempts[0], s.attempts[1]);
+    assert!(s.removals.contains(&first));
+    assert_eq!(s.removals.len(), 2);
+    assert!(!s.removals.contains(s.attempts[2].as_ref().unwrap()));
+}
+
+#[test]
+fn a_phone_removed_before_the_next_try_leaves_no_displaced_key_behind() {
+    for moved in [true, false] {
+        let f = Fake::new();
+        f.wrong_key();
+        f.state().no_answer = true;
+        f.turn(&Work::new(true));
+        let aside = f.removed().waiting(PHONE)[0].clone();
+        if moved {
+            f.late(&aside);
+        }
+        // The person removes the phone, which takes the row under its own ID.
+        {
+            let mut s = f.state();
+            s.phones.clear();
+            s.rows.retain(|r| r.device_id != PHONE);
+            assert_eq!(s.rows.len(), usize::from(moved));
+        }
+        f.turn(&Work::new(true));
+        assert!(f.removed().waiting(PHONE).is_empty());
+        assert_eq!(f.removed().ids(), std::slice::from_ref(&aside));
+        assert_eq!(f.state().removals, [aside]);
+        f.cleanup(true);
+        assert!(f.state().rows.is_empty() && f.removed().ids().is_empty());
+    }
+}
+
+#[test]
+fn only_explicit_redemption_can_displace_a_key_or_use_a_choice() {
+    for source in [
+        json!({"source":"later"}),
+        json!({}),
+        json!({"source":"future"}),
+        json!({"source":42}),
+    ] {
+        for conflict in [false, true] {
+            let f = Fake::new();
+            let work = Work::new(true);
+            f.state().phones[0].servers =
+                serde_json::from_value::<ServerKeyFacts>(source.clone()).unwrap();
+            if conflict {
+                f.wrong_key()
+            }
+            f.code(&work);
+            f.turn(&work);
+            let s = f.state();
+            assert_eq!(s.attempts, [None]);
+            assert!(s.grants.is_empty() && s.removals.is_empty());
+            assert_eq!(work.conflict(PHONE), conflict);
+            if conflict {
+                assert_eq!(s.rows[0].fingerprint, "invitation");
+                assert!(s.published.is_empty())
+            }
+        }
+    }
+}
+
+#[test]
+fn changed_destinations_expiration_and_withdrawal_are_final() {
+    for cancel in ["changed", "expired", "withdrawn", "replaced"] {
+        let f = Fake::new();
+        let work = Work::new(true);
+        f.code(&work);
+        match cancel {
+            "changed" => f.state().changed = true,
+            "expired" => {
+                work.reserve(&f, PHONE, &["build".into()], Instant::now());
+            }
+            "withdrawn" => work.cancel(Some(PHONE)),
+            _ => {
+                work.reserve(&f, "next", &[], Instant::now() + Duration::from_secs(1));
+            }
+        }
+        f.turn(&work);
+        f.turn(&work);
+        let s = f.state();
+        assert_eq!(s.grants.len(), usize::from(cancel == "changed"));
+        assert!(s.rows[0].hosts.is_empty());
+        assert!(s.published.iter().all(|(_, rows)| rows.is_empty()));
+    }
+}
+
+#[test]
+fn both_pairings_see_the_whole_key_then_the_survivor_is_rebuilt() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    f.code(&work);
+    f.turn(&work);
+    f.state()
+        .phones
+        .push(phone("second", json!({"source":"redemption"})));
+    f.turn(&work);
+    {
+        let mut s = f.state();
+        assert_eq!(
+            s.published.iter().find(|(id, _)| id == "second").unwrap().1,
+            [server("build", true)]
+        );
+        s.rows.retain(|r| r.device_id != "phone");
+        s.phones.remove(0);
+    }
+    f.turn(&work);
+    assert_eq!(
+        f.state().published.last().unwrap(),
+        &("second".into(), vec![])
+    );
+}
+
+#[test]
+fn off_then_on_publishes_both_changes() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    f.code(&work);
+    f.turn(&work);
+    let switch = || {
+        Turn {
+            hub: &f,
+            hmux: &f,
+            work: &work,
+            codes: &f.codes(),
+            removed: &f.removed(),
+        }
+        .refresh(PHONE)
+        .unwrap()
+    };
+    f.state().rows[0].hosts.clear();
+    switch();
+    f.state().rows[0].hosts = pairing(PHONE, "phone-key", &["build"]).hosts;
+    switch();
+    let s = f.state();
+    let lists = s
+        .published
+        .iter()
+        .map(|(_, hosts)| hosts.len())
+        .collect::<Vec<_>>();
+    assert_eq!(lists, [1, 0, 1]);
+}
+
+#[test]
+fn an_incomplete_invitation_bad_row_or_failed_read_never_replaces_a_list() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    f.state().phones[0].server_key = None;
+    f.state().rows.push(pairing(PHONE, "other", &["build"]));
+    f.state().invitations.push(PHONE.into());
+    f.turn(&work);
+    assert!(f.state().published.is_empty());
+    f.state().invitations.clear();
+    // A recovery read can see the write-ahead row before installation ends.
+    f.state().rows[0].hosts[0].host = server("build", false);
+    f.state().rows[0].hosts[0].pending = true;
+    f.turn(&work);
+    assert!(f.state().published.is_empty());
+    f.state().rows[0].hosts[0].host = server("build", true);
+    f.state().rows[0].hosts[0].pending = false;
+    f.turn(&work);
+    assert_eq!(f.state().published[0].1, [server("build", true)]);
+    f.state().incomplete = true;
+    f.state().rows[0].hosts.clear();
+    f.turn(&work);
+    f.state().incomplete = false;
+    let mut row = pairing("x", "other", &["broken"]).hosts.remove(0);
+    row.host.port = 0;
+    f.state().rows[0].hosts.push(row);
+    f.turn(&work);
+    f.state().rows[0].hosts = (0..129)
+        .map(|i| pairing("x", "y", &[&i.to_string()]).hosts.remove(0))
+        .collect();
+    f.turn(&work);
+    assert_eq!(f.state().published.len(), 1);
+}
+
+#[test]
+fn a_finished_failure_is_listed_and_a_pending_server_is_not() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    assert!(work.reserve(
+        &f,
+        PHONE,
+        &["build".into(), "down".into()],
+        Instant::now() + Duration::from_secs(5)
+    ));
+    f.turn(&work);
+    let s = f.state();
+    let last = &s.published.last().unwrap().1;
+    assert!(last.contains(&server("build", true)) && last.contains(&server("down", false)));
+    assert!(s
+        .published
+        .iter()
+        .all(|(_, hosts)| hosts.iter().all(|h| h.id != "build" || h.installed)));
+    drop(s);
+    let mut row = pairing("x", "other", &["waiting"]).hosts.remove(0);
+    row.pending = true;
+    row.failed = true;
+    row.host = server("waiting", false);
+    f.state().rows[0].hosts.push(row);
+    f.turn(&work);
+    assert!(!f
+        .state()
+        .published
+        .last()
+        .unwrap()
+        .1
+        .iter()
+        .any(|h| h.id == "waiting"));
+}
+
+#[test]
+fn a_removed_phone_rejects_late_record_and_grant_results() {
+    for at in ["record", "grant"] {
+        let f = Fake::new();
+        let work = Work::new(true);
+        f.code(&work);
+        f.state().remove_at = Some(at);
+        f.turn(&work);
+        let s = f.state();
+        assert_eq!(s.grants.len(), usize::from(at == "grant"));
+        assert!(s.published.is_empty());
+    }
+}
+
+#[test]
+fn a_late_empty_row_is_cleaned_up_but_a_terminal_pairing_is_left_alone() {
+    let f = Fake::new();
+    f.state().phones.clear();
+    f.codes().recording(PHONE, true).unwrap();
+    // The late process may still be queued when the first restart reads.
+    f.turn(&Work::new(true));
+    assert!(f.state().removals.is_empty());
+    f.state().rows = vec![
+        pairing(PHONE, "phone-key", &[]),
+        pairing("terminal", "other", &[]),
+    ];
+    f.turn(&Work::new(true));
+    assert_eq!(f.state().removals, [PHONE]);
+    assert_eq!(f.removed().ids(), [PHONE]);
+}
+
+#[test]
+fn asking_requires_a_redeemed_capable_phone_and_a_complete_negative_answer() {
+    for why in [
+        "eligible",
+        "legacy",
+        "old",
+        "waiting",
+        "record",
+        "unreadable",
+    ] {
+        let f = Fake::new();
+        {
+            let mut s = f.state();
+            let p = &mut s.phones[0];
+            p.server_key = None;
+            p.servers = ServerKeyFacts {
+                sends_server_key: (why != "old").then_some(true),
+                ..Default::default()
+            };
+            if why == "legacy" {
+                p.redeemed = None
+            }
+            if why == "waiting" {
+                s.invitations.push(PHONE.into())
+            }
+            if why == "record" {
+                s.rows.push(pairing(PHONE, "invitation", &[]))
+            }
+            s.incomplete = why == "unreadable";
+        }
+        f.turn(&Work::new(true));
+        assert_eq!(!f.state().asks.is_empty(), why == "eligible", "{why}");
+    }
+}
+
+#[test]
+fn one_incomplete_invitation_does_not_consume_another_phones_code() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    let mut other = phone("other", json!({}));
+    other.server_key = None;
+    f.state().phones.insert(0, other);
+    let mut pending = pairing("other", "other-key", &["down"]);
+    pending.hosts[0].host = server("down", false);
+    pending.hosts[0].pending = true;
+    f.state().rows.push(pending);
+    f.code(&work);
+    f.turn(&work);
+    let s = f.state();
+    assert_eq!(s.grants, ["build"]);
+    assert_eq!(s.published, [(PHONE.into(), vec![server("build", true)])]);
+}
+
+#[test]
+fn a_failed_record_does_not_block_the_next_phone() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    f.state().no_answer = true;
+    f.state()
+        .phones
+        .push(phone("second", json!({"source":"redemption"})));
+    assert!(work.reserve(
+        &f,
+        "second",
+        &["build".into()],
+        Instant::now() + Duration::from_secs(300)
+    ));
+
+    assert!(work
+        .run(&f, &f, &f.codes(), &f.removed(), Instant::now)
+        .is_err());
+    let s = f.state();
+    assert_eq!(s.attempts.len(), 2);
+    assert_eq!(s.rows.len(), 1);
+    assert_eq!(s.rows[0].device_id, "second");
+    assert_eq!(
+        s.published,
+        [("second".into(), vec![server("build", true)])]
+    );
+}
+
+#[test]
+fn repeated_looks_after_a_failed_record_keep_just_one_waiting_id() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    f.code(&work);
+    f.state().no_answer = true;
+    let start = Instant::now();
+    let look = |millis| {
+        let now = start + Duration::from_millis(millis);
+        assert!(work.run(&f, &f, &f.codes(), &f.removed(), || now).is_err());
+    };
+    for i in 0..12 {
+        work.look_again();
+        look(i * 80);
+    }
+    assert_eq!(f.removed().waiting(PHONE).len(), 1);
+    assert_eq!(f.state().attempts.len(), 1);
+    for (i, at) in [1_000, 6_000, 21_000, 81_000, 381_000, 681_000]
+        .into_iter()
+        .enumerate()
+    {
+        look(at - 1);
+        assert_eq!(f.state().attempts.len(), i + 1);
+        look(at);
+        assert_eq!(f.state().attempts.len(), i + 2);
+    }
+
+    work.changed();
+    look(681_001);
+    assert_eq!(f.state().attempts.len(), 8);
+
+    let ids = f
+        .removed()
+        .waiting(PHONE)
+        .into_iter()
+        .collect::<HashSet<_>>();
+    assert_eq!(ids.len(), 8);
+}
+
+#[test]
+fn a_new_key_ends_the_wait_after_a_failed_ask() {
+    let f = Fake::new();
+    let work = Work::new(true);
+    let now = Instant::now();
+    {
+        let mut state = f.state();
+        state.fail_at = Some("ask");
+        state.phones[0].server_key = None;
+        state.phones[0].servers = ServerKeyFacts {
+            sends_server_key: Some(true),
+            ..Default::default()
+        };
+    }
+    let look = || work.run(&f, &f, &f.codes(), &f.removed(), || now);
+    assert!(look().is_err());
+    f.state().phones[0] = phone(PHONE, json!({"source":"later"}));
+    assert!(look().is_ok());
+    assert_eq!(f.state().attempts, [None]);
+}
+
+#[test]
+fn a_lasting_failure_is_reported_once_until_recovery() {
+    let mut watch = Watch::default();
+    assert!(watch.report(Err(())));
+    assert!(!watch.report(Err(())));
+    assert!(!watch.report(Ok(())));
+    assert!(watch.report(Err(())));
+}
+
+#[test]
+fn older_access_reports_are_silent_but_bad_digests_are_errors() {
+    for inventory in [
+        json!({}),
+        json!({"inventory":[{"id":"a","name":"one","host":"host","port":22,"user":"test"}]}),
+    ] {
+        let report: InventoryReport = serde_json::from_value(inventory).unwrap();
+        assert!(report.supported().unwrap().is_none());
+    }
+    let report: InventoryReport = serde_json::from_value(json!({"inventory":[
+        {"id":"a","name":"one","host":"host","port":22,"user":"test","destinationSha256":"bad"}
+    ]}))
+    .unwrap();
+    assert!(report.supported().is_err());
+}
+
+#[test]
+fn a_failed_ask_grant_reread_or_publish_leaves_other_phones_a_turn() {
+    for failure in ["ask", "grant", "list", "publish"] {
+        let f = Fake::new();
+        let work = Work::new(true);
+        if failure == "grant" {
+            f.code(&work);
+        }
+        {
+            let mut s = f.state();
+            s.fail_at = Some(failure);
+            if failure == "ask" {
+                s.phones[0].server_key = None;
+                s.phones[0].servers = ServerKeyFacts {
+                    sends_server_key: Some(true),
+                    ..Default::default()
+                };
+            }
+            s.phones.push(phone("second", json!({"source":"later"})));
+        }
+
+        assert!(
+            work.run(&f, &f, &f.codes(), &f.removed(), Instant::now)
+                .is_err(),
+            "{failure}"
+        );
+        let s = f.state();
+        assert!(s.rows.iter().any(|r| r.device_id == "second"), "{failure}");
+        assert!(
+            s.published.iter().any(|(id, _)| id == "second"),
+            "{failure}"
+        );
+    }
+}

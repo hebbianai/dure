@@ -783,6 +783,7 @@ pub(crate) struct PairingCapabilities {
     revoke_inventory: bool,
     pub(crate) host_ids: bool,
     pub(crate) access: bool,
+    pub(crate) record: bool,
 }
 
 // The same identity-checked receipt answers both installation health and
@@ -903,6 +904,7 @@ impl CliCapabilityReceipt {
             revoke_inventory: has(PAIRING_CLI_CAPABILITY),
             host_ids: has("pairing_host_ids_v1"),
             access: has("pairing_access_v1"),
+            record: has("pairing_record_v1"),
         }
     }
 }
@@ -2220,6 +2222,10 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
             capabilities.push("pairing_access_v1");
             write_fixture_executable(&cli, pairing_capability_script("build", &capabilities));
             assert!(pairing_capabilities(&cli).unwrap().access);
+            assert!(!pairing_capabilities(&cli).unwrap().record);
+            capabilities.push("pairing_record_v1");
+            write_fixture_executable(&cli, pairing_capability_script("build", &capabilities));
+            assert!(pairing_capabilities(&cli).unwrap().record);
         }
     }
 

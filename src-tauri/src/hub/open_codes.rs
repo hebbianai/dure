@@ -39,6 +39,10 @@ struct Listed {
     invite_ready_at_ms: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hub_only: Vec<String>,
+    /// Only IDs this app passed to record. A lost reply can leave an empty
+    /// pairing after the removal's last look, even without an invitation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recording: Vec<String>,
 }
 
 fn times<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BTreeMap<String, u64>, D::Error> {
@@ -106,6 +110,19 @@ impl OpenCodes {
                 if !invite_ssh {
                     listed.hub_only.push(device_id.into());
                 }
+            }
+        })
+    }
+
+    pub(super) fn recordings(&self) -> Result<Vec<String>, String> {
+        self.0.read().map(|listed| listed.recording)
+    }
+
+    pub(super) fn recording(&self, id: &str, pending: bool) -> Result<(), String> {
+        self.0.change(|listed| {
+            listed.recording.retain(|other| other != id);
+            if pending {
+                listed.recording.push(id.to_owned());
             }
         })
     }
