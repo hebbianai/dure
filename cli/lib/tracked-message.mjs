@@ -63,6 +63,8 @@ async function readMessageProgress(backend, query, options, request) {
   }
 }
 
+export const MESSAGE_TRACKING = "dure.message-tracking/v1";
+
 /** A tracked send to a Chat agent: its input in the agent's conversation,
  * which chat-input-tracking.mjs sends and reads again. */
 export const CHAT_INPUT_TRACKING = "dure.chat-input-tracking/v1";
@@ -83,7 +85,7 @@ export function readMessageTracking(file) {
   if (!stat.isFile() || stat.size > 32768 || !ownerOnly(stat, process.platform, stat.uid)) throw new Error("Message tracking requires a private regular receipt file (mode 0600).");
   const value = JSON.parse(fs.readFileSync(file, "utf8"));
   if (value.apiVersion === CHAT_INPUT_TRACKING && validChatInputTracking(value)) return value;
-  if (value.apiVersion !== "dure.message-tracking/v1" || !value.session || !value.query ||
+  if (value.apiVersion !== MESSAGE_TRACKING || !value.session || !value.query ||
       typeof value.backendId !== "string" || typeof value.query.interactionId !== "string" ||
       typeof value.query.readCapability !== "string") throw new Error("Invalid message tracking file");
   return value;
@@ -220,7 +222,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
     participant: context.coordinatorGrant.participant, readCapability: context.interactionCapability };
   if (!query.readCapability || !context.endpointFence?.endpointRef) throw new SendFailure(CONTEXT_UNAVAILABLE, "Exact message context unavailable. Nothing was sent.");
   const receiptPath = writeMessageTracking({ environment, name: interactionId,
-    value: { apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query, name } });
+    value: { apiVersion: MESSAGE_TRACKING, backendId: backend.profile.id, session, query, name } });
   const accepted = async (deliveries, batchMs, acceptedAtMs) => {
     const limitResetsAtMs = live ? await resolveLimitMenuResetMs(live, deliveries, { backend, readWaits }) : null;
     return {

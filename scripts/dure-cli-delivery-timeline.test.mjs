@@ -327,29 +327,39 @@ describe("per-message delivery timeline and unread-limit alerts", () => {
   it("keeps 500ms backoff on transient timeouts after --unread-limit and does not fail acknowledged waits once read", async () => {
     const t0 = 1_700_000_000_000;
     let elapsed = 0;
+    let wallOffset = 200;
     const pauses = [];
     let calls = 0;
+    const unreadReceipt = {
+      receipt: {
+        interactionId: "message.1", acceptedAtMs: t0, observed: false, acknowledged: false,
+        deliveries: [{ queuedAtMs: t0, observedAtMs: null, acknowledgedAtMs: null, delivery: { receiptId: "d1", state: "queued", wake: { state: "triggered", updatedAtMs: t0 + 100 } } }],
+      },
+    };
     const report = await collectWait(
-      parseWaitArguments(["--message", "/private/r.json", "--timeout", "2", "--unread-limit", "1s"]),
+      parseWaitArguments(["--message", "/private/r.json", "--timeout", "5", "--unread-limit", "1s"]),
       {
         backend,
         tracking: { name: "worker", query: { interactionId: "message.1" } },
         now: () => elapsed,
-        wallNow: () => t0 + 60_000 + elapsed,
-        pause: async (ms) => { pauses.push(ms); elapsed += ms; },
+        wallNow: () => t0 + wallOffset,
+        pause: async (ms) => {
+          pauses.push(ms);
+          elapsed += ms;
+          // Jump past the 1s unread limit after poll 1 populated observation.
+          wallOffset = Math.max(wallOffset + ms, 2_000);
+        },
         queryMessage: async () => {
           calls += 1;
-          if (calls === 1) throw Object.assign(new Error("timeout"), { code: "backend_transport_timeout" });
-          return {
-            receipt: {
-              interactionId: "message.1", acceptedAtMs: t0, observed: false, acknowledged: false,
-              deliveries: [{ queuedAtMs: t0, observedAtMs: null, acknowledgedAtMs: null, delivery: { receiptId: "d1", state: "queued", wake: { state: "triggered", updatedAtMs: t0 + 100 } } }],
-            },
-          };
+          if (calls === 1) return unreadReceipt;
+          if (calls === 2) throw Object.assign(new Error("timeout"), { code: "backend_transport_timeout" });
+          return unreadReceipt;
         },
       },
     );
-    expect(pauses).toEqual([500]);
+    // Poll 1 sleeps 500ms (800ms left until limit), then poll 2 hits a transient
+    // timeout AFTER the limit is already crossed and still backs off 500ms (not 1ms).
+    expect(pauses).toEqual([500, 500]);
     expect(report).toMatchObject({ state: "failed", exitCode: 1, error: { code: "wait_message_unread_overdue" } });
 
     // Waiting for --until acknowledged with --unread-limit does not falsely alert once already observed.

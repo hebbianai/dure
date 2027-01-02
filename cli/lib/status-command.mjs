@@ -446,33 +446,36 @@ function applyChildWaits(agents) {
   }
   // Iterate to a fixed point so multi-level parent/child trees propagate
   // upward regardless of session listing order.
-  const promoted = new Set();
+  const baseKind = new Map();
+  for (const [parentKey] of childrenOf) {
+    const parent = byKey.get(parentKey);
+    if (parent.status === "idle") baseKind.set(parentKey, "idle");
+    else if (parent.status === "working" && parent.waitsFor === null && parent.oneLine === "waiting + background work") {
+      baseKind.set(parentKey, "background");
+    }
+  }
   for (let changed = true; changed;) {
     changed = false;
     for (const [parentKey, children] of childrenOf) {
-      if (promoted.has(parentKey)) continue;
+      const mode = baseKind.get(parentKey);
+      if (!mode) continue;
       const parent = byKey.get(parentKey);
       const active = children.filter((child) => ["working", "needs_attention", "waiting", "error"].includes(child.status));
       if (active.length === 0) continue;
       const shown = active.slice(0, MAX_NAMED_CHILDREN).map((child) => `${child.name} (${childShortStatus(child)})`);
       const more = active.length > MAX_NAMED_CHILDREN ? `, +${active.length - MAX_NAMED_CHILDREN} more` : "";
       const summary = `${plural(active.length, "child", "children")}: ${shown.join(", ")}${more}`;
-      const childWait = {
-        kind: "children",
-        summary: plural(active.length, "child", "children"),
-        from: active.map((child) => child.name),
-        count: active.length,
-      };
-      if (parent.status === "idle") {
-        parent.status = "waiting";
-        parent.oneLine = `waiting on ${summary}`;
-        parent.waitsFor = childWait;
-        promoted.add(parentKey);
-        changed = true;
-      } else if (parent.status === "working" && parent.waitsFor === null && parent.oneLine === "waiting + background work") {
-        parent.oneLine = `waiting + background work · ${summary}`;
-        parent.waitsFor = childWait;
-        promoted.add(parentKey);
+      const nextStatus = mode === "idle" ? "waiting" : parent.status;
+      const nextLine = mode === "idle" ? `waiting on ${summary}` : `waiting + background work · ${summary}`;
+      if (parent.status !== nextStatus || parent.oneLine !== nextLine) {
+        parent.status = nextStatus;
+        parent.oneLine = nextLine;
+        parent.waitsFor = {
+          kind: "children",
+          summary: plural(active.length, "child", "children"),
+          from: active.map((child) => child.name),
+          count: active.length,
+        };
         changed = true;
       }
     }

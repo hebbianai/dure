@@ -632,7 +632,7 @@ export async function collectWait(options, {
         if (judged.unknown) return result("unknown", 2, ...judged.unknown);
         if (timeline.overdue) {
           return result("failed", 1, "wait_message_unread_overdue",
-            unreadOverdueMessage(tracking.agentId, timeline, options.unreadLimit, nowMs));
+            unreadOverdueMessage(tracking.agentId, timeline, options.unreadLimit));
         }
       } else if (subject === "message") {
         const nowMs = wallNow();
@@ -649,7 +649,7 @@ export async function collectWait(options, {
         if (options.until === "turn_started" && observation.runtimeObservation === "generation_changed") return result("unknown", 2, "wait_generation_changed", "Provider evidence belongs to a replaced generation; inbox facts remain queryable.");
         if (timeline.overdue) {
           return result("failed", 1, "wait_message_unread_overdue",
-            unreadOverdueMessage(tracking.name, timeline, options.unreadLimit, nowMs));
+            unreadOverdueMessage(tracking.name, timeline, options.unreadLimit));
         }
       } else if (subject === "run") {
         if (!report.receipt) return result("unknown", 2, "wait_operation_not_found", "No receipt was found for this exact execution request.");
