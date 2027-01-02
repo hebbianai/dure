@@ -441,18 +441,15 @@ async fn evaluate_and_optionally_write_on(
             conflicts: decision.conflicts,
             blackouts: decision.blackouts,
             preempted: Vec::new(),
+            replaced: Vec::new(),
             next_available_at_ms: decision.next_available_at_ms,
         });
     }
 
-    let created_at_ms = existing
+    let created_at_ms = decision
+        .replaced
         .iter()
-        .filter(|active| {
-            decision
-                .replaced_self_ids
-                .contains(&active.record.reservation_id)
-        })
-        .map(|active| active.record.created_at_ms)
+        .map(|record| record.created_at_ms)
         .min()
         .unwrap_or(now_ms);
 
@@ -478,7 +475,7 @@ async fn evaluate_and_optionally_write_on(
     };
 
     if !request.dry_run {
-        let removed_count = decision.replaced_self_ids.len() + decision.preempted.len();
+        let removed_count = decision.replaced.len() + decision.preempted.len();
         if existing.len().saturating_sub(removed_count)
             >= MAX_ACTIVE_RESOURCE_RESERVATIONS_PER_RESOURCE_V1
         {
@@ -503,12 +500,12 @@ async fn evaluate_and_optionally_write_on(
                 reason: "total active reservation limit reached".into(),
             });
         }
-        for id in decision.replaced_self_ids.iter().chain(
-            decision
-                .preempted
-                .iter()
-                .map(|record| &record.reservation_id),
-        ) {
+        for id in decision
+            .replaced
+            .iter()
+            .chain(decision.preempted.iter())
+            .map(|record| &record.reservation_id)
+        {
             sqlx::query("DELETE FROM resource_reservations WHERE reservation_id = ?1")
                 .bind(id)
                 .execute(&mut *connection)
@@ -549,6 +546,7 @@ async fn evaluate_and_optionally_write_on(
         conflicts: Vec::new(),
         blackouts: Vec::new(),
         preempted: decision.preempted,
+        replaced: decision.replaced,
         next_available_at_ms: None,
     })
 }
@@ -1210,6 +1208,22 @@ mod tests {
         assert_eq!(preempt.precedence, 100);
         assert_eq!(preempt.preempted.len(), 1);
         assert_eq!(preempt.preempted[0].reservation_id, "res-2");
+        assert!(preempt.replaced.is_empty());
+
+        // Shortening own slot reports the earlier reservation in `replaced`.
+        let shorter = store
+            .reserve_resource(
+                &reserve_req("staging-db", "release-bot", 5 * MIN, false),
+                &ReservationCaller::Owner,
+                "res-4b",
+                now2,
+            )
+            .await
+            .unwrap();
+        assert!(shorter.allowed && shorter.recorded);
+        assert_eq!(shorter.replaced.len(), 1);
+        assert_eq!(shorter.replaced[0].reservation_id, "res-4");
+        assert_eq!(shorter.replaced[0].ends_at_ms, now2 + 10 * MIN);
 
         // Owner release without --holder or --all refuses safely.
         let need_flag = store

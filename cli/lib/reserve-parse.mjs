@@ -69,7 +69,8 @@ Standing blackouts use UTC 24-hour times (HH:MM-HH:MM; cross-midnight such as
 23:00-02:00 is supported). --days accepts daily, weekdays, weekends, or
 comma-separated days/ranges (e.g. mon-fri,sun). Only the local owner can
 configure blackouts or precedence (${MIN_PRECEDENCE} to ${MAX_PRECEDENCE}, default 0). For a Dure
-agent, pass its immutable Agent ID (from dure runs show NAME).`;
+agent, pass its immutable Agent ID (from dure runs show NAME). Preemption does
+not notify the previous holder automatically; tell them with dure send.`;
 
 function usage(message) {
   return new Error(`${message}\n\n${RESERVE_HELP}`);
@@ -105,7 +106,7 @@ export function parseDurationMs(raw) {
 }
 
 /** Parses an ISO-8601 timestamp with timezone offset or Z into epoch ms. */
-export function parseIsoTimestampMs(flag, raw) {
+function parseIsoTimestampMs(flag, raw) {
   if (typeof raw !== "string" || raw.trim() === "") {
     throw usage(`${flag} needs an ISO-8601 timestamp such as 2027-01-02T15:00:00Z.`);
   }

@@ -47,7 +47,11 @@ By default every holder has precedence `0`, and first holder wins among equal
 precedence. For a Dure agent, pass its immutable Agent ID (from
 `dure runs show NAME` or `dure ls --json`) rather than its mutable display name.
 A holder whose owner-set precedence is strictly higher preempts overlapping
-lower-precedence reservations (use `--no-preempt` to wait instead). Hard
-blackouts (without `--override-precedence`) block every holder regardless of
-precedence. An agent cannot raise its own precedence, change blackouts, or
-release another holder's reservation.
+lower-precedence reservations (use `--no-preempt` to wait instead). Preemption
+does not notify or stop the previous holder automatically, so they may still be
+working on the resource: tell the agent named in the `Preempted` output with
+`dure send`, and re-check with `dure reserve <RESOURCE> --for <DURATION> --check`
+before starting another longer step. Hard blackouts (without
+`--override-precedence`) block every holder regardless of precedence. An agent
+cannot raise its own precedence, change blackouts, or release another holder's
+reservation.

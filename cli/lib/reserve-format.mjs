@@ -2,7 +2,7 @@ function pad2(n) {
   return String(n).padStart(2, "0");
 }
 
-export function formatUtcMinute(minute) {
+function formatUtcMinute(minute) {
   const hours = Math.floor(minute / 60);
   const mins = minute % 60;
   return `${pad2(hours)}:${pad2(mins)}`;
@@ -24,7 +24,7 @@ export function formatUtcTime(ms, referenceMs = ms, { roundUpSeconds = false } =
   return `${day} ${time} UTC`;
 }
 
-export function formatDurationShort(ms) {
+function formatDurationShort(ms) {
   const seconds = Math.max(0, Math.round(ms / 1_000));
   if (seconds < 60) return `${seconds} sec`;
   const minutes = Math.floor(seconds / 60);
@@ -75,6 +75,13 @@ export function formatReservationReceipt(receipt, nowMs = Date.now()) {
       lines.push(
         `  ${receipt.recorded ? "Preempted" : "Would preempt"} ${displacedLabel} (until ${formatUtcTime(displaced.endsAtMs, nowMs)}, precedence ${displaced.precedence}) [${displaced.reservationId}].`,
       );
+    }
+    for (const prior of receipt.replaced ?? []) {
+      if (prior.startsAtMs < receipt.window.startsAtMs || prior.endsAtMs > receipt.window.endsAtMs) {
+        lines.push(
+          `  ${receipt.recorded ? "Replaced" : "Would replace"} your earlier window (${formatUtcTime(prior.startsAtMs, nowMs)} to ${formatUtcTime(prior.endsAtMs, nowMs)}) [${prior.reservationId}]; time outside the new window is no longer reserved.`,
+        );
+      }
     }
     return lines.join("\n");
   }

@@ -385,6 +385,8 @@ pub struct ResourceReservationReceiptV1 {
     pub blackouts: Vec<ResourceBlackoutConflictV1>,
     #[serde(default)]
     pub preempted: Vec<ResourceReservationRecordV1>,
+    #[serde(default)]
+    pub replaced: Vec<ResourceReservationRecordV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_available_at_ms: Option<i64>,
 }
@@ -411,7 +413,7 @@ pub struct ReservationDecisionV1 {
     pub conflicts: Vec<ResourceReservationRecordV1>,
     pub blackouts: Vec<ResourceBlackoutConflictV1>,
     pub preempted: Vec<ResourceReservationRecordV1>,
-    pub replaced_self_ids: Vec<String>,
+    pub replaced: Vec<ResourceReservationRecordV1>,
     pub next_available_at_ms: Option<i64>,
 }
 
@@ -563,7 +565,7 @@ pub fn evaluate_resource_reservation(
         overlapping_blackouts(resource, window, blackouts, blackout_precedence);
     let mut conflicts = Vec::new();
     let mut preemptable = Vec::new();
-    let mut replaced_self_ids = Vec::new();
+    let mut replaced = Vec::new();
 
     for active in existing {
         let record = &active.record;
@@ -574,7 +576,7 @@ pub fn evaluate_resource_reservation(
             continue;
         }
         if reservation_belongs_to_caller(active, caller) {
-            replaced_self_ids.push(record.reservation_id.clone());
+            replaced.push(record.clone());
         } else if effective_preempt && caller_precedence > record.precedence {
             preemptable.push(record.clone());
         } else {
@@ -606,6 +608,18 @@ pub fn evaluate_resource_reservation(
                 right.reservation_id.as_str(),
             ))
     });
+    replaced.sort_by(|left, right| {
+        (
+            left.starts_at_ms,
+            left.ends_at_ms,
+            left.reservation_id.as_str(),
+        )
+            .cmp(&(
+                right.starts_at_ms,
+                right.ends_at_ms,
+                right.reservation_id.as_str(),
+            ))
+    });
 
     if blocking_blackouts.is_empty() && conflicts.is_empty() {
         return ReservationDecisionV1 {
@@ -614,7 +628,7 @@ pub fn evaluate_resource_reservation(
             conflicts: Vec::new(),
             blackouts: Vec::new(),
             preempted: preemptable,
-            replaced_self_ids,
+            replaced,
             next_available_at_ms: None,
         };
     }
@@ -647,7 +661,7 @@ pub fn evaluate_resource_reservation(
         blackouts: blocking_blackouts,
         // Never preempt anyone when the request itself is blocked.
         preempted: Vec::new(),
-        replaced_self_ids: Vec::new(),
+        replaced: Vec::new(),
         next_available_at_ms,
     }
 }
@@ -1174,7 +1188,9 @@ mod tests {
             now,
         );
         assert!(renewal.allowed);
-        assert_eq!(renewal.replaced_self_ids, vec!["res-1"]);
+        assert_eq!(renewal.replaced.len(), 1);
+        assert_eq!(renewal.replaced[0].reservation_id, "res-1");
+        assert_eq!(renewal.replaced[0].ends_at_ms, now + 15 * MIN);
         assert!(renewal.preempted.is_empty());
     }
 
@@ -1208,7 +1224,7 @@ mod tests {
         );
         assert!(!denied.allowed);
         assert_eq!(denied.conflicts.len(), 1);
-        assert!(denied.replaced_self_ids.is_empty());
+        assert!(denied.replaced.is_empty());
 
         // Verified session renews its own reservation, but unverified never replaces it.
         let sess_held = vec![ActiveReservationV1 {
@@ -1244,7 +1260,8 @@ mod tests {
             now,
         );
         assert!(renewed.allowed);
-        assert_eq!(renewed.replaced_self_ids, vec!["res-sess"]);
+        assert_eq!(renewed.replaced.len(), 1);
+        assert_eq!(renewed.replaced[0].reservation_id, "res-sess");
 
         let unverified = evaluate_resource_reservation(
             "staging",

@@ -498,4 +498,59 @@ describe("dure reserve execution", () => {
     expect(await hPrecRm.run("reserve", ["precedence", "remove", "agent-1"])).toBe(0);
     expect(hPrecRm.text()).toContain("Removed precedence rule for agent-1 on *");
   });
+
+  it("warns when renewing own reservation leaves out part of the earlier window", () => {
+    const at1600 = SAT_14_00_UTC + 120 * MIN;
+    const at1800 = SAT_14_00_UTC + 240 * MIN;
+    const shortened = formatReservationReceipt(
+      {
+        allowed: true,
+        recorded: true,
+        resource: "staging-db",
+        holder: "worker-1",
+        precedence: 0,
+        window: { startsAtMs: at1600, endsAtMs: at1600 + 15 * MIN },
+        reservation: { reservationId: "res-2222222222222222" },
+        preempted: [],
+        replaced: [
+          {
+            reservationId: "res-1111111111111111",
+            holder: "worker-1",
+            startsAtMs: SAT_14_00_UTC,
+            endsAtMs: at1800,
+            precedence: 0,
+          },
+        ],
+      },
+      at1600,
+    );
+    expect(shortened).toContain(
+      "Replaced your earlier window (14:00 UTC to 18:00 UTC) [res-1111111111111111]; time outside the new window is no longer reserved.",
+    );
+
+    // Extending an existing window (new window covers all of the old window) does not warn.
+    const extended = formatReservationReceipt(
+      {
+        allowed: true,
+        recorded: true,
+        resource: "staging-db",
+        holder: "worker-1",
+        precedence: 0,
+        window: { startsAtMs: SAT_14_00_UTC, endsAtMs: at1800 },
+        reservation: { reservationId: "res-3333333333333333" },
+        preempted: [],
+        replaced: [
+          {
+            reservationId: "res-1111111111111111",
+            holder: "worker-1",
+            startsAtMs: SAT_14_00_UTC,
+            endsAtMs: at1600,
+            precedence: 0,
+          },
+        ],
+      },
+      SAT_14_00_UTC,
+    );
+    expect(extended).not.toContain("Replaced your earlier window");
+  });
 });
