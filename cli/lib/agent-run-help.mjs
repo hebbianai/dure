@@ -15,7 +15,7 @@ Usage:
   dure run --worktree fix-12 --prompt-file brief.md
   dure run --provider codex --model MODEL --effort EFFORT "Review"
 
-Local agents share the project root. Use --worktree for edits.
+Local runs share the project. Use --worktree for edits.
 From an agent, omit --space for no pane. Closing it keeps the agent running.
 
 Task and folder
@@ -77,9 +77,10 @@ Children and leads
 Cloud
   --cloud  Run a text task in Codex Cloud or with --provider claude (Claude may
     upload all branches and puts file prompts on the command line; keep secrets out).
-  --cloud-if-possible  Use cloud if ready, else run here (project default may set
-    this; retry key keeps the choice).
-  --here   Keep work needing local tools or logins here.
+  --cloud-if-possible  Use the cloud if ready, else a new Git worktree from HEAD.
+    --worktree NAME sets the local branch to agent/NAME. Dure names it in the cloud.
+    Repos can default to this. The retry key keeps the choice.
+  --here   Use the project folder for local tools, logins or changed files.
   --list-environments  With --cloud, list Codex choices without starting.
   --env NAME|ID|default  Pick a Codex environment or reset to Default (else reuse
     last choice for this project and login).

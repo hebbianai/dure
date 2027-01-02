@@ -308,7 +308,7 @@ function validPreviewRequest(value, newAgent) {
       selector,
       "providerId",
       "agentName",
-      "worktree",
+      ...(value.worktree === undefined ? [] : ["worktree"]),
       ...overrideKeys,
       ...extraKeys,
       ...interactionKeys,
@@ -331,14 +331,14 @@ function validPreviewRequest(value, newAgent) {
     isDureDomainIdV1(value.idempotencyKey) &&
     isDureDomainIdV1(value.providerId) &&
     isDureSlugV1(value.agentName) &&
-    validWorktree(value.worktree, { allowUnresolvedBase: true, allowCloud: newAgent }) &&
+    ((newAgent && value.worktree === undefined) || validWorktree(value.worktree, { allowUnresolvedBase: true, allowCloud: newAgent })) &&
     (value.permissionOverride === undefined ||
       isPermissionOverride(value.permissionOverride)) &&
     validPreviewExtraRequestFields(value) &&
     (value.interactionPreference === undefined || value.interactionPreference === "native_cli") &&
     (value.promptDigest === null || SHA256.test(value.promptDigest)) &&
     validSetupCommand(value.setupCommand) &&
-    (value.setupCommand === undefined || value.worktree.kind === "dedicated") &&
+    (value.setupCommand === undefined || value.worktree?.kind === "dedicated") &&
     (hasProjectId
       ? isDureSlugV1(value.projectId)
       : validProjectPath(value.projectPath))
@@ -1049,13 +1049,12 @@ function previewRequestMatches(plan, expectedRequest) {
   if (!validProviderLaunchDefaultsResolution(resolution)) return false;
   const expectedOverride = expectedRequest.permissionOverride ?? null;
   if (resolution.permissionOverride !== expectedOverride) return false;
-  const normalized = normalizedExpectedPreviewRequest(
-    expectedRequest,
-    actual.projectId,
-  );
+  const normalized = normalizedExpectedPreviewRequest(expectedRequest, actual.projectId);
   const expected = {
     ...normalized,
-    worktree: { ...normalized.worktree },
+    // Only New can leave the choice between these two local checkouts open.
+    worktree: normalized.worktree === undefined && ["dedicated", "project_root"].includes(actual.worktree.kind)
+      ? actual.worktree : normalized.worktree,
     executionProfile: normalizedExecutionProfile(expectedRequest.executionProfile),
     providerConversationRef: expectedRequest.providerConversationRef ?? null,
     permissionMode: isPermissionOverride(expectedOverride)

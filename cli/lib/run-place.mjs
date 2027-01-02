@@ -15,7 +15,8 @@ export const CLOUDS = { codex: "Codex Cloud", claude: "Claude's cloud" };
 
 /** Options whose work only a computer does. */
 const COMPUTER_OPTIONS = [
-  ["--worktree", (opts) => typeof opts.worktree === "string"],
+  ["--base-commit", (opts) => opts.baseCommit !== undefined],
+  ["--branch", (opts) => opts.branch !== undefined],
   ["--setup-command", (opts) => opts.setupCommand !== undefined],
   ["--runtime terminal", (opts) => opts.runtime === "terminal"],
   ["--send-delivery", (opts) => opts.sendDelivery !== undefined],
@@ -99,16 +100,27 @@ function resetsIn(resetsAtMs, nowMs) {
 export const placeSaysAccount = ({ destination }, notice) =>
   notice.reason === "first" || (notice.reason === "planned" && destination.kind === "cloud");
 
+export function worktreeLine(receipt, why) {
+  const { worktree } = receipt.plan.request;
+  if (worktree?.kind !== "dedicated") return "";
+  const changed = why?.reason === "unpublished" && why.files > 0;
+  return ` It works in its own worktree, branch ${worktree.branch}.` +
+    (changed ? " It doesn't have your changed files. To work with them, use --here." : "");
+}
+
 /** The one line about everything Dure chose for this start. `notice` is the
  * start's own word about its account, which it can still change. */
 export function placeLine(choice, { receipt, accountNotice: notice }, nowMs = Date.now()) {
   const { context, destination } = choice;
   if (destination.kind === "here") {
     const host = hostName(context.backend.profile);
-    const why = whyHere(destination.why, context);
+    const [why, ...steps] = whyHere(destination.why, context)?.split("\n") ?? [];
+    const worktree = worktreeLine(receipt, destination.why);
+    const period = worktree && why && !/[.!?]$/.test(why) ? "." : "";
     // The account Dure took first is part of the sentence, not a second one.
     const uses = notice?.reason === "first" ? ` It uses ${accountWords(receipt, notice, nowMs)}.` : "";
-    return `Dure chose ${host}${why ? `: ${why}` : ", as when this Run was first sent."}${uses}`;
+    const reason = why ? `: ${why}${period}` : ", as when this Run was first sent.";
+    return [`Dure chose ${host}${reason}${worktree}${uses}`, ...steps].join("\n");
   }
   const used = receipt.plan.request.executionProfile;
   const usage = notice?.reason === "first" ? notice
