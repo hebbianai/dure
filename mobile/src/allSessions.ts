@@ -43,6 +43,10 @@ import type { AgentKind, RunState } from "./sessionRows";
 import { agentKind, lifecycleState } from "./sessionRows";
 import type { RemoteSession } from "./sessions";
 
+/** The phone's projection of a session can name a granting computer
+ * different from the one relaying the session. */
+type ListedHubSession = HubProbeSession & { readonly boxLabelHubId?: string };
+
 /** 이 줄이 어느 길로 왔는지, 그리고 여는 데 필요한 것. `holder` is the full
  *  Host's own hub whose account the row is on (`hostAccounts.ts`): the hub
  *  itself, the one that holds the server an SSH row came from, or the one
@@ -62,7 +66,7 @@ export type UnifiedSource =
       hubLabel: string;
       reachable: boolean;
       personal?: true;
-      session: HubProbeSession;
+      session: ListedHubSession;
       holder?: Holder;
       /** The Host whose account the hub reached the session as, also while
        *  that Host's hub does not list it: what this phone keeps of the agent
@@ -367,7 +371,7 @@ export interface HubSessions extends ListedBoxes {
   readonly hubId: string;
   readonly hubLabel: string;
   readonly reachable: boolean;
-  readonly sessions: readonly HubProbeSession[];
+  readonly sessions: readonly ListedHubSession[];
   /** The newest phone feature the computer serves, while this phone shows less (`phoneUpdate.ts`). */
   readonly newerPhoneFeature?: number;
   /** Server keys that wait on the person, which the computer takes an answer to. */

@@ -7,7 +7,7 @@ import { hubListing, hubTitle, lastHubFailure } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubProbe, type HubRow, type ServerRow, ipc } from "./ipc";
 import { createServerNotices } from "./pairingCopy";
-import { sortServers } from "./servers";
+import { serverName, sortServers } from "./servers";
 import type { Notice } from "./toast";
 
 interface CensusState {
@@ -338,7 +338,7 @@ export function createSessionCensus(options: {
                 : listed.sessions,
             };
           }
-          const serverLabels = new Map(nextServers?.map((server) => [server.id, server.label]));
+          const serverLabels = new Map(nextServers?.map((server) => [server.id, serverName(server)]));
           const reports = latest.reports
             ?.filter((report) => serverLabels.has(report.server_id))
             .map((report) => {

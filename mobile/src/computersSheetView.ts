@@ -13,6 +13,7 @@ import { currentLanguage, t } from "./i18n";
 import type { HubRow, ServerRow } from "./ipc";
 import type { PlaceReach } from "./personalInbox";
 import { isServer, placeOf } from "./personalPlaces";
+import { formatEndpoint, serverForBox, serverName } from "./servers";
 
 /** A computer this phone paired with, a server one of them brings, or one of
  * this phone's SSH hosts. */
@@ -53,12 +54,15 @@ export function sheetComputers(state: ComputersState): SheetComputer[] {
         .sort((a, b) => a.label.localeCompare(b.label, "ko") || a.id.localeCompare(b.id))
         .map((place): SheetComputer => {
           const answers = connected && place.reachable;
-          return { id: place.id, label: place.label, connected: answers, via: hub.id, ...asOf(answers, place) };
+          const row = serverForBox(state.servers, hub.id, placeOf(place.id).boxId);
+          return { id: place.id, label: row ? serverName(row) : place.label, connected: answers, via: hub.id, ...asOf(answers, place) };
         });
       const own = places.find((place) => place.id === hub.id);
       return [{ id: hub.id, label: hubListLabel(hub), connected, ...asOf(connected, own) }, ...servers];
     }),
-    ...state.servers.map((server) => ({ id: server.id, label: server.label, connected: !hostDown(state, server.id) })),
+    ...state.servers.map((server) => ({
+      id: server.id, label: serverName(server), connected: !hostDown(state, server.id),
+    })),
   ];
 }
 
@@ -86,10 +90,16 @@ export function footComputers(computers: readonly SheetComputer[]): {
 
 /** An SSH host is down when its own check failed, or the census asked it and it listed nothing. The census
  * never asks one a paired computer lists: that one answers through the computer. */
-export function hostDown(state: Pick<ComputersState, "hostChecks" | "reports">, id: string): boolean {
+function hostDown(state: Pick<ComputersState, "hostChecks" | "reports">, id: string): boolean {
   const check = state.hostChecks[id];
   const report = state.reports?.find((candidate) => candidate.server_id === id);
   return check ? !check.reachable : report !== undefined && report.outcome.state !== "listed";
+}
+
+export function hostItems(state: Pick<ComputersState, "servers" | "hostChecks" | "reports">) {
+  return state.servers.map(server => ({
+    id: server.id, label: serverName(server), endpoint: formatEndpoint(server), disconnected: hostDown(state, server.id),
+  }));
 }
 
 export interface ComputersSheetActions {

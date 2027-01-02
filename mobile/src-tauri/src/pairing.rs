@@ -619,6 +619,7 @@ impl PairingAnswer {
 pub fn to_entry(host: &PairedHost, granted_by: Option<&str>) -> ServerEntry {
     ServerEntry {
         id: host.id.clone(),
+        computer_id: None,
         label: host.label(),
         host: host.host.clone(),
         port: host.port,

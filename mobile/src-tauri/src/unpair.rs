@@ -247,6 +247,7 @@ mod tests {
         for (id, paired, granted_by) in servers {
             let entry = server_store::ServerEntry {
                 id: id.to_string(),
+                computer_id: None,
                 label: id.to_string(),
                 host: format!("{id}.example"),
                 port: 22,
@@ -297,6 +298,44 @@ mod tests {
     fn keeps_pairing_key(stores: &PairingStores) -> bool {
         let next = format!("{KEY}\nminted");
         identity_store::pairing_identity(&stores.keys, || Ok(next)).unwrap() == KEY
+    }
+
+    #[test]
+    fn either_computer_removing_the_phone_keeps_the_other_build_and_key() {
+        for (gone, kept) in [(LAPTOP, DESKTOP), (DESKTOP, LAPTOP)] {
+            let root = tempfile::tempdir().unwrap();
+            let stores = phone(
+                root.path(),
+                &[LAPTOP, DESKTOP],
+                &[("build", true, &[LAPTOP])],
+            );
+            let mut other = server_store::load(&stores.servers)
+                .unwrap()
+                .servers
+                .remove(0);
+            other.username = "another".into();
+            other.granted_by = vec![DESKTOP.into()];
+            let rows = server_store::adopt(&stores.servers, vec![other])
+                .unwrap()
+                .servers;
+            assert_eq!(rows.len(), 2);
+            identity_store::store(&stores.keys, &rows[1].id, KeyRole::Attach, KEY).unwrap();
+            take_back_grant(&stores, gone, TOKEN).unwrap();
+            let left = servers_left(
+                &stores,
+                &[("build", true, &[LAPTOP]), (&rows[1].id, true, &[DESKTOP])],
+            );
+            assert_eq!(
+                left,
+                [rows
+                    .iter()
+                    .find(|row| row.granted_by == [kept])
+                    .unwrap()
+                    .id
+                    .clone()]
+            );
+            assert_eq!(hubs_left(&stores), [kept]);
+        }
     }
 
     /// #1418: the laptop removing this phone took the desktop's servers and the

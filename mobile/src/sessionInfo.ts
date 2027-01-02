@@ -254,11 +254,14 @@ function hmuxName(row: UnifiedRow, listed: HubProbeSession | undefined): string 
 /** Which machine runs it and how the phone reaches it, in one line. */
 function computer(row: UnifiedRow): string {
   const source = row.source;
-  const where =
-    source.kind === "ssh"
-      ? t("sessionInfo.computerSsh", { computer: source.serverLabel })
-      : source.session.box_label.trim() !== "" && source.session.box_label.trim() !== source.hubLabel
-        ? t("sessionInfo.computerVia", { computer: source.session.box_label.trim(), hub: source.hubLabel })
-        : source.hubLabel;
+  let where: string;
+  if (source.kind === "ssh") {
+    where = t("sessionInfo.computerSsh", { computer: source.serverLabel });
+  } else {
+    const name = source.session.box_label.trim();
+    where = !name || name === source.hubLabel ? source.hubLabel
+      : source.session.boxLabelHubId === source.hubId ? name
+      : t("sessionInfo.computerVia", { computer: name, hub: source.hubLabel });
+  }
   return source.reachable ? where : t("sessionInfo.computerOffline", { computer: where });
 }
