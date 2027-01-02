@@ -23,6 +23,8 @@
  * - `computers`: the computers sheet over the list, a server the laptop
  *   brings not answering since an hour ago (#2824), `&away=<name>` its name,
  *   or with `&down=laptop` the laptop itself not answering, and so its servers;
+ *   `&servers=one` shows direct SSH with the laptop offline, a shared server
+ *   with no listed agents on Studio, and a typed-in host (#5650);
  * - `some`: the list with that server not answering, as the foot says it;
  * - `asks`: the list alone with a terminal agent's question (#2011), or with
  *   `&answer=sending|failed` its answer on the way or not sent, or with
@@ -50,7 +52,7 @@ import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/c
 import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";
 import { element } from "../src/dom";
 import { incomingWaits, renderIncoming } from "../src/incomingBanner";
-import type { AttachedSession } from "../src/ipc";
+import type { AttachedSession, ServerRow } from "../src/ipc";
 import { renderSessionScreen } from "../src/sessionScreen";
 import { TERMINAL_KEYS } from "../src/terminalKeys";
 import { createTalkView } from "../src/talkView";
@@ -117,16 +119,29 @@ const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
 	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
 ];
+function sheetServer(id: string, label: string, ...granted_by: string[]): ServerRow {
+	return {
+		id, label, granted_by, paired: granted_by.length > 0,
+		host: `${id}.example`, port: 22, username: "dev", host_key_fingerprint: "",
+		attach_key_confinement: "", has_attach_key: true, has_list_key: true,
+	};
+}
 /** The computers sheet's rows: the laptop with its two servers, one of which
  * stopped answering an hour ago, and the studio. */
+const onePerServer = query.get("servers") === "one";
 const sheet = sheetComputers({
 	hubs: [
 		{ id: "laptop", box_label: "MacBook Pro", endpoint: "", relay_offered: false },
 		{ id: "studio", box_label: "Studio", endpoint: "", relay_offered: false },
 	],
-	hubSessions: { laptop: { reachable: query.get("down") !== "laptop" }, studio: { reachable: true } },
-	servers: [],
-	hostChecks: {},
+	hubSessions: { laptop: { reachable: !onePerServer && query.get("down") !== "laptop" }, studio: { reachable: true } },
+	servers: onePerServer ? [
+		sheetServer("build", "build-01", "laptop"),
+		sheetServer("gpu", "gpu-01", "laptop"),
+		sheetServer("eval", "eval-01", "laptop", "studio"),
+		sheetServer("lab", "lab"),
+	] : [],
+	hostChecks: onePerServer ? { build: { reachable: true }, gpu: { reachable: false }, lab: { reachable: true } } : {},
 	places: [
 		{ id: servers[0].id, label: servers[0].label, reachable: true, readAtMs: now },
 		{ id: placeId("laptop", "gpu"), label: query.get("away") ?? "gpu-01", reachable: false, readAtMs: now - 64 * MINUTE },
