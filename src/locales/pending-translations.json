@@ -70,6 +70,7 @@
   "work.backendLoop.loop.schedules",
   "work.backendLoop.loop.storageWarning",
   "work.backendLoop.loop.unknown",
+  "work.backendLoop.loop.unreadAlerts",
   "work.backendLoop.loop.workflowGraph",
   "work.backendLoop.loop.worktreeTrust",
   "work.backendLoop.moreOne",

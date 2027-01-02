@@ -682,6 +682,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.backendLoop.loop.clientLinks": "Dure can't keep agent links with your servers open right now.",
 	"work.backendLoop.loop.worktreeTrust": "Dure can't clean up removed folder trust records right now.",
 	"work.backendLoop.loop.unknown": "Part of Dure's background work isn't running right now.",
+	"work.backendLoop.loop.unreadAlerts": "Dure can't alert agents about unread messages right now.",
 	"work.backendLoop.onServer": "{server} — {message}",
 	"work.backendLoop.moreOne": "{message} 1 other background task isn't running.",
 	"work.backendLoop.moreOther": "{message} {count} other background tasks aren't running.",
