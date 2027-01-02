@@ -293,13 +293,26 @@ impl std::fmt::Debug for HubOffer {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum OfferError {
-    /// 이 앱의 페어링 페이로드가 아니다.
+    /// The text is outside the hub pairing namespace.
     NotAnOffer,
-    /// SSH 쪽 페어링 코드다. 다른 흐름이다.
+    /// An SSH server pairing code belongs to a different flow.
     SshPairing,
-    /// 이 앱의 페어링 코드이긴 한데, 이 빌드가 모르는 판이다.
+    /// The code uses a newer scheme than this build can read.
     NewerVersion,
     Malformed(&'static str),
+}
+
+impl OfferError {
+    /// Stable command error code for the phone's localized guidance.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::NotAnOffer => "hub_offer_not_an_offer",
+            Self::SshPairing => "hub_offer_ssh_pairing",
+            Self::NewerVersion => "hub_offer_newer_version",
+            Self::Malformed(_) => "hub_offer_malformed",
+        }
+    }
 }
 
 impl std::fmt::Display for OfferError {
@@ -307,20 +320,13 @@ impl std::fmt::Display for OfferError {
         match self {
             Self::NotAnOffer => write!(
                 formatter,
-                "이 앱의 페어링 코드가 아닙니다 ({PAIRING_NAMESPACE} 로 시작해야 합니다)"
+                "Expected a pairing code starting with {PAIRING_NAMESPACE}"
             ),
-            Self::SshPairing => write!(
-                formatter,
-                "이건 SSH 서버 페어링 코드입니다. 이 컴퓨터에 연결하려면 설정의 \
-                 '폰 연결' 화면에 뜬 QR 을 스캔하세요"
-            ),
-            Self::NewerVersion => write!(
-                formatter,
-                "이 페어링 코드는 더 새로운 앱이 필요합니다. 앱을 업데이트하세요"
-            ),
-            Self::Malformed(detail) => {
-                write!(formatter, "페어링 코드를 읽을 수 없습니다: {detail}")
+            Self::SshPairing => formatter.write_str("This pairing code is for an SSH server"),
+            Self::NewerVersion => {
+                formatter.write_str("This pairing code requires a newer version of Dure")
             }
+            Self::Malformed(detail) => write!(formatter, "Unreadable pairing code: {detail}"),
         }
     }
 }
@@ -329,7 +335,7 @@ impl std::error::Error for OfferError {}
 
 impl From<FrameError> for OfferError {
     fn from(_: FrameError) -> Self {
-        Self::Malformed("본문이 이 판의 JSON 이 아닙니다")
+        Self::Malformed("The payload is not valid JSON for this version")
     }
 }
 
@@ -354,31 +360,35 @@ pub fn decode(text: &str) -> Result<HubOffer, OfferError> {
     if text.starts_with(SSH_PAIRING_PREFIX) {
         return Err(OfferError::SshPairing);
     }
-    if !text.starts_with(PAIRING_NAMESPACE) {
-        return Err(OfferError::NotAnOffer);
-    }
-    // 이 빌드가 읽는 판 전부를 시도한다. 어느 것도 아니면 이름공간은 맞으나
-    // 판이 새로운 것 — 이 앱의 코드이되 이 빌드가 못 읽는다.
-    let (scheme, encoded) = [
+    // Check the version separately so a cut-off code never suggests an update.
+    let (scheme, rest) = text.split_at(text.find(['?', '/']).unwrap_or(text.len()));
+    let version = scheme
+        .strip_prefix(PAIRING_NAMESPACE)
+        .ok_or(OfferError::NotAnOffer)?;
+    if ![
         PAIRING_SCHEME_V5,
         PAIRING_SCHEME_V4,
         PAIRING_SCHEME_V3,
         PAIRING_SCHEME_V2,
         PAIRING_SCHEME_V1,
     ]
-    .iter()
-    .find_map(|scheme| {
-        text.strip_prefix(*scheme)
-            .and_then(|rest| rest.strip_prefix("?o="))
-            .map(|encoded| (*scheme, encoded))
-    })
-    .ok_or(OfferError::NewerVersion)?;
+    .contains(&scheme)
+    {
+        return Err(if version.parse::<u64>().is_ok_and(|v| v > 5) {
+            OfferError::NewerVersion
+        } else {
+            OfferError::Malformed("The code has an invalid version")
+        });
+    }
+    let encoded = rest
+        .strip_prefix("?o=")
+        .ok_or(OfferError::Malformed("The code is missing its payload"))?;
 
     let body = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded)
-        .map_err(|_| OfferError::Malformed("본문이 base64 가 아닙니다"))?;
+        .map_err(|_| OfferError::Malformed("The payload is not valid base64"))?;
     let offer: HubOffer = serde_json::from_slice(&body)
-        .map_err(|_| OfferError::Malformed("본문이 이 판의 JSON 이 아닙니다"))?;
+        .map_err(|_| OfferError::Malformed("The payload is not valid JSON for this version"))?;
 
     validate(&offer)?;
     let one_time = scheme == PAIRING_SCHEME_V4 || scheme == PAIRING_SCHEME_V5;
@@ -403,7 +413,9 @@ pub fn decode(text: &str) -> Result<HubOffer, OfferError> {
         ));
     }
     if scheme == PAIRING_SCHEME_V3 && offer.direct_pairing_payload.is_none() {
-        return Err(OfferError::Malformed("직접 서버 페어링 초대가 없습니다"));
+        return Err(OfferError::Malformed(
+            "The direct server pairing invitation is missing",
+        ));
     }
     Ok(offer)
 }
@@ -419,11 +431,13 @@ pub fn is_hub_offer(text: &str) -> bool {
 
 fn validate(offer: &HubOffer) -> Result<(), OfferError> {
     if split_endpoint(&offer.endpoint).is_none() {
-        return Err(OfferError::Malformed("주소가 호스트:포트 모양이 아닙니다"));
+        return Err(OfferError::Malformed(
+            "The endpoint must be in host:port form",
+        ));
     }
     if !is_fingerprint(&offer.fingerprint) {
         return Err(OfferError::Malformed(
-            "인증서 지문이 없거나 모양이 다릅니다",
+            "The certificate fingerprint is missing or invalid",
         ));
     }
     if offer.grant.value().is_empty() {
@@ -436,24 +450,24 @@ fn validate(offer: &HubOffer) -> Result<(), OfferError> {
         (Some(endpoint), Some(server_id)) => {
             if split_endpoint(endpoint).is_none() {
                 return Err(OfferError::Malformed(
-                    "릴레이 주소가 호스트:포트 모양이 아닙니다",
+                    "The relay endpoint must be in host:port form",
                 ));
             }
             if server_id.is_empty() {
-                return Err(OfferError::Malformed("릴레이 서버 id 가 비어 있습니다"));
+                return Err(OfferError::Malformed("The relay server ID is empty"));
             }
         }
         (None, None) => {}
         _ => {
             return Err(OfferError::Malformed(
-                "릴레이 주소와 서버 id 중 하나만 있습니다",
+                "The relay endpoint and server ID must be provided together",
             ));
         }
     }
     if let Some(payload) = &offer.direct_pairing_payload {
         if !payload.starts_with("hmux-pair:1?") {
             return Err(OfferError::Malformed(
-                "직접 서버 페어링 초대가 온라인 코드가 아닙니다",
+                "The direct server invitation is not an online pairing code",
             ));
         }
     }
@@ -1030,6 +1044,84 @@ mod tests {
             decode("hmux-pair:1?a=host&p=22").expect_err("ssh"),
             OfferError::SshPairing
         );
+    }
+
+    #[test]
+    fn only_a_newer_version_calls_for_an_update() {
+        for text in [
+            "dure-hub:5",
+            "dure-hub:5?o",
+            "dure-hub:4?x=1",
+            "dure-hub:1/",
+        ] {
+            assert_eq!(
+                decode(text),
+                Err(OfferError::Malformed("The code is missing its payload")),
+                "{text}"
+            );
+        }
+        for text in ["dure-hub:", "dure-hub:0?o=abc", "dure-hub:abc"] {
+            assert_eq!(
+                decode(text),
+                Err(OfferError::Malformed("The code has an invalid version")),
+                "{text}"
+            );
+        }
+        for text in ["dure-hub:5?o=", "dure-hub:5?o=eyJ"] {
+            assert!(
+                matches!(decode(text), Err(OfferError::Malformed(_))),
+                "{text}"
+            );
+        }
+        for text in ["dure-hub:6?o=abc", "dure-hub:10?o=abc", "dure-hub:6/"] {
+            assert_eq!(decode(text), Err(OfferError::NewerVersion), "{text}");
+        }
+    }
+
+    #[test]
+    fn offer_errors_have_distinct_wire_codes() {
+        assert_eq!(OfferError::NotAnOffer.code(), "hub_offer_not_an_offer");
+        assert_eq!(OfferError::SshPairing.code(), "hub_offer_ssh_pairing");
+        assert_eq!(OfferError::NewerVersion.code(), "hub_offer_newer_version");
+        assert_eq!(
+            OfferError::Malformed("detail").code(),
+            "hub_offer_malformed"
+        );
+    }
+
+    #[test]
+    fn offer_errors_log_english_details() {
+        let check = |error: OfferError| {
+            let message = error.to_string();
+            assert!(!message.is_empty());
+            assert!(
+                !message.contains(|c| matches!(c, '\u{AC00}'..='\u{D7A3}')),
+                "{message}"
+            );
+        };
+        check(OfferError::NotAnOffer);
+        check(OfferError::SshPairing);
+        assert!(OfferError::SshPairing.to_string().contains("SSH"));
+        check(OfferError::NewerVersion);
+        check(FrameError::Closed.into());
+        for text in ["dure-hub:5?o=!", "dure-hub:5?o=eyI"] {
+            check(decode(text).unwrap_err());
+        }
+        for (field, value) in [
+            ("endpoint", "missing-port".into()),
+            ("fingerprint", "".into()),
+            ("relay_endpoint", "missing-port".into()),
+            ("server_id", "".into()),
+            ("server_id", serde_json::Value::Null),
+            ("direct_pairing_payload", "hmux-pair:2?s=sealed".into()),
+            ("direct_pairing_payload", serde_json::Value::Null),
+        ] {
+            let mut body = serde_json::to_value(offer()).unwrap();
+            body[field] = value;
+            let error = decode(&code(PAIRING_SCHEME_V3, &body)).unwrap_err();
+            assert!(matches!(error, OfferError::Malformed(_)), "{field}");
+            check(error);
+        }
     }
 
     #[test]

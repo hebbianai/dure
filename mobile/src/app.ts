@@ -59,7 +59,7 @@ import { createAccountSheetFlow } from "./accountSheetFlow";
 import type { AccountSheet } from "./accountSwitchView";
 import { type AgentSettingAction, agentSettingMenuItems, executeAgentSetting } from "./agentSettings";
 import { type RemoveConfirmState, createAgentRemover, createRemovalPrompt, removeAgentMenuItem, removingOpenAgent } from "./agentRemove";
-import { describePairingError, pairedNotice } from "./pairingCopy";
+import { describeOfferError, describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
   renderCodeEntry,
@@ -2642,7 +2642,7 @@ export function startApp(root: HTMLElement): () => void {
       flow = await ipc.pairingFlowFor(scanned);
       if (!here()) return;
     } catch (error) {
-      if (here()) failPairing(error);
+      if (here()) failPairing(describePairingError(error));
       return;
     }
 
@@ -2679,7 +2679,7 @@ export function startApp(root: HTMLElement): () => void {
         offer = await ipc.hubPreview(scanned);
         if (!here()) return;
       } catch (error) {
-        if (here()) failPairing(error);
+        if (here()) failPairing(describeOfferError(error));
         return;
       }
       setState({
@@ -2699,11 +2699,11 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** Put the screen back in reach after a failed step, with the reason. */
-  function failPairing(error: unknown): void {
+  function failPairing(banner: Notice): void {
     const screen = state.screen;
     setState({
       screen: screen.kind === "pair" ? { ...screen, busy: false } : screen,
-      banner: describePairingError(error),
+      banner,
     });
   }
 
@@ -2780,7 +2780,7 @@ export function startApp(root: HTMLElement): () => void {
       if (!here()) return;
       // Keep the scanned payload on a mistyped offline code.
       if (offline) setState({ screen: pairScreen({ ...offline, notice: describePairingError(error) }) });
-      else failPairing(error);
+      else failPairing(describePairingError(error));
     }
   }
 
