@@ -13,7 +13,9 @@ impl DureWait {
     #[must_use]
     pub fn possible_launcher(name: &str) -> bool {
         let name = file_name(name.trim_matches(['(', ')', '[', ']']));
-        is_node(name) || is_cli(name)
+        // Linux reports the main thread name for recent runtime versions.
+        // It only warrants a read. The executable in argv still has to match.
+        is_node(name) || is_cli(name) || (cfg!(target_os = "linux") && name == "MainThread")
     }
 
     /// Recognize the CLI itself or its script as the runtime's entry point.
@@ -75,6 +77,7 @@ mod tests {
             classify(&["/bin/node", "/a path/dure.mjs", "wait", "worker"]),
             Some(DureWait::Wait)
         );
+        assert_eq!(classify(&["MainThread", "dure.mjs", "wait"]), None);
         assert_eq!(classify(&["sh", "-c", "dure wait worker"]), None);
         assert_eq!(classify(&["node", "build.mjs", "dure", "wait"]), None);
         assert_eq!(classify(&["dure", "turn", "build"]), Some(DureWait::Turn));

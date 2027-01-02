@@ -1118,17 +1118,19 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_live_wait_is_recognized_through_the_load_reader() {
+        use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
 
-        // Give a shell the launcher's name and argument layout. Keep it
-        // waiting on stdin while the sampler reads its real argument vector.
+        // On Linux the runtime names its main thread MainThread while
+        // argv[0] still says node. Model both names without a runtime dependency.
         let scratch = tempfile::tempdir().unwrap();
-        let launcher = scratch.path().join("node");
+        let launcher = scratch.path().join("MainThread");
         std::os::unix::fs::symlink("/bin/sh", &launcher).unwrap();
         let cli = scratch.path().join("a path/dure.mjs");
         std::fs::create_dir(cli.parent().unwrap()).unwrap();
         std::fs::write(&cli, "read -r line || exit 0\n").unwrap();
         let mut child = Command::new(launcher)
+            .arg0("node")
             .arg(cli)
             .arg("wait")
             .stdin(Stdio::piped())
