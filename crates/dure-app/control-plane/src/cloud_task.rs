@@ -18,6 +18,7 @@ pub(crate) const CAPABILITY: &str = "agent_spawn.cloud_task_private.v1";
 pub(crate) const CODE: &str = "cloud_task_private";
 const LIMIT: Duration = Duration::from_secs(6);
 const MAX: usize = 20;
+const MIN_NAME: usize = 6;
 /// How long a start may take from the question about its place to its launch.
 const CLEAN_FOR: Duration = Duration::from_secs(120);
 
@@ -49,7 +50,7 @@ impl Facts {
         if !id.is_empty() {
             self.logins.insert(id.to_owned());
         }
-        if name.chars().count() >= 6
+        if name.chars().count() >= MIN_NAME
             && !name.eq_ignore_ascii_case(provider)
             && !name.eq_ignore_ascii_case(dure_app::provider_display_name(provider))
         {
@@ -164,11 +165,40 @@ fn path_end(c: char) -> bool {
         )
 }
 
+// Only known settings pages or an explicitly named settings route can stand for an unknown home.
+fn home_route(before: &str, value: &str, after: &str) -> bool {
+    match value {
+        "/home/settings/profile" | "/home/settings/account" | "/home/settings/security" => true,
+        "/home/settings" => {
+            let separator = |c: char| !word(c);
+            before
+                .trim_end_matches(separator)
+                .rsplit(separator)
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("route"))
+                || after
+                    .trim_start_matches(separator)
+                    .split(separator)
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("route"))
+        }
+        _ => false,
+    }
+}
+
 fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) {
+    let mut drive_slash = None;
     for (at, c) in line.char_indices() {
         let rest = &line[at..];
-        let drive = c.is_ascii_alphabetic() && rest.as_bytes().get(1) == Some(&b':');
-        if !drive && c != '/' && !home.is_some_and(|h| h.starts_with(c)) {
+        let before = &line[..at];
+        let drive = c.is_ascii_alphabetic()
+            && rest.as_bytes().get(1) == Some(&b':')
+            && !before.ends_with(word);
+        if !drive
+            && !rest.starts_with("/Users/")
+            && !rest.starts_with("/home/")
+            && !home.is_some_and(|h| h.starts_with(c))
+        {
             continue;
         }
         let own = home.filter(|h| {
@@ -184,8 +214,9 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
             && rest.get(2..9).is_some_and(|s| {
                 s.eq_ignore_ascii_case("\\Users\\") || s.eq_ignore_ascii_case("/Users/")
             }) {
+            drive_slash = Some(at + 2);
             9
-        } else if rest.starts_with("/Users/") && !line[..at].ends_with(':') {
+        } else if rest.starts_with("/Users/") && drive_slash != Some(at) {
             7
         } else if rest.starts_with("/home/") {
             6
@@ -194,6 +225,19 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
         } else {
             continue;
         };
+        let boundary = before.is_empty() || before.ends_with(path_end) || before.ends_with('=');
+        if own.is_none() && !boundary && !drive && !before.ends_with("file://") {
+            let parent = before
+                .rsplit(|c| path_end(c) || c == '=')
+                .next()
+                .unwrap_or_default();
+            if !matches!(
+                parent.strip_prefix('/').and_then(|p| p.split('/').next()),
+                Some("mnt" | "Volumes" | "host" | "rootfs")
+            ) {
+                continue;
+            }
+        }
         let tail = &rest[prefix..];
         // A known home can contain spaces. So can an account folder on Windows.
         let from = if let Some(h) = own {
@@ -220,9 +264,10 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
             .split(['/', '\\'])
             .next()
             .unwrap_or_default();
-        if own.is_none_or(|h| h.len() != prefix)
+        if own.is_none()
             // "/Users/…", "/home/*" and "/Users/$USER" name nobody.
-            && (!user.contains(char::is_alphanumeric)
+            && ((boundary && home_route(before, value, &rest[value.len()..]))
+                || !user.contains(char::is_alphanumeric)
                 || user.starts_with(['$', '%'])
                 || matches!(
                     user.to_ascii_lowercase().as_str(),
@@ -233,6 +278,22 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
         }
         found(value);
     }
+}
+
+fn version(domain: &str) -> bool {
+    let version = domain.strip_prefix(['v', 'V']).unwrap_or(domain);
+    // Keep domains such as v2.3.4-studio.net even when the first labels look like a release.
+    if version
+        .rsplit_once('.')
+        .is_some_and(|(_, last)| last.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        return false;
+    }
+    let core = version.split_once('-').map_or(version, |(core, _)| core);
+    matches!(core.matches('.').count(), 1 | 2)
+        && core
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn emails<'a>(line: &'a str, mut found: impl FnMut(&'a str)) {
@@ -251,6 +312,10 @@ fn emails<'a>(line: &'a str, mut found: impl FnMut(&'a str)) {
         if local.is_empty()
             || !domain.contains('.')
             || domain.split('.').any(str::is_empty)
+            || version(domain)
+            || before
+                .strip_suffix("ssh://git")
+                .is_some_and(|s| !s.ends_with(word))
             || (local == "git" && after[domain.len()..].starts_with(':'))
         {
             continue;
@@ -293,7 +358,15 @@ fn private_ip(ip: IpAddr) -> bool {
 }
 
 fn hosts<'a>(line: &'a str, host: Option<&str>, mut found: impl FnMut(&'a str)) {
-    if let Some(name) = host.filter(|s| !s.is_ascii()) {
+    let short = host
+        .and_then(|h| h.split_once('.'))
+        .map(|(name, _)| name)
+        .filter(|name| name.chars().count() >= MIN_NAME);
+    for name in [host, short]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_ascii())
+    {
         named(line, name, &mut found);
     }
     for field in line.split(|c: char| !c.is_ascii_hexdigit() && !matches!(c, ':' | '.')) {
@@ -309,9 +382,16 @@ fn hosts<'a>(line: &'a str, host: Option<&str>, mut found: impl FnMut(&'a str)) 
         if addr.is_empty() || addr.eq_ignore_ascii_case("localhost") {
             continue;
         }
+        if addr.parse().is_ok_and(private_ip) {
+            found(addr);
+            continue;
+        }
+        if field.starts_with('.') {
+            continue;
+        }
         let lower = addr.to_ascii_lowercase();
-        if addr.parse().is_ok_and(private_ip)
-            || host.is_some_and(|h| h.eq_ignore_ascii_case(addr))
+        if host.is_some_and(|h| h.eq_ignore_ascii_case(addr))
+            || short.is_some_and(|h| h.eq_ignore_ascii_case(addr))
             || [".local", ".internal", ".lan", ".ts.net"]
                 .iter()
                 .any(|d| lower.ends_with(d))
@@ -355,11 +435,36 @@ fn candidates<'a>(text: &'a str, facts: &Facts) -> Vec<(Finding, Option<&'a str>
     out
 }
 
-fn findings(text: &str, facts: &Facts, published: &HashSet<&str>) -> Vec<Finding> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Search<'a> {
+    Contents(&'a str),
+    Path(&'a str),
+}
+
+// A committed path exempts only the occurrence in that path. An absolute home is never a tree entry.
+fn searches<'a>(text: &'a str, kind: Kind, value: &'a str) -> impl Iterator<Item = Search<'a>> {
+    let path = (kind != Kind::HomePath).then(|| {
+        let at = value.as_ptr() as usize - text.as_ptr() as usize;
+        let end = at + value.len();
+        let boundary = |c| path_end(c) || c == '=';
+        let before = text[..at].rsplit(boundary).next().unwrap_or_default();
+        let after = text[end..]
+            .split(boundary)
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        &text[at - before.len()..end + after.len()]
+    });
+    std::iter::once(Search::Contents(value)).chain(path.map(Search::Path))
+}
+
+fn findings(text: &str, facts: &Facts, published: &HashSet<Search<'_>>) -> Vec<Finding> {
     candidates(text, facts)
         .into_iter()
         .filter_map(|(finding, value)| {
-            (!value.is_some_and(|v| published.contains(v))).then_some(finding)
+            let known = value
+                .is_some_and(|v| searches(text, finding.kind, v).any(|s| published.contains(&s)));
+            (!known).then_some(finding)
         })
         .take(MAX)
         .collect()
@@ -371,30 +476,38 @@ fn git(root: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
     command
         .current_dir(root)
-        .args([
-            "--no-lazy-fetch",
-            "--no-replace-objects",
-            "-c",
-            "core.fsmonitor=false",
-        ])
+        .args(["--no-replace-objects", "-c", "core.fsmonitor=false"])
         .env_clear()
         .envs(
             hebbian_bounded_process::person_launch::environment()
                 .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")),
         )
+        .env("GIT_NO_LAZY_FETCH", "1")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     command
 }
 
-async fn contains(root: &Path, commit: &str, value: &str) -> bool {
-    let Ok(mut child) = git(root)
-        .args(["grep", "--no-textconv", "-q", "-F", "-f", "-", commit, "--"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-    else {
+async fn contains(root: &Path, commit: &str, search: Search<'_>) -> bool {
+    let mut command = git(root);
+    let query;
+    let value = match search {
+        Search::Contents(value) => {
+            command.args(["grep", "--no-textconv", "-q", "-F", "-f", "-", commit, "--"]);
+            value
+        }
+        Search::Path(path) => {
+            // Resolve one tree entry on stdin. A range or a second revision could also exit zero.
+            if path.starts_with('/') || path.contains("..") || path.contains(['\0', '\n', '\r']) {
+                return false;
+            }
+            command.args(["rev-list", "--quiet", "--no-walk", "--stdin"]);
+            query = format!("{commit}:{path}\n");
+            &query
+        }
+    };
+    let Ok(mut child) = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn() else {
         return false;
     };
     let Some(mut input) = child.stdin.take() else {
@@ -438,28 +551,30 @@ async fn against_repository(
         let mut checked = HashSet::new();
         let mut commit = None;
         let mut remaining = MAX;
-        for (_, value) in candidates(text, facts) {
+        'candidate: for (finding, value) in candidates(text, facts) {
             if remaining == 0 || tokio::time::Instant::now() >= deadline {
                 break;
             }
             if let Some(value) = value {
-                if checked.insert(value) {
-                    if commit.is_none() {
-                        commit = tokio::time::timeout_at(deadline, base(root, provider))
-                            .await
-                            .ok()
-                            .flatten();
-                    }
-                    let Some(commit) = &commit else { break };
-                    if tokio::time::timeout_at(deadline, contains(root, commit, value))
+                if commit.is_none() {
+                    commit = tokio::time::timeout_at(deadline, base(root, provider))
                         .await
-                        .unwrap_or(false)
-                    {
-                        published.insert(value);
-                    }
+                        .ok()
+                        .flatten();
                 }
-                if published.contains(value) {
-                    continue;
+                let Some(commit) = &commit else { break };
+                for search in searches(text, finding.kind, value) {
+                    if checked.insert(search)
+                        && tokio::time::Instant::now() < deadline
+                        && tokio::time::timeout_at(deadline, contains(root, commit, search))
+                            .await
+                            .unwrap_or(false)
+                    {
+                        published.insert(search);
+                    }
+                    if published.contains(&search) {
+                        continue 'candidate;
+                    }
                 }
             }
             remaining -= 1;

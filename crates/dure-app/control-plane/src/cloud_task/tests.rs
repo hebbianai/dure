@@ -32,7 +32,8 @@ fn examples_report_only_kinds_and_lines() {
 fn the_exact_path_and_email_must_be_in_the_commit() {
     let facts = facts();
     let text = "Use /home/moon/file.rs에서 or 'test@bluebox.dev'.";
-    let published = HashSet::from(["/home/moon", "test@bluebox.dev"]);
+    use Search::Contents;
+    let published = HashSet::from([Contents("/home/moon"), Contents("test@bluebox.dev")]);
     assert_eq!(
         findings(text, &facts, &published),
         vec![Finding {
@@ -40,7 +41,7 @@ fn the_exact_path_and_email_must_be_in_the_commit() {
             line: 1
         }]
     );
-    let published = HashSet::from(["/home/moon/file.rs", "test@bluebox.dev"]);
+    let published = HashSet::from([Contents("/home/moon/file.rs"), Contents("test@bluebox.dev")]);
     assert!(findings(text, &facts, &published).is_empty());
 }
 
@@ -99,7 +100,7 @@ async fn repository_files_at_the_cloud_commit_alone_exempt_matches() {
 }
 
 #[test]
-fn non_latin_computer_names_and_placeholder_home_names() {
+fn non_latin_computer_names_and_known_homes() {
     let facts = Facts {
         host: Some("달새".into()),
         home: Some("/home/runner".into()),
@@ -112,9 +113,154 @@ fn non_latin_computer_names_and_placeholder_home_names() {
     );
     assert_eq!(
         found,
-        vec![Finding {
-            kind: Kind::PrivateHost,
-            line: 1
-        }]
+        vec![
+            Finding {
+                kind: Kind::PrivateHost,
+                line: 1
+            },
+            Finding {
+                kind: Kind::HomePath,
+                line: 2
+            },
+        ]
+    );
+    let facts = Facts {
+        home: Some("/home/settings".into()),
+        ..facts
+    };
+    for text in [
+        "route /home/settings",
+        "/home/settings/profile",
+        "mnt/home/settings/profile",
+    ] {
+        assert_eq!(findings(text, &facts, &HashSet::new()).len(), 1);
+    }
+}
+
+async fn named_files() -> tempfile::TempDir {
+    let repo = crate::workspace_git::tests::repository().await;
+    let root = repo.path();
+    std::fs::create_dir(root.join("docs")).unwrap();
+    std::fs::create_dir_all(root.join("src/vol/frost")).unwrap();
+    for path in [
+        "src/vol/frost/teal",
+        "docs/blue-box",
+        "docs/moon.local",
+        "orchid.lan",
+        "work7",
+        "ivy@3birds.dev",
+    ] {
+        std::fs::write(root.join(path), "").unwrap();
+    }
+    std::fs::write(root.join("README.md"), "moonlight").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-qm", "paths"],
+        &["tag", "v0.3.98"],
+    ] {
+        let result = crate::workspace_git::git_output(root, args, None)
+            .await
+            .unwrap();
+        assert!(result.status.success());
+    }
+    repo
+}
+
+#[tokio::test]
+async fn only_committed_paths_exempt_the_occurrences_in_them() {
+    let repo = named_files().await;
+    let root = repo.path();
+    std::fs::write(root.join("fern.lan"), "").unwrap();
+    let facts = Facts {
+        host: Some("blue-box.local".into()),
+        ..facts()
+    };
+    let text = "See docs/moon.local, docs/blue-box, ivy@3birds.dev and orchid.lan.\nwork7\nblue-box\nmoon.local\nfern.lan\nother/blue-box\nwork7/file";
+    let found = against_repository(text, &facts, Some(root), "claude", LIMIT).await;
+    assert_eq!(
+        found.iter().map(|f| f.line).collect::<Vec<_>>(),
+        [3, 4, 5, 6, 7]
+    );
+    assert_eq!(
+        against_repository(text, &facts, Some(root), "claude", Duration::ZERO)
+            .await
+            .len(),
+        10
+    );
+    assert_eq!(
+        against_repository("src/vol/frost/teal", &facts, Some(root), "claude", LIMIT)
+            .await
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn short_computer_names_need_six_characters() {
+    for (host, text) in [
+        ("Beetle.local", "beetle\nBeetle.local."),
+        ("silver.dept.org", "silver\nsilver.dept.org"),
+    ] {
+        let facts = Facts {
+            host: Some(host.into()),
+            ..facts()
+        };
+        assert_eq!(findings(text, &facts, &HashSet::new()).len(), 2);
+    }
+    let facts = Facts {
+        host: Some("frost.local".into()),
+        ..facts()
+    };
+    assert!(findings("frost", &facts, &HashSet::new()).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn older_git_supports_cloud_task_and_release_checks() {
+    use crate::pull_requests::releases::{ReleaseCache, ReleaseRead};
+    const COMMIT: &str = "DURE_TEST_OLD_GIT_COMMIT";
+    // Run with a private PATH so parallel tests keep their own Git.
+    if let Ok(commit) = std::env::var(COMMIT) {
+        let dir = std::env::current_dir().unwrap();
+        let root = dir.as_path();
+        let found = against_repository(
+            "orchid.lan\nmoonlight",
+            &facts(),
+            Some(root),
+            "claude",
+            LIMIT,
+        )
+        .await;
+        let cache = ReleaseCache::default();
+        let mut read = ReleaseRead::new(&cache);
+        let tag = read
+            .first_containing(root.join(".git").to_str().unwrap(), &commit)
+            .await;
+        assert_eq!((found.len(), tag.as_deref()), (0, Some("v0.3.98")));
+        return;
+    }
+    let repo = named_files().await;
+    let root = repo.path();
+    crate::fixture_executable::write_fixture_executable(
+        root.join("git"),
+        r#"#!/bin/sh
+for arg do
+    case "$arg" in --no-lazy-fetch|*orchid.lan*|*moonlight*) exit 129;; esac
+done
+test "$GIT_NO_LAZY_FETCH" = 1 || exit 1
+PATH="${PATH#*:}" exec git "$@"
+"#,
+    );
+    let path = std::env::var_os("PATH").unwrap();
+    let paths = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
+    assert!(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("older_git_supports_cloud_task_and_release_checks")
+            .current_dir(root)
+            .env(COMMIT, base(root, "claude").await.unwrap())
+            .env("PATH", std::env::join_paths(paths).unwrap())
+            .status()
+            .unwrap()
+            .success()
     );
 }

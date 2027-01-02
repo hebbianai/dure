@@ -88,6 +88,14 @@ where
     git_output_bound(project_root, arguments, stdin, &[]).await
 }
 
+/// Read local evidence without asking a partial clone for missing objects.
+pub async fn git_output_local<'a>(
+    project_root: &Path,
+    arguments: impl IntoIterator<Item = &'a str>,
+) -> Result<CommandOutput, WorkspaceFailure> {
+    run(project_root, arguments, None, &[], GIT_TIMEOUT, true).await
+}
+
 /// Fetches the named refs from `origin`. Nobody watches it, so neither Git nor
 /// SSH asks for a password: a login they can't use by themselves fails.
 pub(super) async fn git_fetch(
@@ -112,6 +120,7 @@ pub(super) async fn git_fetch(
         None,
         &[],
         GIT_FETCH_TIMEOUT,
+        false,
     )
     .await
 }
@@ -126,7 +135,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run(project_root, arguments, stdin, anchors, GIT_TIMEOUT).await
+    run(project_root, arguments, stdin, anchors, GIT_TIMEOUT, false).await
 }
 
 async fn run<I, S>(
@@ -135,6 +144,7 @@ async fn run<I, S>(
     stdin: Option<&[u8]>,
     anchors: &[Anchor<'_>],
     timeout: Duration,
+    no_lazy_fetch: bool,
 ) -> Result<CommandOutput, WorkspaceFailure>
 where
     I: IntoIterator<Item = S>,
@@ -157,6 +167,9 @@ where
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("LC_ALL", "C");
+    if no_lazy_fetch {
+        command.env("GIT_NO_LAZY_FETCH", "1");
+    }
     if let Some(payload) = stdin {
         command.input(payload);
     }

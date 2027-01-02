@@ -20,10 +20,10 @@ use destination::{
     ensure_worktree_root, prepare_workspace_destination, resolve_workspace_destination,
 };
 pub use existing_checkout::*;
-pub use process::git_output;
 #[cfg_attr(not(test), cfg(feature = "test-support"))]
 pub use process::slow_reads;
 use process::{Anchor, GitRead, git_output_bound, git_read};
+pub use process::{git_output, git_output_local};
 
 #[derive(Clone, Debug)]
 pub struct WorkspaceAcquireRequest {
