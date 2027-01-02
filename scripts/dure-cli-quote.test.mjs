@@ -312,7 +312,7 @@ describe("dure quote CLI command", () => {
       [{ refused: "unknown_quote" }, /No verifiable quote/u],
       [{ refused: "invalid_quote", why: "deleted" }, /deleted by its author/u],
       [{ refused: "invalid_quote", why: "not_a_person" }, /Only a person's message/u],
-      [{ refused: "invalid_quote", why: "not_answered" }, /not been answered/u],
+      [{ refused: "invalid_quote", why: "not_answered" }, /not answered by a person/u],
       [{ refused: "invalid_quote", why: "question_deleted" }, /question that message answered was deleted/u],
       [{ refused: "invalid_quote", why: "secret" }, /Secret prompts/u],
       [{ refused: "feature_missing", why: "messages.quote.v1" }, /does not support verifiable quotes/u],
