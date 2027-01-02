@@ -70,10 +70,11 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number, rows: rea
 		const link = linkedQuestionChannel(held);
 		for (const listed of conversations.values()) {
 			if (workspace.personal === true && listed.conversation.kind !== "dm") continue;
-			const unread = unreadForPerson(listed, nowMs);
-			// Only an explicit removal returns the channel to ordinary mentions.
-			// The agent may just be outside the current page or unreachable.
-			if (link?.conversation === listed.conversation.id && !rows.some((row) => {
+			const questions = link?.conversation === listed.conversation.id;
+			// After removal the same questions still alert, but the person
+			// reads them in Channels. A missing page isn't a removal.
+			const unread = unreadForPerson(listed, nowMs, questions);
+			if (questions && !rows.some((row) => {
 				const agent = recentAgent(row);
 				return row.source.profile === LOCAL_BACKEND_PROFILE && agent?.here === false && agent.agentId === link.agentId;
 			})) {

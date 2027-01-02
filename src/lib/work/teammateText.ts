@@ -1,6 +1,7 @@
-import { t } from "@/lib/i18n";
+import { sentences, t } from "@/lib/i18n";
 import { privateDetail } from "@/lib/platform/errorIncident";
 import { escapeCodePoint, isUnsafeDisplayCharacter } from "@/lib/ui/visibleText";
+import type { PrivateFindingNotice } from "@/lib/work/cloudPlace";
 
 /** Keep line breaks, and spell out controls and direction changes. The owner
  * sends the very same plain text that they read. */
@@ -29,16 +30,23 @@ export function teammateQuestion(teammate: string, question: string): string {
 	return `${t("work.teammate.prompt")}\n\n${teammateQuote(teammate, question)}`;
 }
 
-/** A hint for the person reading the answer, never a claim that it is safe.
- * Also check credentials written as prose and paths wrapped in inline code. */
-export function answerWarning(answer: string): string | undefined {
-	for (const [index, text] of answer.split("\n").entries()) {
+/** Keep the local hint on older backends and for details like a password
+ * written in prose or a path outside a home folder. Show a kind once per line. */
+export function answerWarning(answer: string, findings: readonly PrivateFindingNotice[] = []): string | undefined {
+	const lines = answer.split("\n");
+	const warnings = new Map<string, string>();
+	for (const { kind, line, text } of findings) {
+		if (line <= lines.length) warnings.set(`${kind}:${line}`, text);
+	}
+	for (const [index, text] of lines.entries()) {
 		const line = index + 1;
 		const detail = privateDetail(text.replace(/[`*“‘]/g, " "));
-		if (detail === "credential" || /-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:api[ _-]?key|password|passphrase|secret|token)\s*(?:is\s+|[:=]\s*)\S/i.test(text))
-			return t("work.teammate.credential", { line });
-		if (detail === "path" || /~\/\S+|\b[A-Z]:\/\S+/i.test(text))
-			return t("work.teammate.path", { line });
+		if (detail === "credential" || /-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:api[ _-]?key|password|passphrase|secret|token)\s*(?:is\s+|[:=]\s*)\S/i.test(text)) {
+			warnings.set(`key:${line}`, t("work.teammate.credential", { line }));
+		}
+		if (detail === "path" || /~\/\S+|\b[A-Z]:\/\S+/i.test(text)) {
+			warnings.set(`home_path:${line}`, t("work.teammate.path", { line }));
+		}
 	}
-	return undefined;
+	return warnings.size ? sentences([...warnings.values()]) : undefined;
 }

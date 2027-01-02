@@ -4,7 +4,7 @@ import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { timeUntil } from "@/lib/ui/moment";
 import type { AccountProfile, Provider } from "@/types";
 import { launchProviderNote, type LaunchProviderNotice } from "./launchProviderNotice";
-import { cloudProvider } from "./cloudPlace";
+import { cloudProvider, privateFindingNotice } from "./cloudPlace";
 import {
 	launchAccountName,
 	launchAccountNote,
@@ -163,17 +163,7 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 		case "default_branch":
 			return t("work.place.why.defaultBranch");
 		case "cloud_task_private":
-			if (!why.line || !Number.isSafeInteger(why.line) || why.line < 1) return undefined;
-			switch (why.kind) {
-				case "home_path":
-				case "email":
-				case "login":
-				case "private_host":
-				case "key":
-					return t(`work.place.why.${why.kind}`, { line: why.line });
-				default:
-					return undefined;
-			}
+			return privateFindingNotice(why)?.text;
 		case "unpublished":
 			if (files && commits) return t("work.place.why.filesAndCommits");
 			if (files) return files === 1 ? t("work.place.why.file") : t("work.place.why.changedFiles", { files });

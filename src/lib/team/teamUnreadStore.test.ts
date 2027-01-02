@@ -108,7 +108,9 @@ describe("publishTeamUnread", () => {
 			expect(useTeamUnread.getState().agents).toBe(1);
 			rows = [removed("local")];
 			update();
-			expect(useTeamUnread.getState()).toEqual({ channels: 1, agents: 0, unreadFrom: [] });
+			// Both the mention and the unmentioned question alert as before.
+			// The owner can read both in Channels now that Work has no row.
+			expect(useTeamUnread.getState()).toEqual({ channels: 2, agents: 0, unreadFrom: [] });
 			rows = [];
 			update();
 			await rememberAgentChannel({ ...link, through: 2 });
