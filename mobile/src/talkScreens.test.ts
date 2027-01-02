@@ -702,6 +702,8 @@ describe("the Work list over the last conversation", () => {
 			// unread locally and on the computer until the person actually opens it.
 			visibility = "visible";
 			document.dispatchEvent(new Event("visibilitychange"));
+			await vi.waitFor(() => expect(kept.notify).toBeDefined());
+			kept.notify?.("changed");
 			await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("A or B?"));
 			await settled();
 			expect(kept.read).toBe(0);
@@ -711,6 +713,15 @@ describe("the Work list over the last conversation", () => {
 			// Explicitly opening the conversation marks it read as usual.
 			root.querySelector<HTMLButtonElement>(".work-row__open")?.click();
 			await vi.waitFor(() => expect(kept.read).toBe(1));
+
+			// If a new message arrives while hidden (e.g. phone locked mid-conversation),
+			// refresh must not mark it read until the app is visible again.
+			visibility = "hidden";
+			document.dispatchEvent(new Event("visibilitychange"));
+			kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "While locked" });
+			kept.notify?.("changed");
+			await settled();
+			expect(kept.read).toBe(1);
 		} finally {
 			visibilitySpy.mockRestore();
 		}

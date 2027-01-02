@@ -3858,8 +3858,12 @@ describe("알림", () => {
   });
 
   async function openWith(...records: Uint8Array[]): Promise<HTMLElement> {
+    const hidden = document.visibilityState === "hidden";
+    if (hidden) setHidden(false);
+    const root = await launch();
+    if (hidden) setHidden(true);
     queuedRecords.push(...records);
-    const root = await openTerminal();
+    pick(root, ".work-row__open").click();
     await settle();
     return root;
   }
@@ -6399,7 +6403,6 @@ describe("페어링한 컴퓨터", () => {
       await vi.waitFor(() =>
         expect(root.querySelector(".workspace--drawer .workspace__behind")).not.toBeNull(),
       );
-      expect(root.querySelector(".work-row--waits")).not.toBeNull();
       expect(invocations.filter((entry) => entry.command === "hub_mark_agent_read")).toHaveLength(0);
       expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(0);
       expect(
@@ -6427,6 +6430,72 @@ describe("페어링한 컴퓨터", () => {
         input: { boxId: "this-laptop", agentId: "agent-chat-unread", personViews: true },
       });
     } finally {
+      visibilitySpy.mockRestore();
+    }
+  });
+
+  it("keeps an unread terminal agent unread across a background start and delivers a buffered alert tap once visible (#5689)", async () => {
+    hubRows = [hubRow()];
+    const unreadTerminal = {
+      ...remoteSession(),
+      session_id: "hub-live",
+      session_name: "Unread terminal",
+      box_id: "this-laptop",
+      box_label: "Laptop",
+      conversation: true,
+      mark_read: true,
+      presentation: {
+        displayState: "waiting",
+        kind: "agent",
+        provider: "claude",
+        agentId: "agent-term-unread",
+        activityAt: Date.now() - 5_000,
+        read: { terminalEpoch: "epoch-term", turns: 3, readThrough: 0 },
+      },
+    };
+    hubCatalogSessions = [unreadTerminal];
+    localStorage.setItem(
+      "dure.work.lastConversation",
+      JSON.stringify({ hubId: HUB_ID, sessionId: "hub-live" }),
+    );
+    let visibility: DocumentVisibilityState = "hidden";
+    const visibilitySpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => visibility);
+    try {
+      const root = await launch();
+      expect(invocations).toHaveLength(0);
+      expect(localStorage.getItem("dure.homeSeenResults.v1")).toBeNull();
+      expect(root.querySelector(".workspace__behind")).toBeNull();
+
+      // Bringing the app to the foreground without a tap leaves the terminal unread and unattached.
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+      await vi.waitFor(() =>
+        expect(root.querySelector(".workspace--drawer .workspace__behind")).not.toBeNull(),
+      );
+      expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(0);
+      expect(invocations.filter((entry) => entry.command === "hub_conversation_transcript")).toHaveLength(0);
+      expect(invocations.filter((entry) => entry.command === "hub_mark_agent_read")).toHaveLength(0);
+      expect(localStorage.getItem("dure.homeSeenResults.v1")).toBeNull();
+
+      // Re-launching hidden with a buffered launch alert tap waits until visible, then opens it.
+      invocations.length = 0;
+      launchTap = { hub: HUB_ID, sessionId: "hub-live" };
+      visibility = "hidden";
+      const tapRoot = await launch();
+      expect(invocations).toHaveLength(0);
+
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+      await vi.waitFor(() =>
+        expect(invocations.some((entry) => entry.command === "attach_hub_session")).toBe(true),
+      );
+      expect(tapRoot.querySelector(".workspace--detail")).not.toBeNull();
+    } finally {
+      launchTap = undefined;
       visibilitySpy.mockRestore();
     }
   });

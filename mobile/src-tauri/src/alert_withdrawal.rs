@@ -1091,7 +1091,7 @@ enum WakeTarget<T> {
 /// removal barrier when anything settled, and never touches the WebView or
 /// marks anything read/seen.
 #[cfg(any(target_os = "ios", test))]
-async fn reconcile_background_wake_with<T, FD, FT, FR, RM, FutD, FutR, FutM>(
+async fn reconcile_background_wake_with<T, FD, FT, FR, RM, FutD, FutT, FutR, FutM>(
     hub_id: &str,
     total_budget: std::time::Duration,
     network_budget: std::time::Duration,
@@ -1103,7 +1103,8 @@ async fn reconcile_background_wake_with<T, FD, FT, FR, RM, FutD, FutR, FutM>(
 where
     FD: FnOnce() -> FutD,
     FutD: std::future::Future<Output = Vec<DeliveredAlert>>,
-    FT: FnOnce(&str) -> WakeTarget<T>,
+    FT: FnOnce(&str) -> FutT,
+    FutT: std::future::Future<Output = WakeTarget<T>>,
     FR: FnOnce(T, Vec<DeliveredAlert>, std::time::Instant) -> FutR,
     FutR: std::future::Future<Output = Option<ReconcileOutcome>>,
     RM: FnOnce(Vec<String>) -> FutM,
@@ -1115,7 +1116,7 @@ where
         if !has_delivered_for_hub(&delivered, hub_id) {
             return BackgroundWakeOutcome::NoData;
         }
-        let target = match lookup_target(hub_id) {
+        let target = match lookup_target(hub_id).await {
             WakeTarget::Paired(target) => target,
             WakeTarget::Unknown => return BackgroundWakeOutcome::NoData,
             WakeTarget::StoreFailed => return BackgroundWakeOutcome::Failed,
@@ -1148,10 +1149,18 @@ pub(crate) async fn reconcile_background_wake(
         TOTAL_BUDGET,
         NETWORK_BUDGET,
         crate::push_ios::delivered_remote_alerts,
-        |id| match crate::hub_target(app, id) {
-            Ok(entry) => WakeTarget::Paired(entry),
-            Err(error) if error.code == "hub_unknown" => WakeTarget::Unknown,
-            Err(_) => WakeTarget::StoreFailed,
+        |id| {
+            let app = app.clone();
+            let id = id.to_owned();
+            async move {
+                tauri::async_runtime::spawn_blocking(move || match crate::hub_target(&app, &id) {
+                    Ok(entry) => WakeTarget::Paired(entry),
+                    Err(error) if error.code == "hub_unknown" => WakeTarget::Unknown,
+                    Err(_) => WakeTarget::StoreFailed,
+                })
+                .await
+                .unwrap_or(WakeTarget::StoreFailed)
+            }
         },
         |entry, delivered, deadline| async move {
             tauri::async_runtime::spawn_blocking(move || {
@@ -2147,10 +2156,7 @@ mod tests {
             "dure": { "hub": HUB_A, "kind": "reconcile" }
         }))
         .unwrap();
-        assert_eq!(
-            reconcile_hub_from_payload(&valid).as_deref(),
-            Some(HUB_A)
-        );
+        assert_eq!(reconcile_hub_from_payload(&valid).as_deref(), Some(HUB_A));
 
         for invalid in [
             json!({ "aps": { "alert": "hi" }, "dure": { "hub": HUB_A, "kind": "approval" } }),
@@ -2167,8 +2173,14 @@ mod tests {
     #[test]
     fn has_delivered_for_hub_ignores_other_hubs_and_local_notices() {
         let items = vec![
-            delivered("dure.notice.1", json!({ "dure": { "hub": HUB_A, "kind": "message" } })),
-            delivered("alert-b", json!({ "dure": { "hub": HUB_B, "kind": "approval" } })),
+            delivered(
+                "dure.notice.1",
+                json!({ "dure": { "hub": HUB_A, "kind": "message" } }),
+            ),
+            delivered(
+                "alert-b",
+                json!({ "dure": { "hub": HUB_B, "kind": "approval" } }),
+            ),
         ];
         assert!(!has_delivered_for_hub(&items, HUB_A));
         assert!(has_delivered_for_hub(&items, HUB_B));
@@ -2178,15 +2190,23 @@ mod tests {
     fn background_wake_skips_network_when_no_alerts_stand_for_hub() {
         let budget = std::time::Duration::from_secs(5);
         let items = vec![
-            delivered("dure.notice.1", json!({ "dure": { "hub": HUB_A, "kind": "message" } })),
-            delivered("alert-b", json!({ "dure": { "hub": HUB_B, "kind": "approval" } })),
+            delivered(
+                "dure.notice.1",
+                json!({ "dure": { "hub": HUB_A, "kind": "message" } }),
+            ),
+            delivered(
+                "alert-b",
+                json!({ "dure": { "hub": HUB_B, "kind": "approval" } }),
+            ),
         ];
         let outcome = tauri::async_runtime::block_on(reconcile_background_wake_with(
             HUB_A,
             budget,
             budget,
             move || std::future::ready(items),
-            |_| -> WakeTarget<()> { panic!("must not read hub store when no alerts stand") },
+            |_| -> std::future::Ready<WakeTarget<()>> {
+                panic!("must not read hub store when no alerts stand")
+            },
             |_, _, _| async { panic!("must not dial computer when no alerts stand") },
             |_| async { panic!("must not remove anything when no alerts stand") },
         ));
@@ -2210,7 +2230,7 @@ mod tests {
                 budget,
                 budget,
                 || std::future::ready(alert_a()),
-                |_| -> WakeTarget<()> { WakeTarget::Unknown },
+                |_| std::future::ready(WakeTarget::<()>::Unknown),
                 |_, _, _| async { panic!("unpaired hub must not dial") },
                 |_| async { panic!("nothing to remove") },
             )),
@@ -2224,7 +2244,7 @@ mod tests {
                 budget,
                 budget,
                 || std::future::ready(alert_a()),
-                |_| -> WakeTarget<()> { WakeTarget::StoreFailed },
+                |_| std::future::ready(WakeTarget::<()>::StoreFailed),
                 |_, _, _| async { panic!("store error must not dial") },
                 |_| async { panic!("nothing to remove") },
             )),
@@ -2238,7 +2258,7 @@ mod tests {
                 budget,
                 budget,
                 || std::future::ready(alert_a()),
-                |_| WakeTarget::Paired(()),
+                |_| std::future::ready(WakeTarget::Paired(())),
                 |_, _, _| async { None },
                 |_| async { panic!("nothing to remove") },
             )),
@@ -2252,7 +2272,7 @@ mod tests {
                 budget,
                 budget,
                 || std::future::ready(alert_a()),
-                |_| WakeTarget::Paired(()),
+                |_| std::future::ready(WakeTarget::Paired(())),
                 |_, _, _| async {
                     Some(ReconcileOutcome {
                         settled: Vec::new(),
@@ -2271,7 +2291,7 @@ mod tests {
                 budget,
                 budget,
                 || std::future::ready(alert_a()),
-                |_| WakeTarget::Paired(()),
+                |_| std::future::ready(WakeTarget::Paired(())),
                 |_, _, _| async {
                     Some(ReconcileOutcome {
                         settled: Vec::new(),
@@ -2292,7 +2312,7 @@ mod tests {
                 budget,
                 budget,
                 || std::future::ready(alert_a()),
-                |_| WakeTarget::Paired(()),
+                |_| std::future::ready(WakeTarget::Paired(())),
                 |_, _, _| async {
                     Some(ReconcileOutcome {
                         settled: vec!["alert-a".into()],
@@ -2317,7 +2337,7 @@ mod tests {
                 std::time::Duration::from_millis(20),
                 std::time::Duration::from_millis(10),
                 || std::future::ready(alert_a()),
-                |_| WakeTarget::Paired(()),
+                |_| std::future::ready(WakeTarget::Paired(())),
                 |_, _, _| async {
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     Some(ReconcileOutcome {
@@ -2329,5 +2349,79 @@ mod tests {
             )),
             BackgroundWakeOutcome::Failed
         );
+    }
+
+    #[test]
+    fn reconcile_hub_with_probe_outcome_marks_incomplete_when_followup_budget_expires() {
+        let entry = crate::hub_store::HubEntry {
+            id: HUB_A.into(),
+            box_label: "Laptop".into(),
+            endpoint: "127.0.0.1:0".into(),
+            fingerprint: HUB_A.into(),
+            token: "tok".into(),
+            relay_endpoint: None,
+            server_id: None,
+            account: None,
+        };
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+
+        // No follow-up needed: unsettled approval stays NoData (`incomplete == false`).
+        let mut blocked = session("agent-1", Some("blocked"));
+        blocked.approval_attention_id = Some("att-1".into());
+        let p = probe(HUB_A, vec![blocked]);
+        let open_approval = vec![delivered(
+            "appr-1",
+            json!({
+                "dure": {
+                    "hub": HUB_A, "session": "agent-1", "kind": "approval",
+                    "approval": { "attentionId": "att-1", "terminalEpoch": "epoch-1" }
+                }
+            }),
+        )];
+        let complete =
+            reconcile_hub_with_probe_outcome(&entry, &p, &open_approval, HashMap::new(), past);
+        assert!(complete.settled.is_empty());
+        assert!(!complete.incomplete);
+        assert_eq!(complete.wake_outcome(), BackgroundWakeOutcome::NoData);
+
+        // Kept message requires personal workspace follow-up; expired deadline marks incomplete.
+        let kept_msg = vec![delivered(
+            "msg-1",
+            json!({
+                "dure": { "hub": HUB_A, "session": "agent-1", "kind": "message", "notice": "cnv-1:4" },
+                "alertMatter": { "kind": "kept", "conversation": "cnv-1", "seq": 4 }
+            }),
+        )];
+        let failed_personal =
+            reconcile_hub_with_probe_outcome(&entry, &p, &kept_msg, HashMap::new(), past);
+        assert!(failed_personal.settled.is_empty());
+        assert!(failed_personal.incomplete);
+        assert_eq!(
+            failed_personal.wake_outcome(),
+            BackgroundWakeOutcome::Failed
+        );
+
+        // Still-blocked chatApproval requires Chat timeline page; expired deadline marks incomplete.
+        let mut chat = session("chat-1", Some("blocked"));
+        chat.agent_chat = true;
+        let p_chat = probe(HUB_A, vec![chat]);
+        let chat_appr = vec![delivered(
+            "chat-appr-1",
+            json!({
+                "dure": {
+                    "hub": HUB_A, "session": "chat-1", "kind": "approval",
+                    "chatApproval": {
+                        "interactionSessionId": "is-1",
+                        "requestId": "req-1",
+                        "providerId": "claude"
+                    }
+                }
+            }),
+        )];
+        let failed_chat =
+            reconcile_hub_with_probe_outcome(&entry, &p_chat, &chat_appr, HashMap::new(), past);
+        assert!(failed_chat.settled.is_empty());
+        assert!(failed_chat.incomplete);
+        assert_eq!(failed_chat.wake_outcome(), BackgroundWakeOutcome::Failed);
     }
 }

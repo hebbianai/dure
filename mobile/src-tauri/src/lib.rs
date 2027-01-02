@@ -3532,12 +3532,6 @@ async fn attach_hub_session(
     session: RemoteSession,
     writable: bool,
 ) -> Result<AttachedSession, CommandError> {
-    if !foreground::app_in_front_and_unlocked(&app).await {
-        return Err(CommandError {
-            code: "hub_background".to_string(),
-            message: "The app is not in the foreground.".to_string(),
-        });
-    }
     let entry = hub_target(&app, &hub_id)?;
     let request = state.begin_attach();
 
@@ -3639,14 +3633,8 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_biometric::init());
 
-    builder
-        // Runs inside launch, after the notification plugin set its delegate:
-        // a tap that launched the app reaches `push_activations`.
+    let app = builder
         .setup(|app| {
-            #[cfg(target_os = "ios")]
-            if let Err(error) = push_ios::install_response_delegate(app.handle()) {
-                eprintln!("Alert taps will open the app without their agent: {error}");
-            }
             received_file::clear(app);
             // At every start: nothing this phone keeps goes into a device
             // backup, and credentials an older build kept in files move into
@@ -3767,13 +3755,20 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Dure mobile");
-    // Register the silent-push delegate method on Tao's `AppDelegate` before
-    // `UIApplicationMain` runs: with `UIApplicationSceneManifest`, a cold
-    // background wake never connects a scene, so `.setup` does not run until
-    // the person opens the app (#5689).
+    // Register both iOS push delegates before `UIApplicationMain` runs: with
+    // `UIApplicationSceneManifest`, a cold background wake never connects a
+    // scene, so `.setup` does not run until the person opens the app. Installing
+    // `PushResponses` here too (after `tauri_plugin_notification` initialized in
+    // `build()`) keeps lock-screen actions and taps working if the app stays
+    // suspended after a silent wake (#5689).
     #[cfg(target_os = "ios")]
-    if let Err(error) = push_ios::install_background_push_callback(app.handle()) {
-        eprintln!("Silent alert wakes will not run in the background: {error}");
+    {
+        if let Err(error) = push_ios::install_response_delegate(app.handle()) {
+            eprintln!("Alert taps will open the app without their agent: {error}");
+        }
+        if let Err(error) = push_ios::install_background_push_callback(app.handle()) {
+            eprintln!("Silent alert wakes will not run in the background: {error}");
+        }
     }
     app.run(|_, _| {});
 }
@@ -4748,5 +4743,28 @@ mod tests {
             refused.code,
             Some(dure_hub_protocol::agent_read::AgentReadRefusal::Unavailable)
         );
+    }
+
+    #[test]
+    fn connect_to_within_fails_without_dialing_when_deadline_elapsed() {
+        let entry = hub_store::HubEntry {
+            id: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            box_label: "Laptop".into(),
+            endpoint: "127.0.0.1:0".into(),
+            fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            token: "tok".into(),
+            relay_endpoint: None,
+            server_id: None,
+            account: None,
+        };
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let error = connect_to_within(&entry, past).expect_err("elapsed budget fails");
+        assert_eq!(error.code, "hub_unreachable");
+
+        // Live future deadline with missing relay exercises `fetch_catalog_within`
+        // and fails cleanly before opening a socket.
+        let future = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let error = connect_to_within(&entry, future).expect_err("missing relay fails");
+        assert!(!error.code.is_empty());
     }
 }

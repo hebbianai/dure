@@ -200,8 +200,8 @@ pub fn install_background_push_callback(app: &tauri::AppHandle) -> Result<(), St
     let _ = BACKGROUND_APP.set(app.clone());
     BACKGROUND_CALLBACK
         .get_or_init(|| {
-            let class = AnyClass::get(c"AppDelegate")
-                .ok_or("Tao's AppDelegate class is unavailable")?;
+            let class =
+                AnyClass::get(c"AppDelegate").ok_or("Tao's AppDelegate class is unavailable")?;
             let remote = sel!(application:didReceiveRemoteNotification:fetchCompletionHandler:);
             if class.instance_method(remote).is_some() {
                 return Err("Background remote-notification callback already has an owner".into());
@@ -217,7 +217,7 @@ pub fn install_background_push_callback(app: &tauri::AppHandle) -> Result<(), St
                     ),
                     unsafe extern "C" fn(),
                 >(received_remote);
-                if !class_addMethod(class, remote, imp, c"v@:@@?".as_ptr()) {
+                if !class_addMethod(class, remote, imp, c"v@:@@@?".as_ptr()) {
                     return Err("Could not install background remote-notification callback".into());
                 }
             }
@@ -427,15 +427,17 @@ impl Completion {
     }
 }
 
-/// Ends the system's wait for an alert action, on the main thread, after
-/// telling the person when the answer or reply did not land.
+/// Ends the system's wait for an alert action, on the main queue, after
+/// telling the person when the answer or reply did not land. Uses libSystem's
+/// GCD main queue (`foreground::run_on_main_queue`) rather than Tao's
+/// `run_on_main_thread` so actions fired while suspended without an active
+/// scene still complete reliably (#5689).
 fn settle(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     completion: Completion,
 ) -> impl FnOnce(Option<FailureNotice>) + Send + 'static {
-    let main = app.clone();
     move |notice| {
-        let _ = main.run_on_main_thread(move || {
+        crate::foreground::run_on_main_queue(move || {
             if let Some(notice) = notice {
                 post_notice(&notice);
             }
@@ -514,8 +516,10 @@ fn json_from_dictionary(info: &NSDictionary) -> Option<Vec<u8>> {
 static RESPONSES: OnceLock<Result<(), String>> = OnceLock::new();
 
 /// Puts [`PushResponses`] in front of the notification plugin's delegate.
-/// Runs in app setup, inside launch, so the tap that launched the app is not
-/// missed; the plugin set its delegate when it was registered, before that.
+/// Runs right after `tauri::Builder::build()` (after `tauri_plugin_notification`
+/// installed its delegate and before `UIApplicationMain`), so lock-screen alert
+/// actions and taps are never dropped even if a cold background wake launched
+/// the process before any `UIScene` connected (#5689).
 pub fn install_response_delegate(app: &tauri::AppHandle) -> Result<(), String> {
     RESPONSES
         .get_or_init(|| {

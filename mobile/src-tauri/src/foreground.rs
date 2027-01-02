@@ -1,9 +1,10 @@
 //! Whether the phone app is currently in the foreground and the device is
-//! unlocked (#5012).
+//! unlocked (#5012, #5689), plus iOS GCD main-queue dispatch.
 //!
-//! Timeline and transcript reads gate `person_views` on this native check so a
-//! read that raced the lock button or app switcher never quiets an unseen
-//! answer alert.
+//! Timeline/transcript `person_views` and read-marking commands
+//! (`hub_mark_agent_read`, `PersonalCommand::MarkRead`) gate on this native
+//! check so a background launch or lock-button race never quiets an unseen
+//! alert or clears unread state.
 
 /// Whether this app is active in the foreground and the device is unlocked.
 pub(crate) async fn app_in_front_and_unlocked(app: &tauri::AppHandle) -> bool {
