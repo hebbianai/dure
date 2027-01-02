@@ -11,9 +11,9 @@ import { collectSessionRead, formatSessionRead, sessionReadExitCode } from "./se
 export const READ_HELP = `dure read — observe a terminal screen or Chat conversation
 
 Usage:
-  dure read <agent-or-session> [-n N] [--workspace ID] [--deadline-ms N] [--redact | --json]
-  dure read <session-id> --workspace ID --backend ID [-n N] [--redact | --json]
-  dure read <agent-or-session> --follow [-n N] [--redact]
+  dure read <agent-or-session> [-n N] [--workspace ID] [--deadline-ms N] [--redact [--project ID] | --json]
+  dure read <session-id> --workspace ID --backend ID [-n N] [--redact [--project ID] | --json]
+  dure read <agent-or-session> --follow [-n N] [--redact [--project ID]]
 
 For Chat agents, including Cloud, read returns the same transcript as dure transcript.
 Use -n for the latest N entries and --json for the structured transcript. A Run name or

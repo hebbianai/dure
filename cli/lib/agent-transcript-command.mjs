@@ -23,7 +23,7 @@ import { idFits, shortIds } from "./short-id.mjs";
 export const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript
 
 Usage:
-  dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--redact | --json]
+  dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--redact [--project ID] | --json]
 
 Options:
   -n N              Show the last N messages (default 20)
@@ -32,6 +32,8 @@ Options:
                     when multiple agents share the same name
   --backend ID      Use a specific backend profile
   --redact          Redact built-in private details and the project's redaction profile
+                    locally (text is never sent to another computer to be redacted)
+  --project ID      With --redact, select the project redaction profile when not inferred
   --json            Output structured JSON instead of formatted text
 
 The transcript includes conversation turns, agent responses, and tool calls. A chat

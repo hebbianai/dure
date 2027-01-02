@@ -13,9 +13,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
 
 use dure_app::{
-    ProjectRedactionMatchKindV1, ProjectRedactionProfileV1, ProjectRedactionSpanV1,
-    ProviderCredentialProfileStore as _, find_all_pattern_spans, find_secret_spans,
-    is_exact_known_marker, unmasked_segments,
+    ProjectRedactionProfileV1, ProjectRedactionSpanV1, ProviderCredentialProfileStore as _,
+    find_all_pattern_spans, is_exact_known_marker, unmasked_segments,
 };
 use serde::Serialize;
 
@@ -357,7 +356,6 @@ pub(crate) struct RedactCounts {
     pub(crate) private_host: usize,
     pub(crate) secret: usize,
     pub(crate) project_pattern: usize,
-    pub(crate) project_secret: usize,
 }
 
 impl RedactCounts {
@@ -368,7 +366,6 @@ impl RedactCounts {
             + self.private_host
             + self.secret
             + self.project_pattern
-            + self.project_secret
     }
 }
 
@@ -382,7 +379,6 @@ pub(crate) struct RedactedText {
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum SpanKind {
-    ProjectSecret,
     BuiltinSecret,
     ProjectPattern,
     HomePath,
@@ -401,17 +397,16 @@ struct ReplacementSpan {
 
 /// Redacts `text` in unified span-merged passes using:
 /// 1. Dure's built-in secret scanner (`dure_team::redact::find_spans`) on the
-///    complete unmodified text (so neither named secrets nor embedded markers
-///    can sever a credential, URL password, or PEM key block).
-/// 2. Project profile named secrets and custom patterns.
+///    complete unmodified text (so neither project patterns nor embedded
+///    markers can sever a credential, URL password, or PEM/PGP key block).
+/// 2. Project profile custom patterns (`find_all_pattern_spans`).
 /// 3. Built-in private details (home paths, personal emails, registered Dure
 ///    logins, private hosts/IPs) on unmasked segments.
 ///
 /// Overlapping spans are merged on the unmodified text before replacement:
-/// earliest start and longest span win, so a narrower rule (such as a short
-/// named secret inside a password or home path) never leaks the rest of the
-/// enclosing secret. Repeats up to [`MAX_REDACT_PASSES`] until a pass makes no
-/// change so output is idempotent under re-redaction.
+/// earliest start and longest span win, so a narrower pattern never leaks the
+/// rest of an enclosing secret or path. Repeats up to [`MAX_REDACT_PASSES`]
+/// until a pass makes no change so output is idempotent under re-redaction.
 pub(crate) fn redact_text(
     text: &str,
     facts: &Facts,
@@ -436,7 +431,6 @@ pub(crate) fn redact_text(
             });
         }
         if let Some(profile) = profile {
-            spans.extend(to_replacement_spans(find_secret_spans(&current, profile)));
             spans.extend(to_replacement_spans(find_all_pattern_spans(
                 &current, profile,
             )));
@@ -465,10 +459,7 @@ fn to_replacement_spans(spans: Vec<ProjectRedactionSpanV1>) -> Vec<ReplacementSp
         .map(|span| ReplacementSpan {
             start: span.start,
             end: span.end,
-            kind: match span.kind {
-                ProjectRedactionMatchKindV1::Secret => SpanKind::ProjectSecret,
-                ProjectRedactionMatchKindV1::Pattern => SpanKind::ProjectPattern,
-            },
+            kind: SpanKind::ProjectPattern,
             replacement: span.replacement,
             rule_name: Some(span.rule_name),
         })
@@ -578,7 +569,6 @@ fn apply_spans(
             SpanKind::PrivateHost => counts.private_host += 1,
             SpanKind::BuiltinSecret => counts.secret += 1,
             SpanKind::ProjectPattern => counts.project_pattern += 1,
-            SpanKind::ProjectSecret => counts.project_secret += 1,
         }
         if let Some(name) = span.rule_name {
             rules.insert(name);
@@ -594,7 +584,7 @@ mod tests {
     use super::*;
     use dure_app::{
         ProjectIdV1, ProjectRedactionPatternKindV1, ProjectRedactionPatternV1,
-        ProjectRedactionSecretV1,
+        ProjectRedactionRuleAuthorV1,
     };
 
     fn test_facts() -> Facts {
@@ -618,6 +608,7 @@ mod tests {
                     pattern: "*.corp.internal".into(),
                     case_sensitive: false,
                     replacement: None,
+                    added_by: Some(ProjectRedactionRuleAuthorV1::Person),
                 },
                 1000,
             )
@@ -630,17 +621,7 @@ mod tests {
                     pattern: "acct-*".into(),
                     case_sensitive: false,
                     replacement: None,
-                },
-                1000,
-            )
-            .unwrap();
-        profile
-            .upsert_secret(
-                ProjectRedactionSecretV1 {
-                    name: "deploy-secret".into(),
-                    value: "s3cr3t-deploy-token-xyz".into(),
-                    replacement: None,
-                    updated_at_ms: 1000,
+                    added_by: Some(ProjectRedactionRuleAuthorV1::Agent),
                 },
                 1000,
             )
@@ -649,38 +630,33 @@ mod tests {
     }
 
     #[test]
-    fn redacts_builtins_project_patterns_named_secrets_and_is_idempotent() {
+    fn redacts_builtins_and_project_patterns_and_is_idempotent() {
         let facts = test_facts();
         let profile = test_profile();
         let input = concat!(
             "Host blue-box at 10.2.3.4 reached https://db-01.corp.internal:5432\n",
             "User moonlight (work7) <alice@bird.dev> in /vol/frost/teal/work\n",
-            "Account acct-9f2a1c used s3cr3t-deploy-token-xyz and ghp_12345678901234567890\n",
+            "Account acct-9f2a1c used ghp_12345678901234567890\n",
         );
 
         let first = redact_text(input, &facts, Some(&profile));
-        assert!(!first.text.contains("blue-box"), "{}", first.text);
-        assert!(!first.text.contains("10.2.3.4"), "{}", first.text);
-        assert!(
-            !first.text.contains("db-01.corp.internal"),
-            "{}",
-            first.text
-        );
-        assert!(!first.text.contains("moonlight"), "{}", first.text);
-        assert!(!first.text.contains("work7"), "{}", first.text);
-        assert!(!first.text.contains("alice@bird.dev"), "{}", first.text);
-        assert!(!first.text.contains("/vol/frost/teal"), "{}", first.text);
-        assert!(!first.text.contains("acct-9f2a1c"), "{}", first.text);
-        assert!(
-            !first.text.contains("s3cr3t-deploy-token-xyz"),
-            "{}",
-            first.text
-        );
-        assert!(
-            !first.text.contains("ghp_12345678901234567890"),
-            "{}",
-            first.text
-        );
+        for leaked in [
+            "blue-box",
+            "10.2.3.4",
+            "db-01.corp.internal",
+            "moonlight",
+            "work7",
+            "alice@bird.dev",
+            "/vol/frost/teal",
+            "acct-9f2a1c",
+            "ghp_12345678901234567890",
+        ] {
+            assert!(
+                !first.text.contains(leaked),
+                "leaked {leaked:?} in:\n{}",
+                first.text
+            );
+        }
 
         assert!(
             first.text.contains("[redacted:corp-host]"),
@@ -688,11 +664,6 @@ mod tests {
             first.text
         );
         assert!(first.text.contains("[redacted:acct-id]"), "{}", first.text);
-        assert!(
-            first.text.contains("[redacted:deploy-secret]"),
-            "{}",
-            first.text
-        );
         assert!(
             first.text.contains("[redacted:home-path]"),
             "{}",
@@ -702,24 +673,13 @@ mod tests {
         assert!(first.text.contains("[redacted:login]"), "{}", first.text);
         assert!(first.text.contains("[redacted:host]"), "{}", first.text);
         assert!(first.text.contains("[redacted]"), "{}", first.text);
-        assert_eq!(first.rules, vec!["acct-id", "corp-host", "deploy-secret"]);
+        assert_eq!(first.rules, vec!["acct-id", "corp-host"]);
 
         // Re-redacting already-redacted text changes nothing and counts 0 hits.
         let second = redact_text(&first.text, &facts, Some(&profile));
         assert_eq!(second.text, first.text);
         assert_eq!(second.counts.total(), 0);
         assert!(second.rules.is_empty());
-    }
-
-    #[test]
-    fn named_secret_behind_assignment_keeps_its_named_placeholder() {
-        let facts = Facts::default();
-        let profile = test_profile();
-        let input = "password=s3cr3t-deploy-token-xyz ok";
-        let out = redact_text(input, &facts, Some(&profile));
-        assert_eq!(out.text, "password=[redacted:deploy-secret] ok");
-        assert_eq!(out.counts.project_secret, 1);
-        assert_eq!(out.counts.secret, 0);
     }
 
     #[test]
@@ -736,45 +696,31 @@ mod tests {
     fn spoofed_redacted_marker_cannot_bypass_secret_or_profile_redaction() {
         let facts = test_facts();
         let profile = test_profile();
-        let input =
-            "spoof [redacted:ghp_12345678901234567890] and [redacted:s3cr3t-deploy-token-xyz]";
+        let input = "spoof [redacted:ghp_12345678901234567890] and [redacted:acct-9f2a1c]";
         let out = redact_text(input, &facts, Some(&profile));
         assert!(
             !out.text.contains("ghp_12345678901234567890"),
             "{}",
             out.text
         );
-        assert!(
-            !out.text.contains("s3cr3t-deploy-token-xyz"),
-            "{}",
-            out.text
-        );
+        assert!(!out.text.contains("acct-9f2a1c"), "{}", out.text);
         assert!(out.counts.secret >= 1);
-        assert_eq!(out.counts.project_secret, 1);
+        assert_eq!(out.counts.project_pattern, 1);
     }
 
     #[test]
-    fn named_secret_substring_and_embedded_markers_never_leak_enclosing_secrets() {
+    fn pattern_substrings_and_embedded_markers_never_leak_enclosing_secrets() {
         let facts = test_facts();
         let mut profile = test_profile();
         profile
-            .upsert_secret(
-                ProjectRedactionSecretV1 {
-                    name: "salt".into(),
-                    value: "abcd".into(),
+            .upsert_pattern(
+                ProjectRedactionPatternV1 {
+                    name: "tag".into(),
+                    kind: ProjectRedactionPatternKindV1::Literal,
+                    pattern: "abcd".into(),
+                    case_sensitive: true,
                     replacement: None,
-                    updated_at_ms: 1000,
-                },
-                1000,
-            )
-            .unwrap();
-        profile
-            .upsert_secret(
-                ProjectRedactionSecretV1 {
-                    name: "multiline".into(),
-                    value: "LINE_ONE_SECRET\nLINE_TWO_SECRET".into(),
-                    replacement: None,
-                    updated_at_ms: 1000,
+                    added_by: Some(ProjectRedactionRuleAuthorV1::Person),
                 },
                 1000,
             )
@@ -788,8 +734,7 @@ mod tests {
             "/Users/abcd/secret and alice@abcd.com and C:\\Users\\alice\\work\r\n",
             "postgres://admin:mySecretPass[redacted:host]@db.example.com\r\n",
             "password=\"[redacted:email]RealPass1234\"\r\n",
-            "-----BEGIN PRIVATE KEY-----\n[redacted:host]\nabcd\nREAL_KEY_BODY\n-----END PRIVATE KEY-----\r\n",
-            "wrap LINE_ONE_SECRET\nLINE_TWO_SECRET end\r\n",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\n[redacted:host]\nabcd\nREAL_KEY_BODY\n-----END PGP PRIVATE KEY BLOCK-----\r\n",
         );
 
         let out = redact_text(input, &facts, Some(&profile));
@@ -804,8 +749,6 @@ mod tests {
             "mySecretPass",
             "RealPass1234",
             "REAL_KEY_BODY",
-            "LINE_ONE_SECRET",
-            "LINE_TWO_SECRET",
         ] {
             assert!(
                 !out.text.contains(leaked),
@@ -814,7 +757,6 @@ mod tests {
             );
         }
         assert!(out.text.contains("\r\n"), "CRLF should be preserved");
-        assert!(out.text.contains("[redacted:multiline]"), "{}", out.text);
 
         // Idempotent under re-redaction.
         let again = redact_text(&out.text, &facts, Some(&profile));

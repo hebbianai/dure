@@ -1,11 +1,12 @@
-// `dure redact` (#5696): redact text, piped output, or a file using Dure's
-// built-in private-detail & secret rules plus the active project's redaction
-// profile.
+// `dure redact` (#5696): redact text, piped output, or a file on this computer
+// using Dure's built-in private-detail & secret rules plus a local project's
+// redaction profile. Text is never sent to another computer to be redacted.
 
 import { parseArgs } from "node:util";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
   applyRedaction,
+  LOCAL_REDACTION_ONLY_MESSAGE,
   MAX_CLI_REDACT_INPUT_BYTES,
   readBoundedRegularFile,
   readBoundedStream,
@@ -15,23 +16,26 @@ import {
 const DEFAULT_DEADLINE_MS = 10_000;
 const MAX_DEADLINE_MS = 10_000;
 
-const REDACT_HELP = `dure redact — redact private details and project secrets from text or files
+const REDACT_HELP = `dure redact — redact private details and project patterns from text or files
 
 Usage:
   dure redact [--project ID | --path PATH | --no-project] [--file PATH | --stdin]
-              [--backend ID] [--deadline-ms N] [--json] [--verbose] [--] [text...]
+              [--deadline-ms N] [--json] [--verbose] [--] [text...]
   some-command | dure redact [--project ID]
 
 Applies Dure's built-in rules (home folder paths, personal email addresses,
 registered Dure logins, private hosts/IPs, and known keys or tokens) together
 with the project's redaction profile (configured via \`dure projects redact\`).
+Always runs on this computer's local backend; text is never sent to another
+computer to be redacted.
 
 Project selection
   --project ID    Use that project's redaction profile (ID, name, or prefix).
   --path PATH     Resolve the registered project containing PATH.
   --no-project    Apply built-in rules only, ignoring the current directory's project.
-  (default)       If the current directory is inside a registered project on the
-                  selected backend, apply that project's profile automatically.
+  (default)       If the current directory is inside a registered project on this
+                  computer, apply its profile automatically; otherwise warn on
+                  stderr and apply built-in rules only.
 
 Input source (choose one; piped stdin is read automatically when no text is given)
   --file PATH     Read a regular UTF-8 file (up to 2 MiB).
@@ -77,7 +81,6 @@ export async function runRedactCommand(
   },
 ) {
   if ((args.length === 1 && args[0] === "help") || args.includes("--help") || args.includes("-h")) {
-    // Only treat -h/--help before `--` as help.
     const literalAt = args.indexOf("--");
     const optionSlice = literalAt === -1 ? args : args.slice(0, literalAt);
     if ((args.length === 1 && args[0] === "help") || optionSlice.includes("--help") || optionSlice.includes("-h")) {
@@ -107,7 +110,7 @@ export async function runRedactCommand(
       strict: true,
     });
   } catch (error) {
-    return failWith("redact_request_invalid", `${error.message}\n\n${REDACT_HELP}`);
+    return failWith("backend_projects_request_invalid", `${error.message}\n\n${REDACT_HELP}`);
   }
 
   const { values, positionals } = parsed;
@@ -117,7 +120,7 @@ export async function runRedactCommand(
     values["deadline-ms"] === undefined ? DEFAULT_DEADLINE_MS : Number(values["deadline-ms"]);
   if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > MAX_DEADLINE_MS) {
     return failWith(
-      "redact_request_invalid",
+      "backend_projects_request_invalid",
       `--deadline-ms is a whole number from 1 to ${MAX_DEADLINE_MS}.`,
     );
   }
@@ -129,7 +132,7 @@ export async function runRedactCommand(
   ].filter(Boolean);
   if (projectFlags.length > 1) {
     return failWith(
-      "redact_request_invalid",
+      "backend_projects_request_invalid",
       `Use at most one of --project, --path, or --no-project (got ${projectFlags.join(" and ")}).`,
     );
   }
@@ -141,37 +144,43 @@ export async function runRedactCommand(
   ].filter(Boolean);
   if (inputSources.length > 1) {
     return failWith(
-      "redact_request_invalid",
+      "backend_projects_request_invalid",
       "Choose one input source: --file PATH, --stdin, or positional text.",
     );
+  }
+
+  // Always resolve this computer's local backend unless `--backend` was
+  // explicitly given; refuse any non-local backend before reading or sending text.
+  const backend = await resolveBackend(
+    values.backend !== undefined
+      ? { backendSpecified: true, backend: values.backend }
+      : { backendSpecified: true, backend: "local" },
+  );
+  if (backend?.error || !backend?.profile) {
+    return failWith(
+      backend?.error?.code ?? "backend_projects_request_invalid",
+      backend?.error?.message ?? "No local backend profile is available.",
+    );
+  }
+  if (backend.profile.transport?.kind !== "local") {
+    return failWith("backend_projects_request_invalid", LOCAL_REDACTION_ONLY_MESSAGE);
   }
 
   let text;
   if (values.file !== undefined) {
     const read = readBoundedRegularFile(values.file, MAX_CLI_REDACT_INPUT_BYTES);
-    if (read.error) return failWith("redact_input_unreadable", read.error);
+    if (read.error) return failWith("backend_projects_request_invalid", read.error);
     text = read.text;
   } else if (values.stdin || (inputSources.length === 0 && stdin.isTTY !== true)) {
     const read = await readBoundedStream(stdin, MAX_CLI_REDACT_INPUT_BYTES);
-    if (read.error) return failWith("redact_input_too_large", read.error);
+    if (read.error) return failWith("backend_projects_output_limit", read.error);
     text = read.text;
   } else if (positionals.length > 0) {
     text = positionals.join(" ");
   } else {
     return failWith(
-      "redact_request_invalid",
-      "Provide text, --file PATH, or pipe input on stdin.\n\n" + REDACT_HELP,
-    );
-  }
-
-  const backend = await resolveBackend({
-    backendSpecified: values.backend !== undefined,
-    backend: values.backend,
-  });
-  if (backend?.error || !backend?.profile) {
-    return failWith(
-      backend?.error?.code ?? "backend_unavailable",
-      backend?.error?.message ?? "No backend profile is available.",
+      "backend_projects_request_invalid",
+      `Provide text, --file PATH, or pipe input on stdin.\n\n${REDACT_HELP}`,
     );
   }
 
@@ -187,6 +196,11 @@ export async function runRedactCommand(
   if (resolvedProject.error) {
     return failWith(resolvedProject.error.code, resolvedProject.error.message);
   }
+  if (resolvedProject.unregisteredCwd) {
+    stderr.write(
+      "Note: no registered project matches this directory; applying built-in redaction rules only. Pass --project <id> or --no-project to silence this note.\n",
+    );
+  }
 
   const applied = await applyRedaction({
     text,
@@ -198,7 +212,7 @@ export async function runRedactCommand(
   });
   if (!applied.ok) {
     return failWith(
-      applied.error.remoteCode ?? applied.error.code ?? "redact_failed",
+      applied.error.remoteCode ?? applied.error.code ?? "backend_projects_request_invalid",
       applied.error.message ?? "Redaction failed.",
     );
   }

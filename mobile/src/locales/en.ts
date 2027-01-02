@@ -1416,7 +1416,7 @@ export const en: Record<string, string> = {
   "talk.place.why.login": "the task has the name or ID of an account in Dure, so it wasn't sent to the cloud.",
   "talk.place.why.private_host": "the task has a computer's name or a private network address, so it wasn't sent to the cloud.",
   "talk.place.why.key": "the task has a key or token, so it wasn't sent to the cloud.",
-  "talk.place.why.project_rule": "the task matches this project's redaction profile, so it wasn't sent to the cloud.",
+  "talk.place.why.project_rule": "the task has something this project keeps private, so it wasn't sent to the cloud.",
   "talk.place.why.room": "no account that can run this project in {cloud} has room.",
   "talk.place.why.unmeasured": "Dure can't tell how much of its plan the account has left, and a task you don't send to the cloud yourself never uses paid usage.",
   "talk.place.why.unused": "{cloud} isn't set up for this project and account yet, as far as Dure knows. Once a task that you send there in Dure on the computer works, later ones can go by themselves.",

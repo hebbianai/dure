@@ -1099,14 +1099,18 @@ async function findAgentSessionSuccessor(agent) {
 
 async function redactCliText(text, params = {}) {
   const { redactCliOutput } = await import("./lib/redaction-apply.mjs");
-  return redactCliOutput(text, { ...params, resolveBackend: backendProfileQueryContext, fail });
+  return redactCliOutput(text, { ...params, resolveBackend: (o) => backendProfileQueryContext(o), fail });
+}
+
+async function ensureLocalRedactionTarget(backend) {
+  const { assertLocalRedactionBackend } = await import("./lib/redaction-apply.mjs");
+  assertLocalRedactionBackend(backend, fail);
 }
 
 async function cmdRead(query, opts) {
   if (opts.json && opts.follow) fail("--json cannot be combined with --follow. Request a one-shot JSON snapshot instead.");
   if (opts.redact && opts.json) fail("--redact produces redacted text and cannot be combined with --json. Omit --json, or pipe text through dure redact --json.");
-  const backendRequested =
-    opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim());
+  const backendRequested = opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim());
   let readScreen, readLabel, redactBackend, redactProjectId, redactProjectName, redactProjectPath;
   const onProject = (info) => {
     if (info?.projectId) redactProjectId = info.projectId;
@@ -1115,16 +1119,17 @@ async function cmdRead(query, opts) {
   };
   if (backendRequested && !opts.workspace && query) {
     const { backendScreenReader, unlistedReader } = await import("./lib/read-command.mjs");
-    const backend = await backendProfileQueryContext(opts);
-    redactBackend = backend;
+    redactBackend = await backendProfileQueryContext(opts);
+    if (opts.redact) await ensureLocalRedactionTarget(redactBackend);
     readLabel = query;
-    readScreen = unlistedReader({ query, opts, backend, loadRegistry: loadClientProjection, onProject,
-      readSession: ({ sessionId, workspaceId }) => backendScreenReader(backend, sessionId, { ...opts, workspace: workspaceId }) });
+    readScreen = unlistedReader({ query, opts, backend: redactBackend, loadRegistry: loadClientProjection, onProject,
+      readSession: ({ sessionId, workspaceId }) => backendScreenReader(redactBackend, sessionId, { ...opts, workspace: workspaceId }) });
   } else if (backendRequested) {
     if (!query || !opts.workspace) fail("Usage: dure read <session-id> --workspace <workspace-id> --backend <id> [-f | --json] [-n N]");
     const { backendScreenReader } = await import("./lib/read-command.mjs");
     readLabel = query;
     redactBackend = await backendProfileQueryContext(opts);
+    if (opts.redact) await ensureLocalRedactionTarget(redactBackend);
     readScreen = backendScreenReader(redactBackend, query, opts);
   } else {
     const reg = loadRegistryOptional() ?? { agents: [] };
@@ -1134,7 +1139,10 @@ async function cmdRead(query, opts) {
       redactProjectName = target.project;
       redactProjectPath = target.cwd;
       const targetBackendId = target.interactionProfile?.backendProfileId ?? target.runtimeBinding?.backendProfileId;
-      if (opts.redact && targetBackendId) redactBackend = await backendProfileQueryContext({ backendSpecified: true, backend: targetBackendId });
+      if (opts.redact && targetBackendId) {
+        redactBackend = await backendProfileQueryContext({ backendSpecified: true, backend: targetBackendId });
+        await ensureLocalRedactionTarget(redactBackend);
+      }
     }
     if (target.interactionProfile?.kind === "structured_protocol") {
       if (opts.workspace && opts.workspace !== target.runtimeBinding?.workspaceId) fail("--workspace does not match the selected Agent");
@@ -1147,26 +1155,20 @@ async function cmdRead(query, opts) {
           ? capture(reg, target, opts.lines, signal, opts)
           : capture(reg, session.sessionId, opts.lines, signal, { ...opts, workspace: session.workspaceId }),
         findSuccessor: findAgentSessionSuccessor,
-        onSuccessor: (session) => {
-          readLabel = session.sessionId;
-          process.stderr.write(successorNote(target, session, "Reading the current Session."));
-        },
+        onSuccessor: (session) => { readLabel = session.sessionId; process.stderr.write(successorNote(target, session, "Reading the current Session.")); },
       });
       if (typeof target === "string" && !opts.workspace) {
         const { unlistedReader } = await import("./lib/read-command.mjs");
         redactBackend = await backendProfileQueryContext(opts);
+        if (opts.redact) await ensureLocalRedactionTarget(redactBackend);
         readScreen = unlistedReader({ query, opts, backend: redactBackend, loadRegistry: loadClientProjection, local: true, onProject,
-          readSession: ({ sessionId, workspaceId }) => {
-            readLabel = sessionId;
-            return (signal) => capture(reg, sessionId, opts.lines, signal, { ...opts, workspace: workspaceId });
-          } });
+          readSession: ({ sessionId, workspaceId }) => { readLabel = sessionId; return (signal) => capture(reg, sessionId, opts.lines, signal, { ...opts, workspace: workspaceId }); } });
       }
     }
   }
   const redactScope = () => ({ projectId: redactProjectId, projectName: redactProjectName, projectPath: redactProjectPath, opts, backend: redactBackend });
   const redactRead = async (captured) => !opts.redact ? captured : {
-    ...captured,
-    text: await redactCliText(captured.text, redactScope()),
+    ...captured, text: await redactCliText(captured.text, redactScope()),
     ...(captured.notice ? { notice: await redactCliText(captured.notice, redactScope()) } : {}),
   };
   const interruption = captureInterruption();
@@ -1248,19 +1250,9 @@ async function chatReader(query, agent, opts, onProject) {
 }
 
 async function cmdTranscript(query, opts) {
-  if (opts.redact && opts.json) {
-    fail("--redact produces redacted text and cannot be combined with --json. Omit --json, or pipe text through dure redact --json.");
-  }
-  if (
-    !query ||
-    opts.rest.length !== 1 ||
-    opts.follow ||
-    (opts.all && opts.linesSpecified) ||
-    (opts.linesSpecified && (!Number.isSafeInteger(opts.lines) || opts.lines < 1))
-  ) {
-    fail(
-      "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--redact | --json]",
-    );
+  if (opts.redact && opts.json) fail("--redact produces redacted text and cannot be combined with --json. Omit --json, or pipe text through dure redact --json.");
+  if (!query || opts.rest.length !== 1 || opts.follow || (opts.all && opts.linesSpecified) || (opts.linesSpecified && (!Number.isSafeInteger(opts.lines) || opts.lines < 1))) {
+    fail("Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--redact [--project ID] | --json]");
   }
   const { resolveListedTranscriptAgent, writeNativeAgentTranscript } = await import("./lib/agent-transcript-command.mjs");
   const { agent, error } = await resolveListedTranscriptAgent(loadRegistryOptional() ?? { agents: [] }, query, {
@@ -1273,34 +1265,22 @@ async function cmdTranscript(query, opts) {
     return;
   }
   let chatProject;
+  const redactBackend = opts.redact ? await backendProfileQueryContext(
+    agent?.interactionProfile?.backendProfileId ? { backendSpecified: true, backend: agent.interactionProfile.backendProfileId } : opts,
+  ) : undefined;
+  if (opts.redact) await ensureLocalRedactionTarget(redactBackend);
   const read = await chatReader(query, agent, opts, (info) => { chatProject = info; });
   const interruption = captureInterruption();
   try {
     const text = (await read(interruption.signal)).text;
-    const redactBackend = opts.redact && agent?.interactionProfile?.backendProfileId
-      ? await backendProfileQueryContext({ backendSpecified: true, backend: agent.interactionProfile.backendProfileId })
-      : undefined;
-    process.stdout.write(
-      opts.redact
-        ? await redactCliText(text, {
-          projectId: chatProject?.projectId,
-          projectName: agent?.project,
-          projectPath: chatProject?.projectPath ?? agent?.cwd,
-          opts,
-          backend: redactBackend,
-        })
-        : text,
-    );
+    process.stdout.write(opts.redact ? await redactCliText(text, {
+      projectId: chatProject?.projectId, projectName: agent?.project, projectPath: chatProject?.projectPath ?? agent?.cwd, opts, backend: redactBackend,
+    }) : text);
   } catch (error) {
     if (error instanceof CommandExit) throw error;
-    if (interruption.interrupted()) {
-      process.exitCode = 130;
-      return;
-    }
+    if (interruption.interrupted()) { process.exitCode = 130; return; }
     fail(error instanceof Error ? error.message : String(error));
-  } finally {
-    interruption.dispose();
-  }
+  } finally { interruption.dispose(); }
 }
 
 async function cmdLogs(reg, agent, lines) {
@@ -3535,19 +3515,17 @@ async function main() {
     interruption?.signal.addEventListener("abort", () => {
       if (interruption.by() === "SIGINT" && !opts.json) process.stderr.write("Stopping: a switch that waits is taken back first.\n");
     }, { once: true });
+    const runsRedactBackend = !opts.json && opts.redact ? await backendProfileQueryContext(opts) : undefined;
+    if (runsRedactBackend) await ensureLocalRedactionTarget(runsRedactBackend);
     const report = await collectRunsCommand({ opts,
       resolveBackend: (options) => backendProfileQueryContext(opts, options), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),
       loadRegistry: loadClientProjection, signal: interruption?.signal }).finally(() => interruption?.dispose());
     const formatted = opts.json ? JSON.stringify(report) : formatRunsCommand(report);
-    const output = !opts.json && opts.redact && report.ok
-      ? await redactCliText(formatted, {
-        projectId: report.runtime?.projectionContext?.project?.projectId ?? report.run?.projectId,
-        projectName: report.agent?.project,
-        projectPath: report.runtime?.projectionContext?.project?.rootPath,
-        opts,
-      })
-      : formatted;
+    const output = runsRedactBackend && report.ok ? await redactCliText(formatted, {
+      projectId: report.runtime?.projectionContext?.project?.projectId ?? report.run?.projectId,
+      projectName: report.agent?.project, projectPath: report.runtime?.projectionContext?.project?.rootPath, backend: runsRedactBackend, opts,
+    }) : formatted;
     process.stdout.write(`${output}\n`);
     process.exitCode = runsCommandExitCode(report);
     return;
@@ -3561,7 +3539,7 @@ async function main() {
     const { extractProjectsRedactArgs, runProjectRedactionCommand } = await import("./lib/project-redaction-client.mjs");
     const redactArgs = extractProjectsRedactArgs(rest);
     if (redactArgs !== null) {
-      process.exitCode = await runProjectRedactionCommand(redactArgs, { resolveBackend: (o) => backendProfileQueryContext(o) });
+      process.exitCode = await runProjectRedactionCommand(redactArgs, { resolveBackend: (o) => backendProfileQueryContext(o), loadRegistry: loadClientProjection });
       return;
     }
   }

@@ -12,7 +12,10 @@ import {
 } from "../cli/lib/project-redaction-client.mjs";
 import {
   applyRedaction,
+  assertLocalRedactionBackend,
   chunkTextForRedaction,
+  findKeyBlockHeader,
+  LOCAL_REDACTION_ONLY_MESSAGE,
   PROJECT_REDACTION_CAPABILITY,
   redactCliOutput,
 } from "../cli/lib/redaction-apply.mjs";
@@ -31,11 +34,41 @@ const BACKEND_PROFILE = {
   },
 };
 
+const SSH_PROFILE = {
+  id: "remote-box",
+  transport: { kind: "ssh" },
+  expected: {
+    capabilities: [PROJECT_REDACTION_CAPABILITY, "projects.list", "projects.resolve"],
+  },
+};
+
 const BACKEND_INFO = {
   backendId: "backend-1",
   generation: "gen-1",
   protocol: { major: 1, minor: 0 },
   capabilities: [PROJECT_REDACTION_CAPABILITY, "projects.list", "projects.resolve"],
+};
+
+const PROJECTS_LIST_RESULT = {
+  schemaVersion: 1,
+  complete: true,
+  projects: [
+    {
+      id: "proj-a",
+      displayName: "Alpha",
+      rootId: `root_${"a".repeat(32)}`,
+      repositoryId: `repo_${"b".repeat(32)}`,
+    },
+  ],
+};
+
+const ZERO_COUNTS = {
+  homePath: 0,
+  email: 0,
+  login: 0,
+  privateHost: 0,
+  secret: 0,
+  projectPattern: 0,
 };
 
 const capture = () => {
@@ -60,41 +93,127 @@ describe("dure projects redact", () => {
     expect(PROJECTS_COMMANDS.rows.some((row) => row.name === "redact")).toBe(true);
   });
 
-  it("refuses mutating commands when invoked from an agent session", async () => {
-    const io = capture();
-    const code = await runProjectRedactionCommand(
-      ["add-pattern", "proj-a", "corp", "--wildcard", "*.corp.internal"],
-      {
-        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
-        environment: { DURE_AGENT_ID: "agent-0123456789abcdef0123456789abcdef" },
-        stdout: io.stdout,
-        stderr: io.stderr,
-      },
-    );
-    expect(code).toBe(2);
-    expect(io.err).toContain("project_redaction_person_only");
-    expect(io.out).toBe("");
-  });
-
-  it("allows show from an agent session and never reveals secret values", async () => {
-    const io = capture();
+  it("allows an agent to add a pattern with a caller claim and refuses remove/clear", async () => {
+    const sent = [];
     const requestBackend = async (_profile, request) => {
       if (request.operation === "projects.list") {
-        return {
-          backend: BACKEND_INFO,
-          result: {
+        return { backend: BACKEND_INFO, result: PROJECTS_LIST_RESULT };
+      }
+      sent.push(request);
+      return {
+        backend: BACKEND_INFO,
+        result: {
+          schemaVersion: 1,
+          projectId: "proj-a",
+          configured: true,
+          builtins: ["home_path", "email", "login", "private_host", "secret"],
+          profile: {
             schemaVersion: 1,
-            complete: true,
-            projects: [
+            projectId: "proj-a",
+            updatedAtMs: 1_700_000_000_000,
+            patterns: [
               {
-                id: "proj-a",
-                displayName: "Alpha",
-                rootId: `root_${"a".repeat(32)}`,
-                repositoryId: `repo_${"b".repeat(32)}`,
+                name: "corp",
+                kind: "wildcard",
+                pattern: "*.corp.internal",
+                caseSensitive: false,
+                addedBy: "agent",
               },
             ],
           },
-        };
+        },
+      };
+    };
+
+    const agentEnv = { DURE_AGENT_ID: "agent-0123456789abcdef0123456789abcdef" };
+    const ioAdd = capture();
+    const addCode = await runProjectRedactionCommand(
+      ["add-pattern", "proj-a", "corp", "--wildcard", "*.corp.internal"],
+      {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        requestBackend,
+        environment: agentEnv,
+        stdout: ioAdd.stdout,
+        stderr: ioAdd.stderr,
+      },
+    );
+    expect(addCode).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].operation).toBe("project_redaction.update");
+    expect(sent[0].body.caller).toEqual({ agentId: "agent-0123456789abcdef0123456789abcdef" });
+    expect(ioAdd.out).toContain("added by agent");
+
+    for (const args of [["remove", "proj-a", "corp"], ["clear", "proj-a"]]) {
+      const io = capture();
+      const code = await runProjectRedactionCommand(args, {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        requestBackend,
+        environment: agentEnv,
+        stdout: io.stdout,
+        stderr: io.stderr,
+      });
+      expect(code).toBe(2);
+      expect(io.err).toContain("project_redaction_person_only");
+      expect(io.out).toBe("");
+    }
+  });
+
+  it("allows a person in a plain Dure terminal pane to remove and clear rules", async () => {
+    const sent = [];
+    const requestBackend = async (_profile, request) => {
+      if (request.operation === "projects.list") {
+        return { backend: BACKEND_INFO, result: PROJECTS_LIST_RESULT };
+      }
+      sent.push(request);
+      return {
+        backend: BACKEND_INFO,
+        result: {
+          schemaVersion: 1,
+          projectId: "proj-a",
+          configured: false,
+          removed: true,
+          cleared: true,
+          builtins: ["home_path", "email", "login", "private_host", "secret"],
+          profile: null,
+        },
+      };
+    };
+
+    const plainTerminalEnv = { HMUX_SESSION_ID: "sess-plain-shell" };
+    const identifyPlainTerminal = async () => ({ source: "session", agents: [] });
+
+    const ioRemove = capture();
+    expect(
+      await runProjectRedactionCommand(["remove", "proj-a", "corp"], {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        requestBackend,
+        identifyCaller: identifyPlainTerminal,
+        environment: plainTerminalEnv,
+        stdout: ioRemove.stdout,
+        stderr: ioRemove.stderr,
+      }),
+    ).toBe(0);
+    expect(sent[0].body.caller).toBeUndefined();
+
+    const ioClear = capture();
+    expect(
+      await runProjectRedactionCommand(["clear", "proj-a"], {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        requestBackend,
+        identifyCaller: identifyPlainTerminal,
+        environment: plainTerminalEnv,
+        stdout: ioClear.stdout,
+        stderr: ioClear.stderr,
+      }),
+    ).toBe(0);
+    expect(sent[1].body.caller).toBeUndefined();
+  });
+
+  it("shows addedBy for person, agent, and older profiles without addedBy", async () => {
+    const io = capture();
+    const requestBackend = async (_profile, request) => {
+      if (request.operation === "projects.list") {
+        return { backend: BACKEND_INFO, result: PROJECTS_LIST_RESULT };
       }
       expect(request.operation).toBe("project_redaction.get");
       expect(request.body).toEqual({ schemaVersion: 1, projectId: "proj-a" });
@@ -115,13 +234,20 @@ describe("dure projects redact", () => {
                 kind: "wildcard",
                 pattern: "*.corp.internal",
                 caseSensitive: false,
+                addedBy: "person",
               },
-            ],
-            secrets: [
               {
-                name: "deploy-key",
-                valueLength: 24,
-                updatedAtMs: 1_700_000_000_000,
+                name: "client-code",
+                kind: "literal",
+                pattern: "Project Falcon",
+                caseSensitive: true,
+                addedBy: "agent",
+              },
+              {
+                name: "legacy-rule",
+                kind: "literal",
+                pattern: "Legacy Token",
+                caseSensitive: true,
               },
             ],
           },
@@ -137,147 +263,9 @@ describe("dure projects redact", () => {
       stderr: io.stderr,
     });
     expect(code).toBe(0);
-    expect(io.out).toContain("corp-host");
-    expect(io.out).toContain("*.corp.internal");
-    expect(io.out).toContain("deploy-key\t24 bytes");
-    expect(io.out).toContain("values hidden");
-  });
-
-  it("reads named secrets via --stdin, --env, and --file without accepting argv values", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "dure-redact-test-"));
-    try {
-      const secretFile = join(dir, "token.txt");
-      writeFileSync(secretFile, "file-secret-value-42\n", "utf8");
-      const sent = [];
-      const requestBackend = async (_profile, request) => {
-        if (request.operation === "projects.list") {
-          return {
-            backend: BACKEND_INFO,
-            result: {
-              schemaVersion: 1,
-              complete: true,
-              projects: [
-                {
-                  id: "proj-a",
-                  displayName: "proj-a",
-                  rootId: `root_${"a".repeat(32)}`,
-                  repositoryId: `repo_${"b".repeat(32)}`,
-                },
-              ],
-            },
-          };
-        }
-        sent.push(request.body);
-        return {
-          backend: BACKEND_INFO,
-          result: {
-            schemaVersion: 1,
-            projectId: "proj-a",
-            configured: true,
-            builtins: ["home_path", "email", "login", "private_host", "secret"],
-            profile: {
-              schemaVersion: 1,
-              projectId: "proj-a",
-              updatedAtMs: 1_700_000_000_000,
-              patterns: [],
-              secrets: [
-                {
-                  name: request.body.action.name,
-                  valueLength: request.body.action.value.length,
-                  updatedAtMs: 1_700_000_000_000,
-                },
-              ],
-            },
-          },
-        };
-      };
-
-      const io1 = capture();
-      expect(
-        await runProjectRedactionCommand(["add-secret", "proj-a", "from-stdin", "--stdin"], {
-          resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
-          requestBackend,
-          environment: {},
-          stdin: streamOf("stdin-secret-999\n"),
-          stdout: io1.stdout,
-          stderr: io1.stderr,
-        }),
-      ).toBe(0);
-      expect(io1.out).not.toContain("stdin-secret-999");
-
-      const io2 = capture();
-      expect(
-        await runProjectRedactionCommand(["add-secret", "proj-a", "from-env", "--env", "MY_TOKEN"], {
-          resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
-          requestBackend,
-          environment: { MY_TOKEN: "env-secret-777" },
-          stdout: io2.stdout,
-          stderr: io2.stderr,
-        }),
-      ).toBe(0);
-      expect(io2.out).not.toContain("env-secret-777");
-
-      const io3 = capture();
-      expect(
-        await runProjectRedactionCommand(["add-secret", "proj-a", "from-file", "--file", secretFile], {
-          resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
-          requestBackend,
-          environment: {},
-          stdout: io3.stdout,
-          stderr: io3.stderr,
-        }),
-      ).toBe(0);
-      expect(io3.out).not.toContain("file-secret-value-42");
-
-      expect(sent.map((b) => b.action)).toEqual([
-        { kind: "add_secret", name: "from-stdin", value: "stdin-secret-999" },
-        { kind: "add_secret", name: "from-env", value: "env-secret-777" },
-        { kind: "add_secret", name: "from-file", value: "file-secret-value-42" },
-      ]);
-
-      // Rejects missing source (no argv secret value).
-      const ioBad = capture();
-      expect(
-        await runProjectRedactionCommand(["add-secret", "proj-a", "bad"], {
-          resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
-          requestBackend,
-          environment: {},
-          stdout: ioBad.stdout,
-          stderr: ioBad.stderr,
-        }),
-      ).toBe(2);
-      expect(ioBad.err).toContain("--stdin, --env VAR, or --file PATH");
-
-      // Accepts a 4096-byte secret with trailing CRLF (4098 bytes raw), and
-      // rejects an oversized --env secret before sending RPC.
-      const ioMax = capture();
-      const maxVal = "x".repeat(4096);
-      expect(
-        await runProjectRedactionCommand(["add-secret", "proj-a", "max-ok", "--stdin"], {
-          resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
-          requestBackend,
-          environment: {},
-          stdin: streamOf(`${maxVal}\r\n`),
-          stdout: ioMax.stdout,
-          stderr: ioMax.stderr,
-        }),
-      ).toBe(0);
-      expect(sent.at(-1).action.value.length).toBe(4096);
-
-      const ioTooBig = capture();
-      expect(
-        await runProjectRedactionCommand(["add-secret", "proj-a", "too-big", "--env", "BIG"], {
-          resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
-          requestBackend,
-          environment: { BIG: "y".repeat(4097) },
-          stdout: ioTooBig.stdout,
-          stderr: ioTooBig.stderr,
-        }),
-      ).toBe(2);
-      expect(ioTooBig.err).toContain("4096-byte limit");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(io.out).toContain("corp-host\twildcard\tignore-case\tadded by person\t*.corp.internal");
+    expect(io.out).toContain("client-code\tliteral\tcase-sensitive\tadded by agent\tProject Falcon");
+    expect(io.out).toContain("legacy-rule\tliteral\tcase-sensitive\tadded by unknown\tLegacy Token");
   });
 
   it("reports a clear message on older backends lacking project_redaction.v1", async () => {
@@ -317,21 +305,7 @@ describe("dure projects redact", () => {
         resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
         requestBackend: async (_profile, request) => {
           if (request.operation === "projects.list") {
-            return {
-              backend: BACKEND_INFO,
-              result: {
-                schemaVersion: 1,
-                complete: true,
-                projects: [
-                  {
-                    id: "proj-a",
-                    displayName: "proj-a",
-                    rootId: `root_${"a".repeat(32)}`,
-                    repositoryId: `repo_${"b".repeat(32)}`,
-                  },
-                ],
-              },
-            };
+            return { backend: BACKEND_INFO, result: PROJECTS_LIST_RESULT };
           }
           sent.push(request.body);
           return {
@@ -346,7 +320,6 @@ describe("dure projects redact", () => {
                 projectId: "proj-a",
                 updatedAtMs: 1_700_000_000_000,
                 patterns: [],
-                secrets: [],
               },
             },
           };
@@ -360,26 +333,15 @@ describe("dure projects redact", () => {
     expect(sent[0].action.pattern).toBe("-h");
   });
 
-  it("refuses stray pattern or secret flags on show, remove, and clear", async () => {
+  it("refuses stray pattern flags on show, remove, and clear", async () => {
     const requestBackend = async () => ({
       backend: BACKEND_INFO,
-      result: {
-        schemaVersion: 1,
-        complete: true,
-        projects: [
-          {
-            id: "proj-a",
-            displayName: "proj-a",
-            rootId: `root_${"a".repeat(32)}`,
-            repositoryId: `repo_${"b".repeat(32)}`,
-          },
-        ],
-      },
+      result: PROJECTS_LIST_RESULT,
     });
     for (const args of [
       ["show", "proj-a", "--literal", "abc"],
       ["remove", "proj-a", "corp", "--wildcard", "*.corp"],
-      ["clear", "proj-a", "--stdin"],
+      ["clear", "proj-a", "--replacement", "x"],
     ]) {
       const io = capture();
       const code = await runProjectRedactionCommand(args, {
@@ -390,12 +352,12 @@ describe("dure projects redact", () => {
         stderr: io.stderr,
       });
       expect(code).toBe(2);
-      expect(io.err).toContain("takes no pattern or secret options");
+      expect(io.err).toContain("takes no pattern options");
     }
   });
 });
 
-describe("dure redact", () => {
+describe("dure redact and chunking", () => {
   it("resolves project from cwd and redacts piped stdin as a clean filter", async () => {
     const io = capture();
     const calls = [];
@@ -406,12 +368,7 @@ describe("dure redact", () => {
           backend: BACKEND_INFO,
           result: {
             schemaVersion: 1,
-            project: {
-              id: "proj-a",
-              displayName: "Alpha",
-              rootId: `root_${"a".repeat(32)}`,
-              repositoryId: `repo_${"b".repeat(32)}`,
-            },
+            project: PROJECTS_LIST_RESULT.projects[0],
             root: "/tmp/proj-a",
           },
         };
@@ -425,22 +382,17 @@ describe("dure redact", () => {
           projectId: "proj-a",
           text: request.body.text.replace("db.corp.internal", "[redacted:corp-host]"),
           redactedCount: 1,
-          counts: {
-            homePath: 0,
-            email: 0,
-            login: 0,
-            privateHost: 0,
-            secret: 0,
-            projectPattern: 1,
-            projectSecret: 0,
-          },
+          counts: { ...ZERO_COUNTS, projectPattern: 1 },
           rules: ["corp-host"],
         },
       };
     };
 
     const code = await runRedactCommand([], {
-      resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+      resolveBackend: async (opts) => {
+        expect(opts).toEqual({ backendSpecified: true, backend: "local" });
+        return { profile: BACKEND_PROFILE };
+      },
       requestBackend,
       cwd: "/tmp/proj-a/sub",
       stdin: streamOf("connect db.corp.internal\n"),
@@ -449,7 +401,114 @@ describe("dure redact", () => {
     });
     expect(code).toBe(0);
     expect(io.out).toBe("connect [redacted:corp-host]\n");
+    expect(io.err).toBe("");
     expect(calls.map((c) => c.operation)).toEqual(["projects.resolve", "project_redaction.apply"]);
+  });
+
+  it("warns on stderr when cwd is unregistered, silences with --no-project, and refuses unknown --project", async () => {
+    const requestBackend = async (_profile, request) => {
+      if (request.operation === "projects.resolve") {
+        return { backend: BACKEND_INFO, result: { schemaVersion: 1, project: null } };
+      }
+      if (request.operation === "projects.list") {
+        return { backend: BACKEND_INFO, result: PROJECTS_LIST_RESULT };
+      }
+      return {
+        backend: BACKEND_INFO,
+        result: {
+          schemaVersion: 1,
+          text: request.body.text,
+          redactedCount: 0,
+          counts: ZERO_COUNTS,
+          rules: [],
+        },
+      };
+    };
+
+    const ioWarn = capture();
+    expect(
+      await runRedactCommand(["--", "hello"], {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        requestBackend,
+        cwd: "/tmp/unregistered-worktree",
+        stdin: streamOf("", true),
+        stdout: ioWarn.stdout,
+        stderr: ioWarn.stderr,
+      }),
+    ).toBe(0);
+    expect(ioWarn.out).toBe("hello");
+    expect(ioWarn.err).toContain("no registered project matches this directory");
+
+    const ioSilent = capture();
+    expect(
+      await runRedactCommand(["--no-project", "--", "hello"], {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        requestBackend,
+        cwd: "/tmp/unregistered-worktree",
+        stdin: streamOf("", true),
+        stdout: ioSilent.stdout,
+        stderr: ioSilent.stderr,
+      }),
+    ).toBe(0);
+    expect(ioSilent.out).toBe("hello");
+    expect(ioSilent.err).toBe("");
+
+    const ioBadProj = capture();
+    expect(
+      await runRedactCommand(["--project", "unknown-slug", "--", "hello"], {
+        resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+        requestBackend,
+        stdin: streamOf("", true),
+        stdout: ioBadProj.stdout,
+        stderr: ioBadProj.stderr,
+      }),
+    ).toBe(2);
+    expect(ioBadProj.out).toBe("");
+    expect(ioBadProj.err).toContain("backend_project_not_found");
+  });
+
+  it("refuses to send text to an SSH backend on dure redact, applyRedaction, and redactCliOutput", async () => {
+    let rpcCalled = false;
+    const requestBackend = async () => {
+      rpcCalled = true;
+      return { backend: BACKEND_INFO, result: {} };
+    };
+
+    const io = capture();
+    const code = await runRedactCommand(["--backend", "remote-box", "--", "secret"], {
+      resolveBackend: async () => ({ profile: SSH_PROFILE }),
+      requestBackend,
+      stdin: streamOf("", true),
+      stdout: io.stdout,
+      stderr: io.stderr,
+    });
+    expect(code).toBe(2);
+    expect(io.out).toBe("");
+    expect(io.err).toContain(LOCAL_REDACTION_ONLY_MESSAGE);
+    expect(rpcCalled).toBe(false);
+
+    const applied = await applyRedaction({
+      text: "secret",
+      backend: { profile: SSH_PROFILE },
+      requestBackend,
+    });
+    expect(applied.ok).toBe(false);
+    expect(applied.error.message).toContain(LOCAL_REDACTION_ONLY_MESSAGE);
+    expect(rpcCalled).toBe(false);
+
+    expect(() =>
+      assertLocalRedactionBackend({ profile: SSH_PROFILE }, (msg) => { throw new Error(msg); }),
+    ).toThrow(LOCAL_REDACTION_ONLY_MESSAGE);
+
+    await expect(
+      redactCliOutput("secret", {
+        projectId: "proj-a",
+        backend: { profile: SSH_PROFILE },
+        requestBackend,
+        fail: (msg) => { throw new Error(msg); },
+      }),
+    ).rejects.toThrow(LOCAL_REDACTION_ONLY_MESSAGE);
+    expect(rpcCalled).toBe(false);
   });
 
   it("supports --no-project and --json structured output", async () => {
@@ -463,15 +522,7 @@ describe("dure redact", () => {
           schemaVersion: 1,
           text: "path [redacted:home-path]",
           redactedCount: 1,
-          counts: {
-            homePath: 1,
-            email: 0,
-            login: 0,
-            privateHost: 0,
-            secret: 0,
-            projectPattern: 0,
-            projectSecret: 0,
-          },
+          counts: { ...ZERO_COUNTS, homePath: 1 },
           rules: [],
         },
       };
@@ -492,101 +543,165 @@ describe("dure redact", () => {
     expect(parsed.counts.homePath).toBe(1);
   });
 
-  it("chunks large inputs on line boundaries and aggregates counts and rules", async () => {
-    const line = `${"a".repeat(2000)} secret\n`;
-    const big = line.repeat(80); // ~160 KiB > 128 KiB chunk threshold
+  it("chunks large inputs on line boundaries under 48 KiB and aggregates counts and rules", async () => {
+    const line = `${"a".repeat(2000)} corp-secret\n`;
+    const big = line.repeat(40); // ~80 KiB > 48 KiB chunk threshold
     const chunks = chunkTextForRedaction(big);
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.join("")).toBe(big);
     for (const chunk of chunks) {
       expect(chunk.endsWith("\n")).toBe(true);
-      expect(Buffer.byteLength(JSON.stringify(chunk), "utf8")).toBeLessThanOrEqual(128 * 1024);
+      expect(Buffer.byteLength(JSON.stringify(chunk), "utf8")).toBeLessThanOrEqual(48 * 1024);
     }
 
-    let calls = 0;
     const applied = await applyRedaction({
       text: big,
       projectId: "proj-a",
       backend: { profile: BACKEND_PROFILE },
       requestBackend: async (_profile, request) => {
-        calls += 1;
-        const hits = request.body.text.includes("secret") ? 1 : 0;
+        const matches = request.body.text.match(/corp-secret/g) ?? [];
         return {
           backend: BACKEND_INFO,
           result: {
             schemaVersion: 1,
             projectId: "proj-a",
-            text: request.body.text.replaceAll("secret", "[redacted:tok]"),
-            redactedCount: hits,
-            counts: {
-              homePath: 0,
-              email: 0,
-              login: 0,
-              privateHost: 0,
-              secret: 0,
-              projectPattern: 0,
-              projectSecret: hits,
-            },
-            rules: hits ? ["tok"] : [],
+            text: request.body.text.replaceAll("corp-secret", "[redacted:corp]"),
+            redactedCount: matches.length,
+            counts: { ...ZERO_COUNTS, projectPattern: matches.length },
+            rules: matches.length ? ["corp"] : [],
           },
         };
       },
     });
     expect(applied.ok).toBe(true);
-    expect(calls).toBe(chunks.length * 2 - 1);
-    expect(applied.redactedCount).toBe(chunks.length);
-    expect(applied.counts.projectSecret).toBe(chunks.length);
-    expect(applied.rules).toEqual(["tok"]);
-    expect(applied.text).not.toContain("secret");
+    expect(applied.redactedCount).toBe(40);
+    expect(applied.counts.projectPattern).toBe(40);
+    expect(applied.rules).toEqual(["corp"]);
+    expect(applied.text).not.toContain("corp-secret");
   });
 
-  it("catches multi-line secrets and PEM blocks across chunk boundaries via seam pass", async () => {
-    const input = "line-a\nPART_ONE\nPART_TWO\nline-b\n";
-    // Force a split between PART_ONE and PART_TWO.
-    const chunks = chunkTextForRedaction(input, 24);
+  it("raw-text border check catches a cross-border secret even when an earlier rule altered the left chunk", async () => {
+    // Left chunk ends with an email + PASSWORD= prefix that gets altered if
+    // redacted alone; the full secret spans the chunk boundary into chunk 2.
+    const input = "intro\nPASSWORD=dev@corp.example\nSECOND_HALF_SECRET\ntail\n";
+    const mockRedact = (chunk) => {
+      // Simulate backend: full cross-border value wins over partial left match.
+      if (chunk.includes("PASSWORD=dev@corp.example\nSECOND_HALF_SECRET")) {
+        return {
+          text: chunk.replace("PASSWORD=dev@corp.example\nSECOND_HALF_SECRET", "PASSWORD=[redacted]"),
+          counts: { ...ZERO_COUNTS, secret: 1 },
+          redactedCount: 1,
+          rules: [],
+        };
+      }
+      if (chunk.includes("PASSWORD=dev@corp.example")) {
+        return {
+          text: chunk.replace("PASSWORD=dev@corp.example", "PASSWORD=[redacted:email]"),
+          counts: { ...ZERO_COUNTS, email: 1 },
+          redactedCount: 1,
+          rules: [],
+        };
+      }
+      return { text: chunk, counts: ZERO_COUNTS, redactedCount: 0, rules: [] };
+    };
+
+    const chunks = chunkTextForRedaction(input, 42);
     expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[0]).toContain("PASSWORD=dev@corp.example");
+    expect(chunks[1]).toContain("SECOND_HALF_SECRET");
 
     const applied = await applyRedaction({
       text: input,
       projectId: "proj-a",
       backend: { profile: BACKEND_PROFILE },
-      maxChunkJsonBytes: 24,
-      seamSideBytes: 32,
-      requestBackend: async (_profile, request) => {
-        const hit = request.body.text.includes("PART_ONE\nPART_TWO");
-        return {
-          backend: BACKEND_INFO,
-          result: {
-            schemaVersion: 1,
-            projectId: "proj-a",
-            text: hit
-              ? request.body.text.replaceAll("PART_ONE\nPART_TWO", "[redacted:multi]")
-              : request.body.text,
-            redactedCount: hit ? 1 : 0,
-            counts: {
-              homePath: 0,
-              email: 0,
-              login: 0,
-              privateHost: 0,
-              secret: 0,
-              projectPattern: 0,
-              projectSecret: hit ? 1 : 0,
-            },
-            rules: hit ? ["multi"] : [],
-          },
-        };
-      },
+      maxChunkJsonBytes: 42,
+      borderSideBytes: 64,
+      requestBackend: async (_profile, request) => ({
+        backend: BACKEND_INFO,
+        result: {
+          schemaVersion: 1,
+          projectId: "proj-a",
+          ...mockRedact(request.body.text),
+        },
+      }),
     });
     expect(applied.ok).toBe(true);
-    expect(applied.text).toBe("line-a\n[redacted:multi]\nline-b\n");
-    expect(applied.counts.projectSecret).toBe(1);
-    expect(applied.rules).toEqual(["multi"]);
+    expect(applied.text).toBe("intro\nPASSWORD=[redacted]\ntail\n");
+    expect(applied.text).not.toContain("SECOND_HALF_SECRET");
+    expect(applied.text).not.toContain("dev@corp.example");
+  });
 
-    // PEM block stays together in one chunk when it fits maxChunkJsonBytes.
-    const pem = "pad\n".repeat(10)
-      + "-----BEGIN PRIVATE KEY-----\nBODY1\nBODY2\n-----END PRIVATE KEY-----\n";
-    const pemChunks = chunkTextForRedaction(pem, 100);
-    expect(pemChunks.some((c) => c.includes("BEGIN PRIVATE KEY") && c.includes("END PRIVATE KEY"))).toBe(true);
+  it("handles PGP PRIVATE KEY BLOCK intact and splits oversized key blocks without leaking their tail", async () => {
+    expect(findKeyBlockHeader("-----BEGIN PGP PRIVATE KEY BLOCK-----\n")?.header).toBe(
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    );
+    expect(findKeyBlockHeader("-----BEGIN CERTIFICATE-----\n")).toBeNull();
+
+    // PGP block that fits inside maxChunkJsonBytes stays in one chunk.
+    const smallPgp = "pad\n".repeat(10)
+      + "-----BEGIN PGP PRIVATE KEY BLOCK-----\nLINE1\nLINE2\n-----END PGP PRIVATE KEY BLOCK-----\n";
+    const smallChunks = chunkTextForRedaction(smallPgp, 120);
+    expect(
+      smallChunks.some(
+        (c) =>
+          c.includes("-----BEGIN PGP PRIVATE KEY BLOCK-----") &&
+          c.includes("-----END PGP PRIVATE KEY BLOCK-----"),
+      ),
+    ).toBe(true);
+
+    // Oversized PGP block (> maxChunkJsonBytes) is split across multiple
+    // chunks with continuation headers so the backend redacts every part and
+    // emits one `[redacted]` marker, while preserving surrounding text and
+    // redacting secrets after `-----END ...-----`.
+    const bigBody = `${"K".repeat(30)}\n`.repeat(6);
+    const bigPgp =
+      `before\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n${bigBody}-----END PGP PRIVATE KEY BLOCK-----\nafter db.corp.internal\n`;
+
+    const backendKeyBlockRedact = (chunk) => {
+      let text = chunk;
+      let secret = 0;
+      let projectPattern = 0;
+      const rules = [];
+      for (;;) {
+        const hdr = findKeyBlockHeader(text);
+        if (!hdr) break;
+        const endIdx = text.indexOf("-----END ", hdr.end);
+        const closeIdx = endIdx === -1 ? -1 : text.indexOf("-----", endIdx + 9);
+        const stop = closeIdx === -1 ? text.length : closeIdx + 5;
+        text = `${text.slice(0, hdr.start)}[redacted]${text.slice(stop)}`;
+        secret += 1;
+      }
+      if (text.includes("db.corp.internal")) {
+        text = text.replaceAll("db.corp.internal", "[redacted:corp]");
+        projectPattern += 1;
+        rules.push("corp");
+      }
+      return {
+        text,
+        redactedCount: secret + projectPattern,
+        counts: { ...ZERO_COUNTS, secret, projectPattern },
+        rules,
+      };
+    };
+
+    const applied = await applyRedaction({
+      text: bigPgp,
+      projectId: "proj-a",
+      backend: { profile: BACKEND_PROFILE },
+      maxChunkJsonBytes: 110,
+      requestBackend: async (_profile, request) => ({
+        backend: BACKEND_INFO,
+        result: {
+          schemaVersion: 1,
+          projectId: "proj-a",
+          ...backendKeyBlockRedact(request.body.text),
+        },
+      }),
+    });
+    expect(applied.ok).toBe(true);
+    expect(applied.text).toBe("before\n[redacted]\nafter [redacted:corp]\n");
+    expect(applied.text).not.toContain("KKKKK");
+    expect(applied.text).not.toContain("END PGP");
   });
 
   it("fails closed on projects.resolve backend errors and invalid UTF-8 files", async () => {
@@ -605,7 +720,6 @@ describe("dure redact", () => {
     expect(io.out).toBe("");
     expect(io.err).toContain("socket timeout");
 
-    // Invalid UTF-8 file fails closed instead of substituting U+FFFD.
     const dir = mkdtempSync(join(tmpdir(), "dure-redact-bin-"));
     try {
       const binFile = join(dir, "bad.bin");
@@ -624,12 +738,16 @@ describe("dure redact", () => {
     }
   });
 
-  it("redactCliOutput resolves projectPath before projectName and fails closed on errors", async () => {
+  it("redactCliOutput resolves projectPath, refuses unknown/unregistered targets without cwd fallback, and defaults to local backend", async () => {
     const sent = [];
+    const resolveCalls = [];
     const out = await redactCliOutput("db.corp.internal", {
       projectPath: "/srv/proj-a",
       projectName: "OldName",
-      backend: { profile: BACKEND_PROFILE },
+      resolveBackend: async (o) => {
+        resolveCalls.push(o);
+        return { profile: BACKEND_PROFILE };
+      },
       requestBackend: async (_profile, request) => {
         sent.push(request);
         if (request.operation === "projects.resolve") {
@@ -645,15 +763,7 @@ describe("dure redact", () => {
             projectId: "proj-a",
             text: "[redacted:corp]",
             redactedCount: 1,
-            counts: {
-              homePath: 0,
-              email: 0,
-              login: 0,
-              privateHost: 0,
-              secret: 0,
-              projectPattern: 1,
-              projectSecret: 0,
-            },
+            counts: { ...ZERO_COUNTS, projectPattern: 1 },
             rules: ["corp"],
           },
         };
@@ -661,8 +771,63 @@ describe("dure redact", () => {
       fail: (msg) => { throw new Error(msg); },
     });
     expect(out).toBe("[redacted:corp]");
+    expect(resolveCalls).toEqual([{ backendSpecified: true, backend: "local" }]);
     expect(sent.map((r) => r.operation)).toEqual(["projects.resolve", "project_redaction.apply"]);
     expect(sent[1].body.projectId).toBe("proj-a");
+
+    // Unknown target project: NEVER falls back to caller's cwd; refuses and names --project.
+    const unknownCalls = [];
+    await expect(
+      redactCliOutput("db.corp.internal", {
+        backend: { profile: BACKEND_PROFILE },
+        requestBackend: async (_profile, request) => {
+          unknownCalls.push(request);
+          return { backend: BACKEND_INFO, result: {} };
+        },
+        fail: (msg) => { throw new Error(msg); },
+      }),
+    ).rejects.toThrow("--project <id>");
+    expect(unknownCalls).toHaveLength(0);
+
+    // Unregistered worktree path outside registered project: refuses and names --project.
+    await expect(
+      redactCliOutput("db.corp.internal", {
+        projectPath: "/tmp/external-worktree",
+        backend: { profile: BACKEND_PROFILE },
+        requestBackend: async (_profile, request) => {
+          if (request.operation === "projects.resolve") {
+            return { backend: BACKEND_INFO, result: { schemaVersion: 1, project: null } };
+          }
+          throw new Error("should not call project_redaction.apply");
+        },
+        fail: (msg) => { throw new Error(msg); },
+      }),
+    ).rejects.toThrow("--project <id>");
+
+    // Explicit --project ID overrides unknown target and succeeds.
+    const explicitOut = await redactCliOutput("db.corp.internal", {
+      opts: { project: "Alpha" },
+      backend: { profile: BACKEND_PROFILE },
+      requestBackend: async (_profile, request) => {
+        if (request.operation === "projects.list") {
+          return { backend: BACKEND_INFO, result: PROJECTS_LIST_RESULT };
+        }
+        expect(request.body.projectId).toBe("proj-a");
+        return {
+          backend: BACKEND_INFO,
+          result: {
+            schemaVersion: 1,
+            projectId: "proj-a",
+            text: "[redacted:corp]",
+            redactedCount: 1,
+            counts: { ...ZERO_COUNTS, projectPattern: 1 },
+            rules: ["corp"],
+          },
+        };
+      },
+      fail: (msg) => { throw new Error(msg); },
+    });
+    expect(explicitOut).toBe("[redacted:corp]");
   });
 
   it("surfaces fail-closed project_redaction_unreadable errors", async () => {
@@ -671,21 +836,7 @@ describe("dure redact", () => {
       resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
       requestBackend: async (_profile, request) => {
         if (request.operation === "projects.list") {
-          return {
-            backend: BACKEND_INFO,
-            result: {
-              schemaVersion: 1,
-              complete: true,
-              projects: [
-                {
-                  id: "proj-a",
-                  displayName: "proj-a",
-                  rootId: `root_${"a".repeat(32)}`,
-                  repositoryId: `repo_${"b".repeat(32)}`,
-                },
-              ],
-            },
-          };
+          return { backend: BACKEND_INFO, result: PROJECTS_LIST_RESULT };
         }
         throw new BackendTransportError("backend_transport_remote_error", {
           details: {
@@ -702,48 +853,26 @@ describe("dure redact", () => {
     expect(io.err).toContain("project_redaction_unreadable");
   });
 
-  it("skips local cwd project lookup on SSH backends and redacts multi-word 'help ...' text", async () => {
+  it("redacts multi-word 'help ...' text instead of treating it as help", async () => {
     const io = capture();
-    const calls = [];
-    const sshProfile = {
-      id: "remote-box",
-      transport: { kind: "ssh" },
-      expected: {
-        capabilities: [PROJECT_REDACTION_CAPABILITY, "projects.list", "projects.resolve"],
-      },
-    };
-    const code = await runRedactCommand(["help", "me"], {
-      resolveBackend: async () => ({ profile: sshProfile }),
-      requestBackend: async (_profile, request) => {
-        calls.push(request);
-        return {
-          backend: BACKEND_INFO,
-          result: {
-            schemaVersion: 1,
-            text: request.body.text,
-            redactedCount: 0,
-            counts: {
-              homePath: 0,
-              email: 0,
-              login: 0,
-              privateHost: 0,
-              secret: 0,
-              projectPattern: 0,
-              projectSecret: 0,
-            },
-            rules: [],
-          },
-        };
-      },
-      cwd: "/Users/local/only",
+    const code = await runRedactCommand(["--no-project", "help", "me"], {
+      resolveBackend: async () => ({ profile: BACKEND_PROFILE }),
+      requestBackend: async (_profile, request) => ({
+        backend: BACKEND_INFO,
+        result: {
+          schemaVersion: 1,
+          text: request.body.text,
+          redactedCount: 0,
+          counts: ZERO_COUNTS,
+          rules: [],
+        },
+      }),
       stdin: streamOf("", true),
       stdout: io.stdout,
       stderr: io.stderr,
     });
     expect(code).toBe(0);
     expect(io.out).toBe("help me");
-    expect(calls.map((c) => c.operation)).toEqual(["project_redaction.apply"]);
-    expect(calls[0].body.projectId).toBeUndefined();
   });
 });
 
@@ -765,18 +894,26 @@ describe("cloud finding labels and --redact CLI flags", () => {
     );
   });
 
-  it("serves CLI help and refuses --redact --json on read and transcript", () => {
+  it("serves CLI help with readable-patterns and protection-scope notes, and refuses --redact --json", () => {
     const redactHelp = execFileSync(process.execPath, [CLI_PATH, "redact", "--help"], {
       encoding: "utf8",
     });
-    expect(redactHelp).toContain("dure redact — redact private details and project secrets");
+    expect(redactHelp).toContain("dure redact — redact private details and project patterns");
+    expect(redactHelp).toContain("text is never sent to another");
 
     const projRedactHelp = execFileSync(
       process.execPath,
       [CLI_PATH, "projects", "--backend", "prod", "redact", "--help"],
       { encoding: "utf8" },
     );
-    expect(projRedactHelp).toContain("dure projects redact — manage a project's redaction profile");
+    const projRedactHelpNormalized = projRedactHelp.replace(/\s+/g, " ");
+    expect(projRedactHelp).toContain("Usage:");
+    expect(projRedactHelpNormalized).toContain(
+      "Patterns are stored readable and are not for passwords or secrets",
+    );
+    expect(projRedactHelpNormalized).toContain(
+      "This keeps an agent from removing a rule by mistake. It doesn't protect against a program that runs under your own account.",
+    );
 
     for (const args of [
       ["read", "worker", "--redact", "--json"],

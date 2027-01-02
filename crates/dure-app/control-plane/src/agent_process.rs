@@ -186,6 +186,65 @@ pub(crate) async fn is_any_live_agent_descendant(
     .map_err(|_| "processes_unreadable")?
 }
 
+/// Like [`is_any_live_agent_descendant`], except a plain Dure terminal pane
+/// (`provider_id` is `"local-shell"` or `"shell"` with no agent bound to its
+/// session) is treated as the person's terminal rather than an agent session.
+/// Still fails closed if the session catalog or OS process tree cannot be read.
+pub(crate) async fn is_live_agent_descendant_excluding_plain_shell(
+    state: &ServiceState,
+    peer: &ProcessDescriptor,
+) -> Result<bool, &'static str> {
+    let mut roots: Vec<ProcessDescriptor> = state
+        .credential_aware_workflow_launcher
+        .started_hosts_to_carry()
+        .into_iter()
+        .map(|carried| carried.process())
+        .collect();
+    #[cfg(test)]
+    {
+        let fixture = state.phone_hub.secrets.test();
+        roots.extend(fixture.roots.values().cloned());
+        if let Some(parents) = fixture.parents.as_ref() {
+            return Ok(roots
+                .iter()
+                .any(|root| descends(peer.process_id, root.process_id, parents)));
+        }
+    }
+    let discovery_root = state.hmux_identity.discovery_root.clone();
+    let descriptors = tokio::task::spawn_blocking(move || {
+        hmux_client::LocalSessionCatalog::new(&discovery_root)
+            .list()
+            .map_err(|_| "hmux_unreadable")
+    })
+    .await
+    .map_err(|_| "processes_unreadable")??;
+
+    for descriptor in descriptors {
+        if descriptor.lifecycle != hmux_client::SessionLifecycle::Ready {
+            continue;
+        }
+        let is_plain_shell = matches!(descriptor.provider_id.as_str(), "local-shell" | "shell")
+            && crate::agent_runtime_session_lookup::session_agent(
+                state,
+                &descriptor.session_id,
+                &descriptor.workspace_id,
+            )
+            .await
+            .is_none();
+        if !is_plain_shell {
+            roots.push(descriptor.host_process);
+            roots.push(descriptor.provider_process);
+        }
+    }
+    if roots.is_empty() {
+        return Ok(false);
+    }
+    let peer = peer.clone();
+    tokio::task::spawn_blocking(move || walk_parents_to_roots(&peer, &roots, true))
+        .await
+        .map_err(|_| "processes_unreadable")?
+}
+
 enum AncestorWalk<T> {
     Found(T),
     ReachedTop,

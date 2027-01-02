@@ -39,10 +39,10 @@ export const PROJECTS_COMMANDS = Object.freeze({
       usage: [
         "dure projects redact show <project> [--backend ID] [--json]",
         "dure projects redact add-pattern <project> <name> (--literal TEXT | --wildcard GLOB)",
-        "dure projects redact add-secret <project> <name> (--stdin | --env VAR | --file PATH)",
+        "                       [--case-sensitive | --ignore-case] [--replacement TEXT]",
         "dure projects redact remove <project> <name> | clear <project>",
       ],
-      summary: ["Inspect or configure a project's private redaction profile"],
+      summary: ["Inspect or configure a project's redaction patterns"],
     },
   ],
   notes: [
@@ -86,14 +86,28 @@ Not covered: an agent that sends text to an agent of another project.`,
     },
     {
       about: ["redact"],
-      text: `Configure per-project redaction patterns and named secrets layered on top of
-Dure's built-in rules (home paths, personal emails, registered logins, private
-hosts/IPs, and known keys/tokens). Profiles are stored privately on the selected
-backend and enforced by cloud task checks, dure redact, and --redact on
-dure read, dure transcript, and dure runs show.
-Named secret values are read only via --stdin, --env VAR, or --file PATH (never
-argv) and are never printed by show. Only a person outside an agent session may
-add, remove, or clear rules. Run \`dure projects redact --help\` for full options.`,
+      text: `Configure per-project redaction patterns layered on top of Dure's built-in
+rules (home paths, personal emails, registered logins, private hosts/IPs, and
+known keys or tokens). Profiles are stored per project on the selected backend
+and enforced by cloud task checks, dure redact, and --redact on dure read,
+dure transcript, and dure runs show.
+
+Patterns are stored readable and are not for passwords or secrets (add-pattern
+refuses text that Dure's built-in rules recognize as a key or token).
+
+  --literal TEXT      Exact substring match (case-sensitive by default; >= 3 chars).
+  --wildcard GLOB     Bounded token/path glob with * and ? (case-insensitive by
+                      default; >= 3 literal chars, no whitespace), e.g.
+                      "*.corp.internal", "https://*.corp.example", "acct-*",
+                      "*/secret-project", or "/srv/tenants/*".
+  --case-sensitive    Force case-sensitive matching.
+  --ignore-case       Force case-insensitive matching.
+  --replacement TEXT  Custom placeholder (default: [redacted:<name>]).
+
+An agent may add a pattern under a new name (show records who added each rule).
+Replacing an existing pattern, removing a rule, or clearing the profile requires
+a person. This keeps an agent from removing a rule by mistake. It doesn't
+protect against a program that runs under your own account.`,
     },
     {
       text: `  --backend ID      Select the backend (otherwise DURE_BACKEND_PROFILE or default).

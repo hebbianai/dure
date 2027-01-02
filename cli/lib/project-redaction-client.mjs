@@ -1,9 +1,8 @@
 // CLI adapter for `dure projects redact` (#5696).
 //
-// Secret values are never accepted on argv (use --stdin, --env VAR or --file
-// PATH) and are never returned by read APIs. Mutations are enforced person-only
-// both in the CLI and by the backend (kernel peer / agent-descendant check on
-// macOS and Linux) so an agent cannot weaken its project's redaction profile.
+// Patterns are stored readable per project and are never for passwords or
+// secrets (built-in rules handle known keys and tokens). Agents may add a
+// pattern under a new name; replacing, removing, or clearing requires a person.
 
 import { parseArgs } from "node:util";
 import {
@@ -12,13 +11,14 @@ import {
 } from "./backend-request-failure.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { callerAgent } from "./caller-agent.mjs";
+import { commandGroupHelp } from "./command-help.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
+import { PROJECTS_COMMANDS } from "./projects-commands-help.mjs";
 import {
   PROJECT_REDACTION_CAPABILITY,
-  readBoundedRegularFile,
-  readBoundedStream,
   resolveProjectSelectorStrict,
 } from "./redaction-apply.mjs";
 
@@ -26,44 +26,9 @@ const SCHEMA_VERSION = 1;
 const DEFAULT_DEADLINE_MS = 2_500;
 const MAX_DEADLINE_MS = 10_000;
 const MAX_RULES = 128;
-const MAX_SECRET_BYTES = 4096;
 const MAX_METADATA_RESPONSE_BYTES = 256 * 1024;
 
-const PROJECT_REDACTION_HELP = `dure projects redact — manage a project's redaction profile
-
-Usage:
-  dure projects redact show <project> [--backend ID] [--deadline-ms N] [--json] [--verbose]
-  dure projects redact add-pattern <project> <name> (--literal TEXT | --wildcard GLOB)
-                       [--case-sensitive | --ignore-case] [--replacement TEXT]
-                       [--backend ID] [--deadline-ms N] [--json] [--verbose]
-  dure projects redact add-secret <project> <name> (--stdin | --env VAR | --file PATH)
-                       [--exact] [--replacement TEXT]
-                       [--backend ID] [--deadline-ms N] [--json] [--verbose]
-  dure projects redact remove <project> <name> [--backend ID] [--deadline-ms N] [--json] [--verbose]
-  dure projects redact clear <project> [--backend ID] [--deadline-ms N] [--json] [--verbose]
-
-A project redaction profile layers custom patterns and named secrets on top of
-Dure's built-in rules (home folder paths, personal email addresses, registered
-Dure logins, private hosts/IPs, and known keys or tokens). Profiles are stored
-privately per project on the selected backend and enforced by cloud task checks,
-dure redact, and --redact on dure read, dure transcript, and dure runs show.
-
-Patterns
-  --literal TEXT      Exact substring match (case-sensitive by default; >= 3 chars).
-  --wildcard GLOB     Linear-time token/path glob with * and ? (case-insensitive by
-                      default; >= 3 literal chars, no whitespace), e.g. "*.corp.internal",
-                      "acct-*", or "/srv/tenants/*".
-  --replacement TEXT  Custom placeholder (default: [redacted:<name>]).
-
-Named secrets
-  Secret values are never accepted as command-line arguments. Provide them via
-  --stdin, --env VAR, or --file PATH (4 to 4096 bytes). One trailing newline is
-  stripped unless --exact is set. show never prints stored secret values.
-
-Access
-  Only a person running from a terminal outside Dure agent sessions can add,
-  remove, or clear rules (enforced by the backend on macOS and Linux).
-  Agents can inspect metadata (show) and apply redaction (dure redact / --redact).`;
+const PROJECT_REDACTION_HELP = commandGroupHelp(PROJECTS_COMMANDS, ["redact", "--help"]);
 
 const { errorReport, backendErrorReport } = backendCommandErrorReports({
   schemaVersion: SCHEMA_VERSION,
@@ -71,7 +36,7 @@ const { errorReport, backendErrorReport } = backendCommandErrorReports({
   kind: "dure.projects.error",
   defaultDeadlineMs: DEFAULT_DEADLINE_MS,
   limits: {
-    maxItems: MAX_RULES * 2,
+    maxItems: MAX_RULES,
     maxOutputBytes: MAX_METADATA_RESPONSE_BYTES,
   },
 });
@@ -101,14 +66,10 @@ export function extractProjectsRedactArgs(rest) {
       i += 1;
       continue;
     }
-    if (
-      token.startsWith("--backend=") ||
-      token.startsWith("--deadline-ms=")
-    ) {
+    if (token.startsWith("--backend=") || token.startsWith("--deadline-ms=")) {
       leading.push(token);
       continue;
     }
-    // Another flag or another subcommand (list, show, accounts, help, etc.).
     return null;
   }
   return null;
@@ -118,13 +79,14 @@ function parsePattern(value) {
   if (
     !record(value) ||
     !Object.keys(value).every((key) =>
-      ["name", "kind", "pattern", "caseSensitive", "replacement"].includes(key),
+      ["name", "kind", "pattern", "caseSensitive", "replacement", "addedBy"].includes(key),
     ) ||
     !boundedText(value.name, 64) ||
     !["literal", "wildcard"].includes(value.kind) ||
     !boundedText(value.pattern, 256) ||
     typeof value.caseSensitive !== "boolean" ||
-    (value.replacement !== undefined && !boundedText(value.replacement, 64))
+    (value.replacement !== undefined && !boundedText(value.replacement, 64)) ||
+    (value.addedBy !== undefined && !["person", "agent"].includes(value.addedBy))
   ) {
     return null;
   }
@@ -134,29 +96,7 @@ function parsePattern(value) {
     pattern: value.pattern,
     caseSensitive: value.caseSensitive,
     ...(value.replacement !== undefined ? { replacement: value.replacement } : {}),
-  };
-}
-
-function parseSecretSummary(value) {
-  if (
-    !record(value) ||
-    !Object.keys(value).every((key) =>
-      ["name", "valueLength", "replacement", "updatedAtMs"].includes(key),
-    ) ||
-    !boundedText(value.name, 64) ||
-    !Number.isSafeInteger(value.valueLength) ||
-    value.valueLength < 1 ||
-    !Number.isSafeInteger(value.updatedAtMs) ||
-    value.updatedAtMs < 0 ||
-    (value.replacement !== undefined && !boundedText(value.replacement, 64))
-  ) {
-    return null;
-  }
-  return {
-    name: value.name,
-    valueLength: value.valueLength,
-    ...(value.replacement !== undefined ? { replacement: value.replacement } : {}),
-    updatedAtMs: value.updatedAtMs,
+    ...(value.addedBy !== undefined ? { addedBy: value.addedBy } : {}),
   };
 }
 
@@ -164,28 +104,22 @@ function parseProfileSummary(value, projectId) {
   if (value === null) return null;
   if (
     !record(value) ||
-    !exactKeys(value, ["schemaVersion", "projectId", "patterns", "secrets", "updatedAtMs"]) ||
+    !exactKeys(value, ["schemaVersion", "projectId", "patterns", "updatedAtMs"]) ||
     value.schemaVersion !== SCHEMA_VERSION ||
     value.projectId !== projectId ||
     !Array.isArray(value.patterns) ||
     value.patterns.length > MAX_RULES ||
-    !Array.isArray(value.secrets) ||
-    value.secrets.length > MAX_RULES ||
     !Number.isSafeInteger(value.updatedAtMs) ||
     value.updatedAtMs < 0
   ) {
     return undefined;
   }
   const patterns = value.patterns.map(parsePattern);
-  const secrets = value.secrets.map(parseSecretSummary);
-  if (patterns.some((item) => item === null) || secrets.some((item) => item === null)) {
-    return undefined;
-  }
+  if (patterns.some((item) => item === null)) return undefined;
   return {
     schemaVersion: SCHEMA_VERSION,
     projectId: value.projectId,
     patterns,
-    secrets,
     updatedAtMs: value.updatedAtMs,
   };
 }
@@ -300,7 +234,7 @@ function formatProjectRedaction(report) {
   }
   if (!report.configured || !report.profile) {
     if (lines.length === 0) {
-      lines.push(`Project ${report.projectId} has no custom redaction rules.`);
+      lines.push(`Project ${report.projectId} has no custom redaction patterns.`);
     }
     lines.push("Built-in redaction is always active: home paths, personal emails, registered logins, private hosts/IPs, and known secrets.");
     return lines.join("\n");
@@ -314,24 +248,13 @@ function formatProjectRedaction(report) {
     for (const pattern of report.profile.patterns) {
       const sensitivity = pattern.caseSensitive ? "case-sensitive" : "ignore-case";
       const replacement = pattern.replacement ?? `[redacted:${pattern.name}]`;
-      lines.push(`  ${pattern.name}\t${pattern.kind}\t${sensitivity}\t${pattern.pattern}\t-> ${replacement}`);
-    }
-  }
-  if (report.profile.secrets.length > 0) {
-    lines.push("", "Named secrets (values hidden):");
-    for (const secret of report.profile.secrets) {
-      const replacement = secret.replacement ?? `[redacted:${secret.name}]`;
-      lines.push(`  ${secret.name}\t${secret.valueLength} bytes\t-> ${replacement}`);
+      const author = pattern.addedBy ?? "unknown";
+      lines.push(
+        `  ${pattern.name}\t${pattern.kind}\t${sensitivity}\tadded by ${author}\t${pattern.pattern}\t-> ${replacement}`,
+      );
     }
   }
   return lines.join("\n");
-}
-
-function stripTrailingLineBreak(value, exact) {
-  if (exact) return value;
-  if (value.endsWith("\r\n")) return value.slice(0, -2);
-  if (value.endsWith("\n")) return value.slice(0, -1);
-  return value;
 }
 
 const REDACT_SUB_OPTIONS = {
@@ -345,10 +268,6 @@ const REDACT_SUB_OPTIONS = {
   "case-sensitive": { type: "boolean" },
   "ignore-case": { type: "boolean" },
   replacement: { type: "string" },
-  stdin: { type: "boolean" },
-  env: { type: "string" },
-  file: { type: "string" },
-  exact: { type: "boolean" },
 };
 
 const VALUE_OPTION_NAMES = new Set([
@@ -357,8 +276,6 @@ const VALUE_OPTION_NAMES = new Set([
   "--literal",
   "--wildcard",
   "--replacement",
-  "--env",
-  "--file",
 ]);
 
 function requestsHelp(args) {
@@ -367,12 +284,26 @@ function requestsHelp(args) {
     const token = args[i];
     if (token === "--") return false;
     if (VALUE_OPTION_NAMES.has(token)) {
-      i += 1; // skip the option's value (e.g. --literal -h)
+      i += 1;
       continue;
     }
     if (token === "--help" || token === "-h") return true;
   }
   return false;
+}
+
+/** Identifies whether the calling shell belongs to an agent (as opposed to an
+ * external terminal or a plain non-agent Dure terminal pane). */
+async function detectAgentCaller({ environment, loadRegistry, identifyCaller }) {
+  const claim = callerClaim(environment);
+  if (!claim) return { isAgent: false, claim: null };
+  if (claim.agentId) return { isAgent: true, claim };
+  const observed = await identifyCaller({ loadRegistry, environment });
+  const isAgent =
+    observed.source === "caller_agent" ||
+    (Array.isArray(observed.agents) && observed.agents.length > 0) ||
+    Boolean(observed.unread);
+  return { isAgent, claim: isAgent ? claim : null };
 }
 
 /** Executes `dure projects redact ...` and returns exit code. */
@@ -381,8 +312,9 @@ export async function runProjectRedactionCommand(
   {
     resolveBackend,
     requestBackend = performBackendProfileRequest,
+    loadRegistry = () => ({ state: "absent", agents: [] }),
+    identifyCaller = callerAgent,
     environment = process.env,
-    stdin = process.stdin,
     stdout = process.stdout,
     stderr = process.stderr,
   },
@@ -431,10 +363,10 @@ export async function runProjectRedactionCommand(
     return 2;
   };
 
-  if (!["show", "add-pattern", "add-secret", "remove", "clear"].includes(subaction)) {
+  if (!["show", "add-pattern", "remove", "clear"].includes(subaction)) {
     return failWith(
       "backend_projects_request_invalid",
-      `Unknown redact action ${JSON.stringify(subaction ?? "")}. Expected show, add-pattern, add-secret, remove, or clear.`,
+      `Unknown redact action ${JSON.stringify(subaction ?? "")}. Expected show, add-pattern, remove, or clear.\n\n${PROJECT_REDACTION_HELP}`,
     );
   }
   const deadlineMs =
@@ -445,19 +377,23 @@ export async function runProjectRedactionCommand(
       `--deadline-ms is a whole number from 1 to ${MAX_DEADLINE_MS}.`,
     );
   }
-  if (subaction !== "show" && callerClaim(environment) !== null) {
-    return failWith(
-      "project_redaction_person_only",
-      "Only a person outside an agent session can change a project's redaction profile.",
-    );
-  }
   if (
     !rawProject ||
     extra.length > 0 ||
     ((subaction === "show" || subaction === "clear") && ruleName !== undefined) ||
-    (["add-pattern", "add-secret", "remove"].includes(subaction) && !ruleName)
+    (["add-pattern", "remove"].includes(subaction) && !ruleName)
   ) {
-    return failWith("backend_projects_request_invalid", `Usage:\n${PROJECT_REDACTION_HELP}`);
+    return failWith("backend_projects_request_invalid", PROJECT_REDACTION_HELP);
+  }
+
+  const callerInfo = subaction === "show"
+    ? { isAgent: false, claim: null }
+    : await detectAgentCaller({ environment, loadRegistry, identifyCaller });
+  if ((subaction === "remove" || subaction === "clear") && callerInfo.isAgent) {
+    return failWith(
+      "project_redaction_person_only",
+      `Only a person can ${subaction === "clear" ? "clear a project's redaction profile" : "remove a rule from a project's redaction profile"}.`,
+    );
   }
 
   const backend = await resolveBackend({
@@ -491,16 +427,14 @@ export async function runProjectRedactionCommand(
     values.wildcard !== undefined ||
     Boolean(values["case-sensitive"]) ||
     Boolean(values["ignore-case"]) ||
-    values.replacement !== undefined ||
-    Boolean(values.stdin) ||
-    values.env !== undefined ||
-    values.file !== undefined ||
-    Boolean(values.exact);
+    values.replacement !== undefined;
+  const callerField = callerInfo.claim ? { caller: callerInfo.claim } : {};
+
   if (subaction === "show") {
     if (hasRuleFlags) {
       return failWith(
         "backend_projects_request_invalid",
-        "show takes no pattern or secret options; only --backend, --deadline-ms, --json, and --verbose.",
+        "show takes no pattern options; only --backend, --deadline-ms, --json, and --verbose.",
       );
     }
     operation = "project_redaction.get";
@@ -509,26 +443,27 @@ export async function runProjectRedactionCommand(
     if (hasRuleFlags) {
       return failWith(
         "backend_projects_request_invalid",
-        "clear takes no pattern or secret options; only --backend, --deadline-ms, --json, and --verbose.",
+        "clear takes no pattern options; only --backend, --deadline-ms, --json, and --verbose.",
       );
     }
-    body = { schemaVersion: SCHEMA_VERSION, projectId, action: { kind: "clear" } };
+    body = { schemaVersion: SCHEMA_VERSION, projectId, ...callerField, action: { kind: "clear" } };
   } else if (subaction === "remove") {
     if (hasRuleFlags) {
       return failWith(
         "backend_projects_request_invalid",
-        "remove takes no pattern or secret options; only --backend, --deadline-ms, --json, and --verbose.",
+        "remove takes no pattern options; only --backend, --deadline-ms, --json, and --verbose.",
       );
     }
-    body = { schemaVersion: SCHEMA_VERSION, projectId, action: { kind: "remove", name: ruleName } };
-  } else if (subaction === "add-pattern") {
+    body = {
+      schemaVersion: SCHEMA_VERSION,
+      projectId,
+      ...callerField,
+      action: { kind: "remove", name: ruleName },
+    };
+  } else {
     if (
       (values.literal !== undefined) === (values.wildcard !== undefined) ||
-      (values["case-sensitive"] && values["ignore-case"]) ||
-      values.stdin ||
-      values.env !== undefined ||
-      values.file !== undefined ||
-      values.exact
+      (values["case-sensitive"] && values["ignore-case"])
     ) {
       return failWith(
         "backend_projects_request_invalid",
@@ -544,64 +479,13 @@ export async function runProjectRedactionCommand(
     body = {
       schemaVersion: SCHEMA_VERSION,
       projectId,
+      ...callerField,
       action: {
         kind: "add_pattern",
         name: ruleName,
         patternKind,
         pattern: values.literal ?? values.wildcard,
         ...(caseSensitive !== undefined ? { caseSensitive } : {}),
-        ...(values.replacement !== undefined ? { replacement: values.replacement } : {}),
-      },
-    };
-  } else {
-    const sources = [
-      values.stdin ? "stdin" : null,
-      values.env !== undefined ? "env" : null,
-      values.file !== undefined ? "file" : null,
-    ].filter(Boolean);
-    if (
-      sources.length !== 1 ||
-      values.literal !== undefined ||
-      values.wildcard !== undefined ||
-      values["case-sensitive"] ||
-      values["ignore-case"]
-    ) {
-      return failWith(
-        "backend_projects_request_invalid",
-        "add-secret requires exactly one secret source: --stdin, --env VAR, or --file PATH (secret values are never accepted as CLI arguments).",
-      );
-    }
-    const exact = Boolean(values.exact);
-    // Allow up to 2 extra bytes for a trailing `\r\n` before stripping.
-    const readLimit = exact ? MAX_SECRET_BYTES : MAX_SECRET_BYTES + 2;
-    let rawValue;
-    if (values.env !== undefined) {
-      if (!Object.hasOwn(environment, values.env) || environment[values.env] === undefined) {
-        return failWith("backend_projects_request_invalid", `Environment variable ${values.env} is not set.`);
-      }
-      rawValue = String(environment[values.env]);
-    } else if (values.file !== undefined) {
-      const read = readBoundedRegularFile(values.file, readLimit);
-      if (read.error) return failWith("backend_projects_request_invalid", read.error);
-      rawValue = stripTrailingLineBreak(read.text, exact);
-    } else {
-      const read = await readBoundedStream(stdin, readLimit);
-      if (read.error) return failWith("backend_projects_request_invalid", read.error);
-      rawValue = stripTrailingLineBreak(read.text, exact);
-    }
-    if (Buffer.byteLength(rawValue, "utf8") > MAX_SECRET_BYTES) {
-      return failWith(
-        "backend_projects_request_invalid",
-        `Named secret value exceeds the ${MAX_SECRET_BYTES}-byte limit.`,
-      );
-    }
-    body = {
-      schemaVersion: SCHEMA_VERSION,
-      projectId,
-      action: {
-        kind: "add_secret",
-        name: ruleName,
-        value: rawValue,
         ...(values.replacement !== undefined ? { replacement: values.replacement } : {}),
       },
     };

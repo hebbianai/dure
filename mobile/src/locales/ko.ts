@@ -1077,7 +1077,7 @@ export const ko: Record<string, string> = {
   "talk.place.why.login": "작업에 Dure에 등록된 계정의 이름이나 ID가 있어 클라우드로 보내지 않았습니다.",
   "talk.place.why.private_host": "작업에 기기 이름이나 사설 네트워크 주소가 있어 클라우드로 보내지 않았습니다.",
   "talk.place.why.key": "작업에 키나 토큰이 있어 클라우드로 보내지 않았습니다.",
-  "talk.place.why.project_rule": "작업이 이 프로젝트의 마스킹 프로필 규칙과 일치해 클라우드로 보내지 않았습니다.",
+  "talk.place.why.project_rule": "작업에 이 프로젝트에서 비공개로 정한 내용이 있어 클라우드로 보내지 않았습니다.",
   "talk.place.why.room": "이 프로젝트를 {cloud}에서 실행할 수 있는 계정 중 사용량이 남은 계정이 없습니다.",
   "talk.place.why.unmeasured": "계정의 요금제에 남은 사용량을 알 수 없습니다. 직접 클라우드로 보내지 않은 작업에는 추가 요금이 드는 사용량을 쓰지 않습니다.",
   "talk.place.why.unused": "이 프로젝트와 계정에는 아직 {cloud}가 설정되지 않은 것으로 보입니다. 컴퓨터의 Dure에서 직접 보낸 작업이 한 번 잘 되면 다음부터는 알아서 갈 수 있습니다.",

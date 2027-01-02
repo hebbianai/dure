@@ -1,11 +1,11 @@
 //! Backend owner for per-project redaction profiles and text redaction (#5696).
 //!
 //! Serves three operations under the single capability `project_redaction.v1`:
-//! - `project_redaction.get`: safe metadata summary for one project (never
-//!   returns stored secret values).
-//! - `project_redaction.update`: add/update a pattern or named secret, remove
-//!   one rule, or clear the project's profile. Invalidates cached clean cloud
-//!   task checks immediately.
+//! - `project_redaction.get`: read a project's pattern profile.
+//! - `project_redaction.update`: add/replace a pattern, remove one rule, or
+//!   clear the project's profile. Agents may add a pattern under a new name;
+//!   replacing, removing, or clearing requires a person. Invalidates cached
+//!   clean cloud task checks immediately.
 //! - `project_redaction.apply`: redact text using Dure's built-in private-detail
 //!   and secret matchers plus the optional project redaction profile.
 
@@ -14,7 +14,7 @@ use std::fmt;
 use dure_app::{
     MAX_PROJECT_REDACTION_INPUT_BYTES_V1, PROJECT_REDACTION_SCHEMA_VERSION_V1,
     PROJECT_REDACTION_UNREADABLE_CODE_V1, ProjectIdV1, ProjectRedactionPatternKindV1,
-    ProjectRedactionPatternV1, ProjectRedactionProfileV1, ProjectRedactionSecretV1,
+    ProjectRedactionPatternV1, ProjectRedactionProfileV1, ProjectRedactionRuleAuthorV1,
 };
 use dure_provider_profile::{
     ProjectRedactionStorageErrorV1, clear_project_redaction, read_project_redaction,
@@ -67,20 +67,13 @@ enum UpdateAction {
         #[serde(default)]
         replacement: Option<String>,
     },
-    #[serde(rename_all = "camelCase")]
-    AddSecret {
-        name: String,
-        value: String,
-        #[serde(default)]
-        replacement: Option<String>,
-    },
     Remove {
         name: String,
     },
     Clear,
 }
 
-// Never expose secret values if an update request is formatted in diagnostics.
+// Never echo pattern text (which could be a rejected key) in diagnostics.
 impl fmt::Debug for UpdateBody {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UpdateBody")
@@ -135,41 +128,37 @@ pub(crate) fn unreadable_error(
     )
 }
 
-fn person_only_error() -> BackendDispatchError {
-    BackendDispatchError::terminal(PERSON_ONLY).with_message(
-        "Only a person outside an agent session can change a project's redaction profile.",
-    )
+fn person_only_error(detail: &str) -> BackendDispatchError {
+    BackendDispatchError::terminal(PERSON_ONLY).with_message(detail)
 }
 
-async fn authorize_person_mutation(
+/// Identifies whether the caller is a person or an agent.
+///
+/// - If the caller claims to be an agent (`caller` present), returns `Agent`.
+/// - On macOS and Linux local sockets where kernel peer credentials exist,
+///   walks the process tree against live agent hosts and non-shell (or
+///   agent-bound) Hmux sessions so an agent cannot bypass the check by
+///   clearing env vars, while a person in a plain Dure terminal pane is still
+///   recognized as `Person`.
+/// - On Windows and over SSH (where kernel peer credentials are absent), goes
+///   by what the caller claims (`caller: None` -> `Person`).
+async fn identify_caller_author(
     state: &ServiceState,
     peer: Option<&agent_process::Peer>,
     caller: Option<&CallerAgentClaimV1>,
-) -> Result<(), BackendDispatchError> {
+) -> ProjectRedactionRuleAuthorV1 {
     if caller.is_some() {
-        return Err(person_only_error());
+        return ProjectRedactionRuleAuthorV1::Agent;
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        let Some(peer) = peer else {
-            return Err(person_only_error());
+    if let Some(peer) = peer {
+        return match agent_process::is_live_agent_descendant_excluding_plain_shell(state, &peer.0)
+            .await
+        {
+            Ok(false) => ProjectRedactionRuleAuthorV1::Person,
+            Ok(true) | Err(_) => ProjectRedactionRuleAuthorV1::Agent,
         };
-        match agent_process::checked_caller(state, peer).await {
-            Ok(None) => Ok(()),
-            Ok(Some(_)) | Err(_) => Err(person_only_error()),
-        }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        if let Some(peer) = peer {
-            match agent_process::checked_caller(state, peer).await {
-                Ok(None) => Ok(()),
-                Ok(Some(_)) | Err(_) => Err(person_only_error()),
-            }
-        } else {
-            Ok(())
-        }
-    }
+    ProjectRedactionRuleAuthorV1::Person
 }
 
 pub(crate) fn read_profile(
@@ -197,25 +186,17 @@ fn validation_error(code: &str) -> BackendDispatchError {
         "wildcard_missing_operator" => {
             "Wildcard patterns must contain '*' or '?'; use a literal pattern for exact text."
         }
+        "pattern_looks_like_secret" => {
+            "Pattern looks like a key, token, or password. Redaction patterns are stored readable and are not for secrets; Dure's built-in rules already mask known keys and tokens."
+        }
         "invalid_replacement" => {
             "Replacement must be 1 to 64 non-empty bytes on one line without control characters or leading/trailing spaces."
         }
-        "replacement_matches_pattern" => "Replacement text cannot match its own pattern.",
+        "replacement_matches_pattern" => "Replacement text cannot match a pattern in this profile.",
         "replacement_contains_secret" => {
-            "Replacement text cannot contain the secret value or look like a credential."
-        }
-        "secret_too_short" => "Named secret value must be at least 4 bytes.",
-        "invalid_secret_value" => {
-            "Named secret value must be 4 to 4096 non-whitespace bytes without NUL or redaction markers."
-        }
-        "rule_name_used_by_secret" => {
-            "A named secret already uses this rule name. Remove it first or choose another name."
-        }
-        "rule_name_used_by_pattern" => {
-            "A pattern already uses this rule name. Remove it first or choose another name."
+            "Replacement text cannot look like a private detail, key, or credential."
         }
         "too_many_patterns" => "A project redaction profile holds at most 128 patterns.",
-        "too_many_secrets" => "A project redaction profile holds at most 128 named secrets.",
         _ => "Invalid project redaction rule.",
     };
     BackendDispatchError::terminal(INVALID).with_message(message)
@@ -252,11 +233,16 @@ pub(crate) async fn update(
     peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
     let body: UpdateBody = parse(body, |b: &UpdateBody| b.schema_version)?;
-    authorize_person_mutation(state, peer, body.caller.as_ref()).await?;
+    let author = identify_caller_author(state, peer, body.caller.as_ref()).await;
     let _guard = state.project_redaction_lock.lock().await;
 
     match body.action {
         UpdateAction::Clear => {
+            if author != ProjectRedactionRuleAuthorV1::Person {
+                return Err(person_only_error(
+                    "Only a person can clear a project's redaction profile.",
+                ));
+            }
             let cleared =
                 clear_project_redaction(&state.home, &body.project_id).map_err(|error| {
                     BackendDispatchError::from(NOT_WRITTEN).with_message(&error.to_string())
@@ -272,8 +258,13 @@ pub(crate) async fn update(
             }))
         }
         UpdateAction::Remove { name } => {
+            if author != ProjectRedactionRuleAuthorV1::Person {
+                return Err(person_only_error(
+                    "Only a person can remove a rule from a project's redaction profile.",
+                ));
+            }
             dure_app::validate_rule_name(&name).map_err(validation_error)?;
-            let now = now_ms().map_err(|_| "project_redaction_clock_unavailable")?;
+            let now = now_ms().map_err(|_| "backend_clock_invalid")?;
             let Some(mut profile) = read_profile(state, &body.project_id)? else {
                 return Ok(json!({
                     "schemaVersion": PROJECT_REDACTION_SCHEMA_VERSION_V1,
@@ -322,10 +313,20 @@ pub(crate) async fn update(
             replacement,
         } => {
             ensure_registered_project(state, &body.project_id).await?;
+            // Patterns are stored readable and must never hold known keys,
+            // tokens, or passwords; refuse without echoing the pattern text.
+            if !dure_team::redact::redact(&pattern).found.is_empty() {
+                return Err(validation_error("pattern_looks_like_secret"));
+            }
             validate_custom_replacement(state, replacement.as_deref()).await?;
-            let now = now_ms().map_err(|_| "project_redaction_clock_unavailable")?;
+            let now = now_ms().map_err(|_| "backend_clock_invalid")?;
             let mut profile = read_profile(state, &body.project_id)?
                 .unwrap_or_else(|| ProjectRedactionProfileV1::empty(body.project_id.clone(), now));
+            if profile.has_pattern(&name) && author != ProjectRedactionRuleAuthorV1::Person {
+                return Err(person_only_error(
+                    "An agent may add a pattern under a new name, but only a person can replace an existing rule.",
+                ));
+            }
             let case_sensitive = case_sensitive.unwrap_or(matches!(
                 pattern_kind,
                 ProjectRedactionPatternKindV1::Literal
@@ -338,39 +339,7 @@ pub(crate) async fn update(
                         pattern,
                         case_sensitive,
                         replacement,
-                    },
-                    now,
-                )
-                .map_err(validation_error)?;
-            write_project_redaction(&state.home, &profile).map_err(|error| {
-                BackendDispatchError::from(NOT_WRITTEN).with_message(&error.to_string())
-            })?;
-            state.cloud_tasks.forget();
-            Ok(json!({
-                "schemaVersion": PROJECT_REDACTION_SCHEMA_VERSION_V1,
-                "projectId": body.project_id,
-                "configured": true,
-                "profile": profile.summary(),
-                "builtins": BUILTIN_KINDS,
-            }))
-        }
-        UpdateAction::AddSecret {
-            name,
-            value,
-            replacement,
-        } => {
-            ensure_registered_project(state, &body.project_id).await?;
-            validate_custom_replacement(state, replacement.as_deref()).await?;
-            let now = now_ms().map_err(|_| "project_redaction_clock_unavailable")?;
-            let mut profile = read_profile(state, &body.project_id)?
-                .unwrap_or_else(|| ProjectRedactionProfileV1::empty(body.project_id.clone(), now));
-            profile
-                .upsert_secret(
-                    ProjectRedactionSecretV1 {
-                        name,
-                        value,
-                        replacement,
-                        updated_at_ms: now,
+                        added_by: Some(author),
                     },
                     now,
                 )
@@ -396,11 +365,12 @@ async fn ensure_registered_project(
 ) -> Result<(), BackendDispatchError> {
     let catalog = projects_catalog_before_effects(state).await?;
     if catalog.project(project_id.as_str()).is_none() {
-        return Err(BackendDispatchError::terminal("backend_project_unknown")
-            .with_message(&format!(
+        return Err(
+            BackendDispatchError::terminal("backend_project_not_found").with_message(&format!(
                 "Project '{}' is not registered on this backend. Register it with `dure projects register` first.",
                 project_id.as_str()
-            )));
+            )),
+        );
     }
     Ok(())
 }
@@ -487,7 +457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_lifecycle_apply_never_exposes_secrets_and_is_idempotent() {
+    async fn profile_lifecycle_apply_records_author_and_is_idempotent() {
         let (_root, state) = setup().await;
 
         // Unconfigured initially.
@@ -518,9 +488,9 @@ mod tests {
         )
         .await;
         assert_eq!(missing["kind"], "dure.backend.error", "{missing}");
-        assert_eq!(missing["error"]["code"], "backend_project_unknown");
+        assert_eq!(missing["error"]["code"], "backend_project_not_found");
 
-        // Add wildcard pattern and named secret.
+        // Add wildcard pattern as a person -> addedBy = "person".
         let added_pat = rpc(
             &state,
             UPDATE,
@@ -538,42 +508,18 @@ mod tests {
         .await;
         assert_eq!(added_pat["kind"], "dure.backend.response", "{added_pat}");
         assert_eq!(added_pat["result"]["configured"], true);
-
-        let secret_val = "live-secret-token-987654321";
-        let added_sec = rpc(
-            &state,
-            UPDATE,
-            json!({
-                "schemaVersion": 1,
-                "projectId": "proj-alpha",
-                "action": {
-                    "kind": "add_secret",
-                    "name": "deploy-key",
-                    "value": secret_val
-                }
-            }),
-        )
-        .await;
-        assert_eq!(added_sec["kind"], "dure.backend.response", "{added_sec}");
-        let serialized_update = serde_json::to_string(&added_sec).unwrap();
-        assert!(
-            !serialized_update.contains(secret_val),
-            "{serialized_update}"
-        );
         assert_eq!(
-            added_sec["result"]["profile"]["secrets"][0]["valueLength"],
-            secret_val.len()
+            added_pat["result"]["profile"]["patterns"][0]["addedBy"],
+            "person"
         );
 
-        // `get` returns metadata only.
+        // `get` returns the stored pattern with its author.
         let shown = rpc(
             &state,
             GET,
             json!({ "schemaVersion": 1, "projectId": "proj-alpha" }),
         )
         .await;
-        let serialized_get = serde_json::to_string(&shown).unwrap();
-        assert!(!serialized_get.contains(secret_val), "{serialized_get}");
         assert_eq!(
             shown["result"]["profile"]["patterns"]
                 .as_array()
@@ -582,18 +528,13 @@ mod tests {
             1
         );
         assert_eq!(
-            shown["result"]["profile"]["secrets"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
+            shown["result"]["profile"]["patterns"][0]["addedBy"],
+            "person"
         );
 
         // `apply` masks project rules + built-ins (home, email, private IP, key).
-        let input = format!(
-            "ssh db-1.corp.example from /Users/lunarbird/repo\n\
-             mail alice@bird.dev IP 10.42.1.5 secret {secret_val} key ghp_12345678901234567890"
-        );
+        let input = "ssh db-1.corp.example from /Users/lunarbird/repo\n\
+             mail alice@bird.dev IP 10.42.1.5 key ghp_12345678901234567890";
         let applied = rpc(
             &state,
             APPLY,
@@ -611,20 +552,15 @@ mod tests {
             "/Users/lunarbird/repo",
             "alice@bird.dev",
             "10.42.1.5",
-            secret_val,
             "ghp_12345678901234567890",
         ] {
             assert!(!out.contains(leaked), "leaked {leaked:?} in {out}");
         }
         assert!(out.contains("[redacted:corp-host]"), "{out}");
-        assert!(out.contains("[redacted:deploy-key]"), "{out}");
         assert!(out.contains("[redacted:home-path]"), "{out}");
         assert!(out.contains("[redacted:email]"), "{out}");
         assert!(out.contains("[redacted:host]"), "{out}");
-        assert_eq!(
-            applied["result"]["rules"],
-            json!(["corp-host", "deploy-key"])
-        );
+        assert_eq!(applied["result"]["rules"], json!(["corp-host"]));
 
         // Re-applying is idempotent.
         let again = rpc(
@@ -640,8 +576,8 @@ mod tests {
         assert_eq!(again["result"]["text"], out);
         assert_eq!(again["result"]["redactedCount"], 0);
 
-        // Removing both rules removes the profile file cleanly.
-        let rm1 = rpc(
+        // Removing the only rule removes the profile file cleanly.
+        let rm = rpc(
             &state,
             UPDATE,
             json!({
@@ -651,22 +587,9 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(rm1["result"]["removed"], true);
-        assert_eq!(rm1["result"]["configured"], true);
-
-        let rm2 = rpc(
-            &state,
-            UPDATE,
-            json!({
-                "schemaVersion": 1,
-                "projectId": "proj-alpha",
-                "action": { "kind": "remove", "name": "deploy-key" }
-            }),
-        )
-        .await;
-        assert_eq!(rm2["result"]["removed"], true);
-        assert_eq!(rm2["result"]["configured"], false);
-        assert!(rm2["result"]["profile"].is_null());
+        assert_eq!(rm["result"]["removed"], true);
+        assert_eq!(rm["result"]["configured"], false);
+        assert!(rm["result"]["profile"].is_null());
     }
 
     #[tokio::test]
@@ -676,7 +599,7 @@ mod tests {
             .await
             .unwrap();
         let project = catalog.project("proj-alpha").unwrap();
-        let prompt = "Please inspect db-01.corp.example";
+        let prompt = "Please inspect https://db-01.corp.example/login";
 
         // Initially clean -> cached in `state.cloud_tasks`.
         let initial = crate::cloud_task::first_check(&state, Some(&project), "codex", prompt)
@@ -693,9 +616,9 @@ mod tests {
                 "projectId": "proj-alpha",
                 "action": {
                     "kind": "add_pattern",
-                    "name": "corp",
+                    "name": "corp-url",
                     "patternKind": "wildcard",
-                    "pattern": "*.corp.example"
+                    "pattern": "https://*.corp.example"
                 }
             }),
         )
@@ -758,11 +681,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_refuses_agent_descendant_and_apply_refuses_unknown_project() {
+    async fn agent_may_add_new_pattern_but_cannot_replace_remove_clear_and_keys_are_refused() {
         let (_root, state) = setup().await;
 
-        // `apply` with an unregistered project ID fails closed instead of
-        // silently falling back to built-in rules only.
+        // `apply` with an unregistered project ID fails closed.
         let unknown = rpc(
             &state,
             APPLY,
@@ -774,7 +696,32 @@ mod tests {
         )
         .await;
         assert_eq!(unknown["kind"], "dure.backend.error", "{unknown}");
-        assert_eq!(unknown["error"]["code"], "backend_project_unknown");
+        assert_eq!(unknown["error"]["code"], "backend_project_not_found");
+
+        // `add_pattern` refuses a known key or token without printing it back.
+        let secret_token = "ghp_123456789012345678901234567890123456";
+        let secret_pat = rpc(
+            &state,
+            UPDATE,
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": {
+                    "kind": "add_pattern",
+                    "name": "leaked-key",
+                    "patternKind": "literal",
+                    "pattern": secret_token
+                }
+            }),
+        )
+        .await;
+        assert_eq!(secret_pat["kind"], "dure.backend.error", "{secret_pat}");
+        assert_eq!(secret_pat["error"]["code"], INVALID);
+        let serialized_err = serde_json::to_string(&secret_pat).unwrap();
+        assert!(
+            !serialized_err.contains(secret_token),
+            "rejected token must never be echoed: {serialized_err}"
+        );
 
         // Custom replacement that matches a built-in email/private host is rejected.
         let bad_rep = rpc(
@@ -796,8 +743,7 @@ mod tests {
         assert_eq!(bad_rep["kind"], "dure.backend.error", "{bad_rep}");
         assert_eq!(bad_rep["error"]["code"], INVALID);
 
-        // Backend enforces person-only mutation even when the caller omits all
-        // Dure env vars: a peer descending from a live agent host is refused.
+        // Simulate a peer descending from a live agent host (with NO env vars / caller claim).
         let me = std::process::id();
         let host_pid = me.saturating_add(90_000);
         {
@@ -811,7 +757,69 @@ mod tests {
             );
             secrets_test.parents = Some(std::collections::HashMap::from([(me, host_pid)]));
         }
-        let refused = rpc(
+
+        // Agent MAY add a pattern under a new name -> addedBy = "agent".
+        let agent_added = rpc(
+            &state,
+            UPDATE,
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": {
+                    "kind": "add_pattern",
+                    "name": "tenant-host",
+                    "patternKind": "wildcard",
+                    "pattern": "*.tenant.example"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            agent_added["kind"], "dure.backend.response",
+            "{agent_added}"
+        );
+        assert_eq!(
+            agent_added["result"]["profile"]["patterns"][0]["addedBy"],
+            "agent"
+        );
+
+        // Agent CANNOT replace an existing pattern (even differing only in case).
+        let agent_replace = rpc(
+            &state,
+            UPDATE,
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": {
+                    "kind": "add_pattern",
+                    "name": "TENANT-HOST",
+                    "patternKind": "literal",
+                    "pattern": "never-matches-xyz"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            agent_replace["kind"], "dure.backend.error",
+            "{agent_replace}"
+        );
+        assert_eq!(agent_replace["error"]["code"], PERSON_ONLY);
+
+        // Agent CANNOT remove or clear rules.
+        let agent_rm = rpc(
+            &state,
+            UPDATE,
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": { "kind": "remove", "name": "tenant-host" }
+            }),
+        )
+        .await;
+        assert_eq!(agent_rm["kind"], "dure.backend.error", "{agent_rm}");
+        assert_eq!(agent_rm["error"]["code"], PERSON_ONLY);
+
+        let agent_clear = rpc(
             &state,
             UPDATE,
             json!({
@@ -821,7 +829,37 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(refused["kind"], "dure.backend.error", "{refused}");
-        assert_eq!(refused["error"]["code"], PERSON_ONLY);
+        assert_eq!(agent_clear["kind"], "dure.backend.error", "{agent_clear}");
+        assert_eq!(agent_clear["error"]["code"], PERSON_ONLY);
+
+        // Removing the agent-descendant parent simulates a person (or plain Dure
+        // terminal): replacing, removing, and clearing now succeed.
+        {
+            let mut secrets_test = state.phone_hub.secrets.test();
+            secrets_test.parents = Some(std::collections::HashMap::new());
+        }
+        let person_replace = rpc(
+            &state,
+            UPDATE,
+            json!({
+                "schemaVersion": 1,
+                "projectId": "proj-alpha",
+                "action": {
+                    "kind": "add_pattern",
+                    "name": "tenant-host",
+                    "patternKind": "wildcard",
+                    "pattern": "*.prod.tenant.example"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            person_replace["kind"], "dure.backend.response",
+            "{person_replace}"
+        );
+        assert_eq!(
+            person_replace["result"]["profile"]["patterns"][0]["addedBy"],
+            "person"
+        );
     }
 }

@@ -136,7 +136,7 @@ describe("a dure runs command that can't be read", () => {
   });
 
   it.each([
-    [["list"]], [["show", "worker"]], [["show", "worker", "--redact"]], [["open", "worker", "--space", "desk"]], [["resume", "worker", "--confirm-restart"]],
+    [["list"]], [["show", "worker"]], [["show", "worker", "--redact"]], [["show", "worker", "--redact", "--project", "api"]], [["open", "worker", "--space", "desk"]], [["resume", "worker", "--confirm-restart"]],
     [["move", "worker", "--project", "api"]], [["switch-account", "worker", "--account", "work"]],
     [["notify", "worker", "attention"]], [["rename", "worker", "Phone messages"]], [["parent", "worker", "--no-parent"]],
     [["queue", "list"]], [["resume", "--conversation", "conversation-1", "--provider", "claude"]],
@@ -147,7 +147,7 @@ describe("a dure runs command that can't be read", () => {
 
 describe("the help of one runs action", () => {
   const options = {
-    list: ["cursor"], show: ["redact"], notify: ["batch"], open: ["space"], review: ["reader"], parent: ["parent", "no-parent", "run-parent"], queue: ["first"],
+    list: ["cursor"], show: ["redact", "project"], notify: ["batch"], open: ["space"], review: ["reader"], parent: ["parent", "no-parent", "run-parent"], queue: ["first"],
     resume: ["permission-override", "confirm-restart", "conversation", "provider", "agent", "account", "share-conversations",
       "new-agent", "project", "path", "worktree", "name", "idempotency-key"],
     move: ["project", "move-plan", "confirm-restart"],

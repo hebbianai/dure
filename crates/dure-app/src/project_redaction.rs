@@ -1,12 +1,11 @@
 //! Per-project redaction profiles (#5696).
 //!
-//! Pure domain contract, validation, and linear-time pattern/secret matching
-//! for project-level redaction profiles. Secrets never appear in `Debug`
-//! output or read-only summary DTOs, and wildcard matching runs in linear time
-//! without a regex engine.
+//! Pure domain contract, validation, and bounded token/path wildcard and
+//! literal matching for project-level redaction profiles. Patterns are stored
+//! readable per project (never for secrets or passwords; built-in secret rules
+//! handle known keys and tokens).
 
 use std::collections::BTreeSet;
-use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -21,16 +20,16 @@ pub const PROJECT_REDACTION_CAPABILITY_V1: &str = "project_redaction.v1";
 pub const PROJECT_REDACTION_UNREADABLE_CODE_V1: &str = "project_redaction_unreadable";
 
 pub const MAX_PROJECT_REDACTION_PATTERNS_V1: usize = 128;
-pub const MAX_PROJECT_REDACTION_SECRETS_V1: usize = 128;
 pub const MAX_PROJECT_REDACTION_NAME_BYTES_V1: usize = 64;
 pub const MAX_PROJECT_REDACTION_PATTERN_BYTES_V1: usize = 256;
-pub const MAX_PROJECT_REDACTION_SECRET_BYTES_V1: usize = 4096;
-pub const MIN_PROJECT_REDACTION_SECRET_BYTES_V1: usize = 4;
 pub const MIN_PROJECT_REDACTION_LITERAL_BYTES_V1: usize = 3;
 pub const MAX_PROJECT_REDACTION_REPLACEMENT_BYTES_V1: usize = 64;
 /// Maximum raw text bytes per single `project_redaction.apply` backend request
 /// (bounded within the 256 KiB backend request frame).
 pub const MAX_PROJECT_REDACTION_INPUT_BYTES_V1: usize = 192 * 1024;
+
+/// Built-in redaction marker labels emitted by Dure's redaction engine.
+pub const BUILTIN_REDACTION_LABELS_V1: &[&str] = &["home-path", "email", "login", "host"];
 
 /// How a custom project redaction pattern matches text.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -38,9 +37,18 @@ pub const MAX_PROJECT_REDACTION_INPUT_BYTES_V1: usize = 192 * 1024;
 pub enum ProjectRedactionPatternKindV1 {
     /// Exact substring match (case-sensitive by default).
     Literal,
-    /// Linear-time token/path glob with `*` (zero or more token chars) and `?`
+    /// Bounded token/path glob with `*` (zero or more token chars) and `?`
     /// (one token char), case-insensitive by default.
     Wildcard,
+}
+
+/// Who added a pattern rule. Optional in the stored file for compatibility
+/// with older profiles that did not record an author.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectRedactionRuleAuthorV1 {
+    Person,
+    Agent,
 }
 
 /// One named pattern rule in a project redaction profile.
@@ -53,6 +61,8 @@ pub struct ProjectRedactionPatternV1 {
     pub case_sensitive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by: Option<ProjectRedactionRuleAuthorV1>,
 }
 
 impl ProjectRedactionPatternV1 {
@@ -105,95 +115,13 @@ impl ProjectRedactionPatternV1 {
         if let Some(custom) = &self.replacement {
             validate_replacement(custom)?;
         }
-        // Reject a custom replacement that would re-match its own pattern, so
+        // Reject a replacement that would re-match its own pattern, so
         // repeated redaction always converges.
         if !find_pattern_spans(&replacement, self).is_empty() {
             return Err("replacement_matches_pattern");
         }
         Ok(())
     }
-}
-
-/// One named secret stored privately in a project redaction profile.
-///
-/// The secret value is never shown in `Debug` output or read-only summaries.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProjectRedactionSecretV1 {
-    pub name: String,
-    pub value: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replacement: Option<String>,
-    pub updated_at_ms: i64,
-}
-
-impl fmt::Debug for ProjectRedactionSecretV1 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProjectRedactionSecretV1")
-            .field("name", &self.name)
-            .field("value", &"[redacted]")
-            .field("value_len", &self.value.len())
-            .field("replacement", &self.replacement)
-            .field("updated_at_ms", &self.updated_at_ms)
-            .finish()
-    }
-}
-
-impl ProjectRedactionSecretV1 {
-    /// Effective placeholder text inserted when this secret matches.
-    #[must_use]
-    pub fn effective_replacement(&self) -> String {
-        self.replacement
-            .clone()
-            .unwrap_or_else(|| default_replacement(&self.name))
-    }
-
-    /// Safe metadata view without the secret value.
-    #[must_use]
-    pub fn summary(&self) -> ProjectRedactionSecretSummaryV1 {
-        ProjectRedactionSecretSummaryV1 {
-            name: self.name.clone(),
-            value_length: self.value.len(),
-            replacement: self.replacement.clone(),
-            updated_at_ms: self.updated_at_ms,
-        }
-    }
-
-    pub fn validate(&self) -> Result<(), &'static str> {
-        validate_rule_name(&self.name)?;
-        if self.value.len() < MIN_PROJECT_REDACTION_SECRET_BYTES_V1 {
-            return Err("secret_too_short");
-        }
-        if self.value.len() > MAX_PROJECT_REDACTION_SECRET_BYTES_V1
-            || self.value.trim().is_empty()
-            || self.value.contains('\0')
-            || contains_redacted_marker(&self.value)
-        {
-            return Err("invalid_secret_value");
-        }
-        if self.updated_at_ms < 0 {
-            return Err("invalid_timestamp");
-        }
-        if let Some(custom) = &self.replacement {
-            validate_replacement(custom)?;
-        }
-        let replacement = self.effective_replacement();
-        if replacement.contains(&self.value) {
-            return Err("replacement_contains_secret");
-        }
-        Ok(())
-    }
-}
-
-/// Safe metadata summary for a stored named secret (never carries the value).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProjectRedactionSecretSummaryV1 {
-    pub name: String,
-    pub value_length: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replacement: Option<String>,
-    pub updated_at_ms: i64,
 }
 
 /// Safe read-only projection of a project's redaction profile.
@@ -203,7 +131,6 @@ pub struct ProjectRedactionProfileSummaryV1 {
     pub schema_version: u16,
     pub project_id: ProjectIdV1,
     pub patterns: Vec<ProjectRedactionPatternV1>,
-    pub secrets: Vec<ProjectRedactionSecretSummaryV1>,
     pub updated_at_ms: i64,
 }
 
@@ -215,7 +142,6 @@ pub struct ProjectRedactionProfileV1 {
     pub schema_version: u16,
     pub project_id: ProjectIdV1,
     pub patterns: Vec<ProjectRedactionPatternV1>,
-    pub secrets: Vec<ProjectRedactionSecretV1>,
     pub updated_at_ms: i64,
 }
 
@@ -226,14 +152,20 @@ impl ProjectRedactionProfileV1 {
             schema_version: PROJECT_REDACTION_SCHEMA_VERSION_V1,
             project_id,
             patterns: Vec::new(),
-            secrets: Vec::new(),
             updated_at_ms: now_ms,
         }
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.patterns.is_empty() && self.secrets.is_empty()
+        self.patterns.is_empty()
+    }
+
+    #[must_use]
+    pub fn has_pattern(&self, name: &str) -> bool {
+        self.patterns
+            .iter()
+            .any(|pattern| pattern.name.eq_ignore_ascii_case(name))
     }
 
     #[must_use]
@@ -242,11 +174,6 @@ impl ProjectRedactionProfileV1 {
             schema_version: self.schema_version,
             project_id: self.project_id.clone(),
             patterns: self.patterns.clone(),
-            secrets: self
-                .secrets
-                .iter()
-                .map(ProjectRedactionSecretV1::summary)
-                .collect(),
             updated_at_ms: self.updated_at_ms,
         }
     }
@@ -258,9 +185,6 @@ impl ProjectRedactionProfileV1 {
         if self.patterns.len() > MAX_PROJECT_REDACTION_PATTERNS_V1 {
             return Err("too_many_patterns");
         }
-        if self.secrets.len() > MAX_PROJECT_REDACTION_SECRETS_V1 {
-            return Err("too_many_secrets");
-        }
         if self.updated_at_ms < 0 {
             return Err("invalid_timestamp");
         }
@@ -271,27 +195,10 @@ impl ProjectRedactionProfileV1 {
                 return Err("duplicate_rule_name");
             }
         }
-        for secret in &self.secrets {
-            secret.validate()?;
-            if !names.insert(secret.name.to_ascii_lowercase()) {
-                return Err("duplicate_rule_name");
-            }
-        }
         // Reject cross-rule replacement cycles: no rule's effective replacement
-        // may match any pattern or contain any secret in the same profile.
-        for replacement in self
-            .patterns
-            .iter()
-            .map(ProjectRedactionPatternV1::effective_replacement)
-            .chain(
-                self.secrets
-                    .iter()
-                    .map(ProjectRedactionSecretV1::effective_replacement),
-            )
-        {
-            if !find_secret_spans(&replacement, self).is_empty() {
-                return Err("replacement_contains_secret");
-            }
+        // may match any pattern in the same profile.
+        for pattern in &self.patterns {
+            let replacement = pattern.effective_replacement();
             if !find_all_pattern_spans(&replacement, self).is_empty() {
                 return Err("replacement_matches_pattern");
             }
@@ -306,12 +213,6 @@ impl ProjectRedactionProfileV1 {
                 .cmp(&right.name.to_ascii_lowercase())
                 .then_with(|| left.name.cmp(&right.name))
         });
-        self.secrets.sort_by(|left, right| {
-            left.name
-                .to_ascii_lowercase()
-                .cmp(&right.name.to_ascii_lowercase())
-                .then_with(|| left.name.cmp(&right.name))
-        });
     }
 
     pub fn upsert_pattern(
@@ -320,13 +221,6 @@ impl ProjectRedactionProfileV1 {
         now_ms: i64,
     ) -> Result<(), &'static str> {
         pattern.validate()?;
-        if self
-            .secrets
-            .iter()
-            .any(|s| s.name.eq_ignore_ascii_case(&pattern.name))
-        {
-            return Err("rule_name_used_by_secret");
-        }
         if let Some(existing) = self
             .patterns
             .iter_mut()
@@ -344,55 +238,16 @@ impl ProjectRedactionProfileV1 {
         self.validate()
     }
 
-    pub fn upsert_secret(
-        &mut self,
-        secret: ProjectRedactionSecretV1,
-        now_ms: i64,
-    ) -> Result<(), &'static str> {
-        secret.validate()?;
-        if self
-            .patterns
-            .iter()
-            .any(|p| p.name.eq_ignore_ascii_case(&secret.name))
-        {
-            return Err("rule_name_used_by_pattern");
-        }
-        if let Some(existing) = self
-            .secrets
-            .iter_mut()
-            .find(|s| s.name.eq_ignore_ascii_case(&secret.name))
-        {
-            *existing = secret;
-        } else {
-            if self.secrets.len() >= MAX_PROJECT_REDACTION_SECRETS_V1 {
-                return Err("too_many_secrets");
-            }
-            self.secrets.push(secret);
-        }
-        self.updated_at_ms = now_ms;
-        self.normalize();
-        self.validate()
-    }
-
     pub fn remove_rule(&mut self, name: &str, now_ms: i64) -> bool {
-        let before = self.patterns.len() + self.secrets.len();
+        let before = self.patterns.len();
         self.patterns
             .retain(|pattern| !pattern.name.eq_ignore_ascii_case(name));
-        self.secrets
-            .retain(|secret| !secret.name.eq_ignore_ascii_case(name));
-        let removed = self.patterns.len() + self.secrets.len() < before;
+        let removed = self.patterns.len() < before;
         if removed {
             self.updated_at_ms = now_ms;
         }
         removed
     }
-}
-
-/// Which kind of project profile entry matched a span of text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProjectRedactionMatchKindV1 {
-    Pattern,
-    Secret,
 }
 
 /// One matched byte range in input text from a project redaction profile.
@@ -401,7 +256,6 @@ pub enum ProjectRedactionMatchKindV1 {
 pub struct ProjectRedactionSpanV1 {
     pub start: usize,
     pub end: usize,
-    pub kind: ProjectRedactionMatchKindV1,
     pub rule_name: String,
     pub replacement: String,
 }
@@ -448,9 +302,6 @@ fn is_disallowed_line_char(ch: char) -> bool {
         )
 }
 
-/// Built-in redaction marker labels emitted by Dure's redaction engine.
-pub const BUILTIN_REDACTION_LABELS_V1: &[&str] = &["home-path", "email", "login", "host"];
-
 /// Whether `text` is shaped like a Dure redaction marker (`[redacted]` or
 /// `[redacted:<rule-name>]`).
 #[must_use]
@@ -492,15 +343,6 @@ pub fn contains_redacted_marker(text: &str) -> bool {
     false
 }
 
-/// Whether `text` is *exactly* one known Dure redaction marker (`[redacted]`,
-/// a built-in `[redacted:home-path|email|login|host]`, or `[redacted:<rule>]`
-/// for a rule present in `profile`).
-#[must_use]
-pub fn is_exact_known_marker(text: &str, profile: Option<&ProjectRedactionProfileV1>) -> bool {
-    let labels = profile.map(profile_rule_labels).unwrap_or_default();
-    redacted_marker_end_for(text, 0, &labels) == Some(text.len())
-}
-
 fn is_known_marker_label(label: &str, active_labels: &[&str]) -> bool {
     BUILTIN_REDACTION_LABELS_V1
         .iter()
@@ -510,9 +352,6 @@ fn is_known_marker_label(label: &str, active_labels: &[&str]) -> bool {
             .any(|known| label.eq_ignore_ascii_case(known))
 }
 
-/// If a known Dure redaction marker (`[redacted]`, a built-in `[redacted:<kind>]`,
-/// or `[redacted:<rule>]` for one of `active_labels`) begins at byte index `at`
-/// in `text`, returns its exclusive end byte index.
 fn redacted_marker_end_for(text: &str, at: usize, active_labels: &[&str]) -> Option<usize> {
     let rest = text.get(at..)?;
     if rest.starts_with("[redacted]") {
@@ -558,12 +397,16 @@ fn unmasked_segments_with_labels<'a>(
 }
 
 fn profile_rule_labels(profile: &ProjectRedactionProfileV1) -> Vec<&str> {
-    profile
-        .patterns
-        .iter()
-        .map(|p| p.name.as_str())
-        .chain(profile.secrets.iter().map(|s| s.name.as_str()))
-        .collect()
+    profile.patterns.iter().map(|p| p.name.as_str()).collect()
+}
+
+/// Whether `text` is *exactly* one known Dure redaction marker (`[redacted]`,
+/// a built-in `[redacted:home-path|email|login|host]`, or `[redacted:<rule>]`
+/// for a rule present in `profile`).
+#[must_use]
+pub fn is_exact_known_marker(text: &str, profile: Option<&ProjectRedactionProfileV1>) -> bool {
+    let labels = profile.map(profile_rule_labels).unwrap_or_default();
+    redacted_marker_end_for(text, 0, &labels) == Some(text.len())
 }
 
 /// Splits `text` into `(start_byte, segment)` slices excluding known Dure
@@ -579,49 +422,6 @@ pub fn unmasked_segments<'a>(
 ) -> Vec<(usize, &'a str)> {
     let labels = profile.map(profile_rule_labels).unwrap_or_default();
     unmasked_segments_with_labels(text, &labels)
-}
-
-/// Finds all matches of `profile`'s named secrets in `text`, preferring longer
-/// secret values first when secrets share a prefix.
-#[must_use]
-pub fn find_secret_spans(
-    text: &str,
-    profile: &ProjectRedactionProfileV1,
-) -> Vec<ProjectRedactionSpanV1> {
-    if profile.secrets.is_empty() || text.is_empty() {
-        return Vec::new();
-    }
-    let mut secrets: Vec<&ProjectRedactionSecretV1> = profile.secrets.iter().collect();
-    secrets.sort_by(|left, right| {
-        right
-            .value
-            .len()
-            .cmp(&left.value.len())
-            .then_with(|| left.name.cmp(&right.name))
-    });
-    let mut spans = Vec::new();
-    for (seg_offset, segment) in unmasked_segments(text, Some(profile)) {
-        for secret in &secrets {
-            if secret.value.is_empty() {
-                continue;
-            }
-            let replacement = secret.effective_replacement();
-            let mut from = 0;
-            while let Some(rel) = segment[from..].find(&secret.value) {
-                let start = seg_offset + from + rel;
-                let end = start + secret.value.len();
-                spans.push(ProjectRedactionSpanV1 {
-                    start,
-                    end,
-                    kind: ProjectRedactionMatchKindV1::Secret,
-                    rule_name: secret.name.clone(),
-                    replacement: replacement.clone(),
-                });
-                from += rel + secret.value.len();
-            }
-        }
-    }
-    spans
 }
 
 /// Finds all matches of `profile`'s custom patterns in `text`.
@@ -671,7 +471,6 @@ fn find_pattern_spans_in_segments(
                         spans.push(ProjectRedactionSpanV1 {
                             start: seg_offset + start,
                             end: seg_offset + end,
-                            kind: ProjectRedactionMatchKindV1::Pattern,
                             rule_name: pattern.name.clone(),
                             replacement: replacement.clone(),
                         });
@@ -687,7 +486,6 @@ fn find_pattern_spans_in_segments(
                         spans.push(ProjectRedactionSpanV1 {
                             start: seg_offset + start,
                             end: seg_offset + end,
-                            kind: ProjectRedactionMatchKindV1::Pattern,
                             rule_name: pattern.name.clone(),
                             replacement: replacement.clone(),
                         });
@@ -764,6 +562,14 @@ fn is_hangul(c: char) -> bool {
     matches!(c, '가'..='힣' | 'ㄱ'..='ㅣ')
 }
 
+fn chars_eq(a: char, b: char, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        a == b
+    } else {
+        chars_eq_ignore_case(a, b)
+    }
+}
+
 fn chars_eq_ignore_case(a: char, b: char) -> bool {
     if a.is_ascii() && b.is_ascii() {
         a.eq_ignore_ascii_case(&b)
@@ -772,6 +578,25 @@ fn chars_eq_ignore_case(a: char, b: char) -> bool {
     }
 }
 
+fn slice_eq(a: &[char], b: &[char], case_sensitive: bool) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(&x, &y)| chars_eq(x, y, case_sensitive))
+}
+
+fn is_boundary_sep(c: char) -> bool {
+    matches!(c, ':' | '/' | '\\')
+}
+
+/// Finds bounded wildcard matches inside `segment`.
+///
+/// Each token is collected into `Vec<char>` once (never re-allocated per
+/// separator). When a pattern carries separators (`:`, `/`, `\`) that lengthen
+/// the scanned token, leading and trailing literal anchors locate valid
+/// separator-delimited starts (e.g. `file:C:\corp\a`, `role:arn:aws:...`,
+/// `http://host/srv/tenant/a`) and ends (e.g. `https://db.corp.example/login`,
+/// `/srv/secret-project/file`) within a strictly linear per-token step budget.
 fn find_wildcard_in_segment(
     segment: &str,
     pattern: &str,
@@ -797,10 +622,22 @@ fn find_wildcard_in_segment(
     };
     let trim_leading_dot = !pattern.starts_with('.');
     let trim_trailing_dot = !pattern.ends_with('.');
-    let first_pat_char = pat_chars
-        .first()
-        .copied()
-        .filter(|c| !matches!(c, '*' | '?'));
+
+    let lead_len = pat_chars
+        .iter()
+        .take_while(|&&c| !matches!(c, '*' | '?'))
+        .count();
+    let lead_lit = &pat_chars[..lead_len];
+    let tail_len = pat_chars
+        .iter()
+        .rev()
+        .take_while(|&&c| !matches!(c, '*' | '?'))
+        .count();
+    let tail_lit = &pat_chars[pat_chars.len() - tail_len..];
+    let has_q_before_star = pat_chars
+        .iter()
+        .take_while(|&&c| c != '*')
+        .any(|&c| c == '?');
 
     let mut iter = segment.char_indices().peekable();
     while let Some((start, ch)) = iter.next() {
@@ -830,51 +667,115 @@ fn find_wildcard_in_segment(
         if tok_start >= tok_end {
             continue;
         }
+
         let token = &segment[tok_start..tok_end];
-        if glob_matches(&pat_chars, token, case_sensitive) {
+        let mut token_chars = Vec::new();
+        let mut offsets = Vec::new();
+        for (rel, c) in token.char_indices() {
+            offsets.push(tok_start + rel);
+            token_chars.push(c);
+        }
+        offsets.push(tok_end);
+        let tlen = token_chars.len();
+
+        // Fast path: whole token matches as-is.
+        if glob_matches_slice(&pat_chars, &token_chars, case_sensitive) {
             on_match(tok_start, tok_end);
-        } else if let Some(lead_ch) = first_pat_char {
-            // Handle prefixed paths/ARNs/URLs where a separator like `:` or `/`
-            // is part of the pattern's extra token characters, e.g.:
-            // `file:C:\corp\secret`, `role:arn:aws:iam::123:role/bot`,
-            // `http://host/srv/tenant/alpha`, `file:///srv/tenant/beta`.
-            let matches_lead = |c: char| {
-                if case_sensitive {
-                    c == lead_ch
-                } else {
-                    chars_eq_ignore_case(c, lead_ch)
+            continue;
+        }
+
+        // Only consider separator-bounded sub-spans when the pattern itself
+        // contains separators that could have glued adjacent URI/path parts
+        // onto this token.
+        if !extra_chars.iter().copied().any(is_boundary_sep) {
+            continue;
+        }
+
+        // Locate candidate start(s) anchored by `lead_lit` at 0 or a separator
+        // boundary, and the rightmost candidate end anchored by `tail_lit` at
+        // `tlen` or before a separator boundary.
+        let mut budget = tlen.saturating_mul(4).max(256);
+
+        let end_idx = if tail_lit.is_empty() {
+            tlen
+        } else {
+            let mut found_end = None;
+            let mut j = tlen;
+            while j >= tail_lit.len() {
+                if (j == tlen || is_boundary_sep(token_chars[j]))
+                    && slice_eq(
+                        &token_chars[j - tail_lit.len()..j],
+                        tail_lit,
+                        case_sensitive,
+                    )
+                {
+                    found_end = Some(j);
+                    break;
                 }
+                j -= 1;
+            }
+            let Some(found) = found_end else {
+                continue;
             };
-            let mut prev_sep = false;
-            for (rel, ch) in token.char_indices() {
-                if rel > 0 && ((lead_ch == '/' && ch == '/') || (prev_sep && matches_lead(ch))) {
-                    let candidate = &token[rel..];
-                    if glob_matches(&pat_chars, candidate, case_sensitive) {
-                        on_match(tok_start + rel, tok_end);
-                        break;
-                    }
-                }
-                prev_sep = matches!(ch, ':' | '/' | '\\');
+            found
+        };
+
+        if lead_lit.is_empty() {
+            if glob_matches_slice(&pat_chars, &token_chars[..end_idx], case_sensitive) {
+                on_match(offsets[0], offsets[end_idx]);
+            }
+            continue;
+        }
+
+        if end_idx < lead_lit.len() {
+            continue;
+        }
+        let lead_starts_with_slash = lead_lit[0] == '/';
+        let max_start = end_idx - lead_lit.len();
+        for i in 0..=max_start {
+            let at_boundary = i == 0
+                || (lead_starts_with_slash && token_chars[i] == '/')
+                || is_boundary_sep(token_chars[i - 1]);
+            if !at_boundary {
+                continue;
+            }
+            if !slice_eq(
+                &token_chars[i..i + lead_lit.len()],
+                lead_lit,
+                case_sensitive,
+            ) {
+                continue;
+            }
+            let candidate = &token_chars[i..end_idx];
+            if candidate.len() > budget {
+                break;
+            }
+            budget = budget.saturating_sub(candidate.len().max(1));
+            if glob_matches_slice(&pat_chars, candidate, case_sensitive) {
+                on_match(offsets[i], offsets[end_idx]);
+                break;
+            }
+            // Without `?` before `*`, if the first valid `lead_lit` start
+            // failed to match through `end_idx`, no later start can match
+            // unless `pattern` has no `*` at all (impossible for valid wildcards
+            // without `?`).
+            if !has_q_before_star {
+                break;
             }
         }
     }
 }
 
-/// Linear-time two-pointer glob matching: `*` matches 0+ chars, `?` matches 1.
-fn glob_matches(pattern: &[char], text: &str, case_sensitive: bool) -> bool {
-    let text: Vec<char> = text.chars().collect();
+/// Two-pointer glob matching over pre-decoded `&[char]` slices: `*` matches 0+
+/// chars, `?` matches 1. Runs in O(|pattern| + |text|) with zero allocations.
+fn glob_matches_slice(pattern: &[char], text: &[char], case_sensitive: bool) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let mut star_pi: Option<usize> = None;
     let mut star_ti = 0usize;
     while ti < text.len() {
         if pi < pattern.len()
             && (pattern[pi] == '?'
-                || (pattern[pi] != '*'
-                    && if case_sensitive {
-                        pattern[pi] == text[ti]
-                    } else {
-                        chars_eq_ignore_case(pattern[pi], text[ti])
-                    }))
+                || (pattern[pi] != '*' && chars_eq(pattern[pi], text[ti], case_sensitive)))
         {
             pi += 1;
             ti += 1;
@@ -916,40 +817,32 @@ mod tests {
             pattern: pat.into(),
             case_sensitive,
             replacement: None,
-        }
-    }
-
-    fn secret(name: &str, value: &str) -> ProjectRedactionSecretV1 {
-        ProjectRedactionSecretV1 {
-            name: name.into(),
-            value: value.into(),
-            replacement: None,
-            updated_at_ms: 1_700_000_000_000,
+            added_by: Some(ProjectRedactionRuleAuthorV1::Person),
         }
     }
 
     #[test]
-    fn debug_and_summary_never_expose_secret_values() {
-        let s = secret("webhook", "super-secret-token-9999");
-        let debug = format!("{s:?}");
-        assert!(!debug.contains("super-secret-token-9999"), "{debug}");
-        assert!(debug.contains("[redacted]"), "{debug}");
-
-        let mut profile = ProjectRedactionProfileV1::empty(project(), 100);
-        profile.upsert_secret(s, 200).unwrap();
-        let summary_json = serde_json::to_string(&profile.summary()).unwrap();
-        assert!(
-            !summary_json.contains("super-secret-token-9999"),
-            "{summary_json}"
-        );
-        assert!(
-            summary_json.contains("\"valueLength\":23"),
-            "{summary_json}"
-        );
+    fn older_profile_without_added_by_deserializes_cleanly() {
+        let json = r#"{
+            "schemaVersion": 1,
+            "projectId": "proj-alpha",
+            "patterns": [
+                {
+                    "name": "corp",
+                    "kind": "wildcard",
+                    "pattern": "*.corp.internal",
+                    "caseSensitive": false
+                }
+            ],
+            "updatedAtMs": 100
+        }"#;
+        let parsed: ProjectRedactionProfileV1 = serde_json::from_str(json).unwrap();
+        parsed.validate().unwrap();
+        assert_eq!(parsed.patterns[0].added_by, None);
     }
 
     #[test]
-    fn validation_rejects_short_wildcards_collisions_and_self_matching_replacements() {
+    fn validation_rejects_short_wildcards_cycles_embedded_markers_and_self_matches() {
         assert_eq!(
             pattern("wide", ProjectRedactionPatternKindV1::Wildcard, "*", false).validate(),
             Err("pattern_too_short")
@@ -978,7 +871,16 @@ mod tests {
             pattern("short", ProjectRedactionPatternKindV1::Literal, "ab", true).validate(),
             Err("pattern_too_short")
         );
-        assert_eq!(secret("tiny", "abc").validate(), Err("secret_too_short"));
+        assert_eq!(
+            pattern(
+                "emb",
+                ProjectRedactionPatternKindV1::Literal,
+                "foo[redacted]bar",
+                true
+            )
+            .validate(),
+            Err("invalid_pattern")
+        );
 
         let mut bad_replacement =
             pattern("host", ProjectRedactionPatternKindV1::Literal, "acme", true);
@@ -988,26 +890,21 @@ mod tests {
             Err("replacement_matches_pattern")
         );
 
+        // Cross-rule replacement cycle is rejected by profile validation.
         let mut profile = ProjectRedactionProfileV1::empty(project(), 10);
-        profile
-            .upsert_pattern(
-                pattern(
-                    "corp-host",
-                    ProjectRedactionPatternKindV1::Wildcard,
-                    "*.corp.internal",
-                    false,
-                ),
-                20,
-            )
-            .unwrap();
+        let mut p1 = pattern("p1", ProjectRedactionPatternKindV1::Literal, "aaaa", true);
+        p1.replacement = Some("bbbb".into());
+        profile.upsert_pattern(p1, 20).unwrap();
+        let mut p2 = pattern("p2", ProjectRedactionPatternKindV1::Literal, "bbbb", true);
+        p2.replacement = Some("cccc".into());
         assert_eq!(
-            profile.upsert_secret(secret("CORP-HOST", "secret-val-1"), 30),
-            Err("rule_name_used_by_pattern")
+            profile.upsert_pattern(p2, 30),
+            Err("replacement_matches_pattern")
         );
     }
 
     #[test]
-    fn wildcard_matches_hosts_ids_paths_and_arns_without_overmatching() {
+    fn wildcard_matches_hosts_urls_paths_and_arns_without_missing_suffixes() {
         let host_pat = pattern(
             "corp-host",
             ProjectRedactionPatternKindV1::Wildcard,
@@ -1026,97 +923,62 @@ mod tests {
             ]
         );
 
+        // URL wildcard without trailing `*` still matches URLs that have paths.
+        let url_host_pat = pattern(
+            "corp-url",
+            ProjectRedactionPatternKindV1::Wildcard,
+            "https://*.corp.example",
+            false,
+        );
+        let url_text = "Open https://db.corp.example/login and https://api.corp.example";
+        let url_spans = find_pattern_spans(url_text, &url_host_pat);
+        assert_eq!(
+            url_spans
+                .iter()
+                .map(|s| &url_text[s.start..s.end])
+                .collect::<Vec<_>>(),
+            vec!["https://db.corp.example", "https://api.corp.example"]
+        );
+
+        // Suffix-anchored path wildcard matches parent segments of deeper paths.
+        let dir_pat = pattern(
+            "secret-dir",
+            ProjectRedactionPatternKindV1::Wildcard,
+            "*/secret-project",
+            true,
+        );
+        let dir_text = "Read /srv/secret-project/file.txt now";
+        let dir_spans = find_pattern_spans(dir_text, &dir_pat);
+        assert_eq!(
+            dir_spans
+                .iter()
+                .map(|s| &dir_text[s.start..s.end])
+                .collect::<Vec<_>>(),
+            vec!["/srv/secret-project"]
+        );
+
+        // Prefix-anchored path wildcard matches prefixed URLs and files.
         let path_pat = pattern(
             "tenant-path",
             ProjectRedactionPatternKindV1::Wildcard,
             "/srv/tenant/*",
             true,
         );
-        let path_text = "DIR=/srv/tenant/alpha/data and file:///srv/tenant/beta/out.log.";
+        let path_text = "DIR=/srv/tenant/alpha/data file:///srv/tenant/beta/out.log http://host/srv/tenant/gamma";
         let path_spans = find_pattern_spans(path_text, &path_pat);
-        let path_matched: Vec<&str> = path_spans
-            .iter()
-            .map(|s| &path_text[s.start..s.end])
-            .collect();
         assert_eq!(
-            path_matched,
-            vec!["/srv/tenant/alpha/data", "/srv/tenant/beta/out.log"]
-        );
-
-        let arn_pat = pattern(
-            "aws-role",
-            ProjectRedactionPatternKindV1::Wildcard,
-            "arn:aws:iam::*:role/*",
-            true,
-        );
-        let arn_text = "assumed arn:aws:iam::123456789012:role/deploy-bot ok";
-        let arn_spans = find_pattern_spans(arn_text, &arn_pat);
-        assert_eq!(
-            arn_spans
+            path_spans
                 .iter()
-                .map(|s| &arn_text[s.start..s.end])
+                .map(|s| &path_text[s.start..s.end])
                 .collect::<Vec<_>>(),
-            vec!["arn:aws:iam::123456789012:role/deploy-bot"]
-        );
-    }
-
-    #[test]
-    fn existing_redacted_markers_are_skipped_and_pathological_globs_stay_fast() {
-        let pat = pattern(
-            "acct",
-            ProjectRedactionPatternKindV1::Literal,
-            "acct",
-            false,
-        );
-        // Include multibyte UTF-8 text crossing the 65-byte marker scan window.
-        let text = format!(
-            "keep [redacted:acct] {} mask acct-99 and spoof [redacted:acct-secret]",
-            "가".repeat(30)
-        );
-        let spans = find_pattern_spans(&text, &pat);
-        assert_eq!(spans.len(), 2, "{spans:?}");
-        assert_eq!(&text[spans[0].start..spans[0].end], "acct");
-        assert!(spans[0].start > text.find("mask").unwrap());
-        // Unknown marker label `[redacted:acct-secret]` is NOT skipped.
-        assert!(spans[1].start > text.find("spoof").unwrap());
-
-        // Pathological backtracking input that explodes naive recursive globs.
-        let evil_pat: Vec<char> = "*a*a*a*a*a*a*a*b".chars().collect();
-        let evil_text = format!("{}c", "a".repeat(200));
-        assert!(!glob_matches(&evil_pat, &evil_text, true));
-    }
-
-    #[test]
-    fn rejects_cross_rule_cycles_embedded_markers_and_matches_prefixed_paths_and_unicode_folds() {
-        // Embedded redaction marker inside pattern/secret is rejected.
-        assert_eq!(
-            pattern(
-                "emb",
-                ProjectRedactionPatternKindV1::Literal,
-                "foo[redacted]bar",
-                true
-            )
-            .validate(),
-            Err("invalid_pattern")
-        );
-        assert_eq!(
-            secret("emb-sec", "tok[redacted:x]val").validate(),
-            Err("invalid_secret_value")
+            vec![
+                "/srv/tenant/alpha/data",
+                "/srv/tenant/beta/out.log",
+                "/srv/tenant/gamma"
+            ]
         );
 
-        // Cross-rule replacement cycle is rejected by profile validation.
-        let mut profile = ProjectRedactionProfileV1::empty(project(), 10);
-        let mut s1 = secret("s1", "aaaa");
-        s1.replacement = Some("bbbb".into());
-        profile.upsert_secret(s1, 20).unwrap();
-        let mut p1 = pattern("p1", ProjectRedactionPatternKindV1::Literal, "bbbb", true);
-        p1.replacement = Some("cccc".into());
-        assert_eq!(
-            profile.upsert_pattern(p1, 30),
-            Err("replacement_matches_pattern")
-        );
-
-        // Prefixed Windows paths, ARNs, and HTTP URL paths match cleanly.
+        // Prefixed Windows paths and ARNs match cleanly.
         let win_pat = pattern(
             "win-dir",
             ProjectRedactionPatternKindV1::Wildcard,
@@ -1134,35 +996,19 @@ mod tests {
         );
 
         let arn_pat = pattern(
-            "arn",
+            "aws-role",
             ProjectRedactionPatternKindV1::Wildcard,
             "arn:aws:iam::*:role/*",
             true,
         );
-        let arn_text = "role:arn:aws:iam::123456789012:role/bot ok";
+        let arn_text = "role:arn:aws:iam::123456789012:role/deploy-bot ok";
         let arn_spans = find_pattern_spans(arn_text, &arn_pat);
         assert_eq!(
             arn_spans
                 .iter()
                 .map(|s| &arn_text[s.start..s.end])
                 .collect::<Vec<_>>(),
-            vec!["arn:aws:iam::123456789012:role/bot"]
-        );
-
-        let url_pat = pattern(
-            "tenant",
-            ProjectRedactionPatternKindV1::Wildcard,
-            "/srv/tenant/*",
-            true,
-        );
-        let url_text = "GET http://host/srv/tenant/alpha/data ok";
-        let url_spans = find_pattern_spans(url_text, &url_pat);
-        assert_eq!(
-            url_spans
-                .iter()
-                .map(|s| &url_text[s.start..s.end])
-                .collect::<Vec<_>>(),
-            vec!["/srv/tenant/alpha/data"]
+            vec!["arn:aws:iam::123456789012:role/deploy-bot"]
         );
 
         // Non-ASCII case-insensitive match when UTF-8 byte lengths differ (Ⱥ = 2B, ⱥ = 3B).
@@ -1171,5 +1017,53 @@ mod tests {
         let uni_spans = find_pattern_spans(uni_text, &uni_pat);
         assert_eq!(uni_spans.len(), 1);
         assert_eq!(&uni_text[uni_spans[0].start..uni_spans[0].end], "ȺȺȺ");
+    }
+
+    #[test]
+    fn existing_redacted_markers_are_skipped_and_adversarial_slash_inputs_stay_bounded() {
+        let pat = pattern(
+            "acct",
+            ProjectRedactionPatternKindV1::Literal,
+            "acct",
+            false,
+        );
+        let text = format!(
+            "keep [redacted:acct] {} mask acct-99 and spoof [redacted:acct-secret]",
+            "가".repeat(30)
+        );
+        let spans = find_pattern_spans(&text, &pat);
+        assert_eq!(spans.len(), 2, "{spans:?}");
+        assert!(spans[0].start > text.find("mask").unwrap());
+        assert!(spans[1].start > text.find("spoof").unwrap());
+
+        // Pathological backtracking input.
+        let evil_pat: Vec<char> = "*a*a*a*a*a*a*a*b".chars().collect();
+        let evil_text: Vec<char> = format!("{}c", "a".repeat(200)).chars().collect();
+        assert!(!glob_matches_slice(&evil_pat, &evil_text, true));
+
+        // Adversarial many-slash inputs must finish well under a second (no O(n^2)).
+        let slash_pat = pattern(
+            "slash-path",
+            ProjectRedactionPatternKindV1::Wildcard,
+            "/srv/tenant/*",
+            true,
+        );
+        let many_slashes = format!("{}x", "/".repeat(50_000));
+        let start = std::time::Instant::now();
+        assert!(find_pattern_spans(&many_slashes, &slash_pat).is_empty());
+
+        let repeat_pat = pattern(
+            "repeat-q",
+            ProjectRedactionPatternKindV1::Wildcard,
+            "/a?b*zzz",
+            true,
+        );
+        let many_repeats = "/a".repeat(25_000);
+        assert!(find_pattern_spans(&many_repeats, &repeat_pat).is_empty());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "adversarial slash scan took {:?}",
+            start.elapsed()
+        );
     }
 }

@@ -103,7 +103,8 @@ export function parseRunsOptions(args) {
   // A conversation resume starts a new Agent, so the project selects where;
   // every other resume keeps its original workspace.
   if (positionals[0] !== "move" && values.conversation === undefined) assertNoConversationProjectOptions({ ...values,
-    projectSpecified: Object.hasOwn(values, "project"), pathSpecified: Object.hasOwn(values, "path") });
+    projectSpecified: Object.hasOwn(values, "project") && !(positionals[0] === "show" && values.redact),
+    pathSpecified: Object.hasOwn(values, "path") });
   if (values.conversation === undefined && (values.agent !== undefined || values["new-agent"])) throw unreadable();
   return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: checkedIdempotencyKey(values["idempotency-key"]), rest: positionals,
     noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), stopProcesses: values["stop-processes"], shareConversations: values["share-conversations"],
@@ -189,7 +190,7 @@ export async function collectRunsCommand({
       (action === "rename" && !opts.rest[2].trim()) ||
       (action !== "list" && !SELECTOR.test(selector)) ||
       (opts.cursor !== undefined && (action !== "list" || !isDureDomainIdV1(opts.cursor))) ||
-      (opts.redact && (action !== "show" || opts.json)) ||
+      (opts.redact && (action !== "show" || opts.json || (opts.project !== undefined && !SELECTOR.test(opts.project)))) ||
       (action === "open" ? !opts.space : opts.space !== undefined) ||
       (opts.confirmRestart && !["resume", "switch-account", "move"].includes(action)) ||
       (opts.permissionOverride !== undefined && (action !== "resume" || !isPermissionOverride(opts.permissionOverride))) ||

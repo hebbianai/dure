@@ -11,10 +11,7 @@ use std::process::Stdio;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use dure_app::{
-    ProjectIdV1, ProjectRedactionProfileV1, find_all_pattern_spans, find_secret_spans,
-    unmasked_segments,
-};
+use dure_app::{ProjectIdV1, ProjectRedactionProfileV1, find_all_pattern_spans, unmasked_segments};
 use serde::Serialize;
 use serde_json::json;
 use tokio::io::AsyncWriteExt as _;
@@ -95,9 +92,8 @@ fn candidates<'a>(
         out[start..].sort_by_key(|(_, s)| s.map(|v| v.as_ptr()));
     }
     if let Some(profile) = profile {
-        let mut profile_lines: Vec<usize> = find_secret_spans(text, profile)
+        let mut profile_lines: Vec<usize> = find_all_pattern_spans(text, profile)
             .into_iter()
-            .chain(find_all_pattern_spans(text, profile))
             .map(|span| line_number_at(text, span.start))
             .collect();
         profile_lines.sort_unstable();
@@ -310,33 +306,54 @@ impl Checked {
     }
 }
 
+#[derive(Default)]
+struct CleanState {
+    revision: u64,
+    entries: VecDeque<(Checked, Instant)>,
+}
+
 /// What the check before a start found clean. The start itself has to decide
 /// the same: Git may answer the first time and be too slow the second, and the
 /// person would read a refusal of a task that Dure sent to the cloud itself.
+/// Tracks a revision bumped on every [`Clean::forget`] so an in-flight check
+/// that started before a profile update can never store a stale clean entry.
 #[derive(Default)]
-pub(crate) struct Clean(Mutex<VecDeque<(Checked, Instant)>>);
+pub(crate) struct Clean(Mutex<CleanState>);
 
 impl Clean {
-    fn keep(&self, checked: Checked) {
-        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|(other, at)| *other != checked && at.elapsed() < CLEAN_FOR);
-        if kept.len() == 32 {
-            kept.pop_front();
+    pub(crate) fn revision(&self) -> u64 {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .revision
+    }
+
+    fn keep_if_revision(&self, checked: Checked, expected_revision: u64) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.revision != expected_revision {
+            return;
         }
-        kept.push_back((checked, Instant::now()));
+        state
+            .entries
+            .retain(|(other, at)| *other != checked && at.elapsed() < CLEAN_FOR);
+        if state.entries.len() == 32 {
+            state.entries.pop_front();
+        }
+        state.entries.push_back((checked, Instant::now()));
     }
 
     fn holds(&self, checked: &Checked) -> bool {
-        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.iter()
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .entries
+            .iter()
             .any(|(other, at)| other == checked && at.elapsed() < CLEAN_FOR)
     }
 
     pub(crate) fn forget(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.entries.clear();
+        state.revision = state.revision.wrapping_add(1);
     }
 }
 
@@ -351,6 +368,7 @@ pub(crate) async fn first_check(
     provider: &str,
     text: &str,
 ) -> Result<Vec<Finding>, BackendDispatchError> {
+    let revision = state.cloud_tasks.revision();
     let project_id = project.and_then(project_id_of);
     let found = check(
         state,
@@ -366,7 +384,7 @@ pub(crate) async fn first_check(
         let digest = dure_app::AgentSpawnPromptDigestV1::sha256(text);
         state
             .cloud_tasks
-            .keep(Checked::new(digest, provider, project));
+            .keep_if_revision(Checked::new(digest, provider, project), revision);
     }
     Ok(found)
 }

@@ -1,6 +1,6 @@
-// Shared CLI redaction application, PEM-safe chunking + boundary-seam pass,
-// bounded strict-UTF-8 file/stdin readers, and fail-closed project resolution
-// for `dure redact` and `--redact` output flags (#5696).
+// Shared CLI redaction application, KeyBlock-safe chunking with raw-text
+// border checks, bounded strict-UTF-8 file/stdin readers, and fail-closed
+// local-only project resolution for `dure redact` and `--redact` (#5696).
 
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
@@ -26,12 +26,17 @@ export const MAX_CLI_REDACT_INPUT_BYTES = 2 * 1024 * 1024;
  * within the 2 MiB backend response frame. */
 const MAX_CHUNK_JSON_BYTES = 48 * 1024;
 const MAX_APPLY_RESPONSE_BYTES = 2 * 1024 * 1024;
-/** Overlap window bytes taken from each side of a chunk boundary for the
- * seam-redaction pass (catches multi-line secrets up to 4 KiB and split tokens
- * or PEM blocks that straddle a chunk boundary). */
-const SEAM_SIDE_BYTES = 8 * 1024;
+/** Maximum raw bytes checked from each side of a chunk boundary. */
+const BORDER_SIDE_BYTES = 4 * 1024;
+/** Matches `dure_team::redact::MAX_LABEL`. */
+const MAX_KEY_BLOCK_LABEL_BYTES = 64;
+const KEY_BLOCK_PREFIX = "-----BEGIN ";
+const REDACTED_MARKER = "[redacted]";
 
 const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true });
+
+export const LOCAL_REDACTION_ONLY_MESSAGE =
+  "Text is never sent to another computer to be redacted. Run redaction on this computer (or run --redact on that server directly so output is redacted there first).";
 
 const { backendErrorReport } = backendCommandErrorReports({
   schemaVersion: SCHEMA_VERSION,
@@ -64,7 +69,6 @@ function parseApplyPayload(value) {
     "privateHost",
     "secret",
     "projectPattern",
-    "projectSecret",
   ];
   const counts = {};
   for (const key of keys) {
@@ -85,20 +89,57 @@ function jsonEncodedContentBytes(piece) {
   return Buffer.byteLength(JSON.stringify(piece), "utf8") - 2;
 }
 
+export function assertLocalRedactionBackend(backend, fail) {
+  if (backend?.profile && backend.profile.transport?.kind !== "local") {
+    fail(LOCAL_REDACTION_ONLY_MESSAGE);
+  }
+}
+
+/** Matches `dure_team::redact::Find::KeyBlock` opening headers:
+ * `-----BEGIN <label containing PRIVATE KEY (<= 64 UTF-8 bytes, no newline)>-----`.
+ * Returns `{ start, end, header }` or `null`. */
+export function findKeyBlockHeader(text, fromIndex = 0) {
+  let at = fromIndex;
+  for (;;) {
+    const begin = text.indexOf(KEY_BLOCK_PREFIX, at);
+    if (begin === -1) return null;
+    const from = begin + KEY_BLOCK_PREFIX.length;
+    const close = text.indexOf("-----", from);
+    if (close !== -1) {
+      const label = text.slice(from, close);
+      if (
+        !label.includes("\n") &&
+        Buffer.byteLength(label, "utf8") <= MAX_KEY_BLOCK_LABEL_BYTES &&
+        label.includes("PRIVATE KEY")
+      ) {
+        const end = close + 5;
+        return { start: begin, end, header: text.slice(begin, end) };
+      }
+    }
+    at = from;
+  }
+}
+
+function findKeyBlockEnd(text, fromIndex) {
+  const endTag = text.indexOf("-----END ", fromIndex);
+  if (endTag === -1) return text.length;
+  const close = text.indexOf("-----", endTag + 9);
+  return close === -1 ? text.length : close + 5;
+}
+
 /** Splits an oversized single line into pieces <= `maxJsonBytes`, preferring
  * whitespace/delimiter boundaries over mid-token splits. */
 function splitOversizedLine(line, maxJsonBytes) {
   const pieces = [];
   let start = 0;
   while (start < line.length) {
-    // Accumulate tokens separated by whitespace or common structural delimiters.
     let piece = "";
     let pieceBytes = 2;
     let cursor = start;
     while (cursor < line.length) {
       let next = cursor;
       while (next < line.length && !/[\s,;|]/.test(line[next])) next += 1;
-      if (next < line.length) next += 1; // include delimiter
+      if (next < line.length) next += 1;
       const seg = line.slice(cursor, next);
       const segBytes = jsonEncodedContentBytes(seg);
       if (piece.length > 0 && pieceBytes + segBytes > maxJsonBytes) break;
@@ -108,7 +149,6 @@ function splitOversizedLine(line, maxJsonBytes) {
         cursor = next;
         continue;
       }
-      // Single delimiter-free token larger than maxJsonBytes: split on code points.
       for (const ch of seg) {
         const chBytes = jsonEncodedContentBytes(ch);
         if (piece.length > 0 && pieceBytes + chBytes > maxJsonBytes) {
@@ -128,91 +168,128 @@ function splitOversizedLine(line, maxJsonBytes) {
   return pieces;
 }
 
-/** Groups lines into logical units, keeping PEM private key blocks together
- * whenever they fit within `maxJsonBytes`. */
-function logicalUnits(text, maxJsonBytes) {
-  const lines = [];
-  let start = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === "\n") {
-      lines.push(text.slice(start, i + 1));
-      start = i + 1;
-    }
-  }
-  if (start < text.length) lines.push(text.slice(start));
-
-  const units = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (line.includes("-----BEGIN ") && line.includes("PRIVATE KEY-----")) {
-      let block = line;
-      let blockBytes = 2 + jsonEncodedContentBytes(line);
-      let j = i + 1;
-      let closed = false;
-      while (j < lines.length) {
-        const nextBytes = jsonEncodedContentBytes(lines[j]);
-        if (blockBytes + nextBytes > maxJsonBytes) break;
-        block += lines[j];
-        blockBytes += nextBytes;
-        if (lines[j].includes("-----END ")) {
-          closed = true;
-          j += 1;
-          break;
-        }
-        j += 1;
-      }
-      if (closed || blockBytes <= maxJsonBytes) {
-        units.push(block);
-        i = j - 1;
-        continue;
-      }
-    }
-    units.push(line);
-  }
-  return units;
+/** Splits `text` into chunks whose JSON-encoded representation stays under
+ * `maxJsonBytes`, keeping private key blocks (`-----BEGIN ...PRIVATE KEY...-----`
+ * through `-----END ...-----`, including PGP PRIVATE KEY BLOCK) intact whenever
+ * they fit. Key blocks larger than `maxJsonBytes` (or unclosed across chunks)
+ * carry `continuationHeader` on continuation chunks so the backend redacts the
+ * entire block without leaking its tail. */
+export function chunkTextForRedaction(text, maxJsonBytes = MAX_CHUNK_JSON_BYTES) {
+  return chunkPlanForRedaction(text, maxJsonBytes).map((entry) => entry.text);
 }
 
-/** Splits `text` into chunks whose JSON-encoded representation stays under
- * `maxJsonBytes`, preserving line and PEM block boundaries whenever possible. */
-export function chunkTextForRedaction(text, maxJsonBytes = MAX_CHUNK_JSON_BYTES) {
-  if (text.length === 0) return [""];
-  if (Buffer.byteLength(JSON.stringify(text), "utf8") <= maxJsonBytes) return [text];
+function splitLines(text) {
+  const lines = [];
+  let lineStart = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === "\n") {
+      lines.push(text.slice(lineStart, i + 1));
+      lineStart = i + 1;
+    }
+  }
+  if (lineStart < text.length) lines.push(text.slice(lineStart));
+  return lines;
+}
+
+function chunkPlanForRedaction(text, maxJsonBytes = MAX_CHUNK_JSON_BYTES) {
+  if (text.length === 0) return [{ text: "" }];
+  if (Buffer.byteLength(JSON.stringify(text), "utf8") <= maxJsonBytes) return [{ text }];
+
   const chunks = [];
   let current = "";
-  let currentBytes = 2; // surrounding quotes
-  const pushPiece = (piece) => {
-    const pieceBytes = jsonEncodedContentBytes(piece);
-    if (current.length > 0 && currentBytes + pieceBytes > maxJsonBytes) {
-      chunks.push(current);
+  let currentBytes = 2;
+  const flush = () => {
+    if (current.length > 0) {
+      chunks.push({ text: current });
       current = "";
       currentBytes = 2;
     }
-    if (2 + pieceBytes <= maxJsonBytes) {
-      current += piece;
-      currentBytes += pieceBytes;
-      return;
-    }
-    for (const sub of splitOversizedLine(piece, maxJsonBytes)) {
-      const subBytes = jsonEncodedContentBytes(sub);
-      if (current.length > 0 && currentBytes + subBytes > maxJsonBytes) {
-        chunks.push(current);
-        current = "";
-        currentBytes = 2;
+  };
+  const pushPlain = (plainText) => {
+    for (const line of splitLines(plainText)) {
+      const lineBytes = jsonEncodedContentBytes(line);
+      if (current.length > 0 && currentBytes + lineBytes > maxJsonBytes) flush();
+      if (2 + lineBytes <= maxJsonBytes) {
+        current += line;
+        currentBytes += lineBytes;
+        continue;
       }
-      current += sub;
-      currentBytes += subBytes;
+      for (const sub of splitOversizedLine(line, maxJsonBytes)) {
+        const subBytes = jsonEncodedContentBytes(sub);
+        if (current.length > 0 && currentBytes + subBytes > maxJsonBytes) flush();
+        current += sub;
+        currentBytes += subBytes;
+      }
     }
   };
-  for (const unit of logicalUnits(text, maxJsonBytes)) {
-    pushPiece(unit);
+
+  let cursor = 0;
+  while (cursor < text.length) {
+    const found = findKeyBlockHeader(text, cursor);
+    if (!found) {
+      pushPlain(text.slice(cursor));
+      break;
+    }
+    if (found.start > cursor) {
+      pushPlain(text.slice(cursor, found.start));
+    }
+    const blockEnd = findKeyBlockEnd(text, found.end);
+    const wholeBlock = text.slice(found.start, blockEnd);
+    const wholeBytes = jsonEncodedContentBytes(wholeBlock);
+    if (2 + wholeBytes <= maxJsonBytes) {
+      if (current.length > 0 && currentBytes + wholeBytes > maxJsonBytes) flush();
+      current += wholeBlock;
+      currentBytes += wholeBytes;
+      cursor = blockEnd;
+      continue;
+    }
+    // Oversized or unclosed key block (> maxJsonBytes): flush prior text, then
+    // split ONLY the key block across chunks while tagging continuation chunks
+    // with the exact opening header so the backend redacts every part cleanly.
+    flush();
+    const headerPrefix = `${found.header}\n`;
+    const headerOverhead = jsonEncodedContentBytes(headerPrefix);
+    const contLimit = Math.max(64, maxJsonBytes - headerOverhead);
+    let blockCurrent = "";
+    let blockBytes = 2;
+    let firstPart = true;
+    const flushBlockPart = () => {
+      if (blockCurrent.length === 0) return;
+      chunks.push(
+        firstPart
+          ? { text: blockCurrent, isKeyBlockPart: true }
+          : { text: blockCurrent, isKeyBlockPart: true, continuationHeader: headerPrefix },
+      );
+      blockCurrent = "";
+      blockBytes = 2;
+      firstPart = false;
+    };
+    for (const blockLine of splitLines(wholeBlock)) {
+      const limit = firstPart ? maxJsonBytes : contLimit;
+      const pieces =
+        2 + jsonEncodedContentBytes(blockLine) <= limit
+          ? [blockLine]
+          : splitOversizedLine(blockLine, limit);
+      for (const piece of pieces) {
+        const pieceBytes = jsonEncodedContentBytes(piece);
+        const curLimit = firstPart ? maxJsonBytes : contLimit;
+        if (blockCurrent.length > 0 && blockBytes + pieceBytes > curLimit) {
+          flushBlockPart();
+        }
+        blockCurrent += piece;
+        blockBytes += pieceBytes;
+      }
+    }
+    flushBlockPart();
+    cursor = blockEnd;
   }
-  if (current.length > 0) chunks.push(current);
+  flush();
   return chunks;
 }
 
-/** Slices at most `maxBytes` UTF-8 bytes from the end of `str` without
- * splitting surrogate pairs or cutting inside a `[redacted...]` marker. */
-function tailSlice(str, maxBytes) {
+/** Slices at most `maxBytes` UTF-8 bytes from the end of raw `str` without
+ * splitting surrogate pairs. */
+function rawTailSlice(str, maxBytes) {
   if (Buffer.byteLength(str, "utf8") <= maxBytes) return { prefix: "", tail: str };
   let bytes = 0;
   let cut = str.length;
@@ -232,18 +309,12 @@ function tailSlice(str, maxBytes) {
     bytes += chBytes;
     cut = stepStart;
   }
-  // Avoid cutting inside a `[redacted...]` marker if one straddles `cut`.
-  const open = str.lastIndexOf("[redacted", cut);
-  if (open !== -1 && open < cut) {
-    const close = str.indexOf("]", open);
-    if (close >= cut) cut = close + 1;
-  }
   return { prefix: str.slice(0, cut), tail: str.slice(cut) };
 }
 
-/** Slices at most `maxBytes` UTF-8 bytes from the start of `str` without
- * splitting surrogate pairs or cutting inside a `[redacted...]` marker. */
-function headSlice(str, maxBytes) {
+/** Slices at most `maxBytes` UTF-8 bytes from the start of raw `str` without
+ * splitting surrogate pairs. */
+function rawHeadSlice(str, maxBytes) {
   if (Buffer.byteLength(str, "utf8") <= maxBytes) return { head: str, suffix: "" };
   let bytes = 0;
   let cut = 0;
@@ -263,17 +334,10 @@ function headSlice(str, maxBytes) {
     bytes += chBytes;
     cut = stepEnd;
   }
-  // Avoid cutting inside a `[redacted...]` marker if one straddles `cut`.
-  const open = str.lastIndexOf("[redacted", cut);
-  if (open !== -1 && open < cut) {
-    const close = str.indexOf("]", open);
-    if (close >= cut) cut = open;
-  }
   return { head: str.slice(0, cut), suffix: str.slice(cut) };
 }
 
-/** Fail-closed project selector lookup via `projects.list` + `selectProject`.
- * Never silently swallows `projects.list` failures. */
+/** Fail-closed project selector lookup via `projects.list` + `selectProject`. */
 export async function resolveProjectSelectorStrict(
   typed,
   { backend, requestBackend = performBackendProfileRequest } = {},
@@ -281,7 +345,7 @@ export async function resolveProjectSelectorStrict(
   if (typeof typed !== "string" || typed === "") {
     return {
       error: {
-        code: "redact_request_invalid",
+        code: "backend_projects_request_invalid",
         message: "Project selector cannot be empty.",
       },
     };
@@ -292,26 +356,25 @@ export async function resolveProjectSelectorStrict(
     if (!isDureSlugV1(typed)) {
       return {
         error: {
-          code: "redact_request_invalid",
+          code: "backend_projects_request_invalid",
           message: `${JSON.stringify(typed)} is not a project ID (${DURE_SLUG_RULE}).`,
         },
       };
     }
-    return { projectId: typed, matchedRegistered: false };
+    return { projectId: typed, matchedRegistered: false, listChecked: false };
   }
   const listing = await listProjects({ backend, requestBackend });
-  if (listing.error) {
-    return { error: listing.error };
-  }
+  if (listing.error) return { error: listing.error };
   const selected = selectProject(listing.projects ?? [], typed);
   if (selected.error) return { error: selected.error };
   const matchedRegistered = (listing.projects ?? []).some((p) => p.id === selected.projectId);
-  return { projectId: selected.projectId, matchedRegistered };
+  return { projectId: selected.projectId, matchedRegistered, listChecked: true };
 }
 
-/** Resolves an optional project ID for redaction from `--project`, `--path`,
- * or current directory. Fails closed on backend/transport errors; returns
- * `{ projectId: undefined }` only when no project legitimately applies. */
+/** Resolves an optional project ID for `dure redact` from `--project`,
+ * `--path`, or current directory. Fails closed on backend/transport errors;
+ * returns `{ projectId: undefined, unregisteredCwd: true }` when `cwd` is
+ * outside any registered project so the caller can inform the user on stderr. */
 export async function resolveOptionalProjectId({
   project,
   path,
@@ -322,26 +385,35 @@ export async function resolveOptionalProjectId({
   deadlineMs = DEFAULT_DEADLINE_MS,
   requestBackend = performBackendProfileRequest,
 } = {}) {
-  if (noProject) return { projectId: undefined };
+  if (noProject) return { projectId: undefined, unregisteredCwd: false };
   if (project !== undefined && path !== undefined) {
-    return { error: { code: "redact_request_invalid", message: "Give --project or --path, not both." } };
+    return {
+      error: {
+        code: "backend_projects_request_invalid",
+        message: "Give --project or --path, not both.",
+      },
+    };
   }
   if (project !== undefined) {
     const resolved = await resolveProjectSelectorStrict(project, { backend, requestBackend });
     if (resolved.error) return { error: resolved.error };
+    if (resolved.listChecked && !resolved.matchedRegistered) {
+      return {
+        error: {
+          code: "backend_project_not_found",
+          message: `No registered project matches ${JSON.stringify(project)}. Run \`dure projects list\` to see registered projects.`,
+        },
+      };
+    }
     if (!isDureSlugV1(resolved.projectId)) {
       return {
         error: {
-          code: "redact_request_invalid",
+          code: "backend_projects_request_invalid",
           message: `${JSON.stringify(project)} is not a project ID (${DURE_SLUG_RULE}), and no project of that name was found.`,
         },
       };
     }
-    return { projectId: resolved.projectId };
-  }
-  if (path === undefined && backend?.profile?.transport?.kind === "ssh") {
-    // Local cwd does not belong to a remote SSH backend's filesystem.
-    return { projectId: undefined };
+    return { projectId: resolved.projectId, unregisteredCwd: false };
   }
   const caps = backend?.profile?.expected?.capabilities;
   const canResolve = !Array.isArray(caps) || caps.includes("projects.resolve");
@@ -354,11 +426,9 @@ export async function resolveOptionalProjectId({
         },
       };
     }
-    return { projectId: undefined };
+    return { projectId: undefined, unregisteredCwd: path === undefined };
   }
-  const targetPath = path !== undefined
-    ? (backend?.profile?.transport?.kind === "ssh" ? path : resolvePath(cwd, path))
-    : cwd;
+  const targetPath = path !== undefined ? resolvePath(cwd, path) : cwd;
   try {
     const response = await requestBackend(
       backend.profile,
@@ -371,21 +441,21 @@ export async function resolveOptionalProjectId({
     );
     const resolvedId = response?.result?.project?.id;
     if (typeof resolvedId === "string" && isDureSlugV1(resolvedId)) {
-      return { projectId: resolvedId };
+      return { projectId: resolvedId, unregisteredCwd: false };
     }
     if (path !== undefined && !allowUnregisteredPath) {
       return {
         error: {
-          code: "backend_project_unknown",
+          code: "backend_project_not_found",
           message: `No registered project contains ${targetPath}. Register it with \`dure projects register\` or pass --project.`,
         },
       };
     }
-    return { projectId: undefined };
+    return { projectId: undefined, unregisteredCwd: path === undefined };
   } catch (error) {
     return {
       error: {
-        code: error?.details?.code ?? error?.code ?? "redact_project_resolve_failed",
+        code: error?.details?.code ?? error?.code ?? "backend_projects_request_invalid",
         message: error?.details?.remoteMessage ?? error?.message ?? "Could not resolve project path.",
       },
     };
@@ -393,7 +463,8 @@ export async function resolveOptionalProjectId({
 }
 
 /** Applies Dure's built-in private-detail & secret rules plus an optional
- * project redaction profile via the selected backend. */
+ * project redaction profile via this computer's local backend. Never sends
+ * text to another computer over SSH. */
 export async function applyRedaction({
   text,
   projectId,
@@ -402,20 +473,23 @@ export async function applyRedaction({
   requestBackend = performBackendProfileRequest,
   verbose = false,
   maxChunkJsonBytes = MAX_CHUNK_JSON_BYTES,
-  seamSideBytes = SEAM_SIDE_BYTES,
+  borderSideBytes = BORDER_SIDE_BYTES,
 } = {}) {
   const startedAt = Date.now();
   if (typeof text !== "string") {
     return {
       ok: false,
-      error: { code: "redact_request_invalid", message: "Redaction input must be UTF-8 text." },
+      error: {
+        code: "backend_projects_request_invalid",
+        message: "Redaction input must be UTF-8 text.",
+      },
     };
   }
   if (Buffer.byteLength(text, "utf8") > MAX_CLI_REDACT_INPUT_BYTES) {
     return {
       ok: false,
       error: {
-        code: "redact_input_too_large",
+        code: "backend_projects_output_limit",
         message: "Input exceeds the 2 MiB redaction limit.",
       },
     };
@@ -424,7 +498,7 @@ export async function applyRedaction({
     return {
       ok: false,
       error: {
-        code: "redact_request_invalid",
+        code: "backend_projects_request_invalid",
         message: `Invalid project ID ${JSON.stringify(projectId)}.`,
       },
     };
@@ -434,28 +508,23 @@ export async function applyRedaction({
     const failed = backendErrorReport("redact", backend?.error, profile, startedAt, deadlineMs);
     return { ok: false, error: failed.error };
   }
+  if (profile.transport?.kind !== "local") {
+    return {
+      ok: false,
+      error: {
+        code: "backend_projects_request_invalid",
+        message: LOCAL_REDACTION_ONLY_MESSAGE,
+      },
+    };
+  }
   const unsupported = backendCapabilityUnsupported(
     backend,
     PROJECT_REDACTION_CAPABILITY,
     "redact text with Dure's redaction engine",
   );
-  if (unsupported) {
-    return { ok: false, error: unsupported };
-  }
+  if (unsupported) return { ok: false, error: unsupported };
 
-  const totalCounts = {
-    homePath: 0,
-    email: 0,
-    login: 0,
-    privateHost: 0,
-    secret: 0,
-    projectPattern: 0,
-    projectSecret: 0,
-  };
-  const rules = new Set();
-  let totalRedacted = 0;
   let lastBackendInfo;
-
   const applyOne = async (chunk) => {
     let response;
     try {
@@ -484,7 +553,7 @@ export async function applyRedaction({
     if (!parsed) {
       return {
         error: {
-          code: "redact_payload_invalid",
+          code: "backend_projects_payload_invalid",
           message: "The backend returned an unreadable redaction response.",
         },
       };
@@ -493,43 +562,152 @@ export async function applyRedaction({
     return { parsed };
   };
 
-  const accumulate = (parsed) => {
-    totalRedacted += parsed.redactedCount;
-    for (const key of Object.keys(totalCounts)) {
-      totalCounts[key] += parsed.counts[key];
-    }
-    for (const rule of parsed.rules) rules.add(rule);
-  };
-
-  const chunks = chunkTextForRedaction(text, maxChunkJsonBytes);
-  const parts = [];
-  for (const chunk of chunks) {
-    const res = await applyOne(chunk);
+  const plan = chunkPlanForRedaction(text, maxChunkJsonBytes);
+  // Each segment stores `{ raw, parsed, continuationHeader }` so border checks
+  // always inspect the unmodified RAW text of both sides, never text already
+  // altered by an earlier rule.
+  const segments = [];
+  for (const item of plan) {
+    const payload = item.continuationHeader ? item.continuationHeader + item.text : item.text;
+    const res = await applyOne(payload);
     if (res.error) return { ok: false, error: res.error };
-    parts.push(res.parsed.text);
-    accumulate(res.parsed);
+    let redactedText = res.parsed.text;
+    if (item.continuationHeader) {
+      // Collapse the continuation key-block's leading `[redacted]` into the
+      // previous segment's trailing `[redacted]` so one block emits one marker.
+      if (redactedText.startsWith(REDACTED_MARKER)) {
+        redactedText = redactedText.slice(REDACTED_MARKER.length);
+      }
+    }
+    segments.push({
+      raw: item.text,
+      isKeyBlockPart: Boolean(item.isKeyBlockPart),
+      continuationHeader: item.continuationHeader,
+      parsed: { ...res.parsed, text: redactedText },
+    });
   }
 
-  // Seam-window pass across chunk boundaries: catches multi-line secrets, split
-  // PEM blocks, or tokens that straddled a chunk split without altering clean
-  // boundaries (because redaction is idempotent).
-  for (let i = 1; i < parts.length; i += 1) {
-    const left = tailSlice(parts[i - 1], seamSideBytes);
-    const right = headSlice(parts[i], seamSideBytes);
-    const seam = left.tail + right.head;
-    if (seam.length === 0) continue;
-    const res = await applyOne(seam);
-    if (res.error) return { ok: false, error: res.error };
-    if (res.parsed.redactedCount > 0) {
-      parts[i - 1] = left.prefix + res.parsed.text;
-      parts[i] = right.suffix;
-      accumulate(res.parsed);
+  // Raw-text border check between every pair of non-key-block segments:
+  // detects any rule/secret spanning the chunk boundary even when one side was
+  // partially altered by another rule (e.g. an email or PASSWORD=).
+  for (let i = 1; i < segments.length; i += 1) {
+    if (segments[i - 1].isKeyBlockPart || segments[i].isKeyBlockPart) continue;
+    const leftRaw = rawTailSlice(segments[i - 1].raw, borderSideBytes);
+    const rightRaw = rawHeadSlice(segments[i].raw, borderSideBytes);
+    if (leftRaw.tail.length === 0 || rightRaw.head.length === 0) continue;
+
+    const [leftOnly, rightOnly, joined] = await Promise.all([
+      applyOne(leftRaw.tail),
+      applyOne(rightRaw.head),
+      applyOne(leftRaw.tail + rightRaw.head),
+    ]);
+    if (leftOnly.error) return { ok: false, error: leftOnly.error };
+    if (rightOnly.error) return { ok: false, error: rightOnly.error };
+    if (joined.error) return { ok: false, error: joined.error };
+
+    if (joined.parsed.text === leftOnly.parsed.text + rightOnly.parsed.text) {
+      continue;
     }
+
+    // Something crossed the chunk boundary in the raw text. Re-redact the
+    // outer prefix/suffix cleanly and splice the raw-redacted border in place.
+    const prefixRes = leftRaw.prefix.length > 0 ? await applyOne(leftRaw.prefix) : null;
+    if (prefixRes?.error) return { ok: false, error: prefixRes.error };
+    const suffixRes = rightRaw.suffix.length > 0 ? await applyOne(rightRaw.suffix) : null;
+    if (suffixRes?.error) return { ok: false, error: suffixRes.error };
+
+    // Verify neither inner cut itself splits another secret; fail closed if a
+    // single unbroken secret spans wider than the border window.
+    if (leftRaw.prefix.length > 0) {
+      const innerLeft = rawTailSlice(leftRaw.prefix, borderSideBytes);
+      const innerRight = rawHeadSlice(leftRaw.tail, borderSideBytes);
+      const [a, b, ab] = await Promise.all([
+        applyOne(innerLeft.tail),
+        applyOne(innerRight.head),
+        applyOne(innerLeft.tail + innerRight.head),
+      ]);
+      if (a.error || b.error || ab.error) {
+        return { ok: false, error: (a.error ?? b.error ?? ab.error) };
+      }
+      if (ab.parsed.text !== a.parsed.text + b.parsed.text) {
+        return {
+          ok: false,
+          error: {
+            code: "backend_projects_output_limit",
+            message: "A continuous secret spans more than the per-request redaction border limit.",
+          },
+        };
+      }
+    }
+    if (rightRaw.suffix.length > 0) {
+      const innerLeft = rawTailSlice(rightRaw.head, borderSideBytes);
+      const innerRight = rawHeadSlice(rightRaw.suffix, borderSideBytes);
+      const [a, b, ab] = await Promise.all([
+        applyOne(innerLeft.tail),
+        applyOne(innerRight.head),
+        applyOne(innerLeft.tail + innerRight.head),
+      ]);
+      if (a.error || b.error || ab.error) {
+        return { ok: false, error: (a.error ?? b.error ?? ab.error) };
+      }
+      if (ab.parsed.text !== a.parsed.text + b.parsed.text) {
+        return {
+          ok: false,
+          error: {
+            code: "backend_projects_output_limit",
+            message: "A continuous secret spans more than the per-request redaction border limit.",
+          },
+        };
+      }
+    }
+
+    const combine = (a, b) => {
+      if (!a) return b;
+      const counts = {};
+      for (const key of Object.keys(b.counts)) counts[key] = a.counts[key] + b.counts[key];
+      return {
+        text: a.text + b.text,
+        redactedCount: a.redactedCount + b.redactedCount,
+        counts,
+        rules: [...new Set([...a.rules, ...b.rules])],
+      };
+    };
+    segments[i - 1] = {
+      raw: leftRaw.prefix + leftRaw.tail + rightRaw.head,
+      parsed: combine(prefixRes?.parsed, joined.parsed),
+    };
+    segments[i] = {
+      raw: rightRaw.suffix,
+      parsed: suffixRes?.parsed ?? {
+        text: "",
+        redactedCount: 0,
+        counts: { homePath: 0, email: 0, login: 0, privateHost: 0, secret: 0, projectPattern: 0 },
+        rules: [],
+      },
+    };
+  }
+
+  const totalCounts = {
+    homePath: 0,
+    email: 0,
+    login: 0,
+    privateHost: 0,
+    secret: 0,
+    projectPattern: 0,
+  };
+  const rules = new Set();
+  let totalRedacted = 0;
+  for (const seg of segments) {
+    totalRedacted += seg.parsed.redactedCount;
+    for (const key of Object.keys(totalCounts)) {
+      totalCounts[key] += seg.parsed.counts[key];
+    }
+    for (const rule of seg.parsed.rules) rules.add(rule);
   }
 
   return {
     ok: true,
-    text: parts.join(""),
+    text: segments.map((s) => s.parsed.text).join(""),
     redactedCount: totalRedacted,
     counts: totalCounts,
     rules: [...rules].sort(),
@@ -545,7 +723,9 @@ export async function applyRedaction({
 }
 
 /** Shared helper for `--redact` on `dure read`, `dure transcript`, and
- * `dure runs show`. Calls `fail(message)` on any backend or fail-closed error. */
+ * `dure runs show`. Always redacts locally (never sends text over SSH), never
+ * falls back to caller's cwd when the target's project is unknown, and refuses
+ * when a target path/name does not match a registered project. */
 export async function redactCliOutput(
   text,
   {
@@ -559,31 +739,52 @@ export async function redactCliOutput(
     fail,
   },
 ) {
-  const backend = providedBackend ?? await resolveBackend(opts ?? {});
+  const backend = providedBackend ?? await resolveBackend({ backendSpecified: true, backend: "local" });
   if (backend?.error || !backend?.profile) {
-    fail(backend?.error?.message ?? "No backend profile is available for --redact.");
+    fail(backend?.error?.message ?? "No local backend profile is available for --redact.");
   }
-  let resolvedProjectId = projectId;
-  if (!resolvedProjectId && projectPath) {
-    const resolved = await resolveOptionalProjectId({
-      path: projectPath,
-      allowUnregisteredPath: true,
-      backend,
-      requestBackend,
-    });
-    if (resolved.error) fail(`${resolved.error.code}: ${resolved.error.message}`);
-    resolvedProjectId = resolved.projectId;
+  if (backend.profile.transport?.kind !== "local") {
+    fail(LOCAL_REDACTION_ONLY_MESSAGE);
   }
-  if (!resolvedProjectId && projectName) {
-    const matched = await resolveProjectSelectorStrict(projectName, { backend, requestBackend });
-    if (matched.error) fail(`${matched.error.code}: ${matched.error.message}`);
-    if (matched.matchedRegistered) resolvedProjectId = matched.projectId;
+
+  let resolvedProjectId;
+  if (opts?.project) {
+    const explicit = await resolveProjectSelectorStrict(opts.project, { backend, requestBackend });
+    if (explicit.error) fail(`${explicit.error.code}: ${explicit.error.message}`);
+    if (!explicit.matchedRegistered) {
+      fail(
+        `backend_project_not_found: No registered project matches ${JSON.stringify(opts.project)}. Pass --project <id> from \`dure projects list\`.`,
+      );
+    }
+    resolvedProjectId = explicit.projectId;
+  } else if (projectId) {
+    resolvedProjectId = projectId;
+  } else {
+    if (projectPath) {
+      const resolved = await resolveOptionalProjectId({
+        path: projectPath,
+        allowUnregisteredPath: true,
+        backend,
+        requestBackend,
+      });
+      if (resolved.error) fail(`${resolved.error.code}: ${resolved.error.message}`);
+      resolvedProjectId = resolved.projectId;
+    }
+    if (!resolvedProjectId && projectName) {
+      const matched = await resolveProjectSelectorStrict(projectName, { backend, requestBackend });
+      if (matched.error) fail(`${matched.error.code}: ${matched.error.message}`);
+      if (matched.matchedRegistered) resolvedProjectId = matched.projectId;
+    }
+    if (!resolvedProjectId) {
+      const detail = projectPath || projectName
+        ? `No registered project matches ${JSON.stringify(projectPath ?? projectName)}`
+        : "Could not determine which project this output belongs to";
+      fail(
+        `${detail}. Pass --project <id> so Dure applies that project's redaction profile (or pipe through \`dure redact --no-project\` for built-in rules only).`,
+      );
+    }
   }
-  if (!resolvedProjectId && !projectPath && !projectName) {
-    const resolved = await resolveOptionalProjectId({ backend, requestBackend });
-    if (resolved.error) fail(`${resolved.error.code}: ${resolved.error.message}`);
-    resolvedProjectId = resolved.projectId;
-  }
+
   const applied = await applyRedaction({
     text,
     projectId: resolvedProjectId,

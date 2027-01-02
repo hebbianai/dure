@@ -14,7 +14,7 @@ export const RUNS_COMMANDS = Object.freeze({
   footer: "dure runs --help has the rest.",
   rows: [
     form("list", "[--cursor CURSOR] [--backend ID] [--json]"),
-    form("show", "<agent> [--backend ID] [--redact | --json]"),
+    form("show", "<agent> [--backend ID] [--redact [--project ID] | --json]"),
     form("rename", "<agent> NAME [--backend ID] [--json]"),
     form("open", "<agent> --space ID|NAME [--backend ID] [--json]"),
     form("resume", "<agent> [--permission-override require_approvals|auto_edit|bypass_approvals]",
@@ -108,7 +108,7 @@ there is the backend's too.` },
 record it needs a Terminal Agent and an app that supports it. It can reattach
 a live Session after the app loses its panes. Use open after recovery to place
 the pane. --space takes a Space ID or name. dure spaces list prints both.` },
-    { about: ["move", "resume"], text: `-p PROJECT is short for --project PROJECT.` },
+    { about: ["show", "move", "resume"], text: `-p PROJECT is short for --project PROJECT.` },
     { about: ["move", "resume"], text: `Use runs move for an idle or stopped Claude or Codex conversation on the same
 backend.` },
     { about: ["move"], text: `Move previews first and returns an exact Apply command requiring

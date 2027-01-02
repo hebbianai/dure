@@ -1,6 +1,6 @@
 use super::*;
 use dure_app::{
-    ProjectRedactionPatternKindV1, ProjectRedactionPatternV1, ProjectRedactionSecretV1,
+    ProjectRedactionPatternKindV1, ProjectRedactionPatternV1, ProjectRedactionRuleAuthorV1,
 };
 use serde_json::{Value, json};
 
@@ -131,29 +131,32 @@ fn project_redaction_profile_rules_always_block_cloud_and_never_leak_values() {
     profile
         .upsert_pattern(
             ProjectRedactionPatternV1 {
-                name: "corp-domain".into(),
+                name: "corp-url".into(),
                 kind: ProjectRedactionPatternKindV1::Wildcard,
-                pattern: "*.corp.example".into(),
+                pattern: "https://*.corp.example".into(),
                 case_sensitive: false,
                 replacement: None,
+                added_by: Some(ProjectRedactionRuleAuthorV1::Person),
             },
             1000,
         )
         .unwrap();
     profile
-        .upsert_secret(
-            ProjectRedactionSecretV1 {
-                name: "vault-pass".into(),
-                value: "hidden-secret-value-77".into(),
+        .upsert_pattern(
+            ProjectRedactionPatternV1 {
+                name: "secret-dir".into(),
+                kind: ProjectRedactionPatternKindV1::Wildcard,
+                pattern: "*/secret-project".into(),
+                case_sensitive: true,
                 replacement: None,
-                updated_at_ms: 1000,
+                added_by: Some(ProjectRedactionRuleAuthorV1::Agent),
             },
             1000,
         )
         .unwrap();
 
-    let text = "ok line\nconnect api.corp.example\nuse hidden-secret-value-77";
-    let published = HashSet::from(["api.corp.example", "hidden-secret-value-77"]);
+    let text = "ok line\nopen https://api.corp.example/login\nread /srv/secret-project/file";
+    let published = HashSet::from(["https://api.corp.example/login", "/srv/secret-project/file"]);
     let found = findings(text, &Facts::default(), Some(&profile), &published);
     assert_eq!(
         found,
@@ -172,7 +175,7 @@ fn project_redaction_profile_rules_always_block_cloud_and_never_leak_values() {
     let err = refusal("codex", &found);
     let msg = &err.message;
     assert!(!msg.contains("api.corp.example"), "{msg}");
-    assert!(!msg.contains("hidden-secret-value-77"), "{msg}");
+    assert!(!msg.contains("secret-project"), "{msg}");
     assert!(
         msg.contains("Line 2 has a project redaction match"),
         "{msg}"
@@ -190,6 +193,7 @@ fn project_redaction_profile_rules_always_block_cloud_and_never_leak_values() {
                 pattern: "*.corp.internal".into(),
                 case_sensitive: false,
                 replacement: None,
+                added_by: Some(ProjectRedactionRuleAuthorV1::Person),
             },
             1000,
         )
@@ -203,4 +207,27 @@ fn project_redaction_profile_rules_always_block_cloud_and_never_leak_values() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn clean_cache_ignores_stale_revision_after_forget() {
+    let clean = Clean::default();
+    let rev_before = clean.revision();
+    clean.forget();
+    assert_ne!(clean.revision(), rev_before);
+
+    let checked = Checked {
+        digest: dure_app::AgentSpawnPromptDigestV1::sha256("hello"),
+        provider: "codex".into(),
+        project: "proj-a".into(),
+    };
+    clean.keep_if_revision(checked.clone(), rev_before);
+    assert!(
+        !clean.holds(&checked),
+        "stale clean entry from before forget() must not be kept"
+    );
+
+    let rev_now = clean.revision();
+    clean.keep_if_revision(checked.clone(), rev_now);
+    assert!(clean.holds(&checked));
 }

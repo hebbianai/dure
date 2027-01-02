@@ -165,7 +165,7 @@ pub fn clear_project_redaction(
 mod tests {
     use super::*;
     use dure_app::{
-        ProjectRedactionPatternKindV1, ProjectRedactionPatternV1, ProjectRedactionSecretV1,
+        ProjectRedactionPatternKindV1, ProjectRedactionPatternV1, ProjectRedactionRuleAuthorV1,
     };
 
     fn project(id: &str) -> ProjectIdV1 {
@@ -189,17 +189,7 @@ mod tests {
                     pattern: "*.corp.internal".into(),
                     case_sensitive: false,
                     replacement: None,
-                },
-                1000,
-            )
-            .unwrap();
-        profile
-            .upsert_secret(
-                ProjectRedactionSecretV1 {
-                    name: "deploy-token".into(),
-                    value: "secret-value-12345".into(),
-                    replacement: None,
-                    updated_at_ms: 1000,
+                    added_by: Some(ProjectRedactionRuleAuthorV1::Person),
                 },
                 1000,
             )
