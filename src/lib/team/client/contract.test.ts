@@ -396,6 +396,9 @@ describe("readTeamError", () => {
 	it("says the app's own reasons by their code", () => {
 		expect(readTeamError({ code: "team_unreachable" })).toEqual({ refused: { reason: "unavailable" } });
 		expect(readTeamError({ code: "team_not_confirmed", because: "cancelled" })).toEqual({ refused: { reason: "presence.cancelled" } });
+		expect(readTeamError({ code: "cloud_task_private", message: "The backend's own words" })).toEqual({
+			refused: { reason: "cloud_task_private" },
+		});
 		expect(readTeamError({ code: "team_memory_holds" })).toEqual({ refused: { reason: "memory_holds" } });
 		// What this app's own record or rules do not allow, by why.
 		expect(readTeamError({ code: "team_not_allowed", because: "link.spent" })).toEqual({ refused: { reason: "link.spent" } });

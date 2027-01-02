@@ -430,8 +430,8 @@ export class AgentChatSessionController {
 		}
 	}
 
-	async retryTurn(): Promise<void> {
-		await this.submissions.retryTurn();
+	async retryTurn(restore?: RestoreUnsentInput): Promise<void> {
+		await this.submissions.retryTurn(restore);
 	}
 
 	async editRetryableTurn(restore: RestoreRetainedInput, forExit?: string): Promise<void> {

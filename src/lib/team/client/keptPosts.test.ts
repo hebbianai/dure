@@ -208,6 +208,7 @@ describe("a post that got no answer", () => {
 	it("is not kept when the server refused it, or it may not go to a server", async () => {
 		for (const error of [
 			{ code: "team_refused", refusal: { refused: "denied" } },
+			{ code: "cloud_task_private" },
 			{ code: "team_not_allowed", because: "server.request" },
 		]) {
 			const there = server();

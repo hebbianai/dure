@@ -9,6 +9,7 @@ import { computeTextDigest } from "@/lib/agents/promptIdentity";
 import { listOf, t } from "@/lib/i18n";
 import { DureBackendRequestError, dureBackendCapabilityMissing, dureBackendRefused } from "@/lib/ipc/dureBackend";
 import { checkCloudTask, chooseCloudPlace, cloudProvider, startCloud } from "./cloudPlace";
+import { privateDetailOnLine } from "./privateDetails";
 import { chosenCheckout } from "./newAgentCheckout";
 import type { PreparedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 
@@ -40,7 +41,7 @@ export function taskQuestion(request: StartNewAgentRequest, cause: unknown) {
 	const cloud = cloudProvider(request.provider)?.name ?? request.provider;
 	const facts = cause.findings;
 	if (!facts?.length) return new CloudTaskQuestion(t("work.cloud.checkTask", { cloud }));
-	const shown = facts.slice(0, 3).map(({ kind, line }) => t(`work.cloud.detail.${kind}`, { line }));
+	const shown = facts.slice(0, 3).map(({ kind, line }) => privateDetailOnLine(kind, line));
 	if (facts.length > shown.length)
 		shown.push(t("work.cloud.detail.more", { count: facts.length - shown.length }));
 	return new CloudTaskQuestion(t("work.cloud.checkDetails", { cloud, details: listOf(shown) }));

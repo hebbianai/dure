@@ -119,6 +119,22 @@ describe("agent chat projection", () => {
 		expect(ended.binding).toBe(current.binding);
 	});
 
+	it("keeps how many private details were left out of a message across reads that do not repeat it", () => {
+		const identity = { agentId: "agent-1", interactionSessionId: "interaction-1" };
+		const requested = { ...page(2), rows: [row(2)], hasMore: true, privateDetailsOmitted: { second: 2 } };
+		const quiet = convergeAgentChatDelta(requested, page(2), identity);
+		expect(quiet.privateDetailsOmitted).toBe(requested.privateDetailsOmitted);
+		const older = { ...page(1), rows: [row(1)], privateDetailsOmitted: { first: 1 } };
+		const both = convergeAgentChatHistory(quiet, requested, older, identity);
+		expect(both.privateDetailsOmitted).toEqual({ first: 1, second: 2 });
+		const again = convergeAgentChatDelta(
+			both,
+			{ ...page(3), rows: [row(3)], privateDetailsOmitted: { second: 3, third: 1 } },
+			identity,
+		);
+		expect(again.privateDetailsOmitted).toEqual({ first: 1, second: 3, third: 1 });
+	});
+
 	it("ignores an older complete snapshot and accepts a runtime replacement", () => {
 		const current = page(4);
 		expect(

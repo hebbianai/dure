@@ -1,5 +1,6 @@
 import type { AgentTimelineSettledPageV1 } from "./agentConversationContract";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { privateRefusal, privateRefusalMessage } from "@/lib/work/privateDetails";
 
 export interface CloudInputRefusal {
 	readonly code: string;
@@ -39,6 +40,8 @@ export function cloudInputRefusal(
 }
 
 export function agentChatErrorMessage(error: unknown): string {
+	const refused = privateRefusal(error);
+	if (refused) return privateRefusalMessage(refused);
 	return error instanceof Error && error.message
 		? error.message
 		: String(error);

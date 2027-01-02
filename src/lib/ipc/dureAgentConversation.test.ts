@@ -799,6 +799,26 @@ describe("Dure agent conversation client", () => {
 	);
 
 	it.each([
+		[{ "message-1": 2, "message-2": 1 }, { "message-1": 2, "message-2": 1 }],
+		[{ "message-1": 0, "message-2": "2", "message-3": 1.5, "message-4": 3 }, { "message-4": 3 }],
+		[{ "message-1": -1 }, undefined],
+		["2", undefined],
+		[undefined, undefined],
+	])("reads how many private details were left out beside the strict read (%o)", async (privateDetailsOmitted, kept) => {
+		const client = createDureAgentConversationClient({
+			invokeCommand: async () => envelope({ read: read(), privateDetailsOmitted }),
+		});
+		const { read: result } = await client.read({
+			schemaVersion: 1,
+			interactionSessionId: "interaction-1",
+			direction: "tail",
+			cursor: null,
+			limit: 128,
+		});
+		expect(result.type === "page" && result.page.privateDetailsOmitted).toEqual(kept);
+	});
+
+	it.each([
 		[false, false],
 		[true, undefined],
 		["no", undefined],

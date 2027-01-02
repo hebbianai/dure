@@ -18,6 +18,7 @@ import {
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
+import { ChatPrivateRefusal } from "@/components/agents/chat/ChatPrivateRefusal";
 import { ChatComposerQueue } from "@/components/agents/chat/ChatComposerQueue";
 import { useId, useMemo, useRef } from "react";
 import {
@@ -163,6 +164,8 @@ export function ChatComposer({
 		removeWorkFile,
 		editQueuedMessage,
 		restoreRetryableTurn,
+		retryRetryableTurn,
+		refusal,
 	} = useChatComposerSend({
 		session,
 		disabled,
@@ -238,6 +241,21 @@ export function ChatComposer({
 							<ActionErrorText presentation={attachmentError} />
 						</ChatAlert>
 					)}
+					{refusal && (
+						<ChatPrivateRefusal
+							message={refusal.message}
+							disabled={gate.send.kind === "closed"}
+							onSendAnyway={
+								refusal.sendAnyway
+									? () => {
+											// The button goes with what it sends.
+											inputRef.current?.focus({ preventScroll: true });
+											void submit();
+										}
+									: undefined
+							}
+						/>
+					)}
 					{commandNotice && (
 						<ChatAlert tone="warn" className="mb-2 items-center">
 							<span className="min-w-0 flex-1">{commandNotice}</span>
@@ -270,7 +288,7 @@ export function ChatComposer({
 										type="button"
 										size="xs"
 										variant="outline"
-										onClick={() => void session.retryTurn().catch(() => {})}
+										onClick={retryRetryableTurn}
 									>
 										{t("agents.chat.retrySend")}
 									</Button>

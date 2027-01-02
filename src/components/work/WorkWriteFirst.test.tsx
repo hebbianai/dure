@@ -136,6 +136,36 @@ describe("the box of an agent that has not written to the person (#3111)", () =>
 		expect(screen.queryByText("picture.png")).toBeNull();
 	});
 
+	it("gives a message the cloud was not given back with one button, which sends it once as a new message", async () => {
+		const text = "Write to kim@example.com";
+		mocks.writeFirst.mockResolvedValueOnce({ taken: false, notice: { reason: "cloud_task_private" } });
+		expect(await write(text)).toHaveProperty("value", text);
+		expect(screen.getByText(t("work.cloud.messagePrivate"))).toBeTruthy();
+		expect(screen.queryByText(t("team.notice.notSent"))).toBeNull();
+
+		mocks.writeFirst.mockResolvedValueOnce({ taken: true });
+		const button = screen.getByRole("button", { name: t("work.cloud.sendAnyway") });
+		await act(async () => { button.click(); button.click(); });
+		expect(mocks.writeFirst).toHaveBeenCalledTimes(2);
+		const [refused, again] = mocks.writeFirst.mock.calls;
+		expect(again[2]).toBe(refused[2]);
+		expect(again[3]).not.toBe(refused[3]);
+		expect(box().value).toBe("");
+		expect(screen.queryByText(t("work.cloud.messagePrivate"))).toBeNull();
+		expect(document.activeElement).toBe(box());
+	});
+
+	it("says no more of a private detail once the words are changed, and still says it after another conversation", async () => {
+		mocks.writeFirst.mockResolvedValueOnce({ taken: false, notice: { reason: "cloud_task_private" } });
+		await write("Write to kim@example.com");
+		cleanup();
+		show();
+		expect(screen.getByText(t("work.cloud.messagePrivate"))).toBeTruthy();
+		fireEvent.change(box(), { target: { value: "Write to them" } });
+		expect(screen.queryByText(t("work.cloud.messagePrivate"))).toBeNull();
+		expect(screen.queryByRole("button", { name: t("work.cloud.sendAnyway") })).toBeNull();
+	});
+
 	it("keeps the words and says what to do when the backend opens nothing", async () => {
 		mocks.writeFirst.mockResolvedValue({ taken: false, notice: { reason: "hosting.server_update" } });
 		expect(await write("Hello")).toHaveProperty("value", "Hello");

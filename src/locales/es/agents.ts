@@ -652,6 +652,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudQuestion.message": "Sube tus cambios a `{branch}`.",
 	"agents.chat.cloudQuestion.messageAlways": "Sube tus cambios a `{branch}`. A partir de ahora, en esta conversación, sube allí todos los cambios sin preguntarme.",
 	"agents.chat.cloudQuestion.failed": "Dure no pudo guardar tu elección, así que no se envió nada. {error}",
+	"agents.chat.leftOut.one": "Dure quitó 1 dato privado.",
+	"agents.chat.leftOut.other": "Dure quitó {count} datos privados.",
 	"agents.chat.cloudStep.environment": "Codex Cloud aún no puede empezar esta tarea: su entorno no está publicado o esta cuenta no puede usarlo. Al configurar uno, tu código se envía a OpenAI y el trabajo consume el uso de esta cuenta.",
 	"agents.chat.cloudStep.signIn": "Codex Cloud aún no puede empezar esta tarea: necesita una cuenta de ChatGPT que pueda usarlo. Después, tu código se envía a OpenAI y el trabajo consume el uso de esa cuenta.",
 	"agents.chat.cloudStep.setUp": "Configurar entorno",

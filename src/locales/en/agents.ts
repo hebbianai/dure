@@ -654,6 +654,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.cloudQuestion.message": "Push your changes to `{branch}`.",
 	"agents.chat.cloudQuestion.messageAlways": "Push your changes to `{branch}`. From now on in this conversation, push every change there without asking me.",
 	"agents.chat.cloudQuestion.failed": "Dure couldn't save your choice, so nothing was sent. {error}",
+	"agents.chat.leftOut.one": "Dure left out 1 private detail.",
+	"agents.chat.leftOut.other": "Dure left out {count} private details.",
 	"agents.chat.cloudStep.environment": "Codex Cloud can't start this task yet: its environment isn't published, or this account can't use it. Setting one up sends your code to OpenAI, and the work uses this account's usage.",
 	"agents.chat.cloudStep.signIn": "Codex Cloud can't start this task yet: it needs a ChatGPT account that may use it. Your code then goes to OpenAI, and the work uses that account's usage.",
 	"agents.chat.cloudStep.setUp": "Set up environment",

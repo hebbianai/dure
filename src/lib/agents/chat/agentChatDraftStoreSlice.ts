@@ -17,6 +17,20 @@ export const CHAT_DRAFT_SEPARATOR = "\n\n";
 
 export const EMPTY_CHAT_DRAFT: AgentChatDraft = { text: "", attachments: [] };
 
+/** `next`, without what was said of `current` where it says another thing. */
+function withRefusalOfSameDraft(current: AgentChatDraft, next: AgentChatDraft): AgentChatDraft {
+	if (
+		!next.refusal ||
+		next.refusal !== current.refusal ||
+		(next.text === current.text &&
+			next.attachments === current.attachments &&
+			next.workMessage === current.workMessage)
+	)
+		return next;
+	const { refusal: _said, ...changed } = next;
+	return changed;
+}
+
 export function agentChatDraftKey(identity: AgentChatDraftIdentity): string {
 	return JSON.stringify([
 		identity.backendProfileId,
@@ -75,8 +89,9 @@ export function createAgentChatDraftStoreSlice(
 				const key = agentChatDraftKey(identity);
 				const drafts = state.chatDrafts[identity.agentId] ?? {};
 				const current = drafts[key] ?? EMPTY_CHAT_DRAFT;
-				const next = update(current);
-				if (next === current) return {};
+				const updated = update(current);
+				if (updated === current) return {};
+				const next = withRefusalOfSameDraft(current, updated);
 				const remaining = { ...drafts };
 				if (chatDraftIsEmpty(next)) delete remaining[key];
 				else remaining[key] = next;

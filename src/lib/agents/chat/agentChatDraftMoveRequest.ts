@@ -76,6 +76,14 @@ export function parseAgentChatDraftMoveRequest(
 				typeof work.input !== "string")
 		)
 			return undefined;
+		const refusal = draft.refusal;
+		if (
+			refusal !== undefined &&
+			(!isRecord(refusal) ||
+				!Array.isArray(refusal.kinds) ||
+				!refusal.kinds.every((kind) => typeof kind === "string"))
+		)
+			return undefined;
 		const attachments: AgentChatDrafts[string]["attachments"] = [];
 		for (const file of draft.attachments) {
 			if (
@@ -98,6 +106,14 @@ export function parseAgentChatDraftMoveRequest(
 							workMessage: {
 								clientMessageId: work.clientMessageId as string,
 								input: work.input as string,
+							},
+						}
+					: {}),
+				...(refusal
+					? {
+							refusal: {
+								kinds: refusal.kinds as string[],
+								...(refusal.joined === true ? { joined: true } : {}),
 							},
 						}
 					: {}),

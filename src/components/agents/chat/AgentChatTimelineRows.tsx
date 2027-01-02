@@ -241,11 +241,25 @@ function ChatDeletedMessage() {
 	);
 }
 
+/** Under a message Dure delivered to a cloud: how many private details it
+ * took out of it first. */
+function LeftOutDetails({ count, end }: { count: number; end: boolean }) {
+	return (
+		<p
+			data-slot="private-details-left-out"
+			className={`m-0 mt-1 text-[0.85em] text-muted-foreground ${end ? "text-right" : ""}`}
+		>
+			{t(count === 1 ? "agents.chat.leftOut.one" : "agents.chat.leftOut.other", { count })}
+		</p>
+	);
+}
+
 function TimelineRow({
 	projected,
 	dimmed = false,
 	queued = false,
 	unconfirmed = false,
+	leftOut,
 }: {
 	projected: AgentChatProjectedRow;
 	dimmed?: boolean;
@@ -254,12 +268,15 @@ function TimelineRow({
 	/** Dure's word that a delivery could not be confirmed stands under this
 	 * row (`joinUnconfirmedDeliveries`). */
 	unconfirmed?: boolean;
+	/** How many private details Dure took out of this message. */
+	leftOut?: number;
 }) {
 	const { body, clientMessageId } = projected.timeline.item;
-	const withDelivery = (content: ReactNode) => unconfirmed ? (
+	const withDelivery = (content: ReactNode) => unconfirmed || leftOut ? (
 		<div>
 			{content}
-			<ChatDeliveryUnconfirmed clientMessageId={clientMessageId} />
+			{leftOut && <LeftOutDetails count={leftOut} end={body.type === "message"} />}
+			{unconfirmed && <ChatDeliveryUnconfirmed clientMessageId={clientMessageId} />}
 		</div>
 	) : content;
 	switch (body.type) {
@@ -282,7 +299,7 @@ function TimelineRow({
 			return withDelivery(bubble);
 		}
 		case "goal_continuation":
-			return (
+			return withDelivery(
 				<ChatDisclosure
 					disclosureKey={`goal:${projected.key}`}
 					className="text-muted-foreground"
@@ -297,15 +314,15 @@ function TimelineRow({
 					>
 						{body.objective}
 					</p>
-				</ChatDisclosure>
+				</ChatDisclosure>,
 			);
 		case "inbox_wake":
-			return (
+			return withDelivery(
 				<ChatInboxWake
 					agentId={body.agentId}
 					wake={body}
 					rowKey={projected.key}
-				/>
+				/>,
 			);
 		case "conversation_summary":
 			return (
@@ -493,6 +510,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item,
 	lastUserKey,
 	unconfirmed,
+	omitted,
 	shimmerTarget,
 	heldPrompts,
 	actionableFailureItemId,
@@ -500,6 +518,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
 	unconfirmed: ReadonlySet<string>;
+	omitted: AgentTimelinePageV1["privateDetailsOmitted"];
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 	/** The running turn's prompts its agent has not taken up yet
 	 * (`waitingPrompts`). */
@@ -542,6 +561,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 						heldPrompts.has(segment.row.timeline.item.clientMessageId ?? "")
 					}
 					unconfirmed={unconfirmed.has(segment.row.key)}
+					leftOut={omitted?.[segment.row.timeline.item.clientMessageId ?? ""]}
 				/>
 			)}
 			{closesTurn && turn && (
@@ -624,6 +644,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 						item={item}
 						lastUserKey={lastUserKey}
 						unconfirmed={unconfirmed}
+						omitted={page.privateDetailsOmitted}
 						shimmerTarget={activeTurnRunningTool}
 						heldPrompts={heldPrompts}
 						actionableFailureItemId={actionableFailureItemId}
@@ -634,6 +655,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 			transcript,
 			lastUserKey,
 			unconfirmed,
+			page.privateDetailsOmitted,
 			activeTurnRunningTool,
 			heldPrompts,
 			actionableFailureItemId,
