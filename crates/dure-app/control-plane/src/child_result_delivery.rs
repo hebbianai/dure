@@ -1729,8 +1729,9 @@ fn episode_ids(run: &OperationIdV1, original: &ChildParent, episode: &str) -> In
     }
 }
 
-/// A possible terminal write cannot be repeated. Chat can keep an attempted
-/// steer even when it refused the message, so also check its queued copy.
+/// A transfer can still be pending after the recipient took the notice.
+/// Check all routes, including a possible terminal write. Chat can keep an
+/// attempted steer even when it refused it, so also check its queued copy.
 async fn quiet_notice_taken(
     state: &ServiceState,
     outcome: &str,
@@ -1739,9 +1740,14 @@ async fn quiet_notice_taken(
     use crate::agent_conversation_api::{InputState, refused_steer_requeue_id};
     if state
         .store
-        .child_typing_attempted(outcome, &ids.typing_key())
+        .terminal_child_outcome_delivered(outcome)
         .await
         .map_err(crate::orchestration_store_error)?
+        || state
+            .store
+            .child_typing_attempted(outcome, &ids.typing_key())
+            .await
+            .map_err(crate::orchestration_store_error)?
     {
         return Ok(true);
     }
@@ -1797,22 +1803,16 @@ async fn send_episode(
         &episode,
     );
     let quiet = episode.starts_with(QUIET);
-    let terminal = if quiet {
-        state
-            .store
-            .terminal_child_outcome_delivered(&ids.interaction_id)
-            .await
+    let taken = if quiet {
+        quiet_notice_taken(state, &ids.interaction_id, &ids).await?
     } else {
         state
             .store
             .terminal_child_outcome_read(&ids.interaction_id)
             .await
-    }
-    .map_err(crate::orchestration_store_error)?;
-    if terminal
-        || transfers::waiting(state, &ids.interaction_id).await?
-        || (quiet && quiet_notice_taken(state, &ids.interaction_id, &ids).await?)
-    {
+            .map_err(crate::orchestration_store_error)?
+    };
+    if taken || transfers::waiting(state, &ids.interaction_id).await? {
         child.episode_handled = Some(episode);
         return Ok(());
     }
