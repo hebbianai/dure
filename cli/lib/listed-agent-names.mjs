@@ -23,27 +23,35 @@ const LIVE_NAMES = Symbol("listedAgentNames");
 export const keepsAgentNames = (backend) => Boolean(backend?.profile) && !backend.error &&
   [AGENT_MANAGER_CAPABILITY, AGENT_NAME_CAPABILITY].every((c) => backend.profile.expected?.capabilities?.includes(c));
 
-/** Reads kept names from `backend` in parallel batches of 128 via
- * `agent_manager.links`, returning `{ names: Map, unread: Set }` or null when
- * the backend predates kept names, fails, or returns an invalid payload. */
-export async function readAgentNames(backend, agentIds, {
-  requestBackend = performBackendProfileRequest, deadlineMs, signal,
+/** Reads manager links and kept names from `backend` in parallel batches of
+ * 128 via `agent_manager.links`, returning `{ links: Map, noticeParents: Map,
+ * names: Map, unread: Set }` or null when unsupported, failed, or invalid.
+ * With `profileId`, queries `agent_manager.servers.v1` on a local backend for
+ * remote-server agents managed by local agents. */
+export async function readAgentManagerLinks(backend, agentIds, {
+  profileId, requestBackend = performBackendProfileRequest, deadlineMs, signal,
 } = {}) {
   const asked = [...new Set(agentIds.filter(isDureDomainIdV1))];
-  if (!keepsAgentNames(backend) || asked.length === 0) return null;
+  const capability = profileId ? "agent_manager.servers.v1" : AGENT_MANAGER_CAPABILITY;
+  if (!backend?.profile || backend.error || !backend.profile.expected?.capabilities?.includes(capability) || asked.length === 0) {
+    return null;
+  }
   const batches = [];
   for (let i = 0; i < asked.length; i += MAX_NAMED_AGENTS) batches.push(asked.slice(i, i + MAX_NAMED_AGENTS));
   try {
     const opts = { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }), ...(signal ? { signal } : {}) };
     const answers = await Promise.all(batches.map((ids) => requestBackend(backend.profile, {
-      requestId: randomUUID(), operation: LINKS_OPERATION, requiredCapabilities: [AGENT_MANAGER_CAPABILITY],
-      body: { schemaVersion: 1, agentIds: ids },
+      requestId: randomUUID(), operation: LINKS_OPERATION, requiredCapabilities: [capability],
+      body: { schemaVersion: 1, ...(profileId ? { profileId } : {}), agentIds: ids },
     }, opts)));
+    const links = new Map();
+    const noticeParents = new Map();
     const names = new Map();
     const unread = new Set();
+    let hasNames = false;
     for (const [index, response] of answers.entries()) {
       const result = response?.result;
-      if (result?.schemaVersion !== 1 || !Array.isArray(result.unread) || !record(result.names)) return null;
+      if (result?.schemaVersion !== 1 || !Array.isArray(result.unread) || !Array.isArray(result.links)) return null;
       const requested = new Set(batches[index]);
       const batchUnread = new Set();
       for (const id of result.unread) {
@@ -51,15 +59,38 @@ export async function readAgentNames(backend, agentIds, {
         batchUnread.add(id);
         unread.add(id);
       }
-      for (const [id, value] of Object.entries(result.names)) {
-        if (!requested.has(id) || batchUnread.has(id) || (value !== null && typeof value !== "string")) return null;
-        if (typeof value === "string") names.set(id, value);
+      for (const entry of result.links) {
+        if (!record(entry) || typeof entry.agentId !== "string" || !requested.has(entry.agentId) || batchUnread.has(entry.agentId)) {
+          return null;
+        }
+        links.set(entry.agentId, entry);
+      }
+      if (record(result.noticeParents)) {
+        for (const [id, parentId] of Object.entries(result.noticeParents)) {
+          if (requested.has(id) && !batchUnread.has(id) && typeof parentId === "string") noticeParents.set(id, parentId);
+        }
+      }
+      if (record(result.names)) {
+        hasNames = true;
+        for (const [id, value] of Object.entries(result.names)) {
+          if (!requested.has(id) || batchUnread.has(id) || (value !== null && typeof value !== "string")) return null;
+          if (typeof value === "string") names.set(id, value);
+        }
       }
     }
-    return { names, unread };
+    return { links, noticeParents, names: hasNames ? names : null, unread };
   } catch {
     return null;
   }
+}
+
+/** Reads kept names from `backend` in parallel batches of 128 via
+ * `agent_manager.links`, returning `{ names: Map, unread: Set }` or null when
+ * the backend predates kept names, fails, or returns an invalid payload. */
+export async function readAgentNames(backend, agentIds, options = {}) {
+  if (!keepsAgentNames(backend)) return null;
+  const result = await readAgentManagerLinks(backend, agentIds, options);
+  return result?.names ? { names: result.names, unread: result.unread } : null;
 }
 
 /** The name word `agent` goes by in `selector` (plain or project/name), or

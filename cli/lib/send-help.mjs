@@ -50,9 +50,12 @@ Send and check
   out, input may sit unread.
 
   Use the printed Track command or receipt.receiptPath from --json.
-  A failed send may give error.receiptPath instead.
+  A failed send may give error.receiptPath instead. In dure.send/v1 JSON,
+  timeline reports queued, wake (triggered/queued/held/uncertain/pending/untracked),
+  woke and read timestamps.
     dure wait --message PATH              Wait for a read or a Chat turn to take it.
-    dure wait --message PATH --timeout 0  Check once, including queued or held.
+    dure wait --message PATH --timeout 0  Check once, with the delivery timeline.
+    dure wait --message PATH --unread-limit 15m  Alert (exit 1) if unread past the limit.
   Message accepted means stored. Read means the agent observed the inbox
   message or a Chat turn took it up. Neither proves understanding or completion.
 

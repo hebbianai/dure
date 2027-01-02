@@ -724,7 +724,10 @@ describe("dure send to an Agent its backend found", () => {
     const c = await command(["worker", "--json", "hello"]);
     expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
       target: { agentId: "agent-term", sessionId: "session-term", workspaceId: "workspace-term" },
-      receipt: { atomic: true } });
+      receipt: { atomic: true },
+      timeline: { stage: "untracked", queuedAtMs: null,
+        wake: { state: "untracked", atMs: null, reasonCode: null },
+        wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null } });
   });
 
   it("says it woke a dormant Chat agent", async () => {
@@ -743,7 +746,10 @@ describe("dure send to an Agent its backend found", () => {
     const c = await command(["agent-chat", "--json", "hello"], { f: sendBackend() });
     expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
       target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
-      receipt: { kind: "structured_chat", delivery: "sent", inputId: c.f.writes()[0].body.clientMessageId } });
+      receipt: { kind: "structured_chat", delivery: "sent", inputId: c.f.writes()[0].body.clientMessageId },
+      timeline: { stage: "woke", queuedAtMs: null,
+        wake: { state: "triggered", atMs: null, reasonCode: null },
+        wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null } });
   });
 
   describe("a message queued for a Chat agent whose provider is gone (#2954)", () => {
@@ -779,6 +785,9 @@ describe("dure send to an Agent its backend found", () => {
       expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
         target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
         receipt: { kind: "structured_chat", delivery: "queued", inputId: c.f.writes()[0].body.clientMessageId },
+        timeline: { stage: "queued", queuedAtMs: null,
+          wake: { state: "queued", atMs: null, reasonCode: "provider_not_running" },
+          wokeAtMs: null, readAtMs: null, acknowledgedAtMs: null },
         diagnostic: { reason: "restart_failed", message: WORDS, follow: FOLLOW } });
     });
 

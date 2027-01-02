@@ -1,6 +1,9 @@
 import { askingFirstPrompt, firstPromptAnswer, firstPromptLines } from "./run-first-prompt.mjs";
 import { gateGuidance, launchEvidence, stoppedAtStartupGate } from "./run-startup-gate.mjs";
 import { deferredWake, intentionalWake } from "./deferred-wake.mjs";
+import { chatMessageTimeline, formatDeliveryTimeline, trackedMessageTimeline } from "./delivery-timeline.mjs";
+import { parseUnreadLimit } from "./wait-duration.mjs";
+import { ageText } from "./age-text.mjs";
 import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, queryTrackedMessage, readMessageTracking } from "./tracked-message.mjs";
 import { chatInputObserver, chatInputOutcome } from "./chat-input-tracking.mjs";
 import { parseArgs } from "node:util";
@@ -36,7 +39,7 @@ const WAIT_HELP = `dure wait — Observe one completion condition without contro
 
   dure wait <agent-or-session> [--workspace ID] [--after-turn N --terminal-epoch ID]
   dure wait SESSION --workspace ID --first-prompt EPOCH
-  dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started]
+  dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started] [--unread-limit DURATION]
   dure wait --operation-id ID
   dure wait --task ID --dispatch ID --generation N
   dure wait --children next|any|all [--after CURSOR] [<parent-agent-or-session> [--workspace ID]]
@@ -65,8 +68,10 @@ Response end does not prove a particular prompt was accepted or a task succeeded
 Operation: reads the same dure run/spawn request. A completed turn after a second
 send counts as success even if the original prompt was lost. Never retries execution.
 Message: reads the private tracking file from 'dure send --track'. Default: inbox observed.
-With --timeout 0 it reads the receipt once: stored (acceptedAtMs), wake queued or held
-(diagnostic), or read (observed).
+With --timeout 0 it reads the receipt once and prints the delivery timeline:
+queued, woke (or wake waiting/held/uncertain/pending), and read (or unread age).
+With --unread-limit DURATION (such as 15m or 1h, up to 24h), exits 1 with
+wait_message_unread_overdue once the message stays unread past that limit.
 A message the backend never stored fails with wait_message_not_stored; send it again.
 A Chat agent's tracked message is its conversation input: observed and turn_started
 both mean a turn took it up: the provider said it started it, its turn completed, or the
@@ -123,7 +128,7 @@ function waitTargetProblem(subject, stray, positionals, selectedFields) {
   if (stray.length > 0) {
     const targets = WAIT_TARGET_OPTIONS.filter((key) => stray.includes(key) || selectedFields[subject][0] === key || (subject === "first_prompt" && key === "first-prompt"));
     if (targets.length > 1) return `A wait has one target: give one of ${targets.map((key) => `--${key}`).join(", ")}.`;
-    const owners = Object.keys(selectedFields).filter((owner) => selectedFields[owner].includes(stray[0]) || (owner === "message" && stray[0] === "until"));
+    const owners = Object.keys(selectedFields).filter((owner) => selectedFields[owner].includes(stray[0]) || (owner === "message" && (stray[0] === "until" || stray[0] === "unread-limit")));
     return `--${stray[0]} goes with ${owners.map((owner) => WAIT_FORMS[owner]).join(" or ")}, not with ${form}.`;
   }
   if (subject === "children") return positionals.length > 1 ? "dure wait --children takes one parent at most." : null;
@@ -140,7 +145,7 @@ export function parseWaitArguments(args) {
   const { values, positionals } = parseArgs({
     args, allowPositionals: true,
     options: {
-      message: { type: "string" }, until: { type: "string" }, children: { type: "string" }, after: { type: "string" },
+      message: { type: "string" }, until: { type: "string" }, "unread-limit": { type: "string" }, children: { type: "string" }, after: { type: "string" },
       "operation-id": { type: "string" }, task: { type: "string" }, dispatch: { type: "string" },
       generation: { type: "string" }, workspace: { type: "string" }, backend: { type: "string" },
       "first-prompt": { type: "string" }, "after-turn": { type: "string" }, "terminal-epoch": { type: "string" },
@@ -154,7 +159,7 @@ export function parseWaitArguments(args) {
     first_prompt: ["workspace", "first-prompt"], message: ["message"], run: ["operation-id"], task: ["task", "dispatch", "generation"],
     response: ["workspace", "after-turn", "terminal-epoch"], children: ["children", "workspace", "after"],
   };
-  const allowed = new Set([...selectedFields[subject], "backend", "timeout", "deadline-ms", "json", ...(subject === "message" ? ["until"] : [])]);
+  const allowed = new Set([...selectedFields[subject], "backend", "timeout", "deadline-ms", "json", ...(subject === "message" ? ["until", "unread-limit"] : [])]);
   const target = waitTargetProblem(subject, Object.keys(values).filter((key) => !allowed.has(key)), positionals, selectedFields);
   if (target) invalid(target);
   if (subject === "children" && (!CHILDREN_WAIT_MODES.includes(values.children) ||
@@ -170,6 +175,14 @@ export function parseWaitArguments(args) {
       (values.workspace !== undefined && !boundedString(values.workspace)))) invalid("Use an exact target; --after-turn and --terminal-epoch must be supplied together.");
   if (subject === "message" && (typeof values.message !== "string" || values.message.length === 0 || values.message.length > 4096)) invalid("Message receipt path is invalid");
   if (subject === "message" && values.until !== undefined && !["observed", "acknowledged", "turn_started"].includes(values.until)) invalid("Unknown message condition");
+  let unreadLimit;
+  if (subject === "message" && values["unread-limit"] !== undefined) {
+    try {
+      unreadLimit = parseUnreadLimit(values["unread-limit"]);
+    } catch (error) {
+      invalid(error.message);
+    }
+  }
   // Seconds as digits, so a blank or signed value never reads as 0.
   const timeoutMs = /^\d+(?:\.\d+)?$/u.test(values.timeout) ? Number(values.timeout) * 1000 : NaN;
   const deadlineMs = Number(values["deadline-ms"]);
@@ -177,7 +190,7 @@ export function parseWaitArguments(args) {
       !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 10000) invalid("Use a timeout of 0–86400 seconds and a request deadline of 1–10000 ms.");
   if (subject === "task" && (!/^[1-9][0-9]*$/u.test(values.generation) || !Number.isSafeInteger(Number(values.generation)))) invalid("Task generation must be a positive integer.");
   return {
-    messagePath: values.message, until: values.until ?? "observed", childrenMode: values.children, childrenAfter,
+    messagePath: values.message, until: values.until ?? "observed", unreadLimit, childrenMode: values.children, childrenAfter,
     subject, query: positionals[0], workspaceId: values.workspace,
     operationId: values["operation-id"], taskId: values.task, dispatchId: values.dispatch,
     generation: values.generation === undefined ? undefined : Number(values.generation),
@@ -389,7 +402,7 @@ export async function collectWait(options, {
   querySession = collectSessionQuery, queryRun = collectAgentSpawnQuery, queryTask = readDelegatedWorkflow,
   findChatAgent = sessionChatAgent, listRuns = listRunsWithin, observeRun = readRunConversation, readChildren, environment = process.env,
   agentBackend = listedAgentBackend, requestBackend: performRequest,
-  signal, now = () => performance.now(), pause = (ms) => sleep(ms, undefined, { signal }),
+  signal, now = () => performance.now(), wallNow = Date.now, pause = (ms) => sleep(ms, undefined, { signal }),
 } = {}) {
   const startedAt = now();
   const { subject } = options;
@@ -430,8 +443,8 @@ export async function collectWait(options, {
   const chatInput = subject === "message" && tracking.apiVersion === CHAT_INPUT_TRACKING;
   const observeMessage = queryMessage ?? (chatInput ? chatInputObserver(tracking) : queryTrackedMessage);
   let target = subject === "children" ? { mode: options.childrenMode }
-    : chatInput ? { agentId: tracking.agentId, interactionSessionId: tracking.interactionSessionId, until: options.until }
-    : subject === "message" ? { interactionId: tracking.query.interactionId, until: options.until } : subject === "run" ? { operationId: options.operationId }
+    : chatInput ? { agentId: tracking.agentId, interactionSessionId: tracking.interactionSessionId, until: options.until, ...(options.unreadLimit ? { unreadLimitMs: options.unreadLimit.ms } : {}) }
+    : subject === "message" ? { interactionId: tracking.query.interactionId, until: options.until, ...(options.unreadLimit ? { unreadLimitMs: options.unreadLimit.ms } : {}) } : subject === "run" ? { operationId: options.operationId }
     : subject === "task" ? { taskId: options.taskId, dispatchId: options.dispatchId, generation: options.generation }
     : { sessionId: options.query, workspaceId: options.workspaceId };
   if (subject === "first_prompt") target.terminalEpoch = options.terminalEpoch;
@@ -494,7 +507,10 @@ export async function collectWait(options, {
         if (observed.error) {
           lastError = observed.error;
           if (TRANSIENT_OBSERVATION_ERRORS.includes(lastError.code)) {
-            await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
+            const untilOverdue = subject === "message" && options.unreadLimit && Number.isSafeInteger(observation?.timeline?.queuedAtMs)
+        ? Math.max(1, (observation.timeline.queuedAtMs + options.unreadLimit.ms) - wallNow())
+        : Infinity;
+      await pause(Math.min(500, untilOverdue, Math.max(1, options.timeoutMs - (now() - startedAt))));
             continue;
           }
           return result("unknown", 2, lastError.code, "The parent's Run records are unavailable. Query the same target; nothing was retried.");
@@ -551,7 +567,10 @@ export async function collectWait(options, {
         ["written", "let_go"].includes(asking.answer()?.state);
       if (TRANSIENT_OBSERVATION_ERRORS.includes(lastError?.code) ||
           (["first_prompt", "run", "task"].includes(subject) && !remembered && unreadHost(lastError))) {
-        await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
+        const untilOverdue = subject === "message" && options.unreadLimit && Number.isSafeInteger(observation?.timeline?.queuedAtMs)
+        ? Math.max(1, (observation.timeline.queuedAtMs + options.unreadLimit.ms) - wallNow())
+        : Infinity;
+      await pause(Math.min(500, untilOverdue, Math.max(1, options.timeoutMs - (now() - startedAt))));
         continue;
       }
       if (["first_prompt", "task", "run"].includes(subject)) {
@@ -609,14 +628,22 @@ export async function collectWait(options, {
         return result("unknown", 2, lastError.code, "Completion observation is unavailable. Query the same target; no execution or prompt was retried.");
       }
       if (chatInput) {
-        observation = report.receipt;
+        const nowMs = wallNow();
+        const timeline = chatMessageTimeline(report.receipt, tracking, { nowMs, unreadLimitMs: options.unreadLimit?.ms });
+        observation = { ...report.receipt, timeline };
         const judged = chatInputOutcome(observation, tracking);
         diagnostic = judged.diagnostic;
         if (judged.completed) return result("completed", 0);
         if (judged.failed) return result("failed", 1, ...judged.failed);
         if (judged.unknown) return result("unknown", 2, ...judged.unknown);
+        if (timeline.overdue) {
+          return result("failed", 1, "wait_message_unread_overdue",
+            unreadOverdueMessage(tracking.agentId, timeline, options.unreadLimit, nowMs));
+        }
       } else if (subject === "message") {
-        observation = report.receipt;
+        const nowMs = wallNow();
+        const timeline = trackedMessageTimeline(report.receipt, { nowMs, unreadLimitMs: options.unreadLimit?.ms });
+        observation = { ...report.receipt, timeline };
         const met = options.until === "turn_started" ? observation.wakeTurnStarted : observation[options.until];
         if (met) return result("completed", 0);
         // Progress wraps each delivery with read times. A read can leave its old wake on the receipt.
@@ -626,6 +653,10 @@ export async function collectWait(options, {
           { limitResetsAtMs: observation.limitResetsAtMs, batchMs: observation.batchMs, name: tracking.name, waiting: true },
         ) ?? undefined;
         if (options.until === "turn_started" && observation.runtimeObservation === "generation_changed") return result("unknown", 2, "wait_generation_changed", "Provider evidence belongs to a replaced generation; inbox facts remain queryable.");
+        if (timeline.overdue) {
+          return result("failed", 1, "wait_message_unread_overdue",
+            unreadOverdueMessage(tracking.name, timeline, options.unreadLimit, nowMs));
+        }
       } else if (subject === "run") {
         if (!report.receipt) return result("unknown", 2, "wait_operation_not_found", "No receipt was found for this exact execution request.");
         const receipt = report.receipt;
@@ -672,7 +703,10 @@ export async function collectWait(options, {
         // A single failed Host probe must not terminate a previously pinned wait.
         // Keep its last response and cursor, but never treat the manifest as live evidence.
         if (!liveness.exactGeneration && observation) {
-          await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
+          const untilOverdue = subject === "message" && options.unreadLimit && Number.isSafeInteger(observation?.timeline?.queuedAtMs)
+        ? Math.max(1, (observation.timeline.queuedAtMs + options.unreadLimit.ms) - wallNow())
+        : Infinity;
+      await pause(Math.min(500, untilOverdue, Math.max(1, options.timeoutMs - (now() - startedAt))));
           continue;
         }
         if (!liveness.exactGeneration || !runtime.agentRuntimeState) return result("unknown", 2, "wait_response_unavailable", "Observation ended before the deadline because an exact Host response observation is unavailable. See diagnostic.reason and nextAction; process liveness or silence cannot prove completion.");
@@ -690,7 +724,10 @@ export async function collectWait(options, {
           if (current.attention !== "none") return result("unknown", 2, "wait_response_attention_required", "The provider requests attention; inspect its input, approval or error before continuing.");
         }
       }
-      await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
+      const untilOverdue = subject === "message" && options.unreadLimit && Number.isSafeInteger(observation?.timeline?.queuedAtMs)
+        ? Math.max(1, (observation.timeline.queuedAtMs + options.unreadLimit.ms) - wallNow())
+        : Infinity;
+      await pause(Math.min(500, untilOverdue, Math.max(1, options.timeoutMs - (now() - startedAt))));
     }
     return result("unknown", 130, "wait_interrupted", "Only this observer was interrupted; its target was not stopped.");
   } catch (error) {
@@ -755,7 +792,19 @@ export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal
     ? firstPromptLines(report.firstPrompt, {}, report.error?.code === "wait_task_incomplete" ? "turn_completed" : report.state)[0] + "\n" : "";
   const nextLine = report.subject === "children" && report.observation?.cursor
     ? `next: ${nextChildrenWait(options, report.observation.cursor)}\n` : "";
+  const timelineLine = report.subject === "message" && report.observation?.timeline
+    ? `Timeline: ${formatDeliveryTimeline(report.observation.timeline)}\n` : "";
   output(options?.json || args.includes("--json") ? `${JSON.stringify(report)}\n`
-    : `${report.subject ?? "wait"}: ${report.state}${report.error ? ` — ${report.error.code}: ${report.error.message}` : " (selected condition only; other completion states are not implied)"}\n${history}${childLines}${nextLine}${report.diagnostic?.message ? `${report.diagnostic.message}\n` : ""}`);
+    : `${report.subject ?? "wait"}: ${report.state}${report.error ? ` — ${report.error.code}: ${report.error.message}` : " (selected condition only; other completion states are not implied)"}\n${timelineLine}${history}${childLines}${nextLine}${report.diagnostic?.message ? `${report.diagnostic.message}\n` : ""}`);
   return report.exitCode;
+}
+
+function unreadOverdueMessage(recipient, timeline, unreadLimit, nowMs) {
+  const target = recipient ? `to ${recipient} ` : "";
+  const age = timeline.unreadMs !== undefined ? ageText(0, timeline.unreadMs) : unreadLimit.label;
+  const wake = timeline.wake?.state
+    ? ` (wake: ${timeline.wake.state}${timeline.wake.reasonCode ? `, ${timeline.wake.reasonCode}` : ""})`
+    : "";
+  const line = formatDeliveryTimeline(timeline, { nowMs });
+  return `Message ${target}has stayed unread for ${age}, past the ${unreadLimit.label} limit${wake}. ${line}. Do not resend without checking the target.`;
 }
