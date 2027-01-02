@@ -214,6 +214,12 @@ impl std::fmt::Display for ServerStoreError {
 impl std::error::Error for ServerStoreError {}
 
 impl ServerEntry {
+    /// An ID can come from an alias that two computers use for different
+    /// servers, so only the account says whether two rows are the same one.
+    pub(crate) fn is_same_account(&self, held: &ServerEntry) -> bool {
+        self.username == held.username && self.host_key_fingerprint == held.host_key_fingerprint
+    }
+
     /// Keeps the computers that granted `held`, the row this pairing replaces.
     ///
     /// This phone pairs with one key, so when another computer grants the same
@@ -222,9 +228,7 @@ impl ServerEntry {
     /// none either: any computer may have made it, and an offline one brings a
     /// key of its own, which the earlier grants do not cover.
     fn join_grants(&mut self, held: &ServerEntry) {
-        let same_account = self.username == held.username
-            && self.host_key_fingerprint == held.host_key_fingerprint;
-        if self.granted_by.is_empty() || !same_account {
+        if self.granted_by.is_empty() || !self.is_same_account(held) {
             return;
         }
         for computer in &held.granted_by {
@@ -237,9 +241,7 @@ impl ServerEntry {
     /// Keeps a phone-given custom name across re-pairing for the same account
     /// (`username` and pinned host key), matching [`Self::join_grants`] (#2690).
     fn keep_given_label(&mut self, held: &ServerEntry) {
-        let same_account = self.username == held.username
-            && self.host_key_fingerprint == held.host_key_fingerprint;
-        if same_account && held.label_given {
+        if self.is_same_account(held) && held.label_given {
             self.label.clone_from(&held.label);
             self.label_given = true;
         }
@@ -417,21 +419,26 @@ pub fn save_edit(
 
 /// Takes a paired inventory into the list, in one save.
 ///
-/// Upsert semantics per id, deliberately **not** "replace the whole list".
-/// After pairing, the laptop is gone — it is not consulted again — so its
-/// inventory is the authority on the servers it named and on nothing else. A
-/// server the user typed in by hand, or one from an earlier pairing with a
-/// different laptop, is not something a later pairing gets to delete: the phone
-/// would lose reachable sessions and the only fix would be to open the laptop
-/// again, which is the dependency this design exists to remove.
+/// Upsert by id. Each inventory speaks only for the servers it names.
+/// Withdrawing one computer's grants is a separate step.
 ///
 /// One save for the whole batch, not one per server, so a failure part-way
 /// leaves the previous list whole rather than half the inventory.
 pub fn adopt(path: &Path, incoming: Vec<ServerEntry>) -> Result<ServerDocument, ServerStoreError> {
+    let mut document = load(path)?;
+    adopt_into(&mut document, incoming)?;
+    save(path, &document)?;
+    Ok(document)
+}
+
+/// Apply a batch to a loaded document so withdrawals can share the same save.
+pub(crate) fn adopt_into(
+    document: &mut ServerDocument,
+    incoming: Vec<ServerEntry>,
+) -> Result<(), ServerStoreError> {
     for entry in &incoming {
         entry.validate()?;
     }
-    let mut document = load(path)?;
     for mut entry in incoming {
         match document.servers.iter_mut().find(|held| held.id == entry.id) {
             Some(held) => {
@@ -443,8 +450,7 @@ pub fn adopt(path: &Path, incoming: Vec<ServerEntry>) -> Result<ServerDocument, 
         }
     }
     document.version = STORE_VERSION;
-    save(path, &document)?;
-    Ok(document)
+    Ok(())
 }
 
 fn box_label_for<'a>(server: &ServerEntry, boxes: &'a [HubBox]) -> Option<&'a str> {
@@ -510,8 +516,20 @@ pub fn take_back(
     computer: &str,
     last_computer: bool,
 ) -> Vec<String> {
+    take_back_where(document, computer, last_computer, |_| true)
+}
+
+pub(crate) fn take_back_where(
+    document: &mut ServerDocument,
+    computer: &str,
+    last_computer: bool,
+    withdraw: impl Fn(&ServerEntry) -> bool,
+) -> Vec<String> {
     let mut gone = Vec::new();
     document.servers.retain_mut(|entry| {
+        if !withdraw(entry) {
+            return true;
+        }
         let unknown = entry.granted_by.is_empty();
         entry.granted_by.retain(|granted| granted != computer);
         let goes = entry.paired && entry.granted_by.is_empty() && (!unknown || last_computer);

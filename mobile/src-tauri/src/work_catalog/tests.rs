@@ -24,6 +24,23 @@ fn start(cache: &Catalogs) -> Snapshot {
 }
 
 #[test]
+fn an_overtaken_list_cannot_apply_servers_or_restart_a_key_request() {
+    let cache = Catalogs::default();
+    let older = cache.begin("one", "paired-token", None);
+    let newer = cache.begin("one", "paired-token", None);
+    let first = HubCatalog {
+        needs_server_key: true,
+        direct_hosts: Some(vec![]),
+        ..Default::default()
+    };
+    let second = receive(&newer, HubCatalog::default());
+    assert!(newer.keep(second, || true));
+    assert!(!older.keep(receive(&older, first), || panic!("overtaken")));
+    assert!(!older.key_due(std::time::Instant::now()));
+    assert!(!newer.key_due(std::time::Instant::now()));
+}
+
+#[test]
 fn overlapping_reads_use_their_own_base_in_both_orders() {
     for reverse in [false, true] {
         let cache = Catalogs::default();

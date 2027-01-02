@@ -344,6 +344,8 @@ function StructuredAgentViewContent({
 			? {
 					...presentation.runtimeRepair,
 					signInLabel: presentation.recovery?.signIn ?? undefined,
+					openHolder: (holderId) => send({ kind: "open_conversation_holder", holderId }, "conversation"),
+					removeSource: (holderId) => send({ kind: "remove_superseded_agent", holderId }, "conversation"),
 					run: (step) => {
 						if (step === "choose_account") setAccountMenuOpen(true);
 						else if (step === "sign_in") runSignIn();

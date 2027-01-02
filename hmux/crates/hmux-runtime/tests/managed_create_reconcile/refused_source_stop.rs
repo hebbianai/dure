@@ -1584,3 +1584,6 @@ fn a_refresh_without_a_source_corrected_after_a_missing_folder_starts() {
     assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
     fixture.release(&target);
 }
+
+#[path = "wake_recovery.rs"]
+mod wake_recovery;

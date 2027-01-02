@@ -735,7 +735,7 @@ describe("the Work list", () => {
     };
     const publish = vi.fn((patch: Partial<State>) => { state = { ...state, ...patch }; draw(); });
     const census = createSessionCensus({
-      root, current: () => state, home: () => reading, epoch: () => 0,
+      root, current: () => state, home: () => reading, homeInFront: () => reading, epoch: () => 0,
       publish, detached: vi.fn(), reconcile: vi.fn(),
     });
     const open = vi.spyOn(ipc, "hubOpen").mockImplementation(async id => answer(NOW, id === "h2" ? [] : undefined));

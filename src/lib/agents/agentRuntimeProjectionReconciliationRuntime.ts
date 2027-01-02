@@ -351,7 +351,8 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 			if (
 				current.state !== "stable" &&
 				((current.state === "transitioning" && current.conversationHolderSessionId) ||
-					(notice && "conversationHolderSessionId" in notice)) &&
+					(current.state === "closed" && current.continuedIn) ||
+					(notice && !("failureKind" in notice))) &&
 				current.agentId === agentId &&
 				current.backendProfileId === backendProfileId &&
 				(!notice || notice.routeAuthority.profileId === backendProfileId) &&

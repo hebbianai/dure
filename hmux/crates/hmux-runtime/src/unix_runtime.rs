@@ -738,7 +738,7 @@ fn launch_managed_with_handoff_and_lineage(
     if let Err(launch_error) = spawn_host_after_preflight(&packet, |host_process| {
         create_intent.mark_spawn_reserved(host_process.clone())?;
         inject_managed_create_fault("after_spawn_reserved_before_host_release");
-        create_intent.release_with_barrier_proof()?;
+        create_intent.release_request(&request)?;
         launch_released = true;
         launched_host_process = Some(host_process);
         inject_managed_create_fault("after_launch_released_before_packet_write");
@@ -779,6 +779,7 @@ fn launch_managed_with_handoff_and_lineage(
         ManagedCreateOutcome::Created,
         launched_host_process.as_ref(),
     )?;
+    managed_create_advance::pause_for_test("HMUX_TEST_MANAGED_CREATE_RECEIPT_PAUSE_MARKER");
     let completed = create_intent.complete(&receipt)?;
     inject_managed_create_fault("after_create_ledger_completed_before_broker_receipt");
     Ok(spawned_by_this_broker(

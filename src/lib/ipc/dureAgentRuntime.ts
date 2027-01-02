@@ -91,6 +91,7 @@ import {
 	type RuntimeTransitionIntent,
 	hasRequiredRuntimeFields as requiredFields,
 } from "../../../cli/lib/contracts/agent-runtime.mjs";
+import { isConversationAgent } from "../../../cli/lib/contracts/conversation-writer-reasons.mjs";
 import {
 	isProviderEffortSelection,
 	isProviderModelSelection,
@@ -861,6 +862,10 @@ function parseInspectResult(
 			operationId: result.operationId,
 			stage: result.stage,
 			...(closedBy !== undefined ? { closedBy } : {}),
+			...(result.stage === "stopped" && closedBy === "runtime_stop" &&
+				isConversationAgent(result.continuedIn) &&
+				result.continuedIn.agentId !== expectedAgentId &&
+				{ continuedIn: result.continuedIn }),
 			...(providerConversationRef !== undefined
 				? { providerConversationRef }
 				: {}),
@@ -952,6 +957,7 @@ function parseInspectResult(
 	return {
 		...transitioning,
 		...(held && { conversationHolderSessionId: held.sessionId }),
+		...(held?.holder && { conversationHolder: held.holder }),
 		projectionContext: parseProjectionContext(result.projectionContext),
 	};
 }

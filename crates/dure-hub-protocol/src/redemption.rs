@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(serde_json::json!(older), wire);
         let app = hello::encode_phone_hello_for("secret", older.request).unwrap();
         let app: serde_json::Value = frame::read(&mut app.as_slice(), MAX_HELLO_BYTES).unwrap();
-        assert!(app.get("sends_server_key").is_none());
+        assert_eq!(app["sends_server_key"], true);
 
         let key =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";

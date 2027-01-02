@@ -144,6 +144,10 @@ export function useAgentChatSession(
 			controller
 				? controller.readProviderHistory({ before, after })
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
+		readQueuedMessage: (clientMessageId: string) =>
+			controller
+				? controller.readQueuedMessage(clientMessageId)
+				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		dequeueMessage: (
 			clientMessageId: string,
 			restore?: (input: string) => boolean,

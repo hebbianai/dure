@@ -42,6 +42,19 @@ pub enum AgentRestOutcomeV1 {
 }
 
 impl AgentRuntimeTransitionRecordV1 {
+    /// A deliberate continuation ends a requested wake without an attempt
+    /// to start its target. The journal still needs the reason it stopped.
+    pub const CONVERSATION_CONTINUED: &str = "conversation_continued";
+
+    #[must_use]
+    pub fn conversation_continued(&self) -> bool {
+        self.state == AgentRuntimeTransitionStateV1::Superseded
+            && self.target_failure.as_ref().is_some_and(|failure| {
+                failure.kind == AgentRuntimeTargetFailureKindV1::TargetInvalid
+                    && failure.provider_code == Self::CONVERSATION_CONTINUED
+            })
+    }
+
     /// Persist the same-conversation replacement intent before stopping.
     /// Admission is not proof that the live provider is safe to stop.
     pub fn admitted_deferred(
@@ -137,8 +150,8 @@ impl AgentRuntimeTransitionRecordV1 {
             {
                 Some(
                     if self.last_repair_operation_id.is_some()
-                        // Only a failed start is superseded once it was asked for.
-                        || matches!(self.state, Stage::RepairRequired | Stage::Superseded)
+                        || self.state == Stage::RepairRequired
+                        || (self.state == Stage::Superseded && !self.conversation_continued())
                     {
                         AgentRestOutcomeV1::WakeFailed
                     } else if self.state == Stage::Committed {

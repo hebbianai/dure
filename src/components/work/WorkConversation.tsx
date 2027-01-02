@@ -59,6 +59,10 @@ import {
 	nativeConversationRecord,
 } from "@/lib/agents/nativeConversationView";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
+import { openConversationAgent } from "@/lib/sessions/managed/unlistedConversationHolder";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { supportsAccounts } from "@/lib/agents/providers";
 import { providerShutdownMessage } from "@/lib/agents/startStepFailure";
 import { t } from "@/lib/i18n";
@@ -234,6 +238,9 @@ function WorkChatConversation({
 	const runtimeRepair = repair && {
 		...repair.presentation,
 		signInLabel: signIn?.label,
+		openHolder: (agentId: string) => void openConversationAgent(agentId, profile.backendProfileId,
+			(id) => useWorkConversationStore.getState().select(agentKey(profile.backendProfileId, id))),
+		removeSource: () => openAgentRemovalDialog(agent),
 		run: (step: AgentRuntimeRepairStep) => {
 			if (step === "resume") repair.resume();
 			else if (step === "sign_in") {
@@ -249,6 +256,7 @@ function WorkChatConversation({
 			typography={{ fontSize, lineHeight }}
 			attachmentTarget={attachmentTarget}
 			recovery={recovery}
+			runtimeRepair={runtimeRepair}
 			offersModelPicker={launchSelection !== undefined}
 			composerClosed={
 				!!shutdown || lostThread || launchSelection?.presentation.switching === true

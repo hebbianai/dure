@@ -29,17 +29,17 @@ import {
   parseBackgroundProcesses,
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
-import { agentDisplayName } from "./client-registry.mjs";
+import { agentDisplayName, agentMayRunOn, matchingAgents } from "./client-registry.mjs";
+import { heldWake as heldRefusal } from "./contracts/conversation-writer-reasons.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./run-launch-selection.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
-import { withAgentId } from "./run-reference.mjs";
+import { continuedMessage, namedAgent, openHolder, withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
 import { ownLoginPending, parkedCheckWords, refusalLabel, withSourceBusyGuidance,
   withSwitchTargetGuidance } from "./runtime-source-busy.mjs";
-import { agentMayRunOn } from "./client-registry.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
-import { shortForm } from "./short-id.mjs";
+import { idBeginning, shortForm } from "./short-id.mjs";
 
 const REPAIR_INTENT_INSPECT = "agent_runtime.repair_intent.inspect.v1";
 
@@ -359,6 +359,14 @@ export async function collectAgentRuntimeCommand({
     return failure(backendRequestFailure(backend?.error, backend?.profile));
   }
   if (isDureBackendProfileIdV1(backend.profile.id)) base.backendProfileId = backend.profile.id;
+  const selectsHolder = ({ agentId: holderId, name }) => {
+    // An exact ID of an unlisted Run takes precedence over this name.
+    if (idBeginning(name)) return false;
+    const registry = loadAgentList?.();
+    if (registry?.state !== "available") return false;
+    const matches = matchingAgents(registry, name);
+    return matches.length === 1 && matches[0].id === holderId && agentMayRunOn(matches[0], backend);
+  };
   if (action === "get" && shortForm(agentId)) {
     const whole = await wholeRuntimeAgentId({ selector: agentId, registry: loadAgentList?.(), backend, requestBackend,
       retry: (id) => ["runtime", "get", id, ...(base.backendProfileId ? ["--backend", base.backendProfileId] : [])] });
@@ -447,10 +455,14 @@ export async function collectAgentRuntimeCommand({
       return { ...base, ok: true, backend: response.backend, result,
         continuation: { finish, ...(!local && { onExecutionHost: true }) } };
     }
-    const heldWake = agentRuntimeHeldWake(result);
-    return { ...base, ok: true, backend: response.backend, result, ...(heldWake && { heldWake }) };
+    const heldWake = agentRuntimeHeldWake(result, base.backendProfileId, selectsHolder);
+    const continuedIn = result.state === "closed" && result.stage === "stopped" && result.continuedIn?.agentId !== agentId
+      ? namedAgent(result.continuedIn) : undefined;
+    return { ...base, ok: true, backend: response.backend, result, ...(heldWake && { heldWake }), ...(continuedIn && { continuedIn }) };
   } catch (error) {
     const failed = backendRequestFailure(error, backend.profile);
+    const held = heldRefusal({ ...error?.details, agentId }, base.backendProfileId, selectsHolder);
+    if (held && held.code === failed.remoteCode) return failure({ ...failed, message: held.message });
     // A switch kept for the account it goes to names that account (#2662).
     const refusal = (accountSwitch ? withSwitchTargetGuidance(failed, account) : undefined) ??
       withSourceBusyGuidance(failed, undefined, undefined, "retry",
@@ -668,6 +680,7 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
     ...(report.result.journalRevision ? [`Journal revision: ${report.result.journalRevision}`] : []),
     ...(wakeTarget ? [`Wake: ${dureCommandLine(runtimeWakeArgs(report.agentId, wakeTarget))}${backendOption}`] : []),
     ...(report.heldWake ? [report.heldWake.message] : []),
+    ...(report.continuedIn ? [continuedMessage(report.continuedIn), openHolder(report.continuedIn, { backendId: report.backendProfileId })] : []),
     ...(failure ? [`Target failed: ${failure}`] : []),
     ...(repair ? [`Recover: dure runs resume ${report.agentId}${backendOption}`] : []),
     ...(report.action === "switch" && profile === "structured_protocol" ? scheduledUntold(report.result.receipt) : []),

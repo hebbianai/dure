@@ -47,6 +47,7 @@ let state: State;
 let epoch: number;
 let home: boolean;
 let incoming: boolean;
+let front: boolean;
 const hubAnswered = vi.fn();
 let census: ReturnType<typeof createSessionCensus>;
 let publish: ReturnType<typeof vi.fn<Options["publish"]>>;
@@ -59,11 +60,12 @@ beforeEach(() => {
   epoch = 0;
   home = true;
   incoming = false;
+  front = true;
   state = { hubs, hubSessions: {}, hubErrors: {}, hubLayouts: {}, serverListings: {}, hostChecks: {}, censusBusy: false };
-  publish = vi.fn((patch) => { state = { ...state, ...patch }; });
+  publish = vi.fn((patch) => { state = { ...state, ...patch }; if (front && state.banner) census.noticeShown(state.banner); });
   reconcile = vi.fn(async () => {});
   census = createSessionCensus({
-    root, current: () => state, epoch: () => epoch, home: () => home, incoming: () => incoming, hubAnswered,
+    root, current: () => state, epoch: () => epoch, home: () => home, homeInFront: () => front, incoming: () => incoming, hubAnswered,
     detached: () => census.dispose(), publish, reconcile,
   });
   native.hubOpen.mockResolvedValue(probe);
@@ -559,6 +561,77 @@ it("catches up on returning to Work when the day elapsed in the background", () 
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("shows a failed server once after an empty list and a good server, even much later", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  census.paired({ ...probe, sent_server_key: true });
+  await census.hubs();
+  expect(state.banner).toBeUndefined();
+  native.hubOpen.mockResolvedValue({ ...probe, host_labels_revision: 1 });
+  native.listServers.mockResolvedValue({ servers: [{ id: "good", label: "Good" }] });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(state.servers?.map((row) => row.id)).toEqual(["good"]);
+  expect(state.banner).toBeUndefined();
+  vi.setSystemTime(Date.now() + 60 * 60_000);
+  native.hubOpen.mockResolvedValue({ ...probe, failed_servers: [{ id: "server", label: "Builder" }] });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(state.banner).toMatchObject({ title: expect.stringContaining("Builder") });
+  state = { ...state, banner: undefined };
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(state.banner).toBeUndefined();
+});
+
+it("names only what still fails once Home is in front again, and only once", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  census.paired({ ...probe, sent_server_key: true });
+  const fails = (...labels: string[]) => native.hubOpen.mockResolvedValue({
+    ...probe, failed_servers: labels.map((label) => ({ id: label, label })),
+  });
+  // An agent is open, and its conversation needs the listing too.
+  front = false;
+  fails("Builder");
+  await census.hubs();
+  fails("Builder", "Runner");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(native.hubOpen).toHaveBeenCalledTimes(2);
+  expect(state.banner).toBeUndefined();
+  fails("Runner");
+  front = true;
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(state.banner).toMatchObject({ title: expect.stringContaining("Runner") });
+  front = false;
+  state = { ...state, banner: undefined };
+  await vi.advanceTimersByTimeAsync(2_000);
+  front = true;
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(state.banner).toBeUndefined();
+});
+
+it("updates the server list and drops withdrawn sessions when a computer changes its grants", async () => {
+  const row: ServerRow = {
+    id: "ssh", label: "Build", host: "build.local", port: 22, username: "dev",
+    host_key_fingerprint: "SHA256:k", paired: true, attach_key_confinement: "forced_command",
+    has_attach_key: true, has_list_key: true,
+  };
+  native.hubOpen.mockResolvedValue({ ...probe, host_labels_revision: 1 });
+  native.listServers.mockResolvedValueOnce({ servers: [row] });
+  await census.hubs();
+  expect(state.servers).toEqual([row]);
+  await census.refresh();
+  await settle();
+  expect(state.serverListings.ssh.sessions).toEqual([session]);
+  const slow = deferred<ServerReport[]>();
+  native.takeSessionCensus.mockReturnValueOnce(slow.promise);
+  await census.refresh();
+  native.hubOpen.mockResolvedValue({ ...probe, host_labels_revision: 2 });
+  await census.hubs();
+  slow.resolve(reports);
+  await settle();
+  expect(state.servers).toEqual([]);
+  expect(state.reports).toEqual([]);
+  expect(state.serverListings).toEqual({});
+  expect(state.hostChecks).toEqual({});
+});
+
 it("reloads stored hubs and servers level-triggered without clearing banner or reverting on overlapping reads (#2690)", async () => {
   const hostAccount = { user: "dev", host_key_fingerprints: ["SHA256:k"] };
   const laptop = { id: "laptop", box_label: "MacBook", endpoint: "qa", relay_offered: true };
@@ -728,6 +801,7 @@ it("refreshes the waiting queue on every catalog poll even when the catalog is u
     current: () => state,
     epoch: () => epoch,
     home: () => true,
+    homeInFront: () => true,
     detached: () => census.dispose(),
     publish,
     reconcile,

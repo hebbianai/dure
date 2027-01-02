@@ -2362,8 +2362,10 @@ async fn apply_agent_spawn_in(
     attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
-    let applied =
-        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance).await;
+    let applied = boxed_operation(|| {
+        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance)
+    })
+    .await;
     if applied.is_err() {
         folder_questions::broke_off(state, &operation_id).await;
     }
@@ -2391,6 +2393,12 @@ async fn apply_agent_spawn_once(
             locked_agent_ids.push(source.source_agent_id.clone());
         }
     }
+    let earlier = state
+        .store
+        .chats_on_resume(&observed.plan)
+        .await
+        .map_err(agent_spawn_support::store_error)?;
+    locked_agent_ids.extend(earlier.iter().cloned());
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
     let already_launched = receipt.completed.iter().any(|stage| {
@@ -2617,6 +2625,17 @@ async fn apply_agent_spawn_once(
         state.phone_hub.personal_progress.invalidate();
     }
     let applied = applied?;
+    if !already_launched
+        && applied
+            .completed
+            .iter()
+            .any(|stage| stage.stage == dure_app::AgentSpawnStageV1::RuntimeLaunch)
+    {
+        for agent in earlier {
+            state.held_wakes.forget(&agent);
+            agent_runtime_changes::announce(state, &agent).await;
+        }
+    }
     if let Some(session) = agent_spawn_apply::session_holding_prompt(&applied) {
         state
             .first_prompts

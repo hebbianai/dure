@@ -23,6 +23,7 @@ use crate::error::{corrupt_row, identity_conflict, map_sqlx, serialization, stor
 use crate::schema::{begin_immediate, finish_transaction};
 
 mod admission;
+pub(crate) mod continuation;
 pub(crate) mod request_replay;
 mod workspace_move;
 pub(crate) use admission::{admit, commit_in_place};

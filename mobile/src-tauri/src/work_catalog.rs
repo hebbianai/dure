@@ -7,6 +7,7 @@ use dure_hub_protocol::catalog_changes::{assemble, HeldCatalog, Request};
 use dure_hub_protocol::{offer::HostMachine, HubCatalog};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub(crate) static WORK: LazyLock<Catalogs> = LazyLock::new(Catalogs::default);
 
@@ -28,6 +29,18 @@ struct Pairing {
     kept: u64,
     list: Option<Arc<HeldCatalog>>,
     retry_layout: bool,
+    key: KeyRequest,
+}
+
+/// The next attempt always needs a fresh list. Forgetting or replacing a
+/// pairing drops its wait and invalidates even a sender already dialing.
+#[derive(Default)]
+struct KeyRequest {
+    asked: bool,
+    sending: bool,
+    saved: bool,
+    wait: Duration,
+    retry: Option<Instant>,
 }
 
 pub(crate) struct Read<'a> {
@@ -62,6 +75,7 @@ impl Catalogs {
             kept: 0,
             list: None,
             retry_layout: false,
+            key: KeyRequest::default(),
         };
         let entry = state.paired.entry(id.into()).or_insert_with(fresh);
         if entry.token != token || entry.account.as_ref() != account {
@@ -109,7 +123,11 @@ impl Read<'_> {
     }
 
     /// Only the newest successful answer can update the pairing or its files.
-    pub fn keep(&self, held: HeldCatalog, remember_layout: impl FnOnce() -> bool) -> bool {
+    pub fn keep(
+        &self,
+        held: impl Into<Arc<HeldCatalog>>,
+        remember_layout: impl FnOnce() -> bool,
+    ) -> bool {
         let mut state = self.cache.lock();
         let disabled = state.disabled.contains(&self.id);
         let Some(pairing) = self.pairing(&mut state) else {
@@ -119,6 +137,13 @@ impl Read<'_> {
             return false;
         }
         pairing.kept = self.serial;
+        let held = held.into();
+        pairing.key.asked = pairing.account.is_none() && held.catalog.needs_server_key;
+        if !pairing.key.asked {
+            pairing.key.saved = false;
+            pairing.key.retry = None;
+            pairing.key.wait = Duration::ZERO;
+        }
         // Another read may have saved a different layout since this one began.
         let other_layout = pairing
             .list
@@ -128,9 +153,50 @@ impl Read<'_> {
             pairing.retry_layout = !remember_layout();
         }
         if !disabled {
-            pairing.list = held.mark().is_some().then(|| Arc::new(held));
+            pairing.list = held.mark().is_some().then_some(held);
         }
         true
+    }
+
+    pub fn key_due(&self, now: Instant) -> bool {
+        let mut state = self.cache.lock();
+        let Some(pairing) = self.pairing(&mut state) else {
+            return false;
+        };
+        let key = &mut pairing.key;
+        if pairing.kept != self.serial
+            || !key.asked
+            || key.sending
+            || key.saved
+            || key.retry.is_some_and(|at| at > now)
+        {
+            return false;
+        }
+        key.sending = true;
+        true
+    }
+
+    pub fn still_asked(&self) -> bool {
+        self.pairing(&mut self.cache.lock())
+            .is_some_and(|pairing| pairing.key.asked && pairing.key.sending)
+    }
+
+    pub fn key_done(&self, saved: bool, now: Instant) {
+        let mut state = self.cache.lock();
+        if let Some(pairing) = self.pairing(&mut state) {
+            let key = &mut pairing.key;
+            key.sending = false;
+            if key.asked {
+                // Only a subsequent keep can authorize a retry.
+                key.asked = false;
+                key.saved = saved;
+                if !saved {
+                    key.wait =
+                        (key.wait * 2).clamp(Duration::from_secs(2), Duration::from_secs(60));
+                    key.retry = Some(now + key.wait);
+                }
+            }
+        }
     }
 }
 

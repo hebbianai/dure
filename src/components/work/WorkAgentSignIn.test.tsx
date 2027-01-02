@@ -8,15 +8,20 @@ import { WorkAccount } from "@/components/work/WorkAccount";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentRemovalDialogSnapshot, closeAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
+import { observeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
 import { clearLoginIdentityCache, rereadLoginIdentity } from "@/lib/agents/loginIdentity";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
+import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { agentRuntimeBackendEnvelope, agentRuntimeProjectionContext } from "@/test/dureAgentRuntimeFixtures";
 import type { Agent } from "@/types";
 
 const calls = vi.hoisted(() => ({
@@ -169,6 +174,63 @@ it("leaves the sign-in to the agent's pane where Work has no place for it or can
 	fireEvent.click(await signInButton());
 	expect(calls.reveal).toHaveBeenCalledTimes(2);
 	expect(calls.local).not.toHaveBeenCalled();
+});
+
+it("opens the named writer in Work and offers to remove only the superseded Chat", async () => {
+	const conversationHolder = { agentId: "writer", name: "backend-name" };
+	const projection = {
+		schemaVersion: 1,
+		agentId: chatty.id,
+		projectionContext: agentRuntimeProjectionContext(chatty.id),
+		providerConversationRef: "conversation-1",
+	};
+	const wire = agentRuntimeBackendEnvelope({ agentId: chatty.id });
+	const invokeCommand = vi.fn()
+		.mockResolvedValueOnce({ ...wire, result: {
+			...projection, state: "transitioning", stage: "source_stopped", operationId: "wake-1",
+			targetInteractionProfile: "structured_protocol", targetExecutionProfile: { kind: "provider_default" },
+			journalRevision: 2, deferredTarget: { state: "requested" },
+			conversationHolderSessionId: "session-held", conversationHolder,
+		} })
+		.mockResolvedValueOnce({ ...wire, result: {
+			...projection, state: "closed", stage: "stopped", operationId: "stop-1",
+			closedBy: "runtime_stop", continuedIn: conversationHolder,
+			source: { selectionRevision: 1, interactionProfile: "structured_protocol", launchSelection: { permissionMode: "default" } },
+		} });
+	const client = createDureAgentRuntimeClient({ invokeCommand });
+	const inspect = async () => {
+		const observed = await client.inspect(chatty.id);
+		act(() => observeAgentRuntimeRepair(chatty.id, observed));
+	};
+	const writer = managedAgentFixture({
+		id: conversationHolder.agentId, name: conversationHolder.name, displayName: "Release notes",
+		sessionId: "session-held", runtimeBinding: managedBindingFixture({ sessionId: "session-held" }),
+	});
+	useStore.setState({ agents: [chatty, writer] });
+	const session = chatComposerSessionFixture("claude");
+	calls.session.mockReturnValue({
+		...session,
+		draftIdentity: { agentId: chatty.id, backendProfileId: "local", interactionSessionId: "interaction-chatty" },
+	});
+	const open = () => screen.getByRole("button", { name: t("work.recoveryRisk.openAgent", { name: writer.displayName! }) });
+	try {
+		await inspect();
+		show(chatty);
+		expect(screen.queryByRole("button", { name: t("common.remove") })).toBeNull();
+		fireEvent.click(open());
+		expect(useWorkConversationStore.getState().selected).toBe("local\nwriter");
+		await inspect();
+		expect(screen.getByText(t("terminal.recovery.continuesBody", { name: writer.displayName! }))).toBeTruthy();
+		expect(open()).toBeTruthy();
+		expect(screen.queryByRole("textbox")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("common.remove") }));
+		expect(agentRemovalDialogSnapshot()?.agent.id).toBe(chatty.id);
+		expect(session.resumeProvider).not.toHaveBeenCalled();
+	} finally {
+		const request = agentRemovalDialogSnapshot();
+		if (request) closeAgentRemovalDialog(request.requestId);
+		useWorkConversationStore.setState(useWorkConversationStore.getInitialState(), true);
+	}
 });
 
 it("offers a Chat agent's sign-in in Work, and Resume once it has started", async () => {

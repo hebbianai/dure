@@ -860,3 +860,33 @@ fn unknown_source_bypasses_unrelated_legacy_predecessor_scan() {
     ));
     assert!(!called.load(Ordering::SeqCst));
 }
+
+#[test]
+fn reconciliation_prepares_a_legacy_edge_without_a_target_record() {
+    let root = secure_root();
+    let source = ManagedCreateReconcileRequest::new("create-a", "source", "workspace").unwrap();
+    let target = ManagedCreateReconcileRequest::new("create-b", "target", "workspace").unwrap();
+    abandon_legacy_generation(root.path(), &source, &request_digest(1));
+    publish_legacy_successor_without_chain_bound(root.path(), &source, &target, &request_digest(2));
+    assert!(matches!(
+        resolve_successor_chain(root.path(), &source).unwrap(),
+        ManagedCreateSuccessorChainResolution::UnbornSuccessor { .. }
+    ));
+    assert!(matches!(
+        prepare_chain_reconciliation(root.path(), &source).unwrap(),
+        ManagedCreateSuccessorChainResolution::Pending { chain } if chain.effective() == &target
+    ));
+    let ManagedCreateReconcileLedgerState::PreSpawnAbsenceUnverified(mut reservation) =
+        reconcile_identity(root.path(), &target).unwrap()
+    else {
+        panic!("only the original reservation should exist")
+    };
+    assert_eq!(reservation.record.request_digest, request_digest(2));
+    reservation.checkpoint_pre_spawn_absence().unwrap();
+    reservation.abandon_before_completion().unwrap();
+    assert!(matches!(
+        resolve_successor_chain(root.path(), &source).unwrap(),
+        ManagedCreateSuccessorChainResolution::TerminalWithoutSuccessor { chain, .. }
+            if chain.effective() == &target
+    ));
+}

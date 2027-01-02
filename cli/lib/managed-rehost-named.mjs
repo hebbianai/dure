@@ -279,7 +279,7 @@ export async function collectManagedRehostNamed({
         resolveBackend: async () => backend, requestBackend });
       if (current.ok && current.result.state === "transitioning") {
         const { schemaVersion, name, nativeExecution } = prepared;
-        return { schemaVersion, name, nativeExecution, ok: false, error: nativeSourceUnavailable(current.result),
+        return { schemaVersion, name, nativeExecution, ok: false, error: nativeSourceUnavailable(current),
           agentId: prepared.agentId, observation: current.result, publication: "not_requested" };
       }
     }

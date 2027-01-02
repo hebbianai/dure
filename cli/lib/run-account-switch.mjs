@@ -13,7 +13,7 @@ import { registeredAccountLabel } from "./registered-account-profiles.mjs";
 import { readSwitchTarget, switchAccountArgs, switchLimitMessage } from "./run-account-target.mjs";
 import { runCommandLine, sentence } from "./run-reference.mjs";
 import { AGENT_RUNTIME_AT_REST_CAPABILITY, agentExecutionProfile, agentRuntimeChangeOutcome, agentRuntimeLaunchSelectionWith,
-  agentRuntimeLaunchSource, agentRuntimeRepairTarget, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
+  agentRuntimeHeldWake, agentRuntimeLaunchSource, agentRuntimeRepairTarget, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
   agentRuntimeSourceUnavailableReason, agentRuntimeTargetCheck, agentRuntimeTargetFailure, parseAgentRuntimeAtRest,
   sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingParked, sharingUnsupported } from "./account-conversation-sharing.mjs";
@@ -108,12 +108,15 @@ async function keepCurrentLogin({ base, pending, stay, cancels, account, account
  * agreement to what the preview's `sharesConversations` says. */
 export async function collectRunAccountSwitch({
   run, observation, account: requested, confirmRestart, backend, requestBackend, native = {}, whenIdle,
+  heldWake = agentRuntimeHeldWake(observation, backend.profile.id),
   environment = whenIdle?.environment,
   onlyIfEnded = false, shareConversations = false, anyway = false, stay, signal = whenIdle?.signal, startedOver,
 }) {
   const superseded = supersededRefusal(observation);
   if (superseded) return { ...superseded, agentId: run.agentId, providerId: run.providerId,
     account: requested, execution: "refused" };
+  if (heldWake) return { ok: false, error: heldWake, agentId: run.agentId, providerId: run.providerId,
+    account: requested, execution: "not_requested" };
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
   const closed = agentRuntimeRestartableClosedSource(observation);
@@ -155,7 +158,7 @@ export async function collectRunAccountSwitch({
       typeof recorded !== "string" || !recorded.trim()) {
     return failure("account_switch_source_unavailable", observation.state === "stable"
       ? "Account switching requires an exact provider conversation, and this runtime has none to preserve."
-      : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation)}`);
+      : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation, backend.profile.id)}`);
   }
   const { profiles, profile, accountLabel, error: targetError } = await readSwitchTarget({
     providerId: run.providerId, requested, backend, requestBackend });

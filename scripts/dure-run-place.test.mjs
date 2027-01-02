@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
+import { runDestination } from "../cli/lib/agent-run.mjs";
 import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
 import { CHOOSE_PLACE, CLOUD_CHOICE } from "../cli/lib/contracts/start-place.mjs";
 import { chooseRunPlace, placeForRun, placeLine, placeSaysAccount } from "../cli/lib/run-place.mjs";
@@ -19,8 +20,8 @@ async function choose(flags, destination, { providerId = "codex", backend = back
   return { opts, choice, asked };
 }
 
-const line = (choice, accountNotice, profile = choice.executionProfile) =>
-  placeLine(choice, { receipt: { plan: { request: { executionProfile: profile } } }, accountNotice }, NOW);
+const line = (choice, accountNotice, profile = choice.executionProfile, worktree) =>
+  placeLine(choice, { receipt: { plan: { request: { executionProfile: profile, worktree } } }, accountNotice }, NOW);
 const here = (why) => ({ kind: "here", why });
 
 describe("dure run --cloud-if-possible", () => {
@@ -74,6 +75,37 @@ describe("dure run --cloud-if-possible", () => {
     expect(line(choice)).toContain(`Dure chose this computer: ${words}`);
   });
 
+  it("names the preview branch and warns about changed files only outside the project folder", async () => {
+    const worktree = { kind: "dedicated", branch: "agent/fix-login-1a2b3c4d" };
+    const branch = " It works in its own worktree, branch agent/fix-login-1a2b3c4d.";
+    const commits = await choose([], here({ reason: "unpublished", files: 0, commits: 2 }));
+    expect(line(commits.choice, undefined, work, worktree)).toBe(
+      "Dure chose this computer: 2 commits aren't pushed, so the cloud wouldn't see them." + branch);
+    const changed = await choose([], here({ reason: "unpublished", files: 1, commits: 2 }));
+    const why = "Dure chose this computer: 1 changed file and 2 commits aren't pushed, so the cloud wouldn't see them.";
+    expect(line(changed.choice, undefined, work, worktree)).toBe(
+      why + branch + " It doesn't have your changed files. To work with them, use --here.");
+    expect(line(changed.choice, undefined, work, { kind: "project_root" })).toBe(why);
+  });
+
+  it("keeps the branch beside the reason when setup instructions follow on another line", async () => {
+    const { choice } = await choose([], here({ reason: "setup", code: "cloud_sign_in" }));
+    expect(line(choice, undefined, work, { kind: "dedicated", branch: "agent/fix" }).split("\n")[0]).toBe(
+      "Dure chose this computer: Codex Cloud isn't set up for this project yet. It works in its own worktree, branch agent/fix.");
+  });
+
+  it.each([undefined, "reviewer"])("uses --worktree here and leaves the cloud branch to Dure with name %s", async (name) => {
+    const flags = ["--worktree", "fix", ...(name ? ["--name", name] : [])];
+    for (const destination of [here({ reason: "room" }), { kind: "cloud", environmentId: "asenvcfg_qa" }]) {
+      const { opts, choice, asked } = await choose(flags, destination);
+      expect(asked).toHaveLength(1);
+      expect(runDestination(opts, { placeChoice: choice })).toEqual({
+        agentName: name ?? "fix", suppliedName: name ?? "fix",
+        worktree: destination.kind === "cloud" ? destination : { kind: "dedicated", branch: "agent/fix" },
+      });
+    }
+  });
+
   it("says a repeated start and a reason it doesn't know without inventing one", async () => {
     for (const reason of ["planned", "something_newer"]) {
       expect(line((await choose([], here({ reason }))).choice)).toBe("Dure chose this computer, as when this Run was first sent.");
@@ -83,7 +115,12 @@ describe("dure run --cloud-if-possible", () => {
   it("doesn't ask the backend when an option or the provider needs this computer, or the backend can't answer", async () => {
     const options = await choose(["--worktree", "fix", "--model", "opus"], undefined);
     expect(options.asked).toEqual([]);
-    expect(line(options.choice)).toBe("Dure chose this computer: the cloud can't do what --worktree, --model ask for.");
+    expect(line(options.choice)).toBe("Dure chose this computer: the cloud can't do what --model asks for.");
+    const pinned = await choose(["--worktree", "fix", "--branch", "topic/fix", "--base-commit", "a".repeat(40)], undefined);
+    expect(pinned.asked).toEqual([]);
+    expect(runDestination(pinned.opts, { placeChoice: pinned.choice }).worktree).toEqual({
+      kind: "dedicated", branch: "topic/fix", base_commit_sha: "a".repeat(40),
+    });
     const lead = await choose(["--lead"], undefined);
     expect(line(lead.choice)).toContain("--lead asks for");
     const provider = await choose([], undefined, { providerId: "opencode" });
@@ -133,6 +170,7 @@ describe("dure run --cloud-if-possible", () => {
   it("refuses to mix with the options of --cloud", () => {
     const problem = (...flags) => cloudRunProblem("codex", parseOpts(["--cloud-if-possible", ...flags], { run: true }));
     expect(problem()).toBeUndefined();
+    expect(problem("--worktree", "fix")).toBeUndefined();
     expect(problem("--cloud")).toContain("not both");
     for (const flags of [["--env", "a"], ["--push"], ["--no-push"], ["--list-environments"]]) {
       expect(problem(...flags)).toContain("require --cloud");
@@ -193,5 +231,17 @@ describe("dure run without a place, for a repository whose person chose the clou
     for (const flag of ["--cloud", "--cloud-if-possible"]) {
       expect(cloudRunProblem("codex", parseOpts(["--here", flag], { run: true }))).toContain("not both");
     }
+  });
+
+  it.each([
+    [[], { reason: "room" }, undefined],
+    [["--cloud-if-possible"], { reason: "room" }, undefined],
+    [["--cloud-if-possible", "--no-worktree"], { reason: "room" }, { kind: "project_root" }],
+    [[], { reason: "not_chosen" }, { kind: "project_root" }],
+    [["--here"], { reason: "room" }, { kind: "project_root" }],
+    [["--worktree", "fix"], { reason: "room" }, { kind: "dedicated", branch: "agent/fix" }],
+  ])("selects the checkout for %j with %j", async (flags, why, worktree) => {
+    const { opts, choice } = await run(flags, { destination: here(why) });
+    expect(runDestination(opts, { placeChoice: choice }).worktree).toEqual(worktree);
   });
 });

@@ -29,16 +29,19 @@ function deferredEnvelope() {
 describe("deferred runtime observation", () => {
 	it("keeps the session holding a requested Chat wake as read-only evidence", async () => {
 		const wire = deferredEnvelope();
+		const conversationHolder = { agentId: "agent-2", name: "Release notes" };
 		Object.assign(wire.result, {
 			targetInteractionProfile: "structured_protocol",
 			deferredTarget: { state: "requested" },
 			conversationHolderSessionId: "session-held",
+			conversationHolder,
 		});
 		const invokeCommand = vi.fn().mockResolvedValue(wire);
 		const client = createDureAgentRuntimeClient({ invokeCommand });
 		await expect(client.inspect("agent-1")).resolves.toMatchObject({
 			state: "transitioning",
 			conversationHolderSessionId: "session-held",
+			conversationHolder,
 		});
 		wire.result.deferredTarget.state = "waiting";
 		expect(await client.inspect("agent-1")).not.toHaveProperty("conversationHolderSessionId");

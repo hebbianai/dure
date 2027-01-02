@@ -608,3 +608,51 @@ fn exact_retry_refuses_a_changed_claim_owner_fingerprint() {
         "admission must leave conflicting durable evidence untouched"
     );
 }
+
+#[test]
+fn recovery_finishes_a_successor_claim_interrupted_after_record_activation() {
+    let root = secure_root();
+    let ConversationSuccessorFixture {
+        conversation,
+        source,
+        target,
+        ..
+    } = abandoned_conversation_successor_fixture(root.path(), "workspace", "interrupted", "target");
+    reserve_successor_intent_with_conversation(root.path(), &source, Some(&conversation), || {
+        Ok(target.clone())
+    })
+    .unwrap();
+    // A crash after writing the target record but before committing the
+    // writer leaves the same state as metadata-only admission.
+    reservation::prepare_request_metadata(
+        root.path(),
+        (
+            source.workspace_id(),
+            target.session_id(),
+            target.idempotency_key(),
+        ),
+        successor_canonical_request_digest(&target),
+        ManagedCreateLineageContext {
+            canonical_rehost_recipe: None,
+            conversation_identity: Some(&conversation),
+            admission: ManagedCreateLineageAdmission::Successor,
+        },
+    )
+    .unwrap();
+    let ManagedCreateSuccessorChainResolution::Pending { chain } =
+        prepare_chain_reconciliation(root.path(), &source).unwrap()
+    else {
+        panic!("expected an unstarted target")
+    };
+    let ManagedCreateReconcileLedgerState::PreSpawnAbsenceUnverified(mut launch) =
+        reconcile_identity(root.path(), chain.effective()).unwrap()
+    else {
+        panic!("expected the original reservation")
+    };
+    launch.checkpoint_pre_spawn_absence().unwrap();
+    launch.abandon_before_completion().unwrap();
+    assert_eq!(
+        conversation_writer_holder(root.path(), &conversation, &[]).unwrap(),
+        None
+    );
+}

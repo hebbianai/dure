@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
+import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import {
 	type AgentRuntimeRepairPresentationV1,
 	type AgentRuntimeRepairResumeFailure,
 	agentRuntimeRepairSteps,
+	conversationAgent,
 	presentAgentRuntimeRepair,
 	resumeFailureCheck,
 } from "@/lib/agents/agentRuntimeRepair";
@@ -81,6 +84,12 @@ export function useAgentRuntimeRepair(
 			: undefined;
 	});
 	const accounts = useStore((state) => state.accounts);
+	const holder = conversationAgent(repair);
+	const holderName = useAgentTitle(useStore(({ agents, projects }) => {
+		if (!holder) return undefined;
+		const target = resolveBackendAgentTarget(agents, projects, holder.agentId, surface.backendProfileId);
+		return target.kind === "match" ? target.agent : undefined;
+	}));
 	const [resuming, setResuming] = useState<string>();
 	const [attempt, setAttempt] = useState<ResumeAttempt>();
 	const signedInFor = useSignedInFor((state) => state[agentId]);
@@ -88,7 +97,7 @@ export function useAgentRuntimeRepair(
 	// no pane of the Agent beside it shows it too.
 	useEffect(() => refreshAgentRuntimeRepairOf(agentId), [agentId]);
 	const resume = useCallback(async () => {
-		if (!repair || "conversationHolderSessionId" in repair) return;
+		if (!repair || !("failureKind" in repair)) return;
 		const { operationId } = repair;
 		setResuming(operationId);
 		setAttempt(undefined);
@@ -126,6 +135,7 @@ export function useAgentRuntimeRepair(
 			resuming: current(resuming),
 			...(failure ? { resumeFailure: failure } : {}),
 			accountName: (account) => credentialAccountName(account, accounts),
+			holderName,
 		}),
 		resume: () => void resume(),
 		noteSignIn,

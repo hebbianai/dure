@@ -62,20 +62,39 @@ const presentation: StructuredAgentPanePresentationV1 = {
 
 describe("structured Agent pane presentation", () => {
 	it("mirrors a held wake without authorizing a second Resume", () => {
+		const conversationHolder = { agentId: "agent-2", name: "Release notes" };
 		const runtimeRepair = presentAgentRuntimeRepair({
 			operationId: "wake-1",
 			routeAuthority: testDureBackendRouteAuthority("local", "generation-1"),
 			conversationHolderSessionId: "session-held",
+			conversationHolder,
 		}, { steps: ["resume"], resuming: true });
 		const mirror = parseStructuredAgentPanePresentation({ ...presentation, runtimeRepair });
 		expect(mirror?.runtimeRepair).toMatchObject({
 			conversationHolderSessionId: "session-held",
+			conversationHolder,
 			steps: [],
 			resuming: false,
 		});
 		expect(parseStructuredAgentPanePresentation({
 			...presentation, runtimeRepair: { ...runtimeRepair, steps: ["resume"] },
 		})).toBeUndefined();
+		expect(parseStructuredAgentPanePresentation({
+			...presentation, runtimeRepair: { ...runtimeRepair, continuedIn: conversationHolder },
+		})).toBeUndefined();
+		const continued = presentAgentRuntimeRepair({
+			operationId: "stop-1",
+			routeAuthority: testDureBackendRouteAuthority("local", "generation-1"),
+			continuedIn: conversationHolder,
+		}, { steps: [], resuming: false });
+		expect(parseStructuredAgentPanePresentation({
+			...presentation, runtimeRepair: continued,
+		})?.runtimeRepair).toEqual(continued);
+		for (const kind of ["open_conversation_holder", "remove_superseded_agent"]) {
+			const command = { kind, holderId: conversationHolder.agentId };
+			expect(parseStructuredAgentPaneCommand(command)).toEqual(command);
+			expect(parseStructuredAgentPaneCommand({ kind })).toBeUndefined();
+		}
 	});
 
 	it("survives the trip to a large window unchanged", () => {

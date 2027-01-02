@@ -8,6 +8,7 @@ mod conversation_fork;
 
 use super::project_move_tests::link_directory;
 use super::*;
+use dure_app::AgentQueuedTurnStore;
 use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE;
 
 const CONVERSATION: &str = "019a4c2e-7d3b-7f00-9c11-conversation";
@@ -477,6 +478,98 @@ async fn spawn_resumes_any_other_claude_conversation_at_the_root() {
     starts_at(&below, request).await;
 }
 
+async fn request_chat_wake(state: &ServiceState) -> AgentIdV1 {
+    request_chat_wake_at(state, 0).await
+}
+
+async fn request_chat_wake_at(state: &ServiceState, at: i64) -> AgentIdV1 {
+    let agent = AgentIdV1::new("agent-earlier").unwrap();
+    let provider = ProviderIdV1::new("codex").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent.clone(),
+            provider_id: provider.clone(),
+            display_name: "Earlier".into(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    initialize_structured_source_with_conversation(
+        state,
+        agent.clone(),
+        provider,
+        Some(CONVERSATION),
+    )
+    .await;
+    let asleep = put_to_rest(state, &agent, "rest").await;
+    state
+        .store
+        .authorize_agent_runtime_transition_wake(&dure_app::AgentRuntimeTransitionWakeRequestV1 {
+            schema_version: 1,
+            operation_id: asleep.intent.operation_id,
+            expected_journal_revision: asleep.journal_revision,
+            wake_operation_id: OperationIdV1::new("wake-earlier").unwrap(),
+            woken_at_ms: at.max(asleep.updated_at_ms + 1),
+        })
+        .await
+        .unwrap();
+    agent
+}
+
+async fn assert_wake_ended(state: &ServiceState, earlier: &AgentIdV1, resumed: &Value) {
+    assert!(
+        !state
+            .store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(earlier)
+    );
+    assert!(
+        !state
+            .store
+            .agent_runtime_startup_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(earlier)
+    );
+    let ended = state
+        .store
+        .agent_runtime_transition(&OperationIdV1::new("rest").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(ended.conversation_continued());
+    assert_eq!(
+        ended.rest_outcome(),
+        Some(dure_app::AgentRestOutcomeV1::Rests)
+    );
+    let observation = agent_runtime_transition_apply::inspect_projection(
+        state,
+        agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+            schema_version: 1,
+            agent_id: earlier.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let observed = serde_json::to_value(observation).unwrap();
+    assert_eq!(observed["state"], "closed");
+    assert_eq!(observed["stage"], "stopped");
+    assert_eq!(observed["providerConversationRef"], CONVERSATION);
+    assert_eq!(
+        observed["continuedIn"]["agentId"],
+        resumed["receipt"]["plan"]["agentId"]
+    );
+    assert_eq!(
+        observed["continuedIn"]["name"],
+        resumed["receipt"]["plan"]["request"]["agentName"]
+    );
+}
+
 #[tokio::test]
 async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_exits() {
     let (_root, state, launcher, _) = fixture(vec![
@@ -486,6 +579,36 @@ async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_e
     .await;
     let _repository = register_resume_project(&state).await;
 
+    let earlier = request_chat_wake(&state).await;
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&earlier)
+        .await
+        .unwrap()
+        .unwrap();
+    let session = binding.interaction_session_id;
+    state
+        .store
+        .enqueue_agent_turn(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                runtime: binding.runtime,
+                turn_id: dure_app::AgentTurnIdV1::new("waiting").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("waiting").unwrap(),
+                input: "Still unsent".into(),
+                requested_at_ms: now_ms().unwrap(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let queued = state
+        .store
+        .read_queued_agent_turns(&session, 0)
+        .await
+        .unwrap();
+    assert_eq!(queued.inputs.len(), 1);
     let (preview, refused) = preview_and_apply(&state, "resume-held").await;
     // The CLI reads this exact retryable shape as a refusal.
     assert_eq!(refused["receipt"]["state"], "retry_required", "{refused}");
@@ -506,6 +629,14 @@ async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_e
         "a refused resume must not publish a binding for the conversation"
     );
 
+    assert!(
+        state
+            .store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(&earlier)
+    );
     // Once the holder exits, the same retry key continues the same plan.
     let (_, resumed) = preview_and_apply(&state, "resume-held").await;
     assert_eq!(resumed["receipt"]["state"], "succeeded", "{resumed}");
@@ -515,11 +646,100 @@ async fn spawn_refuses_a_held_conversation_and_the_same_apply_resumes_after_it_e
     );
     let launches = launcher.requests();
     assert_eq!(launches.len(), 2);
+    assert_wake_ended(&state, &earlier, &resumed).await;
+    assert_eq!(
+        state
+            .store
+            .read_queued_agent_turns(&session, 0)
+            .await
+            .unwrap(),
+        queued
+    );
+    assert!(
+        !state
+            .store
+            .agents_with_queued_turns()
+            .await
+            .unwrap()
+            .contains(&earlier)
+    );
     assert_eq!(launches[0].session_id, launches[1].session_id);
     assert!(
         launches
             .iter()
             .all(|launch| launch.provider_conversation_ref.as_deref() == Some(CONVERSATION))
+    );
+}
+
+#[tokio::test]
+async fn recovery_ends_an_unreadable_wake_missed_at_launch() {
+    let (_root, state, _, _) = fixture(succeeding(1)).await;
+    let _repository = register_resume_project(&state).await;
+    let earlier = request_chat_wake(&state).await;
+    let step = state
+        .store
+        .active_agent_runtime_transition(&earlier)
+        .await
+        .unwrap()
+        .unwrap();
+    // A newer version's record cannot be read. The launch must survive,
+    // just as it did on backends that left every requested wake pending.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let set_record = async |record: &str| {
+        sqlx::query(
+            "UPDATE agent_runtime_transitions SET record_json = ?1 WHERE operation_id = 'rest'",
+        )
+        .bind(record)
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    set_record("{}").await;
+    let (_, resumed) = preview_and_apply(&state, "resume-unreadable").await;
+    assert_eq!(resumed["receipt"]["state"], "succeeded", "{resumed}");
+    set_record(&serde_json::to_string(&step).unwrap()).await;
+    pool.close().await;
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, step, None)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::Superseded
+    ));
+    assert_wake_ended(&state, &earlier, &resumed).await;
+}
+
+#[tokio::test]
+async fn neither_replaying_a_launch_nor_recovery_ends_a_later_wake() {
+    let (_root, state, _, _) = fixture(succeeding(1)).await;
+    let _repository = register_resume_project(&state).await;
+    let (_, resumed) = preview_and_apply(&state, "resume-before-wake").await;
+    let earlier = request_chat_wake_at(
+        &state,
+        resumed["receipt"]["updatedAtMs"].as_i64().unwrap() + 1,
+    )
+    .await;
+    let step = state
+        .store
+        .active_agent_runtime_transition(&earlier)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        preview_and_apply(&state, "resume-before-wake").await.1,
+        resumed
+    );
+    assert!(!state.store.reconcile_chat_wake(&step).await.unwrap());
+    assert_eq!(
+        state
+            .store
+            .active_agent_runtime_transition(&earlier)
+            .await
+            .unwrap(),
+        Some(step)
     );
 }
 
@@ -570,6 +790,7 @@ async fn conversation_resume_uses_real_hmux() {
     // contend only once the holder's provider has really started.
     started_providers(&arguments, 1).await;
 
+    let earlier = request_chat_wake(&state).await;
     let (contender_preview, refused) = preview_and_apply(&state, "resume-contender").await;
     assert_eq!(
         stage_error(&refused["receipt"]),
@@ -633,6 +854,7 @@ async fn conversation_resume_uses_real_hmux() {
     );
     hmux.stop(&contender_generation);
     real_hmux::RealHmux::assert_exited(&contender_session).await;
+    assert_wake_ended(&state, &earlier, &resumed).await;
 }
 
 /// Wait until `count` fixture providers have recorded their arguments.
