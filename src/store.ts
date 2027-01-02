@@ -10,7 +10,13 @@ import { reorderDesktopItems } from "@/lib/workspace/desktop/desktopOrder";
 import { recordDesktopVisit } from "@/lib/workspace/desktop/desktopTabOrder";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { dropPinnedPanesForDesktop, togglePinnedPane } from "@/lib/workspace/pane/panePin";
-import { isAgentPinned, withAgentPanePinsMoved, withAgentPinned } from "@/lib/agents/agentPin";
+import {
+  type AgentPinPosition,
+  isAgentPinned,
+  withAgentPanePinsMoved,
+  withAgentPinPlaced,
+  withAgentPinned,
+} from "@/lib/agents/agentPin";
 import { capFileTreeRoots } from "@/lib/persistence/storeCollections";
 import {
   migratePersistedState,
@@ -116,6 +122,17 @@ export interface AppState
   /** Pins an agent, or unpins it (lib/agents/agentPin): by the backend that
    *  runs it and its id there, as its row in the Work list is named. */
   setAgentPinned: (profile: string, agentId: string, pinned: boolean) => void;
+  /** Places an agent's pin before or after another pinned agent, pinning it
+   *  there if it was not pinned yet (lib/agents/agentPin). */
+  placeAgentPin: (
+    profile: string,
+    agentId: string,
+    target: {
+      readonly profile: string;
+      readonly agentId: string;
+      readonly position: AgentPinPosition;
+    },
+  ) => void;
   layouts: Record<string, unknown>;
   /** 현재 포커스한 패널의 작업 폴더 컨텍스트 (오른쪽 파일 트리 루트) */
   focusCtx: FocusContext | null;
@@ -306,6 +323,11 @@ export const useStore = create<AppState>()(
             ? {}
             : { pinnedPanes: withAgentPinned(s.pinnedPanes, profile, agentId, pinned) },
         ),
+      placeAgentPin: (profile, agentId, target) =>
+        set((s) => {
+          const next = withAgentPinPlaced(s.pinnedPanes, profile, agentId, target);
+          return next === s.pinnedPanes ? {} : { pinnedPanes: next };
+        }),
 
       // 최근순 정렬일 때만 기록한다 — 수동에서도 쓰면 전환마다 영속 슬라이스 전체가 직렬화된다.
       // A reveal is a person going to the Space, so it also brings the Spaces

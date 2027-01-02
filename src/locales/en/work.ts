@@ -29,6 +29,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.row.hidden": "Hidden · {count}",
 	"work.row.saveFailed": "Could not update the Work list. Try again.",
 	"work.row.actions": "Conversation actions",
+	"work.row.moveUp": "Move up",
+	"work.row.moveDown": "Move down",
 	"work.detail.showInSpace": "Show in Space",
 	"work.conversation.label": "Conversation",
 	"work.backgroundWork.failed": "{n} failed",

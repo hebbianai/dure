@@ -1245,6 +1245,8 @@ export const settingsEnglishTranslations = {
 	"settings.shortcuts.cmd.closePane": "Close active pane",
 	"settings.shortcuts.cmd.splitBelow": "Split active pane down",
 	"settings.shortcuts.cmd.splitRight": "Split active pane right",
+	"settings.shortcuts.cmd.movePinnedUp": "Move pinned agent up",
+	"settings.shortcuts.cmd.movePinnedDown": "Move pinned agent down",
 	"settings.providers.rawFiles.codexOverlayConfig": "Active account config.toml",
 	"settings.appearance.usage.desc": "Shows how much of your {provider} limits is used.",
 	"settings.stats.tokens.activeDays": "Active Days",
