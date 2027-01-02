@@ -271,6 +271,22 @@ pub(crate) fn fetch_catalog_with(
     Ok((ack, catalog))
 }
 
+/// Fetches the whole catalog with the entire dial, handshake, and read bounded
+/// by `budget` (used by iOS background wakes so the completion handler always
+/// runs before the OS deadline).
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn fetch_catalog_within(
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    budget: Duration,
+) -> Result<(HubHelloAck, HubCatalog), HubClientError> {
+    let mut tls = dial_within(relay, pinned_fingerprint, budget)?;
+    let ack = handshake_for(&mut tls, token, HubRequest::Catalog)?;
+    let catalog = read_catalog(&mut tls)?;
+    Ok((ack, catalog))
+}
+
 /// 세션 하나의 변경 목록을 묻는다.
 ///
 /// 다른 hub request와 같은 모양이고 같은 이유다 — 한 번의 TLS 왕복, 한 번의

@@ -5,7 +5,7 @@ export const PRIVATE_TASK = "agent_spawn.cloud_task_private.v1";
 
 const DETAILS = {
   home_path: "a home folder path", email: "an email address", login: "a Dure login",
-  private_host: "a private host", key: "a key or token",
+  private_host: "a private host", key: "a key or token", project_rule: "a project redaction match",
 };
 
 /** Every kind a client needs words for. */

@@ -1233,6 +1233,8 @@ export const settings: Record<string, string> = {
 	"settings.shortcuts.cmd.closePane": "활성 패널 닫기",
 	"settings.shortcuts.cmd.splitBelow": "활성 패널 아래로 분할",
 	"settings.shortcuts.cmd.splitRight": "활성 패널 오른쪽으로 분할",
+	"settings.shortcuts.cmd.movePinnedUp": "고정한 에이전트 위로 올리기",
+	"settings.shortcuts.cmd.movePinnedDown": "고정한 에이전트 아래로 내리기",
 	"settings.providers.rawFiles.codexOverlayConfig": "활성 계정 config.toml",
 	"settings.appearance.usage.desc": "{provider} 한도를 얼마나 썼는지 표시합니다.",
 	"settings.stats.tokens.activeDays": "활성 일수",

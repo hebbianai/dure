@@ -81,7 +81,12 @@ const GROUPS = [
         : usageRefusal(INTEGRATION_COMMANDS)(name),
   },
   { group: WORKFLOW_COMMANDS, words: ["workflow"], topLevel: "all", refused: usageRefusal(WORKFLOW_COMMANDS) },
-  { group: PROJECTS_COMMANDS, words: ["projects"], topLevel: "all", refused: usageRefusal(PROJECTS_COMMANDS) },
+  {
+    group: PROJECTS_COMMANDS,
+    words: ["projects"],
+    topLevel: "all",
+    refused: usageRefusal(PROJECTS_COMMANDS, (name) => (name === "redact" ? 2 : 1)),
+  },
   { group: SCHEDULE_COMMANDS, words: ["schedule"], topLevel: "all", refused: usageRefusal(SCHEDULE_COMMANDS) },
   {
     group: PROVIDER_DEFAULTS_COMMANDS,

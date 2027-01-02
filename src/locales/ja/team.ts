@@ -525,4 +525,8 @@ export const team: Record<string, string> = {
 	"team.message.receipt.read": "既読",
 	"team.message.receipt.answered": "回答済み",
 	"team.message.receipt.waits": "メッセージが待っています",
+	"team.message.agentEditHint": "編集内容がエージェントに届きます。",
+	"team.message.deleteAfterRead": "エージェントはすでにこのメッセージを読みました。削除してエージェントに知らせますか？",
+	"team.message.retractionPending": "このメッセージを削除しました。Dure がエージェントに通知しています。",
+	"team.message.retractionTaken": "このメッセージを削除しました。エージェントに通知しました。",
 };

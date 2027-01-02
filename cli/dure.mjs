@@ -155,8 +155,6 @@ const MANAGED_INPUT_CAPABILITY_TIMEOUT_MS = 2_500;
 // Leave time for discovery/handshake and for its typed outcome to reach stdout.
 const MANAGED_INPUT_TIMEOUT_MS = 15_000;
 const COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS = 750;
-const PROVIDER_TRANSCRIPT_APP_CAPABILITY = "provider_transcript.read_v1";
-const PROVIDER_TRANSCRIPT_RESPONSE_BYTES = 32 * 1024 * 1024;
 // CLI and MCP share app-home and channel selection; legacy homes are import inputs only.
 const DURE_ROOT = appRootDirectory();
 const APP_CHANNEL =
@@ -1099,72 +1097,86 @@ async function findAgentSessionSuccessor(agent) {
   });
 }
 
+async function redactCliText(text, params = {}) {
+  const { redactCliOutput } = await import("./lib/redaction-apply.mjs");
+  return redactCliOutput(text, { ...params, resolveBackend: (o) => backendProfileQueryContext(o), fail });
+}
+
+async function ensureLocalRedactionTarget(backend) {
+  const { assertLocalRedactionBackend } = await import("./lib/redaction-apply.mjs");
+  assertLocalRedactionBackend(backend, fail);
+}
+
 async function cmdRead(query, opts) {
   if (opts.json && opts.follow) fail("--json cannot be combined with --follow. Request a one-shot JSON snapshot instead.");
-  const backendRequested =
-    opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim());
-  let readScreen;
-  let readLabel;
+  if (opts.redact && opts.json) fail("--redact produces redacted text and cannot be combined with --json. Omit --json, or pipe text through dure redact --json.");
+  const backendRequested = opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim());
+  let readScreen, readLabel, redactBackend, redactProjectId, redactProjectName, redactProjectPath;
+  const onProject = (info) => {
+    if (info?.projectId) redactProjectId = info.projectId;
+    if (info?.projectName) redactProjectName ??= info.projectName;
+    if (info?.projectPath) redactProjectPath ??= info.projectPath;
+  };
   if (backendRequested && !opts.workspace && query) {
     const { backendScreenReader, unlistedReader } = await import("./lib/read-command.mjs");
-    const backend = await backendProfileQueryContext(opts);
+    redactBackend = await backendProfileQueryContext(opts);
+    if (opts.redact) await ensureLocalRedactionTarget(redactBackend);
     readLabel = query;
-    readScreen = unlistedReader({ query, opts, backend, loadRegistry: loadClientProjection,
-      readSession: ({ sessionId, workspaceId }) => backendScreenReader(backend, sessionId, { ...opts, workspace: workspaceId }) });
+    readScreen = unlistedReader({ query, opts, backend: redactBackend, loadRegistry: loadClientProjection, onProject,
+      readSession: ({ sessionId, workspaceId }) => backendScreenReader(redactBackend, sessionId, { ...opts, workspace: workspaceId }) });
   } else if (backendRequested) {
-    const sessionId = query;
-    if (!sessionId || !opts.workspace) {
-      fail(
-        "Usage: dure read <session-id> --workspace <workspace-id> --backend <id> [-f | --json] [-n N]",
-      );
-    }
+    if (!query || !opts.workspace) fail("Usage: dure read <session-id> --workspace <workspace-id> --backend <id> [-f | --json] [-n N]");
     const { backendScreenReader } = await import("./lib/read-command.mjs");
-    readLabel = sessionId;
-    readScreen = backendScreenReader(await backendProfileQueryContext(opts), sessionId, opts);
+    readLabel = query;
+    redactBackend = await backendProfileQueryContext(opts);
+    if (opts.redact) await ensureLocalRedactionTarget(redactBackend);
+    readScreen = backendScreenReader(redactBackend, query, opts);
   } else {
     const reg = loadRegistryOptional() ?? { agents: [] };
     const target = await resolveReadTarget(reg, query, opts);
     readLabel = target;
-    if (target.interactionProfile?.kind === "structured_protocol") {
-      if (opts.workspace && opts.workspace !== target.runtimeBinding?.workspaceId) {
-        fail("--workspace does not match the selected Agent");
+    if (typeof target === "object" && target !== null) {
+      redactProjectName = target.project;
+      redactProjectPath = target.cwd;
+      const targetBackendId = target.interactionProfile?.backendProfileId ?? target.runtimeBinding?.backendProfileId;
+      if (opts.redact && targetBackendId) {
+        redactBackend = await backendProfileQueryContext({ backendSpecified: true, backend: targetBackendId });
+        await ensureLocalRedactionTarget(redactBackend);
       }
-      readScreen = await chatReader(query, target, opts);
+    }
+    if (target.interactionProfile?.kind === "structured_protocol") {
+      if (opts.workspace && opts.workspace !== target.runtimeBinding?.workspaceId) fail("--workspace does not match the selected Agent");
+      readScreen = await chatReader(query, target, opts, onProject);
     } else {
       const { agentScreenReader, successorNote } = await import("./lib/agent-current-session.mjs");
       readScreen = agentScreenReader({
         agent: target,
-        capture: (session, signal) =>
-          session === target
-            ? capture(reg, target, opts.lines, signal, opts)
-            : capture(reg, session.sessionId, opts.lines, signal, {
-                ...opts,
-                workspace: session.workspaceId,
-              }),
+        capture: (session, signal) => session === target
+          ? capture(reg, target, opts.lines, signal, opts)
+          : capture(reg, session.sessionId, opts.lines, signal, { ...opts, workspace: session.workspaceId }),
         findSuccessor: findAgentSessionSuccessor,
-        onSuccessor: (session) => {
-          readLabel = session.sessionId;
-          process.stderr.write(successorNote(target, session, "Reading the current Session."));
-        },
+        onSuccessor: (session) => { readLabel = session.sessionId; process.stderr.write(successorNote(target, session, "Reading the current Session.")); },
       });
-      // A headless Run has no app registry entry. An exact terminal pair
-      // always stays on the fast screen path.
       if (typeof target === "string" && !opts.workspace) {
         const { unlistedReader } = await import("./lib/read-command.mjs");
-        readScreen = unlistedReader({ query, opts, backend: await backendProfileQueryContext(opts),
-          loadRegistry: loadClientProjection, local: true,
-          readSession: ({ sessionId, workspaceId }) => {
-            readLabel = sessionId;
-            return (signal) => capture(reg, sessionId, opts.lines, signal, { ...opts, workspace: workspaceId });
-          } });
+        redactBackend = await backendProfileQueryContext(opts);
+        if (opts.redact) await ensureLocalRedactionTarget(redactBackend);
+        readScreen = unlistedReader({ query, opts, backend: redactBackend, loadRegistry: loadClientProjection, local: true, onProject,
+          readSession: ({ sessionId, workspaceId }) => { readLabel = sessionId; return (signal) => capture(reg, sessionId, opts.lines, signal, { ...opts, workspace: workspaceId }); } });
       }
     }
   }
+  const redactScope = () => ({ projectId: redactProjectId, projectName: redactProjectName, projectPath: redactProjectPath, opts, backend: redactBackend });
+  const redactRead = async (captured) => !opts.redact ? captured : {
+    ...captured, text: await redactCliText(captured.text, redactScope()),
+    ...(captured.notice ? { notice: await redactCliText(captured.notice, redactScope()) } : {}),
+  };
   const interruption = captureInterruption();
   if (!opts.follow) {
     try {
-      writeScreenRead(screenRead(await readScreen(interruption.signal), opts.json));
+      writeScreenRead(await redactRead(screenRead(await readScreen(interruption.signal), opts.json)));
     } catch (error) {
+      if (error instanceof CommandExit) throw error;
       if (error?.kind === "aborted" || interruption.interrupted()) {
         process.exitCode = 130;
         return;
@@ -1177,15 +1189,25 @@ async function cmdRead(query, opts) {
   }
   // --follow: 주기적으로 캡처해 화면이 바뀌면 다시 그림
   let prev = "";
+  let prevRaw = null;
   let reportedDelay = false;
   try {
     while (!interruption.interrupted()) {
       let out;
       try {
-        const { text, notice } = screenRead(await readScreen(interruption.signal), false);
+        const raw = screenRead(await readScreen(interruption.signal), false);
+        const rawKey = `${raw.text}\0${raw.notice ?? ""}`;
+        if (rawKey === prevRaw) {
+          reportedDelay = false;
+          await delay(700, interruption.signal);
+          continue;
+        }
+        const { text, notice } = await redactRead(raw);
+        prevRaw = rawKey;
         out = notice ? `${text}\x1b[90m[${notice}]\x1b[0m\n` : text;
         reportedDelay = false;
       } catch (error) {
+        if (error instanceof CommandExit) throw error;
         if (error?.kind === "aborted") break;
         if (error?.kind === "timeout") {
           if (!reportedDelay) {
@@ -1203,10 +1225,10 @@ async function cmdRead(query, opts) {
       if (out !== prev) {
         prev = out;
         process.stdout.write("\x1b[2J\x1b[H"); // clear
-        const label =
-          typeof readLabel === "string"
-            ? shortId(readLabel)
-            : `${readLabel.name} · ${readLabel.project}`;
+        const { formatFollowHeaderLabel } = await import("./lib/redaction-apply.mjs");
+        const label = await formatFollowHeaderLabel(readLabel, {
+          shortId, redact: opts.redact, redactText: (value) => redactCliText(value, redactScope()),
+        });
         process.stdout.write(
           `\x1b[90m─ ${label} (follow, Ctrl-C to stop) ─\x1b[0m\n`,
         );
@@ -1220,101 +1242,45 @@ async function cmdRead(query, opts) {
   if (interruption.interrupted()) process.stdout.write("\n");
 }
 
-async function writeNativeTranscript(agent, opts) {
-  if (opts.backendSpecified) {
-    fail("--backend does not apply to a native CLI transcript.");
-  }
-  const {
-    agentTranscriptFromProvider,
-    formatAgentTranscript,
-    nativeAgentTranscriptSource,
-  } = await import("./lib/agent-transcript.mjs");
-  const source = nativeAgentTranscriptSource(agent);
-  if (source.kind === "unsupported") {
-    fail(
-      `Native transcript export is not supported for provider '${agent.provider}'.`,
-    );
-  }
-  if (source.kind === "remote") {
-    fail("Native transcript export is not yet available for remote SSH Agents.");
-  }
-  if (source.kind === "identity_unavailable") {
-    fail(
-      "The Agent has no exact provider conversation ID yet. Wait for the conversation identity to be observed and try again.",
-    );
-  }
-  const descriptor = loadServer();
-  if (
-    !Array.isArray(descriptor?.capabilities) ||
-    !descriptor.capabilities.includes(PROVIDER_TRANSCRIPT_APP_CAPABILITY)
-  ) {
-    fail(
-      "The running Dure app cannot export native transcripts. Restart it on a build that supports provider_transcript.read_v1.",
-    );
-  }
-  try {
-    const response = await requestAppControlRequest({
-      descriptor,
-      path: "/transcript",
-      body: {
-        provider: source.provider,
-        conversationId: source.conversationId,
-      },
-      maxResponseBytes: PROVIDER_TRANSCRIPT_RESPONSE_BYTES,
-    });
-    const transcript = agentTranscriptFromProvider({
-      source,
-      entryLimit: opts.all ? null : opts.lines || 20,
-      transcript: response.transcript,
-    });
-    process.stdout.write(formatAgentTranscript(transcript, { json: opts.json }));
-  } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
-  }
-}
-
-async function chatReader(query, agent, opts) {
+async function chatReader(query, agent, opts, onProject) {
   const { conversationReader } = await import("./lib/read-command.mjs");
   const backend = await backendProfileQueryContext(agent
     ? { backendSpecified: true, backend: agent.interactionProfile.backendProfileId } : opts);
-  return conversationReader({ query, agent, opts, backend, loadRegistry: loadClientProjection });
+  return conversationReader({ query, agent, opts, backend, loadRegistry: loadClientProjection, onProject });
 }
 
 async function cmdTranscript(query, opts) {
-  if (
-    !query ||
-    opts.rest.length !== 1 ||
-    opts.follow ||
-    (opts.all && opts.linesSpecified) ||
-    (opts.linesSpecified && (!Number.isSafeInteger(opts.lines) || opts.lines < 1))
-  ) {
-    fail(
-      "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]",
-    );
+  if (opts.redact && opts.json) fail("--redact produces redacted text and cannot be combined with --json. Omit --json, or pipe text through dure redact --json.");
+  if (!query || opts.rest.length !== 1 || opts.follow || (opts.all && opts.linesSpecified) || (opts.linesSpecified && (!Number.isSafeInteger(opts.lines) || opts.lines < 1))) {
+    fail("Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--redact [--project ID] | --json]");
   }
-  const { resolveListedTranscriptAgent } = await import("./lib/agent-transcript-command.mjs");
+  const { resolveListedTranscriptAgent, writeNativeAgentTranscript } = await import("./lib/agent-transcript-command.mjs");
   const { agent, error } = await resolveListedTranscriptAgent(loadRegistryOptional() ?? { agents: [] }, query, {
     workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json,
     ...(opts.backendSpecified ? { backend: await backendProfileQueryContext(opts) } : {}),
   });
   if (error) fail(error);
   if (agent && agent.interactionProfile?.kind !== "structured_protocol") {
-    await writeNativeTranscript(agent, opts);
+    await writeNativeAgentTranscript(agent, opts, { loadServer, requestAppControlRequest, redactText: redactCliText, fail });
     return;
   }
-  const read = await chatReader(query, agent, opts);
+  let chatProject;
+  const redactBackend = opts.redact ? await backendProfileQueryContext(
+    agent?.interactionProfile?.backendProfileId ? { backendSpecified: true, backend: agent.interactionProfile.backendProfileId } : opts,
+  ) : undefined;
+  if (opts.redact) await ensureLocalRedactionTarget(redactBackend);
+  const read = await chatReader(query, agent, opts, (info) => { chatProject = info; });
   const interruption = captureInterruption();
   try {
-    process.stdout.write((await read(interruption.signal)).text);
+    const text = (await read(interruption.signal)).text;
+    process.stdout.write(opts.redact ? await redactCliText(text, {
+      projectId: chatProject?.projectId, projectName: agent?.project, projectPath: chatProject?.projectPath ?? agent?.cwd, opts, backend: redactBackend,
+    }) : text);
   } catch (error) {
-    if (interruption.interrupted()) {
-      process.exitCode = 130;
-      return;
-    }
+    if (error instanceof CommandExit) throw error;
+    if (interruption.interrupted()) { process.exitCode = 130; return; }
     fail(error instanceof Error ? error.message : String(error));
-  } finally {
-    interruption.dispose();
-  }
+  } finally { interruption.dispose(); }
 }
 
 async function cmdLogs(reg, agent, lines) {
@@ -1525,33 +1491,11 @@ async function cmdSessions(opts) {
 }
 
 async function cmdProjects(_sub, opts) {
-  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "reader", "accounts"], opts.literalStart);
-  if (action === undefined) return;
-  const projectId = opts.rest[1];
-  const registering = action === "register";
-  const { collectProjectCommand, formatProjectCommand, projectCommandExitCode, projectErrorReport, validProjectArguments } =
-    await import("./lib/project-client.mjs");
-  if (!validProjectArguments(action, opts)) fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
-  const backend = await backendProfileQueryContext(opts);
-  if (action === "accounts") return (await import("./lib/project-accounts-client.mjs")).runProjectAccountsCommand({ projectId, backend, opts, wholeProjectId, projectErrorReport });
-  const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
-  const report = shown.error ? projectErrorReport(action, shown.error.code, Date.now(), 0, shown.error) : await collectProjectCommand({
-    action,
-    projectId: shown.projectId,
-    reader: opts.rest[2],
-    loadRegistry: loadClientProjection,
-    projectPath: registering
-      ? backendProjectPathSelector(opts, backend, true)
-      : undefined,
-    displayName: registering ? opts.name || projectId : undefined,
-    backend,
-    deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
-    verbose: opts.verbose === true,
+  const { runProjectsCliCommand } = await import("./lib/project-client.mjs");
+  process.exitCode = await runProjectsCliCommand(opts, {
+    groupSubcommand, commandUsage, PROJECTS_COMMANDS, resolveBackend: backendProfileQueryContext,
+    wholeProjectId, loadClientProjection, projectPathSelector: backendProjectPathSelector, fail,
   });
-  process.stdout.write(
-    (opts.json ? JSON.stringify(report) : formatProjectCommand(report)) + "\n",
-  );
-  process.exitCode = projectCommandExitCode(report);
 }
 
 async function cmdProviderLaunchDefaults(opts) {
@@ -3133,12 +3077,14 @@ Usage:
 ${formatGroupRows(SESSIONS_COMMANDS)}
   dure status [--backend ID] [--alive] [--json]
                                        One-line status across all backends and what each agent waits for
-  dure read <agent-or-session> [-f | --json] [-n N]
-                                       Read screen (-f follow, -n visible lines)
+  dure read <agent-or-session> [-f | --json | --redact] [-n N]
+                                       Read screen (-f follow, -n visible lines, --redact mask private details)
                                        --workspace ID --deadline-ms N (default 2500, max 10000)
                                        backend read: --workspace ID --backend ID
-  dure transcript <agent-or-id> [-n N | --all] [--backend ID] [--json]
+  dure transcript <agent-or-id> [-n N | --all] [--backend ID] [--redact | --json]
                                        Copy-ready canonical conversation transcript
+  dure redact [--project ID | --path PATH | --no-project] [--file PATH | --stdin] [--json] [text...]
+                                       Redact private details and project patterns from text, stdin, or a file
   dure send <name> [options] <text...> Send text and Enter (omit Enter with --no-enter)
   dure send <name> (--file PATH | --stdin) [--no-enter] [--json]
                                       Send exact UTF-8 text; JSON describes delivery, not task completion
@@ -3571,13 +3517,34 @@ async function main() {
     interruption?.signal.addEventListener("abort", () => {
       if (interruption.by() === "SIGINT" && !opts.json) process.stderr.write("Stopping: a switch that waits is taken back first.\n");
     }, { once: true });
+    const runsRedactBackend = !opts.json && opts.redact ? await backendProfileQueryContext(opts) : undefined;
+    if (runsRedactBackend) await ensureLocalRedactionTarget(runsRedactBackend);
     const report = await collectRunsCommand({ opts,
       resolveBackend: (options) => backendProfileQueryContext(opts, options), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),
       loadRegistry: loadClientProjection, signal: interruption?.signal }).finally(() => interruption?.dispose());
-    process.stdout.write(`${opts.json ? JSON.stringify(report) : formatRunsCommand(report)}\n`);
+    const formatted = opts.json ? JSON.stringify(report) : formatRunsCommand(report);
+    const output = runsRedactBackend
+      ? await (await import("./lib/redaction-apply.mjs")).redactRunsShowOutput(formatted, {
+        report, backend: runsRedactBackend, opts, resolveBackend: (o) => backendProfileQueryContext(o), fail,
+      })
+      : formatted;
+    process.stdout.write(`${output}\n`);
     process.exitCode = runsCommandExitCode(report);
     return;
+  }
+  if (cmd === "redact" || (cmd === "help" && rest[0] === "redact")) {
+    const { runRedactCommand } = await import("./lib/redact-command.mjs");
+    process.exitCode = await runRedactCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: (o) => backendProfileQueryContext(o) });
+    return;
+  }
+  if (cmd === "projects") {
+    const { extractProjectsRedactArgs, runProjectRedactionCommand } = await import("./lib/project-redaction-client.mjs");
+    const redactArgs = extractProjectsRedactArgs(rest);
+    if (redactArgs !== null) {
+      process.exitCode = await runProjectRedactionCommand(redactArgs, { resolveBackend: (o) => backendProfileQueryContext(o), loadRegistry: loadClientProjection });
+      return;
+    }
   }
   if (cmd === "resume" || (cmd === "help" && rest[0] === "resume")) {
     const { RESUME_HELP, parseResumeOptions, collectResumeAll, formatResumeAll } = await import("./lib/resume-all-command.mjs");
@@ -3607,6 +3574,7 @@ async function main() {
     }
     const opts = parseOpts(rest);
     try {
+      if (opts.redact) throw new Error("--redact is only supported on dure read, dure transcript, dure runs show, and dure redact.");
       checkedIdempotencyKey(opts.idempotencyKey);
       if (opts.missingValue) throw new Error(missingOptionValue(opts.missingValue));
       assertNoConversationProjectOptions(opts);
@@ -3755,6 +3723,9 @@ async function main() {
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest, fail) : parseOpts(rest));
+  if (opts.redact && !["read", "transcript"].includes(cmd)) {
+    fail("--redact is only supported on dure read, dure transcript, dure runs show, and dure redact.", 2);
+  }
   if (runOptions || cmd === "workflow" || cmd === "provider-defaults") checkedIdempotencyKey(opts.idempotencyKey, fail);
   checkMissingValue(cmd, opts, fail);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);

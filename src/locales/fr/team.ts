@@ -525,4 +525,8 @@ export const team: Record<string, string> = {
 	"team.message.receipt.read": "Lu",
 	"team.message.receipt.answered": "Répondu",
 	"team.message.receipt.waits": "Votre message attend",
+	"team.message.agentEditHint": "L’agent recevra le nouveau texte.",
+	"team.message.deleteAfterRead": "L’agent a déjà lu ce message. Voulez-vous le supprimer et prévenir l’agent ?",
+	"team.message.retractionPending": "Vous avez supprimé ce message. Dure en informe l’agent.",
+	"team.message.retractionTaken": "Vous avez supprimé ce message. L’agent en a été informé.",
 };

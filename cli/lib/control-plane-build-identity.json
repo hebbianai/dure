@@ -230,6 +230,7 @@
       "project_accounts.v1",
       "project_accounts.signed.v1",
       "project_accounts.manual_move.v1",
+      "project_redaction.v1",
       "phone_hub.v1",
       "team.v1",
       "team.personal_secret.v1",

@@ -60,6 +60,10 @@ targets:
         # 창은 한 장뿐이라 여러 scene 은 켜지 않는다.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        # Silent APNs wakes (`content-available: 1`) withdraw alerts settled on
+        # another device while the phone stays locked (#5689).
+        UIBackgroundModes:
+          - remote-notification
         UILaunchStoryboardName: LaunchScreen
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
