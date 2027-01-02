@@ -16,7 +16,7 @@
 // phone's grant.
 import { createHash, verify, X509Certificate } from "node:crypto";
 import { createServer } from "node:http";
-import { ALERT_KINDS } from "./apns.mjs";
+import { ALERT_KINDS, RECONCILE_KIND } from "./apns.mjs";
 import { bindingId, createBindings } from "./bindings.mjs";
 import { CHALLENGE_REPEAT_MS, createChallenges, createRefusedTokens } from "./challenges.mjs";
 import { grantFits, grantSignatureHolds, readGrant } from "./grant.mjs";
@@ -63,10 +63,13 @@ const ATTACHMENTS = {
  * read from the rule itself. Older deployments ignore chatApproval and
  * still deliver the approval without its Chat buttons.
  */
-const FEATURES = Object.freeze(Object.entries(ATTACHMENTS).flatMap(([field, { kind, agentless, feature }]) => {
-  if (agentless) return [`${kind}.${field}_without_agent`];
-  return feature ? [`${kind}.${field}`] : [];
-}));
+const FEATURES = Object.freeze([
+  ...Object.entries(ATTACHMENTS).flatMap(([field, { kind, agentless, feature }]) => {
+    if (agentless) return [`${kind}.${field}_without_agent`];
+    return feature ? [`${kind}.${field}`] : [];
+  }),
+  "background.reconcile",
+]);
 
 class Refused extends Error {}
 const refuse = () => { throw new Refused("Refused push request"); };
@@ -136,9 +139,15 @@ function readEvent(event, version) {
   if (!plainObject(event) || typeof event.eventId !== "string" || !event.eventId || event.eventId.length > 512) refuse();
   // On v2 the event id is an identifier as well: the desktop hashes any other.
   if (version === 2 && !/^[A-Za-z0-9._:+-]{1,512}$/.test(event.eventId)) refuse();
+  if (event.kind === RECONCILE_KIND) {
+    if (version !== 2) refuse();
+    // A background wake carries only its kind and event id: no agent, no attachments.
+    if (!Object.keys(event).every((field) => field === "kind" || field === "eventId")) refuse();
+    return { known: true, reconcile: true };
+  }
   if (!ALERT_KINDS.includes(event.kind)) {
     if (version === 1 || !opaque(event.kind)) refuse();
-    return { known: false };
+    return { known: false, reconcile: false };
   }
   // What travels to APNs beside the text is opaque identifiers only: never a path or a title.
   if (event.sessionId !== undefined && !opaque(event.sessionId)) refuse();
@@ -146,7 +155,7 @@ function readEvent(event, version) {
   for (const [field, { kind, valid, agentless }] of Object.entries(ATTACHMENTS)) {
     if (event[field] !== undefined && (event.kind !== kind || (!agentless && event.sessionId === undefined) || !valid(event[field]))) refuse();
   }
-  return { known: true };
+  return { known: true, reconcile: false };
 }
 
 function readMessage(message, { version, operation, now, audiences }) {
@@ -180,29 +189,15 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
 
   // The alert itself, for a sender already allowed to reach this token.
   // Concurrent copies of one event share one APNs call and one charge.
-  async function deliverAlert({ hub, message, id, version }) {
-    const { subscription, event } = message;
-    if (subscription.preference === "approvals" && event.kind !== "approval") return answer(200, "filtered");
-    const key = createHash("sha256").update(`${hub}\0${subscription.environment}\0${subscription.token}\0${event.eventId}`).digest("hex");
+  async function deliverOnce({ hub, subscription, eventId, id, buckets, send }) {
+    const key = createHash("sha256").update(`${hub}\0${subscription.environment}\0${subscription.token}\0${eventId}`).digest("hex");
     for (const [receipt, at] of receipts) if (now() - at > RECEIPT_MS) receipts.delete(receipt);
     if (receipts.has(key)) return answer(200, "duplicate");
     if (!pending.has(key)) {
       if (pending.size >= MAX_PENDING) return answer(429, "busy");
-      // Per token a day; on v2 also per computer a minute, so one computer
-      // cannot spend another's alerts. Only approvals spend what each keeps
-      // in reserve, so other alerts never hold one back. Messages spend
-      // buckets of their own the same two ways, so they hold back no other
-      // alert.
-      const options = { priority: event.kind === "approval" };
-      const [perToken, perComputer] = event.kind === "message"
-        ? [limits.tokenMessages, limits.hubMessages]
-        : [limits.tokenSends, limits.hubSends];
-      const wait = charge(
-        [perToken, id, options],
-        ...(version === 2 ? [[perComputer, `${id}\0${hub}`, options]] : []),
-      );
+      const wait = charge(...buckets);
       if (wait) return limited(wait);
-      const delivery = Promise.resolve().then(() => sender.send(message, hub)).catch(() => ({ status: "unavailable" })).then(async (result) => {
+      const delivery = Promise.resolve().then(send).catch(() => ({ status: "unavailable" })).then(async (result) => {
         if (result.status === "accepted") {
           receipts.set(key, now());
           if (receipts.size > 4096) receipts.delete(receipts.keys().next().value);
@@ -219,6 +214,38 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
     pending.delete(key);
     if (result.status === "accepted") return answer(202, "accepted");
     return result.status === "unregistered" ? answer(410, "unregistered") : answer(502, "unavailable");
+  }
+
+  async function deliverAlert({ hub, message, id, version }) {
+    const { subscription, event } = message;
+    if (subscription.preference === "approvals" && event.kind !== "approval") return answer(200, "filtered");
+    // Per token a day; on v2 also per computer a minute, so one computer
+    // cannot spend another's alerts. Only approvals spend what each keeps
+    // in reserve, so other alerts never hold one back. Messages spend
+    // buckets of their own the same two ways, so they hold back no other
+    // alert.
+    const options = { priority: event.kind === "approval" };
+    const [perToken, perComputer] = event.kind === "message"
+      ? [limits.tokenMessages, limits.hubMessages]
+      : [limits.tokenSends, limits.hubSends];
+    const buckets = [
+      [perToken, id, options],
+      ...(version === 2 ? [[perComputer, `${id}\0${hub}`, options]] : []),
+    ];
+    return deliverOnce({ hub, subscription, eventId: event.eventId, id, buckets, send: () => sender.send(message, hub) });
+  }
+
+  // Silent background wake on v2 only (#5689). Separate from `deliverAlert` so
+  // it bypasses the `approvals` preference filter, charges its own budgets and
+  // calls `sender.reconcile` (never `sender.send`).
+  async function deliverReconcile({ hub, message, id }) {
+    const { subscription, event } = message;
+    const buckets = [
+      [limits.tokenReconcilesHour, id],
+      [limits.tokenReconcilesDay, id],
+      [limits.hubReconciles, `${id}\0${hub}`],
+    ];
+    return deliverOnce({ hub, subscription, eventId: event.eventId, id, buckets, send: () => sender.reconcile(subscription, hub) });
   }
 
   async function v1(operation, { hub, signed, message }, { subscription }) {
@@ -272,6 +299,7 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
       if (fit === "expired") return answer(403, "grant_expired");
       if (claims.epoch < binding.epoch) return answer(403, "grant_superseded");
       if (!event.known) return answer(422, "unsupported_kind");
+      if (event.reconcile) return deliverReconcile({ hub, message, id });
       return deliverAlert({ hub, message, id, version: 2 });
     }
     const wait = limits.hubRegisters.take(hub);

@@ -398,15 +398,18 @@ function signedBy(by, message, context = "dure-push-request-v2\0") {
 const v2 = (now, operation, grant, { by = hubA, subscription = subscriptionOf(), event = approval(), audience = AUDIENCE } = {}) =>
   signedBy(by, { version: 2, operation, issuedAt: seconds(now), audience, event: operation === "register" ? null : event, subscription, grant });
 
-function recorder({ send = "accepted", challenge = "accepted" } = {}) {
+function recorder({ send = "accepted", challenge = "accepted", reconcile = "accepted" } = {}) {
   const sends = [];
   const challenges = [];
+  const reconciles = [];
   return {
     sends,
     challenges,
-    get calls() { return sends.length + challenges.length; },
+    reconciles,
+    get calls() { return sends.length + challenges.length + reconciles.length; },
     async send(message, hub) { sends.push({ message, hub }); return { status: send }; },
     async challenge(subscription, payload, collapseId) { challenges.push({ subscription, ...payload, collapseId }); return { status: challenge }; },
+    async reconcile(subscription, hub) { reconciles.push({ subscription, hub }); return { status: reconcile }; },
   };
 }
 
@@ -1041,14 +1044,14 @@ test("v1 lasts while an allowlist is set, padded or not; without one only v2 is 
     const post = await service({ sender, now, allowedHubs: [entry] });
     assert.equal((await post("/v1/register", legacy("register"))).status, 200, entry);
     assert.equal((await post("/v1/send", legacy("send"))).status, 202, entry);
-    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent", "approval.chatApproval"], messagesPerPhonePerDay: 100 } });
+    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent", "approval.chatApproval", "background.reconcile"], messagesPerPhonePerDay: 100 } });
   }
   const sender = recorder();
   const post = await service({ sender, now });
   assert.deepEqual(await post("/v1/register", legacy("register")), { status: 403, body: { status: "refused" }, retryAfter: null });
   assert.equal((await post("/v1/send", legacy("send"))).status, 403);
   assert.equal(sender.calls, 0);
-  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent", "approval.chatApproval"], messagesPerPhonePerDay: 100 } });
+  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent", "approval.chatApproval", "background.reconcile"], messagesPerPhonePerDay: 100 } });
   assert.throws(() => createPushServer({ sender, audiences: [AUDIENCE], allowedHubs: ["SHA256:short"] }), /fingerprint/);
 });
 
@@ -1125,10 +1128,103 @@ test("APNs answers that mean a token can never be delivered read as unregistered
       assert.deepEqual(await sender.challenge(subscriptionOf(), { nonce: "0".repeat(32), key: "k.0123456789abcdef" }, "c".repeat(64)), { status: expected }, answer.join(" "));
       answers.push(answer);
       assert.deepEqual(await sender.send(baseMessage(), fingerprint), { status: expected }, answer.join(" "));
+      answers.push(answer);
+      assert.deepEqual(await sender.reconcile(subscriptionOf(), fingerprint), { status: expected }, answer.join(" "));
     }
   } finally {
     sender.close();
     for (const session of sessions) session.destroy();
     await new Promise((resolve) => apns.close(resolve));
   }
+});
+
+test("v2: background reconcile wake uses its own APNs function, bypasses approvals filter, rejects v1/attachments, and charges its own limits", async () => {
+  const now = clock();
+  const captured = [];
+  const apns = createHttp2Server();
+  const sessions = [];
+  apns.on("session", (session) => sessions.push(session));
+  apns.on("stream", (stream, headers) => {
+    const chunks = [];
+    stream.on("data", (chunk) => chunks.push(chunk));
+    stream.on("end", () => {
+      captured.push({ headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+      stream.respond({ ":status": 200 });
+      stream.end();
+    });
+  });
+  apns.listen(0, "127.0.0.1");
+  await once(apns, "listening");
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const apnsSender = createApnsSender({
+    key: privateKey.export({ type: "pkcs8", format: "pem" }),
+    keyId: "TESTKEY123",
+    teamId: "TESTTEAM123".slice(0, 10),
+    openConnection: () => connect(`http://127.0.0.1:${apns.address().port}`),
+    now,
+  });
+  const nonces = [];
+  const sender = {
+    send: apnsSender.send,
+    reconcile: apnsSender.reconcile,
+    async challenge(subscription, payload, collapseId) {
+      nonces.push(payload.nonce);
+      return apnsSender.challenge(subscription, payload, collapseId);
+    },
+  };
+  after(() => {
+    apnsSender.close();
+    for (const session of sessions) session.destroy();
+    return new Promise((resolve) => apns.close(resolve));
+  });
+
+  const post = await service({ sender, now, allowedHubs: [hubA.hub] });
+  const phone = phoneKey();
+  const sub = subscriptionOf({ preference: "approvals" });
+  const grant = grantFor(phone, now, { hub: hubA.hub, subscription: sub });
+  await post("/v2/register", v2(now, "register", grant, { subscription: sub }));
+  const proved = grantFor(phone, now, { hub: hubA.hub, subscription: sub, nonce: nonces[0] });
+  assert.equal((await post("/v2/register", v2(now, "register", proved, { subscription: sub }))).status, 200);
+
+  // v1 always refuses background reconcile wakes.
+  const v1Wake = signedBy(hubA, { version: 1, operation: "send", issuedAt: seconds(now), subscription: sub, event: { kind: "reconcile", eventId: "w-v1" } }, "dure-push-request-v1\0");
+  assert.equal((await post("/v1/send", v1Wake)).status, 403);
+
+  // v2 refuses reconcile wakes that carry sessionId, attachments, or extra fields.
+  for (const bad of [
+    { kind: "reconcile", eventId: "w-bad-1", sessionId: "agent-1" },
+    { kind: "reconcile", eventId: "w-bad-2", notice: "n.1" },
+    { kind: "reconcile", eventId: "w-bad-3", extra: true },
+  ]) {
+    assert.equal((await post("/v2/send", v2(now, "send", grant, { subscription: sub, event: bad }))).status, 403, bad.eventId);
+  }
+
+  // Valid v2 reconcile wake bypasses `preference: "approvals"` and sends a silent background APNs push.
+  const wake1 = await post("/v2/send", v2(now, "send", grant, { subscription: sub, event: { kind: "reconcile", eventId: "reconcile.1" } }));
+  assert.deepEqual(wake1, { status: 202, body: { status: "accepted" }, retryAfter: null });
+  // Duplicate eventId deduplicates cleanly.
+  const dup = await post("/v2/send", v2(now, "send", grant, { subscription: sub, event: { kind: "reconcile", eventId: "reconcile.1" } }));
+  assert.deepEqual(dup, { status: 200, body: { status: "duplicate" }, retryAfter: null });
+
+  const pushed = captured.at(-1);
+  assert.equal(pushed.headers["apns-push-type"], "background");
+  assert.equal(pushed.headers["apns-priority"], "5");
+  assert.equal(pushed.headers["apns-expiration"], String(seconds(now) + 3600));
+  assert.equal(pushed.headers["apns-collapse-id"], createHash("sha256").update(`${hubA.hub}\0reconcile`).digest("hex"));
+  assert.deepEqual(pushed.body, {
+    aps: { "content-available": 1 },
+    dure: { hub: hubA.hub, kind: "reconcile" },
+  });
+
+  // Burst 2 per computer, then 30-minute spacing (retry-after = 1800 s), without spending alert budgets.
+  assert.equal((await post("/v2/send", v2(now, "send", grant, { subscription: sub, event: { kind: "reconcile", eventId: "reconcile.2" } }))).status, 202);
+  const limitedWake = await post("/v2/send", v2(now, "send", grant, { subscription: sub, event: { kind: "reconcile", eventId: "reconcile.3" } }));
+  assert.equal(limitedWake.status, 429);
+  assert.equal(limitedWake.body.status, "rate_limited");
+  assert.equal(limitedWake.retryAfter, "1800");
+  // Ordinary approval alert still goes through unaffected.
+  assert.equal((await post("/v2/send", v2(now, "send", grant, { subscription: sub, event: approval("a-after-wake") }))).status, 202);
+  // After 30 minutes, the next wake goes through.
+  now.advance(30 * 60_000);
+  assert.equal((await post("/v2/send", v2(now, "send", grant, { subscription: sub, event: { kind: "reconcile", eventId: "reconcile.4" } }))).status, 202);
 });

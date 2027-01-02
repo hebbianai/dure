@@ -91,6 +91,18 @@ pub(super) async fn serve(
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    serve_for(state, given, None, operation, body).await
+}
+
+/// Like [`serve`], naming `acting_phone` when a paired phone sent the
+/// operation so settled personal alerts do not wake that phone (#5689).
+pub(super) async fn serve_for(
+    state: &ServiceState,
+    given: Option<&Arc<PersonalWorkspace>>,
+    acting_phone: Option<&str>,
+    operation: &str,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
     match operation {
         QUERY => {
             let request: QueryRequest = parse(body)?;
@@ -188,6 +200,16 @@ pub(super) async fn serve(
                 }
                 _ => None,
             };
+            let settled_personal = match (&who, &request.command) {
+                (
+                    Who::Person { .. },
+                    Command::MarkRead { conversation, .. }
+                    | Command::Post { conversation, .. }
+                    | Command::Delete { conversation, .. }
+                    | Command::Moderate { conversation, .. },
+                ) => Some(conversation.clone()),
+                _ => None,
+            };
             let mut command = request.command;
             // Only this backend names the project a question is asked for,
             // from where its agent runs (#2846): an agent's own is not taken.
@@ -275,6 +297,10 @@ pub(super) async fn serve(
             }
             if let (Some((conversation, seq)), Decided::Done(_)) = (read_on_desktop, &ran) {
                 state.phone_hub.notices.read_on_desktop(&conversation, seq);
+            }
+            if let (Some(conversation), Decided::Done(_)) = (settled_personal, &ran) {
+                settle_personal_wakes(state, &opened, &home, Some(&conversation), acting_phone)
+                    .await;
             }
             Ok(decided(
                 ran,
@@ -710,10 +736,46 @@ async fn withdraw_questions_of(
     let Some(opened) = existing(state).await? else {
         return Ok(());
     };
+    let home = home_of(state)?;
     opened
-        .withdraw_questions(&home_of(state)?, agent.clone())
+        .withdraw_questions(&home, agent.clone())
         .await
-        .map_err(personal_error)
+        .map_err(personal_error)?;
+    settle_personal_wakes(state, &opened, &home, None, None).await;
+    Ok(())
+}
+
+/// Checks whether personal alerts held by paired phones settled after a
+/// workspace change, avoiding any query when no phone holds an open personal
+/// alert.
+async fn settle_personal_wakes(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    conversation: Option<&dure_team::id::ResourceId>,
+    acting_phone: Option<&str>,
+) {
+    let Some(wakes) = state.phone_hub.wakes() else {
+        return;
+    };
+    let has_open = match conversation {
+        Some(conversation) => wakes.has_open_personal_for(conversation.as_str()),
+        None => wakes.has_any_open_personal(),
+    };
+    if !has_open {
+        return;
+    }
+    let query = Query::Recent {
+        kinds: vec![dure_team::conversation::ConversationKind::Dm],
+        after: None,
+        limit: 50,
+    };
+    let person = Who::Person {
+        present: BTreeSet::new(),
+    };
+    if let Ok(Decided::Done(Answer::Recent(page))) = opened.ask(home, person, query).await {
+        wakes.observe_personal_recent(&page, acting_phone);
+    }
 }
 
 /// What agents removed while this backend did not host still ask in the

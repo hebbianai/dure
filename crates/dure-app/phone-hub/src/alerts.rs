@@ -9,6 +9,19 @@ use crate::push::PushEvent;
 use dure_hub_protocol::push::{PushApproval, PushChatApproval, PushId, PushKind, PushReply};
 use serde::{Deserialize, Serialize};
 
+/// Observes paired-phone reads and answers so the host can cancel planned
+/// background wakes once a phone checks which alerts still stand, and avoid
+/// waking the phone that just answered an alert (#5689).
+pub trait AlertWakeObserver: Send + Sync {
+    /// The phone `device_id` just received a fresh catalog from this computer
+    /// (from the app or the notification service extension).
+    fn phone_read_catalog(&self, _device_id: &str) {}
+
+    /// The phone `device_id` just answered a Chat permission or question on
+    /// this computer (`Done`).
+    fn phone_answered_chat(&self, _device_id: &str, _agent_id: &str, _request_id: &str) {}
+}
+
 /// The longest event id an alert may have, as the push service takes it.
 pub const MAX_EVENT_ID_BYTES: usize = 512;
 

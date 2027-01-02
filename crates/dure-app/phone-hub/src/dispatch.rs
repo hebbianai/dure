@@ -209,7 +209,11 @@ pub(super) fn serve(
                     )
                 });
             let framed = changes.map_or_else(|| whole_catalog(catalog), Ok);
-            write_frame(&mut tls, framed, "session_list");
+            if write_frame(&mut tls, framed, "session_list")
+                && let Some(wakes) = hub.alert_wakes
+            {
+                wakes.phone_read_catalog(&device.device_id);
+            }
         }
 
         // A server key that waits on the person. A hub where no desktop app
@@ -529,17 +533,20 @@ pub(super) fn serve(
             agent_id,
             terminal_epoch,
             read_through,
-        } => write_frame(
-            &mut tls,
-            dure_hub_protocol::agent_read::encode(&agent_read::answer(
-                hub.agent_reads,
-                &agent_id,
-                &terminal_epoch,
-                read_through,
-                &hub.permission,
-            )),
-            "read_mark_answer",
-        ),
+        } => {
+            write_frame(
+                &mut tls,
+                dure_hub_protocol::agent_read::encode(&agent_read::answer_for(
+                    hub.agent_reads,
+                    &device.device_id,
+                    &agent_id,
+                    &terminal_epoch,
+                    read_through,
+                    &hub.permission,
+                )),
+                "read_mark_answer",
+            );
+        }
         HubRequest::AgentContextV1 {
             box_id,
             agent_id,
@@ -941,6 +948,7 @@ pub(super) fn serve(
                 takes,
                 &device.device_id,
                 hub.notices.map(|notices| notices.as_ref()),
+                hub.alert_wakes,
             ) {
                 write_frame(&mut tls, framed, "chat_answer");
             }
@@ -973,8 +981,9 @@ pub(super) fn serve(
                     HubPersonalAnswer::failed(PersonalFailure::PhoneNotAllowed)
                 } else {
                     let keeper = hub.messages_of(own, &box_id, command.as_ref().ok());
-                    personal::answer_command(
+                    personal::answer_command_for(
                         keeper.as_deref().map_err(|why| *why),
+                        &device.device_id,
                         command,
                         &hub.permission,
                     )
@@ -1047,12 +1056,17 @@ pub(super) fn serve(
 /// A frame that cannot be encoded is reported, with the code `what` for it: the phone reads the closed
 /// connection as a refusal, and without the line neither side says why.
 /// A failed write needs no line, since the phone that would read it is gone.
-fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: &'static str) {
+fn write_frame(
+    out: &mut impl Write,
+    framed: Result<Vec<u8>, FrameError>,
+    what: &'static str,
+) -> bool {
     match framed {
-        Ok(framed) => {
-            let _ = out.write_all(&framed).and_then(|()| out.flush());
+        Ok(framed) => out.write_all(&framed).and_then(|()| out.flush()).is_ok(),
+        Err(error) => {
+            report(HubTrouble::FrameNotSent(what), None, &error);
+            false
         }
-        Err(error) => report(HubTrouble::FrameNotSent(what), None, &error),
     }
 }
 

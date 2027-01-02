@@ -50,6 +50,21 @@ pub trait AgentReads: Send + Sync {
         permission: &PhonePermission,
     ) -> HubAgentReadResult;
 
+    /// Like [`Self::mark`], naming the paired phone `device_id` that sent the
+    /// read mark so the backend does not schedule a background wake for it
+    /// (#5689).
+    fn mark_for(
+        &self,
+        _device_id: &str,
+        agent_id: &str,
+        terminal_epoch: &str,
+        read_through: u64,
+        within: Duration,
+        permission: &PhonePermission,
+    ) -> HubAgentReadResult {
+        self.mark(agent_id, terminal_epoch, read_through, within, permission)
+    }
+
     /// The marks of `agent_ids`, within `within`. `None` when the store did
     /// not answer in time: then no row says how far it was read.
     fn marks(&self, agent_ids: &[String], within: Duration) -> Option<Marks>;
@@ -95,6 +110,17 @@ pub fn answer(
     read_through: u64,
     permission: &PhonePermission,
 ) -> HubAgentReadResult {
+    answer_for(reads, "", agent_id, terminal_epoch, read_through, permission)
+}
+
+pub(crate) fn answer_for(
+    reads: Option<&dyn AgentReads>,
+    device_id: &str,
+    agent_id: &str,
+    terminal_epoch: &str,
+    read_through: u64,
+    permission: &PhonePermission,
+) -> HubAgentReadResult {
     if agent_id.trim().is_empty() || terminal_epoch.trim().is_empty() {
         return HubAgentReadResult::refused(
             "The request names no agent or turn count",
@@ -102,7 +128,8 @@ pub fn answer(
         );
     }
     match reads {
-        Some(reads) => reads.mark(
+        Some(reads) => reads.mark_for(
+            device_id,
             agent_id,
             terminal_epoch,
             read_through,

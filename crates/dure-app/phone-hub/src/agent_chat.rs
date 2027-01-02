@@ -318,9 +318,10 @@ pub fn answer_request(
     permission: &PhonePermission,
     takes: PhoneTakes,
 ) -> Option<Result<Vec<u8>, FrameError>> {
-    answer_request_for_device(sink, route, request, permission, takes, "", None)
+    answer_request_for_device(sink, route, request, permission, takes, "", None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn answer_request_for_device(
     sink: Option<&dyn AgentChatSink>,
     route: impl Fn(&str) -> BoxRoute,
@@ -329,6 +330,7 @@ pub(crate) fn answer_request_for_device(
     takes: PhoneTakes,
     device_id: &str,
     notices: Option<&crate::notice::NoticeStore>,
+    alert_wakes: Option<&dyn crate::alerts::AlertWakeObserver>,
 ) -> Option<Result<Vec<u8>, FrameError>> {
     let shows_chat_diffs = takes.chat_diffs;
     let admit = |box_id: &str| admitted(sink, route(box_id));
@@ -337,6 +339,10 @@ pub(crate) fn answer_request_for_device(
             action,
             ChatAction::Send { .. } | ChatAction::AlertSend { .. }
         );
+        let answered_request_id = match action {
+            ChatAction::Answer { request_id, .. } => Some(request_id),
+            _ => None,
+        };
         let result = match admit(box_id) {
             Ok(_) if !valid_action_id(action_id) => HubAgentChatActionResult::refused(
                 AgentChatRefusal::InvalidRequest,
@@ -354,6 +360,13 @@ pub(crate) fn answer_request_for_device(
             && let Some(notices) = notices
         {
             notices.activity().record_prompt(agent_id);
+        }
+        if let Some(request_id) = answered_request_id
+            && result.state == dure_hub_protocol::agent_chat::AgentChatActionState::Done
+            && !device_id.is_empty()
+            && let Some(wakes) = alert_wakes
+        {
+            wakes.phone_answered_chat(device_id, agent_id, request_id);
         }
         encode_action(&result)
     };

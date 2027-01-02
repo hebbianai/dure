@@ -10,6 +10,7 @@
 //! - At most [`SENDS_AT_ONCE`] are sent at once, so the other send slots stay
 //!   free for approvals while the service is slow.
 
+use super::reconcile_wakes::OpenAlert;
 use super::{AlertOwner, MAX_EVENT_ID_BYTES, retry_wait_ms};
 use dure_hub_protocol::push::PushKind;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Occasion, Raised, held_by_rules};
@@ -83,6 +84,21 @@ impl AlertOwner {
         alert: Alert,
         facts: AgentFacts,
         told_by_host: &[String],
+    ) -> Raised {
+        self.raise_notice_with_matter(registry, push, alert, facts, told_by_host, None)
+            .await
+    }
+
+    /// Like [`Self::raise_notice`], recording `matter` in `ReconcileWakes`
+    /// for every phone that returns `Delivery::Delivered`.
+    pub(crate) async fn raise_notice_with_matter(
+        &self,
+        registry: Arc<DeviceRegistry>,
+        push: Arc<PushService>,
+        alert: Alert,
+        facts: AgentFacts,
+        told_by_host: &[String],
+        matter: Option<OpenAlert>,
     ) -> Raised {
         if !matches!(alert.occasion, Occasion::Notice(_)) {
             return Raised::Failed("Only a notice is sent within its budget".into());
@@ -159,6 +175,14 @@ impl AlertOwner {
                 match sending.await {
                     Ok(Ok(answers)) => {
                         self.note_told(&alert.event_id, &answers);
+                        if let (Some(wakes), Some(open)) = (&self.wakes, &matter) {
+                            let reached: Vec<String> = answers
+                                .iter()
+                                .filter(|(_, delivery)| *delivery == Delivery::Delivered)
+                                .map(|(phone, _)| phone.clone())
+                                .collect();
+                            wakes.record_delivered(open.clone(), &reached);
+                        }
                         delivered = answers;
                     }
                     Ok(Err(why)) => return Raised::Failed(why),

@@ -96,6 +96,12 @@ test("the service limits match the documented budgets", () => {
   assert.equal(limits.tokenMessages.take("token"), 864, "one more message every 864 s");
   assert.equal(burst(limits.hubMessages, "binding+hub"), 10);
   assert.equal(limits.hubMessages.take("binding+hub"), 60);
+  assert.equal(burst(limits.tokenReconcilesHour, "token"), 3);
+  assert.equal(limits.tokenReconcilesHour.take("token"), 1200);
+  assert.equal(burst(limits.tokenReconcilesDay, "token"), 24);
+  assert.equal(limits.tokenReconcilesDay.take("token"), 3600);
+  assert.equal(burst(limits.hubReconciles, "binding+hub"), 2);
+  assert.equal(limits.hubReconciles.take("binding+hub"), 1800, "one background wake every 30 minutes");
 });
 
 test("a client is an IPv4 address, or the /64 of an IPv6 one", () => {

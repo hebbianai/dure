@@ -182,6 +182,9 @@ pub(super) struct ServedHub<'a> {
     /// The starts that wait for the person to trust their folder, and who
     /// answers them. None: no desktop app publishes any here.
     pub folder_questions: Option<&'a super::folder_questions::FolderQuestions>,
+    /// Observes catalog reads and Chat answers for background wake
+    /// reconciliation (#5689).
+    pub alert_wakes: Option<&'a dyn super::alerts::AlertWakeObserver>,
 }
 
 impl ServedHub<'_> {
@@ -291,6 +294,7 @@ pub struct HubServices {
     /// The server keys that wait on the person, and who answers them.
     pub(crate) key_asks: Option<super::ssh_key_asks::KeyAsks>,
     pub(crate) folder_questions: Option<super::folder_questions::FolderQuestions>,
+    pub(crate) alert_wakes: Option<Arc<dyn super::alerts::AlertWakeObserver>>,
 }
 
 impl HubServices {
@@ -351,6 +355,7 @@ impl HubServices {
             notices: None,
             key_asks: None,
             folder_questions: None,
+            alert_wakes: None,
         }
     }
 
@@ -415,7 +420,19 @@ impl HubServices {
             notices: self.notices.as_ref(),
             key_asks: self.key_asks.as_ref(),
             folder_questions: self.folder_questions.as_ref(),
+            alert_wakes: self.alert_wakes.as_deref(),
         }
+    }
+
+    /// Observe catalog reads and Chat answers for background wake
+    /// reconciliation (#5689).
+    #[must_use]
+    pub fn observing_alert_wakes(
+        mut self,
+        wakes: Arc<dyn super::alerts::AlertWakeObserver>,
+    ) -> Self {
+        self.alert_wakes = Some(wakes);
+        self
     }
 
     /// Let phones read the notices the host keeps in `notices`.

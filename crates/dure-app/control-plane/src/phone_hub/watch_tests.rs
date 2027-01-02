@@ -2388,11 +2388,14 @@ async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
     }
     assert_eq!(watched.pass().await.len(), 2);
     let _ = watched.hosts.probes();
-    let owner = watched.alerting().owner;
+    let alerting = watched.alerting();
+    let owner = alerting.owner;
+    let wakes = alerting.wakes;
     let nudges = watched.hosts.state.phone_hub.nudges();
     let phone = |answer: HubAgentPromptResult| NudgedConversations {
         sink: Writes(answer),
         owner: Arc::clone(&owner),
+        wakes: Arc::clone(&wakes),
         nudges: nudges.clone(),
     };
     let answer = || ApprovalAnswerRequest {
@@ -2428,9 +2431,11 @@ async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
 async fn a_phones_answers_are_on_record() {
     use dure_phone_hub::conversation::{AnsweredKind, PhoneAnswered};
     let watched = Watched::new().await;
+    let alerting = watched.alerting();
     let conversations = NudgedConversations {
         sink: Writes(HubAgentPromptResult::written("e1", "record-1")),
-        owner: watched.alerting().owner,
+        owner: alerting.owner,
+        wakes: alerting.wakes,
         nudges: watched.hosts.state.phone_hub.nudges(),
     };
     let session = format!("session-{}", "0a".repeat(16));
