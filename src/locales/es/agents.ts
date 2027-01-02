@@ -997,7 +997,7 @@ export const agents: Record<string, string> = {
 	"agents.permission.targetMode": "Modo de destino",
 	"agents.permission.serverDefaultHint": "Usa el modo guardado en {host}: {mode}.",
 	"agents.permission.serverFallbackHint": "No hay ningún modo guardado en {host}, así que los agentes de ese servidor usan {mode}.",
-	"agents.permission.serverUnavailableHint": "No se pudo leer el modo guardado en {host}. El agente se iniciará con ese modo. Si prefieres especificar los permisos, elígelos aquí.",
+	"agents.permission.serverUnavailableHint": "No se pudo leer el modo guardado en {host}. El agente se iniciará igualmente con ese modo. Si prefieres especificar los permisos, elígelos aquí.",
 	"agents.permission.serverCheckingHint": "Comprobando el modo guardado en {host}…",
 	"agents.quickDispatch.autoEffort": "Automático",
 	"agents.quickDispatch.autoModel": "Automático",
