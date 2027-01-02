@@ -8,8 +8,9 @@
 //! anybody signs in there, so a key that isn't the server's costs no login.
 //!
 //! Over a route it costs one at the jump host, which each new connection signs in
-//! to first. There only the first choice is tried, and once it missed, none
-//! for the rest of the app's run: the server stays without a proof.
+//! to first. There one key is tried once, and where that was a key something was
+//! allowed for, one other. After that none is for the rest of the app's run, and
+//! the server stays without a proof.
 //!
 //! A proof is kept for this run of the app alone, and ends with what it was
 //! made with: the pinned keys, the address, the user and the port. A
@@ -146,12 +147,17 @@ impl ProvenServers {
             missed: BTreeMap::new(),
             current: None,
         });
-        let routed = goes_over_a_route(selected);
-        if routed && !tried.missed.is_empty() {
-            return None;
-        }
+        let preferred = |key: &[u8; 32]| preferred.is_some_and(|keys| keys.contains(key));
         let proven = self.proven.borrow();
         let proved = proven.get(id).map(|server| &server.key);
+        let routed = goes_over_a_route(selected);
+        // Over a route a preferred key that missed leaves one try, for the first of
+        // the others, so that the server can still be told.
+        let another = routed && proved.is_none() && !tried.missed.is_empty();
+        if another && !(tried.missed.len() == 1 && tried.missed.keys().all(preferred)) {
+            return None;
+        }
+        let tries_of_a_key = if routed { 1 } else { TRIES_OF_A_KEY };
         let only = proved.or(tried.current.as_deref()).filter(|_| routed);
         let key = pins
             .into_iter()
@@ -159,15 +165,14 @@ impl ProvenServers {
             .filter_map(|key| {
                 let digest = key_digest(&key);
                 let misses = tried.missed.get(&digest).copied().unwrap_or(0);
-                let wanted = preferred.is_some_and(|keys| keys.contains(&digest));
-                let rank = if wanted {
+                let rank = if another || preferred(&digest) {
                     0
                 } else if Some(&key) == proved {
                     1
                 } else {
                     2
                 };
-                (misses < TRIES_OF_A_KEY).then_some((rank, key))
+                (misses < tries_of_a_key).then_some((rank, key))
             })
             .min_by_key(|(rank, _)| *rank)?
             .1;
@@ -381,7 +386,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_route_spends_its_only_try_on_the_preference() {
+    async fn a_route_tries_the_preference_and_then_one_other_key() {
         let home = home();
         let root = home.path();
         let state = behind_a_jump_host(root, FIRST);
@@ -391,13 +396,38 @@ pub(crate) mod tests {
         ask(&state, root).await.unwrap();
         assert_eq!(tried(root), [SECOND, FIRST, SECOND]);
         assert_eq!(logins(root), 2);
-        state.close().await;
-        state.prefer_keys(BTreeMap::new());
-        ask(&state, root).await.unwrap();
-        assert_eq!(tried(root), [FIRST, SECOND]);
-        assert_eq!(logins(root), 1);
         assert_eq!(proven(&state), None);
+        for _ in 0..2 {
+            state.close().await;
+            ask(&state, root).await.unwrap();
+            assert_eq!(tried(root), [FIRST]);
+            assert_eq!(logins(root), 1);
+            assert_eq!(proven(&state).as_deref(), Some(FIRST));
+            // What is proved stays so when nothing needs the other key any more.
+            state.prefer_keys(BTreeMap::new());
+        }
         state.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_route_tries_no_third_key_and_no_second_without_a_preference() {
+        for preference in [0..0, 0..1, 1..2, 0..2] {
+            let home = home();
+            let state = behind_a_jump_host(home.path(), FIRST);
+            let selected =
+                dure_backend_client::selected_profile(home.path(), &state.config, Some("remote"))
+                    .unwrap();
+            let keys = pinned_keys_of(&selected).unwrap();
+            prefer(&state, &keys[preference.clone()]);
+            let tries = if preference.is_empty() { 1 } else { 2 };
+            let mut used = BTreeSet::new();
+            for _ in 0..tries {
+                let key = state.proven.key_to_try(&selected).await.unwrap();
+                assert!(used.insert(key.blob.clone()));
+                state.proven.did_not_prove(&selected, key);
+            }
+            assert!(state.proven.key_to_try(&selected).await.is_none());
+        }
     }
 
     #[tokio::test]

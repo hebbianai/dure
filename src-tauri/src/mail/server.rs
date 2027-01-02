@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::{Arc, Weak},
     time::{Duration, SystemTime},
 };
@@ -68,17 +69,17 @@ impl Server {
         profiles
     }
     pub(super) fn of(proof: &ProvenServer) -> Option<Self> {
-        Self::at(&proof.selected, key_digest(&proof.key))
+        Self::at(&proof.selected.profile.transport, key_digest(&proof.key))
     }
 
-    fn at(selected: &SelectedProfile, key: [u8; 32]) -> Option<Self> {
+    fn at(transport: &ProfileTransport, key: [u8; 32]) -> Option<Self> {
         let ProfileTransport::Ssh {
             host,
             port,
             user,
             endpoint: ProfileEndpoint::UnixSocket { .. },
             ..
-        } = &selected.profile.transport
+        } = transport
         else {
             return None;
         };
@@ -90,8 +91,12 @@ impl Server {
         })
     }
 
+    fn same_login(&self, other: &Self) -> bool {
+        (&self.address, self.port, &self.user) == (&other.address, other.port, &other.user)
+    }
+
     fn pinned_by(&self, selected: &SelectedProfile) -> Option<bool> {
-        if Self::at(selected, self.key).as_ref() != Some(self) {
+        if Self::at(&selected.profile.transport, self.key).as_ref() != Some(self) {
             return Some(false);
         }
         Some(
@@ -102,10 +107,30 @@ impl Server {
         )
     }
 
-    fn still_pinned(&self, profile: &str) -> Option<bool> {
-        match selected_profile(&app_root().ok()?, &RuntimeConfig::default(), Some(profile)) {
+    /// None where it can't be known.
+    fn still_pinned(&self, root: &Path, profile: &str) -> Option<bool> {
+        // The entry alone names the login. Another server's files don't matter here.
+        let catalog = read_catalog(root).ok()?;
+        let same_login = catalog
+            .profiles
+            .iter()
+            .find(|saved| saved.id == profile)
+            .and_then(|saved| Self::at(&saved.transport, self.key))
+            .is_some_and(|server| server == *self);
+        if !same_login {
+            return Some(false);
+        }
+        match selected_profile(root, &RuntimeConfig::default(), Some(profile)) {
             Ok(selected) => self.pinned_by(&selected),
-            Err(error) if error.code() == "backend_transport_profile_unavailable" => Some(false),
+            Err(error)
+                if [
+                    "backend_transport_profile_unavailable",
+                    "backend_transport_host_key_not_pinned",
+                ]
+                .contains(&error.code()) =>
+            {
+                Some(false)
+            }
             Err(_) => None,
         }
     }
@@ -139,8 +164,11 @@ impl Grant {
         format!("{:x}", Sha256::digest(key))
     }
     pub fn view(&self, proved: &BTreeMap<String, Server>) -> Value {
+        self.view_in(app_root().ok().as_deref(), proved)
+    }
+    fn view_in(&self, root: Option<&Path>, proved: &BTreeMap<String, Server>) -> Value {
         let changed = route(&self.server, [&self.profile], proved, None, |name| {
-            self.server.still_pinned(name)
+            self.server.still_pinned(root?, name)
         }) == Route::OtherKey;
         let mut project = json!(self.project);
         project["remote"] = json!({"key":self.key(),"server":self.profile,"user":self.server.user,
@@ -171,7 +199,7 @@ pub(super) fn edit(
         }
         book.edit(id, |a| {
             a.servers.retain(|old| {
-                old.profile != g.profile
+                !old.server.same_login(&g.server)
                     || old.project != g.project
                     || proved.values().any(|server| server == &old.server)
             });
@@ -423,9 +451,10 @@ pub(super) fn start(app: AppHandle) {
                         && !worker.task.is_finished()
                 });
                 let proved = proved_servers(&app);
-                let catalog = app_root()
-                    .and_then(|root| read_catalog(&root))
-                    .ok()
+                let root = app_root().ok();
+                let catalog = root
+                    .as_deref()
+                    .and_then(|root| read_catalog(root).ok())
                     .map(|catalog| {
                         catalog
                             .profiles
@@ -438,7 +467,7 @@ pub(super) fn start(app: AppHandle) {
                         continue;
                     }
                     let profile = match route(&server, &saved, &proved, catalog.as_ref(), |name| {
-                        server.still_pinned(name)
+                        server.still_pinned(root.as_deref()?, name)
                     }) {
                         Route::Proved(profile) => profile,
                         Route::Missing | Route::OtherKey => continue,
@@ -1194,6 +1223,88 @@ mod tests {
             assert_eq!(row.granted(&old.project, Some(&old.server)), still_proved);
             assert!(row.granted(&now.project, Some(&now.server)));
         }
+    }
+
+    #[test]
+    fn allowing_again_through_another_profile_of_the_login_leaves_one_entry() {
+        let (mut book, id) = custom_book("https://library.example/mcp", project());
+        let mut old = test_grant("Cedar", project());
+        old.profile = "another".into();
+        test_allow(&mut book, &id, &old).unwrap();
+        let mut now = test_grant("Cedar", project());
+        now.server.key = [8; 32];
+        let proved = BTreeMap::from([
+            (old.profile.clone(), now.server.clone()),
+            (now.profile.clone(), now.server.clone()),
+        ]);
+        edit(&mut book, &id, &now.key(), Some(now.clone()), &proved).unwrap();
+        let row = book.find(&id).unwrap();
+        assert_eq!(row.servers.len(), 1);
+        assert!(row.granted(&now.project, Some(&now.server)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_saved_profile_of_the_same_login_answers_for_a_pin() {
+        use crate::dure_backend_transport::two_key_server;
+        use dure_backend_client::test_support::{replace_catalog_profiles, write_owner_file};
+        let (home, _state, selected) = two_key_server(true);
+        let root = home.path();
+        let pins = pinned_keys_of(&selected).unwrap();
+        let proof = |key: usize| ProvenServer {
+            selected: selected.clone(),
+            key: pins[key].clone(),
+        };
+        let old = granted_on(&proof(1));
+        let proved = BTreeMap::from([(old.profile.clone(), Server::of(&proof(0)).unwrap())]);
+        let both = std::fs::read_to_string(root.join("known-hosts")).unwrap();
+        let first = both.lines().next().unwrap();
+        write_owner_file(&root.join("first"), format!("{first}\n").as_bytes(), false);
+        std::fs::create_dir(root.join("unreadable")).unwrap();
+
+        let saved = std::fs::read(root.join("backend-profiles.json")).unwrap();
+        let saved: Value = serde_json::from_slice(&saved).unwrap();
+        let profile = |id: &str, host: &str, copy: &str| {
+            let mut profile = saved["profiles"][0].clone();
+            profile["id"] = json!(id);
+            profile["default"] = json!(id == old.profile);
+            profile["transport"]["host"] = json!(host);
+            profile["ssh"] = json!({ "knownHostsFile": root.join(copy) });
+            profile
+        };
+        let here = old.server.address.as_str();
+        let granted = BTreeSet::from([old.profile.clone()]);
+        let names = BTreeSet::from([old.profile.clone(), "another".into()]);
+        for (host, copy, expected) in [
+            (here, "known-hosts", Route::Missing),
+            (here, "unreadable", Route::Missing),
+            (here, "first", Route::Replaced),
+            (here, "gone", Route::Replaced),
+            ("fir.example", "known-hosts", Route::Replaced),
+            ("fir.example", "unreadable", Route::Replaced),
+            ("fir.example", "gone", Route::Replaced),
+        ] {
+            replace_catalog_profiles(
+                root,
+                vec![
+                    profile(&old.profile, here, "first"),
+                    profile("another", host, copy),
+                ],
+            );
+            let decision = route(&old.server, &granted, &proved, Some(&names), |name| {
+                old.server.still_pinned(root, name)
+            });
+            assert_eq!(decision, expected, "{host} {copy}");
+            let view = old.view_in(Some(root), &proved);
+            assert_eq!(view["remote"]["keyChanged"], false);
+        }
+
+        replace_catalog_profiles(root, vec![profile(&old.profile, here, "known-hosts")]);
+        let changed = |proved: &BTreeMap<_, _>| {
+            old.view_in(Some(root), proved)["remote"]["keyChanged"].clone()
+        };
+        assert_eq!(changed(&proved), true);
+        assert_eq!(changed(&BTreeMap::new()), false);
     }
 
     #[test]
