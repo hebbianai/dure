@@ -1250,31 +1250,26 @@ pub(crate) async fn process_due_once(state: &ServiceState, now: i64) -> Option<i
 }
 
 /// Supervised background loop that wakes owning agents when commitments come due.
+/// Cancelled by `background_tasks.shutdown()` when the backend stops — never
+/// awaits `state.shutdown`, whose single `notify_one()` permit belongs to the
+/// accept loop in `service_lifecycle.rs`.
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     loop {
         state.wait_for_mutation_authority().await;
         let Ok(now) = now_ms() else {
-            tokio::select! {
-                () = state.shutdown.notified() => return,
-                () = tokio::time::sleep(Duration::from_millis(LOOK_AGAIN_MS as u64)) => continue,
-            }
+            tokio::time::sleep(Duration::from_millis(LOOK_AGAIN_MS as u64)).await;
+            continue;
         };
         let next_ms = process_due_once(&state, now).await;
         match next_ms {
             Some(at) => {
                 let wait_ms = at.saturating_sub(now).clamp(MIN_WAIT_MS, LOOK_AGAIN_MS) as u64;
                 tokio::select! {
-                    () = state.shutdown.notified() => return,
                     () = state.commitments_wakeup.notified() => {}
                     () = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
                 }
             }
-            None => {
-                tokio::select! {
-                    () = state.shutdown.notified() => return,
-                    () = state.commitments_wakeup.notified() => {}
-                }
-            }
+            None => state.commitments_wakeup.notified().await,
         }
     }
 }

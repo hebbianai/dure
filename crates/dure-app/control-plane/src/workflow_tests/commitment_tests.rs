@@ -1,3 +1,24 @@
+use super::*;
+
+#[tokio::test]
+async fn commitments_run_loop_does_not_consume_service_shutdown_signal() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let task = tokio::spawn(crate::commitments::run_loop(Arc::clone(&state)));
+    // Give the loop time to settle on `commitments_wakeup.notified().await`.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let accept_wait = state.shutdown.notified();
+    tokio::pin!(accept_wait);
+    accept_wait.as_mut().enable();
+    state.shutdown.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(1), accept_wait)
+        .await
+        .expect("accept loop must receive state.shutdown.notify_one() without interference");
+    task.abort();
+    let _ = task.await;
+}
+
 #[cfg(unix)]
 mod unix_tests {
     use super::super::child_result_delivery_tests::{
