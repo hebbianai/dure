@@ -19,7 +19,7 @@ const listed = (id, backend, name = "lead", binding = {}) => ({ id, name, projec
   runtimeBinding: backend === "local" ? { source: "local", hostId: "local", ...binding }
     : { source: "ssh", hostId: "host-Ab3xYz_1", backendProfileId: backend, ...binding } });
 
-function fixture({ capabilities = [], stop = { schemaVersion: 1, stopped: true }, runs = [run],
+function fixture({ queue, capabilities = [], stop = { schemaVersion: 1, stopped: true }, runs = [run],
   receipt, agents = [], panes = [], registryState = "available", observation = { state: "unmanaged" } } = {}) {
   const placed = [];
   const requestBackend = vi.fn(async (_profile, request) => {
@@ -31,7 +31,7 @@ function fixture({ capabilities = [], stop = { schemaVersion: 1, stopped: true }
     if (request.operation === "agent_spawn.status") return { result: { schemaVersion: 1, receipt } };
     const answer = { "agent_runtime.stop": stop,
       "agent_conversation.inspect": { schemaVersion: 1, binding: { ...binding, agentId: request.body.agentId } },
-      "agent_conversation.read_queue": { schemaVersion: 1, page: { interactionSessionId: request.body.interactionSessionId,
+      "agent_conversation.read_queue": queue ?? { schemaVersion: 1, page: { interactionSessionId: request.body.interactionSessionId,
         inputs: [{ sequence: 1, preview: "private" }], nextAfter: null } },
       "agent_runtime.projection.inspect": { schemaVersion: 1, agentId: request.body.agentId, ...observation } }[request.operation];
     if (answer instanceof Error) throw answer;
@@ -62,7 +62,8 @@ describe("dure stop", () => {
 
   it("still stops when the waiting messages can't be counted, and says so", async () => {
     const f = fixture({ observation: runtimeOf("agent-lead", { state: "restarting", interactionProfile: "structured_protocol" }),
-      capabilities: ["agent_runtime.projection.inspect", "agent_conversation.inspect"] });
+      capabilities: ["agent_runtime.projection.inspect", "agent_conversation.inspect", "agent_conversation.read_queue"],
+      queue: new BackendTransportError("backend_transport_timeout", "no answer") });
     const report = await f.collect("lead");
     expect(report).toMatchObject({ ok: true, kept: true, unsent: { queued: null } });
     expect(formatAgentStopReport(report, "lead")).toContain("Could not check how many messages are waiting.");
