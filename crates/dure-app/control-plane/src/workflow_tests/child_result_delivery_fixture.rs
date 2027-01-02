@@ -580,6 +580,7 @@ pub(super) fn run_chat_provider(
 /// take one (`steer_unsupported`).
 #[derive(Default)]
 pub(super) struct RecordingCommands {
+    pub(super) quiet_since: StdMutex<Option<u64>>,
     pub(super) answers: StdMutex<Option<Vec<serde_json::Value>>>,
     pub(super) on_stop: StdMutex<Option<AgentProviderCommandFuture<'static>>>,
     inputs: StdMutex<Vec<String>>,
@@ -623,6 +624,10 @@ impl RecordingCommands {
 }
 
 impl AgentProviderCommands for RecordingCommands {
+    fn quiet_since_ms(&self) -> Option<u64> {
+        *self.quiet_since.lock().unwrap()
+    }
+
     fn turn_replies(
         &self,
     ) -> Option<(&crate::agent_conversation::TurnReplies, std::time::Duration)> {

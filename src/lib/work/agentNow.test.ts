@@ -294,7 +294,7 @@ describe("agentNow heavyTurnWait", () => {
 		});
 		expect(
 			agentNow("working", {
-				chatCompactingSinceMs: 1_700_000_000_000,
+				chat: { compactingSinceUnixMs: 1_700_000_000_000 },
 				heavyTurnWait: wait,
 			}),
 		).toEqual({

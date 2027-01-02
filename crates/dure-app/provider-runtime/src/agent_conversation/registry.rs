@@ -184,7 +184,13 @@ impl AgentConversationRuntimeRegistry {
                 .recover_turn_effects(binding, commands.queues_steers(), idle)
                 .await?;
         }
-        self.register(binding.clone(), commands)
+        self.register(binding.clone(), Arc::clone(&commands))?;
+        // The initial sync can announce a quiet shell before readers can
+        // look it up. The next provider event may be the end of the wait.
+        if commands.quiet_since_ms().is_some() {
+            let _ = service.invalidate_runtime(binding).await;
+        }
+        Ok(())
     }
 
     pub fn register(

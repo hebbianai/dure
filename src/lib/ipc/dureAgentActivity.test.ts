@@ -60,6 +60,15 @@ describe("parseDureAgentActivityV1", () => {
 		expect(parseDureAgentActivityV1(wire({ compactingSinceUnixMs: 123 }))?.compactingSinceUnixMs).toBeUndefined();
 	});
 
+	it("keeps quiet time only during an uninterrupted foreground Chat turn", () => {
+		const live = wire({ activity: "working", attention: "none", attentionId: undefined, quietSinceUnixMs: 123 });
+		expect(parseDureAgentActivityV1(live)?.quietSinceUnixMs).toBe(123);
+		for (const change of [{ activity: "waiting" }, { lifecycle: "exited" }, { attention: "error" },
+			{ compactingSinceUnixMs: 456 }, { quietSinceUnixMs: "bad" }, { quietSinceUnixMs: 0 }]) {
+			expect(parseDureAgentActivityV1({ ...live, ...change })?.quietSinceUnixMs).toBeUndefined();
+		}
+	});
+
 	it("accepts the backend's reading and refuses anything else", () => {
 		expect(parseDureAgentActivityV1(wire())).toEqual(wire());
 		const { attentionId: _, ...withoutId } = wire({ attention: "none" });

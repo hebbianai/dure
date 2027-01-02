@@ -115,10 +115,11 @@ is reported. runtime.agentRuntimeState.backgroundWork true beside activity worki
 means that the turn ended and the prompt takes a message, while work the provider
 started still runs; turnCompletedCount, which dure wait follows, rises on a stop that
 is done, not on a turn that ended with background work.
-When the Host observes an hour without output and very little CPU use during a
-foreground turn, ACTIVITY shows "no output" and the elapsed time. In --json,
-activity stays working and runtime.agentRuntimeState.quietSinceMs gives the
-start of that quiet interval in Unix milliseconds. The command keeps running.
+When a Host or Chat runtime observes an hour without output and very little CPU
+use during a foreground turn, ACTIVITY shows "no output" and the elapsed time.
+In --json, activity stays working. runtime.agentRuntimeState.quietSinceMs or
+chatRuntime.quietSinceMs gives the start of that quiet interval in Unix
+milliseconds. The command keeps running.
 runtime.agentRuntimeState.programStatus ({state, blockedKind, app, message}) is what
 the program in the terminal reports of itself, not what the Host saw; its message is
 text that program chose, and the table shows none of it. Older Hosts and some

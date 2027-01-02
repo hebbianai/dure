@@ -64,6 +64,7 @@ pub struct SessionState {
     pub(crate) session_file: PathBuf,
     pub(crate) is_streaming: bool,
     pub(crate) is_compacting: bool,
+    pub(crate) quiet_since_ms: Option<u64>,
     pub(crate) pending_message_count: usize,
     pub(crate) pending_prompt: bool,
     pub(crate) pending_ui: Vec<Value>,

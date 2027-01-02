@@ -56,6 +56,8 @@ pub const SINCE_CAPABILITY: &str = "agent_conversation.activity.since.v1";
 /// The compaction form whose records also say why the turn failed
 /// (`turnFailure`, #4550), asked for the same way.
 pub const FAILURE_CAPABILITY: &str = "agent_conversation.activity.failure.v1";
+/// Older clients reject unexpected keys on this feed.
+const QUIET_CAPABILITY: &str = "agent_conversation.activity.quiet.v1";
 /// The longest code a `wait` carries; a longer one is no code the clients
 /// word.
 const WAIT_CODE_BYTES: usize = 128;
@@ -181,6 +183,9 @@ pub(crate) struct AgentActivityV1 {
     /// at zero and never order by this observation.
     #[serde(skip)]
     pub(crate) compacting_since_ms: Option<u64>,
+    /// A live driver reports a quiet foreground shell independently of the journal.
+    #[serde(skip)]
+    pub(crate) quiet_since_ms: Option<u64>,
     /// Until when a failed turn is no error, because Dure repairs it (#4529).
     /// Nothing is announced then, so the feed reads the conversation again.
     #[serde(skip)]
@@ -761,28 +766,27 @@ async fn activity(
     .await
     .map_err(unavailable)?
     .unwrap_or(0);
-    let compacting_since_ms = if working && attention == ConversationAttention::None {
-        runtimes
-            .for_stop(&binding)
-            .ok()
-            .and_then(|commands| commands.compacting_since_ms())
-            .filter(|since| unix_ms().saturating_sub(*since) < MAX_COMPACTION_MS)
-    } else {
-        None
-    };
+    let foreground = working && attention == ConversationAttention::None;
+    let commands = foreground
+        .then(|| runtimes.for_stop(&binding).ok())
+        .flatten();
+    let compacting_since_ms = commands
+        .as_ref()
+        .and_then(|commands| commands.compacting_since_ms())
+        .filter(|since| unix_ms().saturating_sub(*since) < MAX_COMPACTION_MS);
+    let quiet_since_ms = commands
+        .filter(|_| compacting_since_ms.is_none())
+        .and_then(|commands| commands.quiet_since_ms());
     Ok(AgentActivityV1 {
         agent_id: binding.agent_id,
         interaction_session_id: binding.interaction_session_id,
         lifecycle,
         // A turn that waits on a person is waiting, as a Host reports it.
-        activity: if working && attention == ConversationAttention::None {
-            "working"
-        } else {
-            "waiting"
-        },
+        activity: if foreground { "working" } else { "waiting" },
         attention: attention.as_str(),
         attention_id,
         compacting_since_ms,
+        quiet_since_ms,
         held_until_ms,
         attention_since_ms,
         turn_failure,
@@ -830,12 +834,15 @@ enum Form {
     Since,
     Compaction,
     Failure,
+    Quiet,
 }
 
 impl Form {
     fn asked(required: &[String]) -> Self {
         let asks = |form| required.iter().any(|capability| capability == form);
-        if asks(FAILURE_CAPABILITY) {
+        if asks(QUIET_CAPABILITY) {
+            Self::Quiet
+        } else if asks(FAILURE_CAPABILITY) {
             Self::Failure
         } else if asks(COMPACTION_CAPABILITY) {
             Self::Compaction
@@ -941,6 +948,11 @@ fn record(agent: &AgentActivityV1, form: Form) -> Value {
     {
         record["turnFailure"] = failure.record();
     }
+    if form >= Form::Quiet
+        && let Some(since) = agent.quiet_since_ms
+    {
+        record["quietSinceUnixMs"] = json!(since);
+    }
     if form >= Form::Compaction
         && let Some(since) = agent.compacting_since_ms
     {
@@ -995,6 +1007,7 @@ mod tests {
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1),
             compacting_since_ms: None,
+            quiet_since_ms: None,
             held_until_ms: None,
             turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
@@ -1057,6 +1070,7 @@ mod tests {
             attention_id: Some("login:managed_provider_credential_stale:message-1".into()),
             attention_since_ms: None,
             compacting_since_ms: None,
+            quiet_since_ms: None,
             held_until_ms: None,
             turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
@@ -1109,6 +1123,7 @@ mod tests {
             attention_id: Some(format!("wait:{code}:message-1")),
             attention_since_ms: None,
             compacting_since_ms: None,
+            quiet_since_ms: None,
             held_until_ms: None,
             turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
@@ -1216,6 +1231,7 @@ mod tests {
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1_700_000_000_000),
             compacting_since_ms: None,
+            quiet_since_ms: None,
             held_until_ms: None,
             turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
@@ -1269,13 +1285,27 @@ mod tests {
         );
         let ordinary = AgentActivityV1 {
             compacting_since_ms: None,
+            quiet_since_ms: None,
             held_until_ms: None,
             ..working.clone()
         };
+        let quiet = AgentActivityV1 {
+            quiet_since_ms: Some(4567),
+            ..ordinary.clone()
+        };
+        assert_eq!(
+            record(&quiet, form(&[QUIET_CAPABILITY]))["quietSinceUnixMs"],
+            4567
+        );
+        assert_eq!(
+            record(&quiet, Form::Failure),
+            record(&ordinary, Form::Failure)
+        );
         assert_eq!(compaction_delay([&ordinary].into_iter(), 1234), None);
         let settled = AgentActivityV1 {
             attention_since_ms: None,
             compacting_since_ms: None,
+            quiet_since_ms: None,
             held_until_ms: None,
             ..asking
         };

@@ -155,10 +155,10 @@ function programStatus(value, lifecycle) {
   };
 }
 
-function turnTimes(state, compactingSinceMs, quietSinceMs) {
+function turnTimes(state, compactingSinceMs, quietSinceMs, backgroundWork) {
   if (state.lifecycle !== "running") return {};
   if (Number.isSafeInteger(compactingSinceMs) && compactingSinceMs > 0) return { compactingSinceMs };
-  return state.activity === "working" && state.attention === "none" && !state.background_work &&
+  return state.activity === "working" && state.attention === "none" && !backgroundWork &&
     Number.isSafeInteger(quietSinceMs) && quietSinceMs > 0 ? { quietSinceMs } : {};
 }
 
@@ -188,7 +188,7 @@ function agentRuntimeState(value, generation, outputSequence, live) {
     attention: value.attention,
     attentionId: value.attention_id,
     source: value.source,
-    ...turnTimes(value, value.compacting_since_unix_ms, live ? value.quiet_since_unix_ms : undefined),
+    ...turnTimes(value, value.compacting_since_unix_ms, live ? value.quiet_since_unix_ms : undefined, value.background_work),
     turnCompletedCount: value.turn_completed_count,
     // Why the Host itself says a person is needed, where no provider reported it.
     ...(INPUT_REASONS.has(value.input_reason) ? { inputReason: value.input_reason } : {}),
@@ -296,7 +296,7 @@ function chatRuntime(value) {
     limitModels: failed && boundedString(value.limitModels) ? value.limitModels : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
-    ...turnTimes(value, value.compactingSinceMs),
+    ...turnTimes(value, value.compactingSinceMs, value.quietSinceMs, value.backgroundWork),
     ...chatBackgroundWork(value),
     ...chatQueuedInputs(value),
   };

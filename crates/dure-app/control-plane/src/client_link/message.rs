@@ -170,7 +170,9 @@ pub(crate) fn frame_child_result(
     let answer = format!("`dure send --backend {profile_id} {child} <text>`");
     let next = match outcome {
         ClientOutboxChildOutcomeV1::Quiet => {
-            format!("Check its current terminal with `dure read {child} --backend {profile_id}`.")
+            format!(
+                "Check its terminal with `dure read {child} --backend {profile_id}` or its Chat conversation with `dure transcript {child} --backend {profile_id}`."
+            )
         }
         ClientOutboxChildOutcomeV1::TurnCompleted => {
             format!("{read_answer} To answer it, run {answer}.")

@@ -2,7 +2,7 @@
 //! as [`crate::stdio_connection_driver`] runs it. Pi owns session entries;
 //! disconnected notifications need no second journal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use crate::stdio_connection_driver::{
 };
 
 const MAX_REQUESTS: usize = 256;
+mod quiet;
 
 struct Route {
     connection: u64,
@@ -27,6 +28,8 @@ struct State {
     routes: BTreeMap<String, Route>,
     prompts: PromptReceipts,
     pending_ui: BTreeMap<String, Value>,
+    shells: BTreeSet<String>,
+    shell: quiet::Shell,
 }
 
 impl State {
@@ -49,11 +52,19 @@ fn refusal(id: Value, reason: &str) -> Output {
     Output::Client(json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":reason}}))
 }
 
-fn changed(message: Value) -> Output {
-    Output::Client(json!({"jsonrpc":"2.0","method":"pi/changed","params":message}))
+fn changed() -> Output {
+    Output::Client(json!({"jsonrpc":"2.0","method":"pi/changed","params":{}}))
 }
 
 impl Relay for State {
+    async fn next_update(&mut self, pid: u32) -> Output {
+        if self.shells.is_empty() || !self.pending_ui.is_empty() {
+            return std::future::pending().await;
+        }
+        self.shell.changed(pid).await;
+        changed()
+    }
+
     fn connect(&mut self) {
         self.connection += 1;
     }
@@ -172,6 +183,7 @@ impl Relay for State {
                     json!({"jsonrpc":"2.0","id":route.id,"error":{"code":-32000,"message":message.get("error").and_then(Value::as_str).unwrap_or("Pi command failed")}})
                 };
                 if route.method == "get_state" && result.get("result").is_some() {
+                    result["result"]["quietSinceMs"] = json!(self.shell.since_ms);
                     result["result"]["pendingPrompt"] = json!(self.prompts.pending());
                     result["result"]["pendingUi"] =
                         json!(self.pending_ui.values().collect::<Vec<_>>());
@@ -189,6 +201,7 @@ impl Relay for State {
                     message.get("method").and_then(Value::as_str),
                     Some("select" | "confirm" | "input" | "editor")
                 ) {
+                    self.shell = Default::default();
                     if self.pending_ui.len() >= MAX_REQUESTS {
                         return Err("Pi question capacity exceeded".into());
                     }
@@ -198,21 +211,46 @@ impl Relay for State {
                         .ok_or("Pi question ID missing")?;
                     self.pending_ui.insert(id.into(), message.clone());
                 }
-                Ok(vec![changed(message)])
+                Ok(vec![changed()])
             }
             Some(
-                "message_end"
-                | "agent_settled"
-                | "agent_start"
-                | "compaction_start"
-                | "compaction_end"
-                | "tool_execution_start"
-                | "tool_execution_end",
+                event @ ("tool_execution_start"
+                | "tool_execution_end"
+                | "tool_execution_update"
+                | "message_update"
+                | "message_end"),
             ) => {
-                if message.get("type").and_then(Value::as_str) == Some("agent_settled") {
+                // Pi 0.85.1 announces starts *before* approval. The shell's
+                // first update is empty and comes from execute(). Parallel
+                // tools can finish in either order. Keep only active IDs.
+                if let Some(id) = message["toolCallId"].as_str() {
+                    if event == "tool_execution_end" {
+                        self.shells.remove(id);
+                    } else if event == "tool_execution_update"
+                        && matches!(message["toolName"].as_str(), Some("bash" | "powershell"))
+                        && !id.is_empty()
+                        && id.len() <= 512
+                        && self.shells.len() < MAX_REQUESTS
+                    {
+                        self.shells.insert(id.to_owned());
+                    }
+                }
+                let visible = std::mem::take(&mut self.shell).since_ms.is_some();
+                if !visible && matches!(event, "tool_execution_update" | "message_update") {
+                    return Ok(Vec::new());
+                }
+                Ok(vec![changed()])
+            }
+            Some(
+                "agent_settled" | "agent_start" | "agent_end" | "compaction_start"
+                | "compaction_end",
+            ) => {
+                self.shells.clear();
+                self.shell = Default::default();
+                if message["type"] == "agent_settled" {
                     self.pending_ui.clear();
                 }
-                Ok(vec![changed(message)])
+                Ok(vec![changed()])
             }
             Some(_) => Ok(Vec::new()),
             None => Err("Pi event type missing".into()),

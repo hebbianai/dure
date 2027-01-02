@@ -86,8 +86,8 @@ export type AgentNow =
 export interface AgentNowFacts {
 	runtime?: Pick<HmuxAgentRuntimeState, "lifecycle" | "programStatus"> &
 		Partial<Pick<HmuxAgentRuntimeState, "activity" | "backgroundWork" | "progress" | "compactingSinceUnixMs" | "quietSinceUnixMs">>;
-	/** A Chat dates compaction from the exact driver, independently of its timeline. */
-	chatCompactingSinceMs?: number;
+	/** A Chat dates compaction and quiet time from the exact driver, independently of its timeline. */
+	chat?: Pick<DureAgentActivityV1, "compactingSinceUnixMs" | "quietSinceUnixMs">;
 	/** Whether a live stream supports `runtime`; without one its program's
 	 * last report may be long over and its words are not repeated. */
 	observed?: boolean;
@@ -151,7 +151,7 @@ export function unlistedChatAgentNow(
 	askedAtMs?: number,
 ): AgentNow | undefined {
 	return agentNow(structuredActivityDisplayState(activity), {
-		chatCompactingSinceMs: activity.compactingSinceUnixMs,
+		chat: activity,
 		askedAtMs,
 		error: chatReportedError(activity),
 	});
@@ -222,7 +222,7 @@ export function agentNow(
 	facts: AgentNowFacts = {},
 ): AgentNow | undefined {
 	const { runtime, observed, error, heavyTurnWait } = facts;
-	const compactingSinceMs = facts.chatCompactingSinceMs ?? hostCompactingSince(runtime, observed);
+	const compactingSinceMs = facts.chat?.compactingSinceUnixMs ?? hostCompactingSince(runtime, observed);
 	// A manual /compact can run at the prompt without opening a turn.
 	if (display === "waiting" && compactingSinceMs !== undefined) {
 		return { kind: "responding", display: "working", compactingSinceMs };
@@ -232,8 +232,8 @@ export function agentNow(
 		const reported = workingProgramMessage(runtime, observed);
 		const sinceMs = workingSinceMs(facts);
 		const liveTurn = observed !== false && runtime && runs(runtime);
-		const quietSinceMs = display === "working" && liveTurn && compactingSinceMs === undefined && !heavyTurnWait
-			? runtime.quietSinceUnixMs
+		const quietSinceMs = display === "working" && compactingSinceMs === undefined && !heavyTurnWait
+			? facts.chat?.quietSinceUnixMs ?? (liveTurn ? runtime.quietSinceUnixMs : undefined)
 			: undefined;
 		const unconfirmed = liveTurn && runtime.progress?.progress_unconfirmed === true;
 		return {

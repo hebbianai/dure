@@ -6,7 +6,7 @@
 
 use hebbian_process_sampler::ProcessTreeUsage;
 use hmux_host::local_protocol::ProcessLoadProjection;
-use hmux_host::terminal_replay::ProcessLoadObservation;
+use hmux_host::process_load::{ProcessLoadObservation, cpu_percent};
 use std::time::{Duration, Instant};
 
 /// The shortest window one reading covers: long enough that a burst of short
@@ -81,12 +81,6 @@ fn reading_lifetime(interval: Duration) -> Duration {
         .max(interval)
         .saturating_mul(2)
         .saturating_add(interval)
-}
-
-/// Percent of one logical CPU, rounded to the nearest whole percent.
-fn cpu_percent(used: Duration, window: Duration) -> u32 {
-    let window = window.as_nanos();
-    u32::try_from((used.as_nanos() * 100 + window / 2) / window).unwrap_or(u32::MAX)
 }
 
 /// A Windows Job counts every process it has started, including replacements.

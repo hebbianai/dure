@@ -29,7 +29,7 @@
  * them keeps to the change-only rule above.
  */
 
-import { createChatCompactionTimes } from "@/lib/agents/structuredAgentRuntime";
+import { createChatTurnTimes } from "@/lib/agents/structuredAgentRuntime";
 import { agentBackendProfileId, agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { phoneProviderMoveTarget } from "@/lib/agents/providerMove";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
@@ -181,10 +181,10 @@ export function useHubSidebarLayoutForSpaces(
 	const failures = useMemo(() => reportedFailures(agents, {
 		sessionAgentRuntimeState: runtimeStates, structuredAgentRuntimeTiers: tiers,
 	}), [reportedFailures, agents, runtimeStates, tiers]);
-	const chatCompactionTimes = useMemo(createChatCompactionTimes, []);
-	const compactingSince = useMemo(
-		() => chatCompactionTimes(agents, tiers),
-		[chatCompactionTimes, agents, tiers],
+	const chatTurnTimes = useMemo(createChatTurnTimes, []);
+	const chatTimes = useMemo(
+		() => chatTurnTimes(agents, tiers),
+		[chatTurnTimes, agents, tiers],
 	);
 	const verdicts = useSyncExternalStore(subscribeSettledWork, settledWorkVerdicts);
 	// Subscribe only to messages already read by the app. No new watch.
@@ -258,11 +258,11 @@ export function useHubSidebarLayoutForSpaces(
 				return { displayState, now: agentNow(displayState, { error: failures.get(agent.id) }) };
 			}
 			if (displayState !== "working" && displayState !== "waiting") return { displayState };
-			const runtime = runtimeStates[agent.sessionId];
+			const runtime = agent.interactionProfile?.kind === "structured_protocol" ? undefined : runtimeStates[agent.sessionId];
 			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);
 			const now = agentNow(displayState, {
 				runtime,
-				chatCompactingSinceMs: compactingSince.get(agent.id),
+				chat: chatTimes.get(agent.id),
 				heavyTurnWait: heavyTurnWaits[agent.id],
 				observed: hasSessionAgentRuntimeObservation(runtime, observers[agent.sessionId]),
 				askedAtMs: row && readerMessageUnanswered(row) ? row.newest.atMs : undefined,
@@ -279,7 +279,7 @@ export function useHubSidebarLayoutForSpaces(
 			observers,
 			directs,
 			sessionActivity,
-			compactingSince,
+			chatTimes,
 			heavyTurnWaits,
 		],
 	);
