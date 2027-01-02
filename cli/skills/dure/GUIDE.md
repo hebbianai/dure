@@ -27,10 +27,14 @@ dure read NAME          # a terminal agent's screen
 dure transcript NAME    # a chat agent's conversation
 ```
 
-Before you edit files others may touch, `dure claim --issue 245 --paths 'src/lib/**'`
-adds or updates that issue and lists who overlaps. `dure claims` lists all.
-`dure claim --release --issue 245` ends just that claim. `dure claim --release`
-ends all of yours in this repository. → who, claim
+Before editing shared files, `dure claim --issue 245 --paths 'src/lib/**'`
+records your claim and lists overlaps (`dure claims` lists all;
+`dure claim --release [--issue N]` ends them). → who, claim
+
+For exclusive windows on shared resources (hosts, test slots, deploys), run
+`dure reserve NAME --for 15m` (or `--check`): exits 0 when free, 3 when blocked
+(naming holder, blackout, and next clear time). `dure reservations` lists
+windows, blackouts, and precedence. → reserve
 
 ## Start another agent
 
@@ -59,12 +63,12 @@ merge their own green pull requests unless you add `--merge-policy review`
 ## Ask or tell an agent
 
 ```sh
-dure send NAME "the build is green, go on"   # joins its turn or starts the next
-dure send NAME --quote 12 "please handle this"  # attach quote of person's message 12
-dure quote quo-...                              # verify a quote at source before acting
+dure send NAME "the build is green, go on" # joins its turn or starts the next
+dure send NAME --quote 12 "handle this"    # attach verifiable quote of msg 12
+dure quote quo-...                         # verify a quote at source
 dure send NAME --file notes.md
-dure send NAME --track "..."                 # kept in its inbox, with a receipt
-dure wait NAME --timeout 600                 # its next finished turn
+dure send NAME --track "..."               # kept in its inbox, with a receipt
+dure wait NAME --timeout 600               # its next finished turn
 ```
 
 The recipient is the first word. Options go before the text, and text that
@@ -139,15 +143,12 @@ An agent that is idle for a day rests, and a message wakes it in most cases;
 
 ## Accounts, limits and models
 
-`dure accounts list` shows each login and how much of its limits is used.
-`dure accounts list --running` shows only agents with a live session on each login.
-`dure ls` shows an agent that stopped at a limit, and when it continues.
-`dure run --account ID` starts on one account. `dure runs switch-account NAME
---account ID` previews moving an agent with its conversation, and
-`--confirm-restart --when-idle` does it once the agent is idle.
-`dure runtime switch AGENT_ID chat|terminal --model MODEL` changes an agent's
-model, or moves it between Chat and a terminal; it restarts the agent at once,
-so let what it runs in the background finish first. → accounts
+`dure accounts list [--running]` shows logins, limits, and live sessions.
+`dure ls` shows limit pauses and reset times. `dure run --account ID` picks
+a login; `dure runs switch-account NAME --account ID` previews moving an agent
+(`--confirm-restart --when-idle` applies once idle). `dure runtime switch
+AGENT_ID chat|terminal --model MODEL` switches model or mode immediately (let
+background work finish first). → accounts
 
 ## On a schedule
 
@@ -195,10 +196,9 @@ terminal. `dure workflow delegate` hands one task to a new worker, and
 `dure storage` shows what fills the disk and `dure storage reclaim` which
 finished worktrees can go. → storage
 
-Wrap heavy builds and test suites (`cargo test`, `cargo build`, `pnpm test`,
-`xcodebuild`) with `dure turn -- <command>` so agents on this computer take
-turns instead of slowing each other and the person down; `dure turn --list`
-shows who runs and who waits. Quick checks need no turn. → turn
+Wrap heavy builds/tests (`cargo test`, `cargo build`, `pnpm test`, `xcodebuild`)
+with `dure turn -- <command>` so local agents take turns (`dure turn --list`
+shows queue). Quick checks need no turn. → turn
 
 When Dure itself looks wrong, `dure diagnostics` says what it finds; before
 you report a defect of Dure, read `dure skills get dure-feedback`. Keep using

@@ -38,7 +38,9 @@ use crate::agent_conversation_outcome::{
     CLOUD_TURN_ROWS, ChatRuntime, ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS,
     chat_runtime, cloud_turn_unconfirmed, latest_turn_completed, read_tail, resting_chats,
 };
+use crate::backend_log::event::RequestStep as Step;
 use crate::chat_limits::stopped_at_limit;
+use crate::request_execution::during;
 use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
@@ -367,11 +369,13 @@ impl ActivityFeed {
         self.complete = true;
         let mut after = None;
         'pages: loop {
-            let page = store
-                .agent_interactions(after.as_ref(), SNAPSHOT_PAGE)
-                .await
-                .map_err(|_| BackendDispatchError::from("agent_activity_unavailable"))?;
-            let mut rests = resting_chats(store, &page).await;
+            let page = during(
+                Step::ActivityPage,
+                store.agent_interactions(after.as_ref(), SNAPSHOT_PAGE),
+            )
+            .await
+            .map_err(|_| BackendDispatchError::from("agent_activity_unavailable"))?;
+            let mut rests = during(Step::ActivityRests, resting_chats(store, &page)).await;
             for binding in &page {
                 if self.agents.len() >= MAX_SNAPSHOT_AGENTS {
                     self.complete = false;
@@ -613,7 +617,7 @@ async fn observe_runtime(
 ) -> Result<Option<AgentActivityV1>, String> {
     let runtime = match rest {
         Some(rest) => Some(rest),
-        None => chat_runtime(store, agent_id).await?,
+        None => during(Step::RuntimeSnapshot, chat_runtime(store, agent_id)).await?,
     };
     if !matches!(runtime, Some(ChatRuntime::Running(_))) {
         let rests = runtime.as_ref().is_some_and(ChatRuntime::rests_at_limit);
@@ -681,7 +685,7 @@ async fn activity(
         } else {
             ACTIVITY_ROWS
         };
-        let mut page = read_tail(store, &binding, limit)
+        let mut page = during(Step::ActivityTail, read_tail(store, &binding, limit))
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
@@ -708,11 +712,14 @@ async fn activity(
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
             (ConversationAttention::Error, None) => {
                 // Its cause may stand behind a queued message or a restart.
-                turn_failure = read_tail(store, &binding, OUTCOME_TAIL_ROWS)
-                    .await
-                    .map_err(unavailable)?
-                    .as_ref()
-                    .and_then(TurnFailure::read);
+                turn_failure = during(
+                    Step::ActivityFailure,
+                    read_tail(store, &binding, OUTCOME_TAIL_ROWS),
+                )
+                .await
+                .map_err(unavailable)?
+                .as_ref()
+                .and_then(TurnFailure::read);
                 attention_since_ms = page
                     .latest_failure
                     .as_ref()
@@ -747,10 +754,13 @@ async fn activity(
     let reason_check = wait.as_ref().and_then(|wait| wait.check);
     let wait_kind = wait.as_ref().map(|wait| wait.waits_for.as_str());
     // `0` before the first finished turn, as a Host's count starts.
-    let completed = latest_turn_completed(store, &binding)
-        .await
-        .map_err(unavailable)?
-        .unwrap_or(0);
+    let completed = during(
+        Step::ActivityCompletedTurn,
+        latest_turn_completed(store, &binding),
+    )
+    .await
+    .map_err(unavailable)?
+    .unwrap_or(0);
     let compacting_since_ms = if working && attention == ConversationAttention::None {
         runtimes
             .for_stop(&binding)
