@@ -226,11 +226,9 @@ impl CliEditor {
 }
 
 impl TerminalReplay {
-    /// A verified Continue working row contains only a spinner, a clock and
-    /// key hints. Compare the transcript above it at load-sampling pace,
-    /// keeping no text. For unrecognized or large screens count every write.
+    /// Compare the visible transcript at load-sampling pace, keeping no
+    /// text. For unrecognized or large screens count every write.
     pub(super) fn drawn_transcript(&self) -> Option<u64> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
         let (rows, cols) = self.terminal.size();
         if !self.program_status.drawn_work()
             || self.program_status.turn_state() != Some(ProgramStatusState::Working)
@@ -238,15 +236,9 @@ impl TerminalReplay {
         {
             return None;
         }
-        let (_, CliEditor::Continue) = self.drawn_editor()? else {
-            return None;
-        };
-        let (_, top) = CliEditor::Continue.with_top(self)?;
-        let mut transcript = DefaultHasher::new();
-        for row in 0..top.checked_sub(1)? {
-            row_text(self, row)?.hash(&mut transcript);
-        }
-        Some(transcript.finish())
+        let (provider, editor) = self.drawn_editor()?;
+        let (_, top) = editor.with_top(self)?;
+        turn_rows::working_transcript(provider, top, |row| row_text(self, row))
     }
 }
 

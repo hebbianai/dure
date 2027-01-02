@@ -8,6 +8,45 @@ pub(super) fn read(
     top: u16,
     row: impl Fn(u16) -> Option<(String, bool)>,
 ) -> Option<ProgramStatusState> {
+    parse(provider, top, row, |_, _| {})
+}
+
+/// Compare all the rows above the editor, replacing only verified animation
+/// with the tool text or token count that can change as work progresses.
+pub(super) fn working_transcript(
+    provider: AgentProvider,
+    top: u16,
+    row: impl Fn(u16) -> Option<String>,
+) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut transcript = DefaultHasher::new();
+    let mut status = 0..0;
+    let state = parse(
+        provider,
+        top,
+        |index| Some((row(index)?, false)),
+        |rows, progress| {
+            status = rows;
+            progress.hash(&mut transcript);
+        },
+    )?;
+    if state != Working || status.is_empty() {
+        return None;
+    }
+    for index in 0..top {
+        if !status.contains(&usize::from(index)) {
+            row(index)?.hash(&mut transcript);
+        }
+    }
+    Some(transcript.finish())
+}
+
+fn parse(
+    provider: AgentProvider,
+    top: u16,
+    row: impl Fn(u16) -> Option<(String, bool)>,
+    working: impl FnOnce(std::ops::Range<usize>, &str),
+) -> Option<ProgramStatusState> {
     let mut above = (0..top).rev().map(row);
     let (line, red) = above.next()??;
     match provider {
@@ -41,6 +80,7 @@ pub(super) fn read(
             let text = body.strip_prefix(marker)?.strip_prefix(' ')?;
             match marker {
                 '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏' => {
+                    working(above.len()..above.len() + 1, text);
                     Some(Working)
                 }
                 '*' if queued => None,
@@ -68,7 +108,9 @@ pub(super) fn read(
                     .all(|c| ('\u{2800}'..='\u{28ff}').contains(&c))
                 && duration(elapsed)
                 && matches!(hint, " )" | " • ctrl+b to background )"))
-            .then_some(Working)
+            .then_some(())?;
+            working(above.len()..above.len() + 1, "");
+            Some(Working)
         }
         AgentProvider::CommandCode => {
             if line.is_empty() {
@@ -106,6 +148,7 @@ pub(super) fn read(
             } else {
                 line
             };
+            let end = above.len() + 1;
             // A long action (notably automatic compaction) can wrap the
             // elapsed time and token count together onto the next line.
             let wrapped = progress
@@ -124,18 +167,20 @@ pub(super) fn read(
             if action.is_empty() {
                 return None;
             }
-            if let Some((elapsed, tokens)) = wrapped {
-                return (details == "esc to interrupt" && duration(elapsed) && token_count(tokens))
-                    .then_some(Working);
-            }
-            // Ink drops the clock and interrupt hint when they won't fit.
-            if token_count(details) {
-                return Some(Working);
-            }
-            let (elapsed, tokens) = details
-                .strip_prefix("esc to interrupt • ")?
-                .split_once(" • ↓ ")?;
-            (duration(elapsed) && token_count(tokens)).then_some(Working)
+            let tokens = if let Some((elapsed, tokens)) = wrapped {
+                (details == "esc to interrupt" && duration(elapsed)).then_some(tokens)?
+            } else if token_count(details) {
+                // Ink drops the clock and interrupt hint when they won't fit.
+                details
+            } else {
+                let (elapsed, tokens) = details
+                    .strip_prefix("esc to interrupt • ")?
+                    .split_once(" • ↓ ")?;
+                duration(elapsed).then_some(tokens)?
+            };
+            token_count(tokens).then_some(())?;
+            working(above.len()..end, tokens);
+            Some(Working)
         }
         _ => None,
     }
@@ -276,5 +321,17 @@ pub(super) mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn quiet_clock_still_sees_tokens_and_tool_text() {
+        let sample = |provider, line: &str| {
+            working_transcript(provider, 1, |_| Some(line.to_owned())).unwrap()
+        };
+        assert_ne!(sample(Cline, " ⠋ one"), sample(Cline, " ⠋ two"));
+        assert_ne!(
+            sample(CommandCode, " ☆ Drafting…  esc to interrupt • 22s • ↓ 0"),
+            sample(CommandCode, " ☆ Drafting…  esc to interrupt • 22s • ↓ 2")
+        );
     }
 }

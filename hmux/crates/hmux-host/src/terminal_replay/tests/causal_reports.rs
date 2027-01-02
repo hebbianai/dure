@@ -2263,3 +2263,42 @@ fn a_new_report_of_rest_after_manual_compaction_clears_the_line_without_a_turn()
     s.program("idle").settles().assert_at_rest_after(0);
     assert_eq!(s.compacting_since(), None);
 }
+
+#[test]
+fn quiet_time_never_follows_a_superseded_turn() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let start = Instant::now();
+    replay
+        .apply_agent_state_report_at(causal(1, "old-work", false), start)
+        .unwrap();
+    for seconds in (0..=3600).step_by(4) {
+        let now = start + Duration::from_secs(seconds);
+        super::agent_progress::sample(&mut replay, now, 0, 3);
+        replay.expire_agent_runtime_state(now).unwrap();
+    }
+    let now = start + Duration::from_secs(3600);
+    replay
+        .apply_agent_state_report_at(causal(2, "old-work", false), now)
+        .unwrap();
+    assert!(
+        replay
+            .agent_runtime_state()
+            .unwrap()
+            .quiet_since_unix_ms
+            .is_some()
+    );
+    replay
+        .apply_agent_state_report_at(causal(3, "new-work", false), now)
+        .unwrap();
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().quiet_since_unix_ms,
+        None
+    );
+    let next = now + Duration::from_secs(4);
+    super::agent_progress::sample(&mut replay, next, 0, 3);
+    replay.expire_agent_runtime_state(next).unwrap();
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().quiet_since_unix_ms,
+        None
+    );
+}
