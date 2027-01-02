@@ -13,6 +13,10 @@
 //! platform's credential store keeps ([`crate::credential_store`]), the push
 //! key among them, go once the configuration folder that named them has left
 //! its path; a push key whose folder went without it is never used again.
+//!
+//! On Android the configuration directory is the app's whole data folder,
+//! which an app may not rename. Android erases that folder itself
+//! ([`android`]), with the WebView's files and the Keystore key.
 
 use std::ffi::OsString;
 use std::fs;
@@ -22,6 +26,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 const QUARANTINE_SUFFIX: &str = ".device-reset";
+#[cfg(target_os = "android")]
+pub(crate) mod android;
+
 static CONFIG_MUTATION_LOCK: Mutex<()> = Mutex::new(());
 static CONFIG_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -36,6 +43,9 @@ pub enum DeviceResetError {
         operation: &'static str,
         source: io::Error,
     },
+    /// Android was asked to erase the app's data and did not.
+    #[cfg(target_os = "android")]
+    NotErased,
 }
 
 impl std::fmt::Display for DeviceResetError {
@@ -46,6 +56,10 @@ impl std::fmt::Display for DeviceResetError {
                 formatter.write_str("device configuration was reset during this operation")
             }
             Self::Io { operation, source } => write!(formatter, "{operation} failed: {source}"),
+            #[cfg(target_os = "android")]
+            Self::NotErased => formatter.write_str(
+                "Android didn't clear Dure's data. Clear it in this phone's settings, under Dure's storage",
+            ),
         }
     }
 }
@@ -59,6 +73,8 @@ impl DeviceResetError {
             Self::InvalidConfigRoot => "device_reset_invalid_config_root",
             Self::MutationSuperseded => "device_reset_superseded_mutation",
             Self::Io { .. } => "device_reset_io",
+            #[cfg(target_os = "android")]
+            Self::NotErased => "device_reset_not_erased",
         }
     }
 }
@@ -91,6 +107,7 @@ pub(crate) fn mutation_guard(
 /// whatever became of deleting it or the other folders: a pairing after it
 /// starts from an empty folder and must not find the old ones. A folder
 /// still in place keeps them with it.
+#[cfg_attr(target_os = "android", allow(dead_code))] // Android erases it all ([`android`]).
 pub fn reset(roots: &[PathBuf]) -> Result<(), DeviceResetError> {
     let _guard = config_guard();
     let mut result = Ok(());

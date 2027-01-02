@@ -254,6 +254,7 @@ tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 hmux-host = { path = "../hmux/crates/hmux-host", default-features = false }
+tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 terminal-state-protocol = { path = "../hmux/crates/terminal-state-protocol" }

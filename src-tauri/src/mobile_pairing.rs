@@ -28,6 +28,7 @@
 //! 그래도 로그에 남기지 않는다는 것은 코드로 지킨다 — 아래 어디에도 페이로드를
 //! `eprintln!`이나 `log`로 흘리는 곳이 없다.
 
+use crate::hub::removed_keys::{self, Records, Route, Row, Taken, Whose};
 #[cfg(unix)]
 use nix::ifaddrs::{getifaddrs, InterfaceAddress};
 #[cfg(unix)]
@@ -149,12 +150,18 @@ impl PairingProcess {
 
     /// The device whose pairing runs now.
     fn inviting(&self) -> Option<String> {
-        let guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = self
+            .running
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         guard.as_ref().and_then(|running| running.device_id.clone())
     }
 
     fn stop_if(&self, which: impl FnOnce(&Running) -> bool) -> bool {
-        let mut guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
+        let mut guard = self
+            .running
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if !guard.as_ref().is_some_and(which) {
             return false;
         }
@@ -332,7 +339,7 @@ pub async fn mobile_pairing_set_access(
 ) -> Result<AccessOutcome, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = one_removal_at_a_time();
-        let result = crate::hub::phone_servers::switch(&app, &device_id, enabled, |on| {
+        let result = crate::hub::phone_servers::switch(&app, &device_id, &host_id, enabled, |on| {
             let (command, _) = access_command(&app, "set-access")?;
             set_access(command, &device_id, &host_id, on)
         });
@@ -777,22 +784,28 @@ pub(crate) fn phone_pairings_from(
     device_id: &str,
     removed_at_ms: u64,
 ) -> Result<Vec<String>, String> {
-    ssh_pairings_of_device(listing, device_id, KeysOf::ThePhone { until_ms: removed_at_ms })
+    ssh_pairings_of_device(
+        listing,
+        device_id,
+        KeysOf::ThePhone {
+            until_ms: removed_at_ms,
+        },
+    )
 }
 
-/// Remove the keys of `pairings` from each server that got them. One that Hmux
-/// lists no more is done.
+/// Remove the keys of the other pairings the phone `device_id` had from the
+/// servers they were on when it was removed. One that Hmux lists no more is done.
 ///
 /// They are named one by one, and not by their phone: it may be paired again by
 /// the time a server can be reached, and keeps the keys of that.
 pub(crate) fn revoke_ssh_pairings(
     app: &tauri::AppHandle,
-    pairings: &[String],
+    device_id: &str,
     forget_unreachable: bool,
-) -> Result<Vec<PairingRevokeFailure>, String> {
-    let binary = resolve_hmux(app)?;
+) -> Result<Taken, String> {
+    let hmux = HmuxRecords::of(app)?;
     let _one_at_a_time = one_removal_at_a_time();
-    let result = remove_ssh_keys(&binary, pairings, forget_unreachable);
+    let result = removed_keys::take_in(app, &hmux, device_id, Whose::Others, forget_unreachable);
     let _ = app.emit(ACCESS_CHANGED, ());
     result.map_err(KeyRemovalError::message)
 }
@@ -803,16 +816,146 @@ pub(crate) fn take_back_ssh_invite(
     app: &tauri::AppHandle,
     device_id: &str,
     forget_unreachable: bool,
-) -> Result<Vec<PairingRevokeFailure>, String> {
-    let binary = resolve_hmux(app)?;
-    let pairing = [device_id.to_string()];
+) -> Result<Taken, String> {
+    let hmux = HmuxRecords::of(app)?;
+    let again = std::cell::Cell::new(false);
     let _one_at_a_time = one_removal_at_a_time();
     let result = remove_keys_and_invite(
-        || remove_ssh_keys(&binary, &pairing, forget_unreachable),
+        || {
+            let taken =
+                removed_keys::take_in(app, &hmux, device_id, Whose::Own, forget_unreachable)?;
+            again.set(taken.again);
+            Ok(taken.left)
+        },
         || app.state::<PairingProcess>().stop_for(device_id),
     );
     let _ = app.emit(ACCESS_CHANGED, ());
-    result
+    result.map(|left| Taken {
+        left,
+        again: again.get(),
+    })
+}
+
+/// The records of the installed Hmux.
+struct HmuxRecords<S> {
+    binary: std::path::PathBuf,
+    /// The app's list of servers.
+    inventory: std::path::PathBuf,
+    /// The Hmux that can switch one server, which is asked for only then.
+    switches: S,
+}
+
+impl HmuxRecords<()> {
+    fn of(
+        app: &tauri::AppHandle,
+    ) -> Result<HmuxRecords<impl Fn() -> Result<std::path::PathBuf, String> + '_>, String> {
+        Ok(HmuxRecords {
+            binary: resolve_hmux(app)?,
+            inventory: channel_inventory()?,
+            switches: || {
+                let (binary, supported) = pairing_cli(app)?;
+                let can = supported.access.then_some(binary);
+                can.ok_or_else(|| "hmux_pairing_update_required".into())
+            },
+        })
+    }
+}
+
+impl<S: Fn() -> Result<std::path::PathBuf, String>> Records for HmuxRecords<S> {
+    fn list(&self) -> Result<String, String> {
+        listed_pairings(&self.binary)
+    }
+
+    fn revoke(
+        &self,
+        id: &str,
+        forget_unreachable: bool,
+    ) -> Result<Vec<PairingRevokeFailure>, KeyRemovalError> {
+        remove_each(&[id.to_string()], forget_unreachable, |id| {
+            let mut command = Command::new(&self.binary);
+            command.arg("pair").arg("revoke").arg(id).arg("--json");
+            if self.inventory.is_file() {
+                command.arg("--inventory").arg(&self.inventory);
+            }
+            if forget_unreachable {
+                command.arg("--forget-unreachable");
+            }
+            command.output()
+        })
+    }
+
+    /// The server as Hmux recorded it, in a list of its own: it may be gone from
+    /// the app's list, or have another address there by now. Only how to sign in
+    /// is taken from that, while it still names the same server.
+    fn off(&self, id: &str, row: &Row) -> Result<AccessOutcome, String> {
+        use std::io::Write as _;
+        let now = saved_servers(&self.inventory)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|server| server.id == row.id && server.route() == row.route());
+        let server = SavedServer {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            route: row.route(),
+            auth: now
+                .as_ref()
+                .map_or_else(|| Some(row.auth.clone()), |now| now.auth.clone()),
+            key_path: now.map_or_else(|| row.key_path.clone(), |now| now.key_path),
+        };
+        let mut list = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+        serde_json::to_writer(&mut list, &serde_json::json!({ "sshHosts": [server] }))
+            .map_err(|error| error.to_string())?;
+        list.flush().map_err(|error| error.to_string())?;
+        let mut command = Command::new((self.switches)()?);
+        command
+            .args(["pair", "set-access", "--json", "--inventory"])
+            .arg(list.path());
+        set_access(command, id, &row.id, false)
+    }
+}
+
+/// A server in the app's list, as far as it says where the server is.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedServer {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(flatten)]
+    route: Route,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_path: Option<String>,
+}
+
+impl SavedServer {
+    /// As Hmux reads it: a blank alias is none.
+    fn route(&self) -> Route {
+        let alias = self.route.ssh_config_alias.as_deref().map(str::trim);
+        Route {
+            ssh_config_alias: alias.filter(|name| !name.is_empty()).map(str::to_string),
+            ..self.route.clone()
+        }
+    }
+}
+
+fn saved_servers(inventory: &std::path::Path) -> Option<Vec<SavedServer>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Saved {
+        ssh_hosts: Vec<SavedServer>,
+    }
+    let saved = std::fs::read(inventory).ok()?;
+    let saved: Saved = serde_json::from_slice(&saved).ok()?;
+    Some(saved.ssh_hosts)
+}
+
+/// Where the app's list has the server `host_id` now.
+pub(crate) fn server_route(inventory: &std::path::Path, host_id: &str) -> Option<Route> {
+    let servers = saved_servers(inventory)?;
+    let server = servers.iter().find(|server| server.id == host_id)?;
+    Some(server.route())
 }
 
 /// A removal lists the records first. Of two that list the same one, the
@@ -835,7 +978,7 @@ enum KeysOf {
 }
 
 #[derive(Debug)]
-enum KeyRemovalError {
+pub(crate) enum KeyRemovalError {
     RegistryBusy,
     Other(String),
 }
@@ -847,7 +990,7 @@ impl From<String> for KeyRemovalError {
 }
 
 impl KeyRemovalError {
-    fn message(self) -> String {
+    pub(crate) fn message(self) -> String {
         match self {
             Self::RegistryBusy => "Hmux is still updating the paired device list".into(),
             Self::Other(message) => message,
@@ -876,35 +1019,13 @@ fn remove_keys_and_invite(
     Ok(left)
 }
 
-fn remove_ssh_keys(
-    binary: &std::path::Path,
-    pairings: &[String],
-    forget_unreachable: bool,
-) -> Result<Vec<PairingRevokeFailure>, KeyRemovalError> {
-    if pairings.is_empty() {
-        return Ok(Vec::new());
-    }
-    let listing = listed_pairings(binary)?;
+/// Those of `pairings` that `listing` still has.
+pub(crate) fn pairings_listed(listing: &str, pairings: &[String]) -> Result<Vec<String>, String> {
     let mut listed = Vec::new();
     for id in pairings {
-        listed.extend(ssh_pairings_of_device(&listing, id, KeysOf::ThisPairing)?);
+        listed.extend(ssh_pairings_of_device(listing, id, KeysOf::ThisPairing)?);
     }
-    if listed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let inventory = channel_inventory()?;
-    let inventory = inventory.is_file().then_some(inventory);
-    remove_each(&listed, forget_unreachable, |id| {
-        let mut command = Command::new(binary);
-        command.arg("pair").arg("revoke").arg(id).arg("--json");
-        if let Some(inventory) = &inventory {
-            command.arg("--inventory").arg(inventory);
-        }
-        if forget_unreachable {
-            command.arg("--forget-unreachable");
-        }
-        command.output()
-    })
+    Ok(listed)
 }
 
 /// Ask `revoke` for each of `pairings`, also after one that a server kept, and
@@ -1425,6 +1546,83 @@ mod tests {
         );
     }
 
+    /// A removal may outlast the server's row in the app's list.
+    #[test]
+    fn one_server_is_switched_off_by_what_hmux_recorded() {
+        let directory = tempfile::tempdir().unwrap();
+        let at = |name: &str| directory.path().join(name);
+        let script = format!(
+            "#!/bin/sh\nfor last; do case \"$previous\" in --inventory) cat \"$last\" > '{0}';; esac; \
+             previous=\"$last\"; done\necho \"$*\" > '{1}'\necho '{{\"outcome\":\"removed\"}}'\n",
+            at("list").display(),
+            at("arguments").display(),
+        );
+        crate::fixture_executable::write_fixture_executable(at("hmux"), &script);
+        let hmux = HmuxRecords {
+            binary: at("hmux"),
+            inventory: at("agents.json"),
+            switches: || Ok(at("hmux")),
+        };
+        let row: Row = serde_json::from_value(serde_json::json!({
+            "id": "build", "name": "Build", "host": "old.example", "port": 22, "user": "me",
+            "auth": "auto", "key_path": "/old", "ssh_config_alias": "via", "installed": true
+        }))
+        .unwrap();
+        let recorded = ("old.example", "via", "/old");
+        for (host, key, expected) in [
+            // Not in the app's list, at another address there, and as it was.
+            (None, "/new", recorded),
+            (Some("new.example"), "/new", recorded),
+            (Some("old.example"), "/new", ("old.example", "via", "/new")),
+        ] {
+            let servers: Vec<_> = host
+                .iter()
+                .map(|host| {
+                    serde_json::json!({
+                        "id": "build", "host": host, "port": 22, "user": "me",
+                        "sshConfigAlias": " via ", "auth": "key", "keyPath": key
+                    })
+                })
+                .collect();
+            let saved = serde_json::json!({ "agents": [], "sshHosts": servers });
+            std::fs::write(at("agents.json"), saved.to_string()).unwrap();
+            let route = server_route(&at("agents.json"), "build");
+            assert_eq!(route.as_ref().map(|route| route.host.as_str()), host);
+            assert_eq!(
+                route.is_some_and(|route| route == row.route()),
+                expected.2 == "/new"
+            );
+
+            let answer = hmux.off("phone", &row);
+            assert!(matches!(answer, Ok(AccessOutcome::Removed)));
+            let list: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(at("list")).unwrap()).unwrap();
+            let asked = &list["sshHosts"][0];
+            assert_eq!(list["sshHosts"].as_array().unwrap().len(), 1);
+            let text = |name: &str| asked[name].as_str().unwrap().to_string();
+            let (address, alias, key_path) = expected;
+            assert_eq!(
+                [
+                    text("id"),
+                    text("host"),
+                    text("sshConfigAlias"),
+                    text("keyPath")
+                ],
+                ["build", address, alias, key_path]
+            );
+            let arguments = std::fs::read_to_string(at("arguments")).unwrap();
+            assert!(arguments.starts_with("pair set-access --json --inventory "));
+            assert!(arguments.contains("--device-id=phone --host-id=build --set off"));
+        }
+
+        let old = HmuxRecords {
+            binary: at("hmux"),
+            inventory: at("agents.json"),
+            switches: || Err("hmux_pairing_update_required".to_string()),
+        };
+        assert!(old.off("phone", &row).is_err());
+    }
+
     /// An hmux from before `--no-key-check` refuses it the way clap does.
     #[cfg(unix)]
     #[test]
@@ -1448,17 +1646,26 @@ mod tests {
     fn an_unlisted_device_collects_nothing() {
         let listing = r#"{"devices": [{ "device_id": "device_2f9c81aa" }]}"#;
 
-        assert!(
-            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone { until_ms: 30 })
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa", KeysOf::ThePhone { until_ms: 30 })
-                .unwrap()
-                .is_empty()
-        );
-        assert!(ssh_pairings_of_device("사람이 읽는 문장", "device_2f9c81aa", KeysOf::ThePhone { until_ms: 30 }).is_err());
+        assert!(ssh_pairings_of_device(
+            listing,
+            "device_00000000",
+            KeysOf::ThePhone { until_ms: 30 }
+        )
+        .unwrap()
+        .is_empty());
+        assert!(ssh_pairings_of_device(
+            r#"{"devices": []}"#,
+            "device_2f9c81aa",
+            KeysOf::ThePhone { until_ms: 30 }
+        )
+        .unwrap()
+        .is_empty());
+        assert!(ssh_pairings_of_device(
+            "사람이 읽는 문장",
+            "device_2f9c81aa",
+            KeysOf::ThePhone { until_ms: 30 }
+        )
+        .is_err());
     }
 
     /// 지문을 아직 적지 않던 판의 기록은 자기 자신하고만 묶인다. 빈 값끼리

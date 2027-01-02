@@ -102,7 +102,7 @@ function RestoreNotice({ organization }: { organization: TeamChannelsSnapshot["o
 		) : null;
 	}
 	// Put away on this device for these very changes: a new one brings it back.
-	const shown = shownRestore(restored, manages, putAway);
+	const shown = shownRestore(restored, manages, putAway, !row?.hosted?.agentQuestions);
 	if (!shown) return null;
 	return (
 		<TeamStrip slot="team-host-restored" quiet action={gotIt(() => memory().putAwayAll(id, shown.ids))}>

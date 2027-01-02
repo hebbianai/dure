@@ -9,7 +9,7 @@ import { WorkTeammateAccess } from "@/components/work/WorkTeammateAccess";
 import { WorkTeammateQuestion } from "@/components/work/WorkTeammateQuestion";
 import { WorkTeammateReply } from "@/components/work/WorkTeammateReply";
 import { type AgentChannel, rememberAgentChannel, useAgentChannelSetup } from "@/lib/team/agentChannels";
-import { agentInviteTarget } from "@/lib/team/flows/workspaceFlows";
+import { agentInviteTarget, isQuestionWorkspace } from "@/lib/team/flows/workspaceFlows";
 import { questionPostId } from "@/lib/team/client/questionPost";
 import { conversationKey, conversationOf, dmPartner, type ConversationKey, type TeamMessage } from "@/lib/team/teamModel";
 import { openQuestions } from "@/lib/work/openQuestions";
@@ -59,7 +59,7 @@ function HostedQuestions({ organization, agentId, ...props }: Destination & {
 	const { show } = props.team.actions;
 	useEffect(() => key && show(key), [key, show]);
 	if (!channel) return null;
-	if (!("conversation" in channel)) return <WorkTeammateAccess channel={channel} resume />;
+	if (!("conversation" in channel)) return <WorkTeammateAccess channel={channel} resume={isQuestionWorkspace(flows.snapshot, organization)} />;
 	const pair = questionPair(channel, flows.snapshot, props.team.snapshot);
 	const resume = !pair && !!agentInviteTarget(flows.snapshot, props.team.snapshot, organization, key, channel.agentName).target;
 	return (

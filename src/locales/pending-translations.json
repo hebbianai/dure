@@ -34,6 +34,8 @@
   "settings.macosPerms.accessibility.findIn273",
   "settings.macosPerms.accessibility.scopeBeforeAllow",
   "settings.macosPerms.accessibility.scopeBeforeAllow273",
+  "settings.shortcuts.cmd.movePinnedDown",
+  "settings.shortcuts.cmd.movePinnedUp",
   "team.message.agentEditHint",
   "team.message.deleteAfterRead",
   "team.message.retractionPending",
@@ -71,5 +73,7 @@
   "work.new.permissionOrigin.serverFallback",
   "work.new.permissionOrigin.unavailable",
   "work.queue.reason.workingLimit",
-  "work.queue.reason.workingLimitOnServer"
+  "work.queue.reason.workingLimitOnServer",
+  "work.row.moveDown",
+  "work.row.moveUp"
 ]

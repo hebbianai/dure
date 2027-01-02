@@ -27,7 +27,8 @@ struct Programs {
 }
 
 struct Fixture {
-    root: tempfile::TempDir,
+    /// Held, not read: the folder goes with it.
+    _root: tempfile::TempDir,
     workspace: PathBuf,
     store: Arc<SqliteDomainStore>,
     manager: ClaudeStructuredRuntimeManager<SqliteDomainStore>,
@@ -104,7 +105,7 @@ async fn stopped_chat(
         Arc::clone(&store),
     );
     Fixture {
-        root,
+        _root: root,
         workspace,
         store,
         manager,
@@ -519,6 +520,7 @@ async fn a_codex_chat_is_taken_over_once_by_a_new_claude_conversation() {
 async fn a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start() {
     let program =
         |name: &str| dunce::canonicalize(PathBuf::from(std::env::var_os(name).unwrap())).unwrap();
+    let mut fail_once = PathBuf::new();
     let fixture = stopped_codex_chat(
         |folder| {
             let (node, entrypoint) = super::recovery_tests::install_sdk_host(folder);
@@ -530,7 +532,7 @@ async fn a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start() {
             }
         },
         |root| {
-            let fail_once = root.join("fail-start-once");
+            fail_once = root.join("fail-start-once");
             std::fs::write(&fail_once, b"armed\n").unwrap();
             BTreeMap::from([
                 ("HOME".into(), root.to_string_lossy().into_owned()),
@@ -563,7 +565,7 @@ async fn a_codex_chat_goes_on_in_claudes_chat_after_a_failed_start() {
         failure.error,
         ClaudeStructuredRuntimeErrorV1::HostAttachFailed
     );
-    assert!(!fixture.root.path().join("fail-start-once").exists());
+    assert!(!fail_once.exists());
     let StructuredProviderTargetQuiescenceV1::ExactFailedBinding(failed) =
         failure.target_quiescence
     else {

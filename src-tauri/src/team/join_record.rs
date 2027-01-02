@@ -16,9 +16,9 @@ use dure_team::id::{
     DeviceKind, InviteId, KeystoreClass, OrgId, PrincipalId, ResourceId, RoleName,
 };
 use dure_team::identity::{
-    Commitment, CommittedJoin, DeviceCertificate, HostFingerprint, IdentityKeys, JoinAnswer,
-    JoinCode, Joiner, MemberDevice, Membership, MembershipLog, PersonRef, PublicKey, Random,
-    Signed,
+    Commitment, CommittedJoin, DeviceCertificate, HostFingerprint, IdentityKeys, Invitation,
+    JoinAnswer, JoinCode, Joiner, MemberDevice, Membership, MembershipLog, PersonRef, PublicKey,
+    Random, Signed,
 };
 use dure_team::invite_link::{InviteLink, InviteSeed};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -861,7 +861,7 @@ pub(super) fn admit(
         revealed,
         handle: join.handle.clone(),
     };
-    decided(client, kept, state, management, &invite, |reply| {
+    decided(client, kept, state, management, Some(&invite), |reply| {
         matches!(reply, Reply::Confirmed { .. })
     })
 }
@@ -881,9 +881,47 @@ pub(super) fn refuse(
     let joiner = answered.joiner.clone();
     let invite = answered.invite.id.clone();
     let management = Management::Refuse { joiner };
-    decided(client, kept, state, management, &invite, |reply| {
+    decided(client, kept, state, management, Some(&invite), |reply| {
         matches!(reply, Reply::Done)
     })
+}
+
+/// A Work invitation whose reply never reached the sealed record. Only
+/// the founder's own signature allows withdrawal. This grants no authority
+/// to answer or admit anyone, which still requires the sealed record.
+pub(super) fn withdrawable(
+    client: &DeviceClient,
+    kept: &Kept,
+    now_ms: u64,
+) -> Result<Option<Invitation>, Failed> {
+    let joined = kept.joined();
+    if !joined.founded_here() {
+        return Ok(None);
+    }
+    let query = Query::PendingJoins {
+        after: None,
+        limit: 1,
+    };
+    let Answer::PendingJoins(page) = client.query::<Answer>(kept, &[JOIN], &query)?.document else {
+        return Err(ClientError::Frame.into());
+    };
+    let Some(signed) = page.withdrawable else {
+        return Ok(None);
+    };
+    let invite = &signed.statement;
+    if !page.joins.is_empty()
+        || invite.by != joined.principal
+        || invite.role.as_str() != dure_team::names::role::ORGANIZATION_MEMBER
+        || invite.conversations.len() != 1
+        || invite.expires_at_ms <= now_ms
+        || joined.invites.with_key(&invite.key).is_some()
+    {
+        return Ok(None);
+    }
+    let keys = client.organizations.keys(kept).map_err(ClientError::from)?;
+    Ok(signed
+        .holds(&joined.organization, &joined.root_key, &keys)
+        .then_some(signed.statement))
 }
 
 /// Takes an invite of this app's back, at the person's prompt.
@@ -892,15 +930,17 @@ pub(super) fn cancel(
     kept: &Kept,
     state: SealedState<'_>,
     key: &PublicKey,
+    now_ms: u64,
 ) -> Result<Reply, JoinFailed> {
-    let invites = &kept.joined().invites;
-    let invite = invites
-        .with_key(key)
-        .ok_or(JoinFailed::NotAllowed(NotAnswered::NotOpen))?
-        .id
-        .clone();
+    let local = kept.joined().invites.with_key(key);
+    if local.is_none()
+        && withdrawable(client, kept, now_ms)?.is_none_or(|invite| invite.key != *key)
+    {
+        return Err(JoinFailed::NotAllowed(NotAnswered::NotOpen));
+    }
     let management = Management::CancelInvite { key: *key };
-    decided(client, kept, state, management, &invite, |reply| {
+    let invite = local.map(|invite| &invite.id);
+    decided(client, kept, state, management, invite, |reply| {
         matches!(reply, Reply::Done)
     })
 }
@@ -912,7 +952,7 @@ fn decided(
     kept: &Kept,
     state: SealedState<'_>,
     management: Management,
-    invite: &InviteId,
+    invite: Option<&InviteId>,
     taken: fn(&Reply) -> bool,
 ) -> Result<Reply, JoinFailed> {
     let attested = client.approve(kept, state, management, &[JOIN], &fresh_client_id()?)?;
@@ -920,10 +960,12 @@ fn decided(
     if !taken(&reply) {
         return Err(JoinFailed::Unexpected);
     }
-    client
-        .organizations
-        .update_invites(kept, |invites| invites.decide(invite))
-        .map_err(ClientError::from)?;
+    if let Some(invite) = invite {
+        client
+            .organizations
+            .update_invites(kept, |invites| invites.decide(invite))
+            .map_err(ClientError::from)?;
+    }
     Ok(reply)
 }
 

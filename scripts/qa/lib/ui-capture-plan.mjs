@@ -27,7 +27,7 @@ const customApps = {
 
 const serverApps = {
   page: "scripts/qa/mail.fixture.html",
-  scenes: ["server-grant", "server-used", "write-server", "write-server-list", "write-server-list-open", "write-server-disconnected", "write-server-uncertain"]
+  scenes: ["server-grant", "server-used", "server-key-changed", "write-server", "write-server-list", "write-server-list-open", "write-server-disconnected", "write-server-uncertain"]
     .flatMap((scene) => [scene, scene + "-ko"]),
   about: "Apps access for one project on a server, its last use and a one-time decision in Work",
 };
@@ -803,6 +803,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 780, height: 920 },
     scenes: ["full-en", "full-ko", "partial-prior-en", "partial-prior-ko", "older-host-en", "older-host-ko"],
     about: "Settings › Stats and usage › Usage by agent with own/fork/unknown split, model and login detail, incomplete prior span, and older-host fallback in English and Korean",
+  },
+  "work-pinned-reorder": {
+    page: "scripts/qa/work-pinned-reorder.fixture.html",
+    viewport: { width: 304, height: 500 },
+    viewportForScene: (scene) =>
+      scene === "menu" ? { width: 520, height: 560 } : undefined,
+    scenes: ["drag-reorder", "drag-pin", "menu"],
+    about: "Work Pinned group during drag reorder, dragging an unpinned row into Pinned, and Move up / Move down in the row menu (#5685)",
   },
 });
 

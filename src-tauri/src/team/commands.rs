@@ -1762,11 +1762,11 @@ const FOUNDING_UNSETTLED: &str = "team_founding_unsettled";
 pub(crate) fn found_here<R: Runtime>(
     app: &AppHandle<R>,
     hub: &dyn super::hosting::HostingHub,
-    name: &str,
+    name: &dure_team::host::FoundingName,
     display_name: &str,
 ) -> Result<TeamFounded, TeamError> {
     use super::hosting::{found, seal_window, Founding, HostingError, NotFounded};
-    if check_called(name).is_err() || check_called(display_name).is_err() {
+    if check_called(name.as_str()).is_err() || check_called(display_name).is_err() {
         return Err(TeamError::code(NOT_ALLOWED));
     }
     let state = app.state::<TeamState>();

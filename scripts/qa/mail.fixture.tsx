@@ -22,6 +22,9 @@ const garden = { id: "garden", scopeId: "personal", rootId: "home", repositoryId
 const target = { source: "ssh" as const, hostId: "server-one", remote: { host: "cedar.example", port: 22, user: "sprout" } };
 useStore.setState({ sshHosts: [{ ...target.remote, name: "Cedar", id: "tree", auth: "auto" }] });
 const cedar = { ...garden, remote: { target, key: "1".repeat(64), name: "Garden", server: "server-one", user: "sprout", used: { agent: "Robin", at: Date.now() } } };
+const serverProjects = scene === "server-key-changed"
+	? [{ ...cedar, remote: { ...cedar.remote, key: "2".repeat(64), keyChanged: true } }]
+	: scene === "server-used" ? [cedar] : [];
 const onCedar = scene.includes("server");
 const work = { id: "a".repeat(32), name: "Work", address: "work@example.org", projects: scene === "empty" ? [] : [studio], needsSignIn: false, temporary: false, removing: false, unsaved: scene === "recovery" };
 const issuesHost = "mcp.example.com";
@@ -35,7 +38,7 @@ const invoke = bridge.invoke.bind(bridge);
 bridge.invoke = async (command, args = {}) => {
 	if (command === "mail_connections") return {
 		issuesHost,
-		connections: onCedar ? [{ ...custom, projects: [studio], serverProjects: scene === "server-used" ? [cedar] : [] }] : scene === "custom-rule" ? [work, { ...custom, rules: [rule] }] :
+		connections: onCedar ? [{ ...custom, projects: [studio], serverProjects }] : scene === "custom-rule" ? [work, { ...custom, rules: [rule] }] :
 			scene === "custom-granted" ? [work, custom] : scene.startsWith("custom-") ? [work] : scene === "setup" ? [] : scene === "connect" ? [work] :
 			["tracker", "expired", "renewal"].includes(scene) ? [work, tracker] : [
 			work,

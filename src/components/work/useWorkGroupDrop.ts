@@ -1,5 +1,5 @@
 import { type DragEvent, useEffect, useState } from "react";
-import { dragLeftArea, droppedWorkConversation, isWorkConversationDrag } from "@/lib/work/workConversationDrag";
+import { dragLeftElement, droppedWorkConversation, isWorkConversationDrag } from "@/lib/work/workConversationDrag";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 /** A row of this window's list dragged over one of its groups (#2651):
@@ -13,19 +13,22 @@ export function useWorkGroupDrop(dropOf: (key: string) => (() => void) | undefin
 	useEffect(() => {
 		if (dragged === null) setOver(false);
 	}, [dragged]);
+	const handleDragOver = (event: DragEvent<HTMLElement>) => {
+		if (!isWorkConversationDrag(event.nativeEvent)) return;
+		const key = useWorkConversationStore.getState().dragged;
+		const takes = key !== null && dropOf(key) !== undefined;
+		setOver(takes);
+		if (!takes) return;
+		event.preventDefault();
+		event.dataTransfer.dropEffect = "move";
+	};
 	return {
 		over,
-		onDragOver(event: DragEvent<HTMLElement>) {
-			if (!isWorkConversationDrag(event.nativeEvent)) return;
-			const key = useWorkConversationStore.getState().dragged;
-			const takes = key !== null && dropOf(key) !== undefined;
-			setOver(takes);
-			if (!takes) return;
-			event.preventDefault();
-			event.dataTransfer.dropEffect = "move";
-		},
+		// WebKit routes dragover reliably only when dragenter is also cancelled.
+		onDragEnter: handleDragOver,
+		onDragOver: handleDragOver,
 		onDragLeave(event: DragEvent<HTMLElement>) {
-			if (dragLeftArea(event)) setOver(false);
+			if (dragLeftElement(event)) setOver(false);
 		},
 		onDrop(event: DragEvent<HTMLElement>) {
 			setOver(false);
