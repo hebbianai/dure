@@ -790,6 +790,7 @@ fn open_service(
         connection_slots: Arc::new(Semaphore::new(1)),
         heavy_turns: Arc::new(crate::heavy_turn::HeavyTurns::default()),
         storage_inspection: Default::default(),
+        background_loops: Default::default(),
         replacement: Default::default(),
         stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
