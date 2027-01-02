@@ -1,0 +1,296 @@
+// Pure evaluation, session-row matching, JSON output parsing, and fallback log
+// counters for scripts/qa/macos-release-session-check.mjs (#4060).
+import fs from "node:fs";
+import path from "node:path";
+
+/** Parses JSON from command output, tolerating any leading non-JSON lines. */
+export function parseJsonOutput(text) {
+	if (typeof text !== "string") return null;
+	const trimmed = text.trim();
+	if (!trimmed) return null;
+	try {
+		return JSON.parse(trimmed);
+	} catch {
+		const start = trimmed.search(/^\{/mu);
+		if (start < 0) return null;
+		try {
+			return JSON.parse(trimmed.slice(start));
+		} catch {
+			return null;
+		}
+	}
+}
+
+function readLinesIfFile(filePath) {
+	try {
+		const stat = fs.lstatSync(filePath);
+		if (!stat.isFile()) return [];
+		return fs.readFileSync(filePath, "utf8").split(/\r?\n/u).filter((line) => line.trim().length > 0);
+	} catch {
+		return [];
+	}
+}
+
+/** Counts Hmux macOS starter fallback records under `discoveryRoot`. */
+export function countStarterFallbackLines(discoveryRoot) {
+	const dir = path.join(discoveryRoot, ".diagnostics", "runtime-v1");
+	if (!fs.existsSync(dir)) return { count: 0, files: [], sample: [] };
+	const files = fs
+		.readdirSync(dir)
+		.filter((name) => name === "starter-fallback.jsonl" || /^starter-fallback\.jsonl\.\d+$/u.test(name))
+		.sort();
+	let count = 0;
+	const sample = [];
+	for (const name of files) {
+		const lines = readLinesIfFile(path.join(dir, name));
+		count += lines.length;
+		for (const line of lines) {
+			if (sample.length < 5) sample.push(line.slice(0, 400));
+		}
+	}
+	return { count, files, sample };
+}
+
+/** Counts backend `ran_without_starter` events under `dureHome/backend/logs`. */
+export function countBackendStarterFallbacks(dureHome) {
+	const dir = path.join(dureHome, "backend", "logs");
+	if (!fs.existsSync(dir)) return { count: 0, files: [], sample: [] };
+	const files = fs
+		.readdirSync(dir)
+		.filter((name) => name === "backend.log" || name.startsWith("backend.log."))
+		.sort();
+	let count = 0;
+	const sample = [];
+	for (const name of files) {
+		const lines = readLinesIfFile(path.join(dir, name));
+		for (const line of lines) {
+			let matched = false;
+			try {
+				matched = JSON.parse(line)?.event === "ran_without_starter";
+			} catch {
+				matched = /"event"\s*:\s*"ran_without_starter"/u.test(line);
+			}
+			if (matched) {
+				count += 1;
+				if (sample.length < 5) sample.push(line.slice(0, 400));
+			}
+		}
+	}
+	return { count, files, sample };
+}
+
+/** Finds a `sessions.list` row matching `target` (by sessionId/workspaceId or Chat/agent ID). */
+export function findSessionRow(sessions, target) {
+	if (!Array.isArray(sessions) || !target) return null;
+	if (target.sessionId) {
+		const bySession = sessions.find(
+			(row) =>
+				row?.session_id === target.sessionId &&
+				(!target.workspaceId || row?.workspace_id === target.workspaceId),
+		);
+		if (bySession) return bySession;
+	}
+	if (target.agentId) {
+		const byChat = sessions.find((row) => row?.chatRuntime?.agentId === target.agentId);
+		if (byChat) return byChat;
+		const byIdentity = sessions.find((row) => row?.agentIdentity?.agentId === target.agentId);
+		if (byIdentity) return byIdentity;
+	}
+	return null;
+}
+
+export function positivePid(value) {
+	return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function normalizeUuid(value) {
+	return typeof value === "string" ? value.trim().toUpperCase() : null;
+}
+
+function defaultIsProcessAlive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error?.code === "EPERM";
+	}
+}
+
+/** Pure evaluation of all post-update session-starter and survival checks. */
+export function evaluateUpdateSessionCheck({
+	before,
+	afterTerminal,
+	afterChat,
+	sessions,
+	diagnostics,
+	localNetworkStatus,
+	appUsesSharedLibrary,
+	appUuid,
+	starterFallbacks,
+	backendFallbacks,
+	isProcessAlive = defaultIsProcessAlive,
+}) {
+	const failures = [];
+	const beforeRow = findSessionRow(sessions, before);
+	const afterTerminalRow = findSessionRow(sessions, afterTerminal);
+	const afterChatRow = findSessionRow(sessions, afterChat);
+
+	// 1. Agent started before the update survives with the exact same live Host
+	//    PID and Host instance ID.
+	const beforeCurrentPid = positivePid(beforeRow?.host_process?.process_id);
+	const beforeCurrentInstanceId = beforeRow?.host_instance_id ?? null;
+	const beforeAlive = before?.hostPid ? isProcessAlive(before.hostPid) : false;
+	if (!beforeRow) {
+		failures.push(
+			`pre-update agent ${before?.sessionId ?? before?.agentId ?? "unknown"} is missing from sessions.list after update`,
+		);
+	} else {
+		if (beforeRow.health !== "healthy") {
+			failures.push(`pre-update agent health is ${beforeRow.health}, expected healthy`);
+		}
+		if (beforeCurrentPid !== before.hostPid) {
+			failures.push(`pre-update agent Host PID changed from ${before.hostPid} to ${beforeCurrentPid}`);
+		}
+		if (before.hostInstanceId && beforeCurrentInstanceId !== before.hostInstanceId) {
+			failures.push(
+				`pre-update agent host_instance_id changed from ${before.hostInstanceId} to ${beforeCurrentInstanceId}`,
+			);
+		}
+	}
+	if (!beforeAlive) {
+		failures.push(`pre-update agent Host PID ${before?.hostPid} is no longer alive after update`);
+	}
+
+	// 2. Backend runs under the verified session starter (and matches shared-executable UUID).
+	const backendLaunchMode = diagnostics?.runtimeIdentity?.backend?.launchMode ?? null;
+	if (backendLaunchMode !== "launchd_starter") {
+		failures.push(`diagnostics backend launchMode is ${backendLaunchMode ?? "missing"}, expected launchd_starter`);
+	}
+	const expectedUuid = normalizeUuid(appUuid);
+	const observedStarterUuid = normalizeUuid(localNetworkStatus?.starterBuild);
+	if (localNetworkStatus === null) {
+		if (appUsesSharedLibrary) {
+			failures.push("macos_local_network.v1 capability/status is missing on a shared-executable release");
+		}
+	} else {
+		if (localNetworkStatus?.underStarter !== true) {
+			failures.push(
+				`macos_local_network.status underStarter is ${String(localNetworkStatus?.underStarter)}, expected true`,
+			);
+		}
+		if (appUsesSharedLibrary) {
+			if (!expectedUuid || observedStarterUuid !== expectedUuid) {
+				failures.push(
+					`macos_local_network.status starterBuild (${observedStarterUuid ?? "missing"}) does not match Dure.app UUID (${expectedUuid ?? "missing"})`,
+				);
+			}
+		}
+	}
+
+	// 3. New terminal and Chat sessions both report hostLaunchMode=launchd_starter
+	//    and appear in `dure diagnostics --json` as launchd_starter.
+	const diagnosticSessions = Array.isArray(diagnostics?.runtimeIdentity?.sessions)
+		? diagnostics.runtimeIdentity.sessions
+		: [];
+	const checkNewSession = (label, row, target) => {
+		if (!row) {
+			failures.push(`${label} (${target?.agentId ?? target?.sessionId ?? "unknown"}) is missing from sessions.list`);
+			return { hostPid: null, hostLaunchMode: null, diagnosticsLaunchMode: null };
+		}
+		const hostPid = positivePid(row?.host_process?.process_id);
+		const hostLaunchMode = row?.hostLaunchMode ?? null;
+		if (row.health !== "healthy") {
+			failures.push(`${label} health is ${row.health}, expected healthy`);
+		}
+		if (hostLaunchMode !== "launchd_starter") {
+			failures.push(`${label} hostLaunchMode is ${hostLaunchMode ?? "missing"}, expected launchd_starter`);
+		}
+		if (!hostPid) {
+			failures.push(`${label} has no positive host_process.process_id`);
+			return { hostPid: null, hostLaunchMode, diagnosticsLaunchMode: null };
+		}
+		const diagEntry = diagnosticSessions.find((entry) => entry?.processId === hostPid);
+		const diagnosticsLaunchMode = diagEntry?.launchMode ?? null;
+		if (diagnosticsLaunchMode !== "launchd_starter") {
+			failures.push(
+				`${label} Host PID ${hostPid} diagnostics launchMode is ${diagnosticsLaunchMode ?? "missing"}, expected launchd_starter`,
+			);
+		}
+		return { hostPid, hostLaunchMode, diagnosticsLaunchMode };
+	};
+
+	const terminalObserved = checkNewSession("new terminal", afterTerminalRow, afterTerminal);
+	const chatObserved = checkNewSession("new Chat", afterChatRow, afterChat);
+	if (
+		terminalObserved.hostPid &&
+		chatObserved.hostPid &&
+		terminalObserved.hostPid === chatObserved.hostPid
+	) {
+		failures.push(`new terminal and new Chat unexpectedly share Host PID ${terminalObserved.hostPid}`);
+	}
+
+	// 4. Zero NEW Hmux and backend starter fallbacks after the update (baseline
+	//    from previous_tag is excluded so a release fixing a fallback bug in
+	//    previous_tag is not failed by previous_tag's log entries).
+	const baselineHmux = before?.fallbacks?.hmuxStarterFallbackCount ?? 0;
+	const baselineBackend = before?.fallbacks?.backendRanWithoutStarterCount ?? 0;
+	const totalHmuxFallbacks = starterFallbacks?.count ?? 0;
+	const totalBackendFallbacks = backendFallbacks?.count ?? 0;
+	const newHmuxFallbacks = Math.max(0, totalHmuxFallbacks - baselineHmux);
+	const newBackendFallbacks = Math.max(0, totalBackendFallbacks - baselineBackend);
+	if (newHmuxFallbacks !== 0) {
+		failures.push(
+			`expected 0 new Hmux starter fallbacks after update, found ${newHmuxFallbacks} (total ${totalHmuxFallbacks}, before ${baselineHmux})`,
+		);
+	}
+	if (newBackendFallbacks !== 0) {
+		failures.push(
+			`expected 0 new backend ran_without_starter events after update, found ${newBackendFallbacks} (total ${totalBackendFallbacks}, before ${baselineBackend})`,
+		);
+	}
+
+	return {
+		ok: failures.length === 0,
+		failures,
+		summary: {
+			beforeAgent: {
+				agentId: before?.agentId ?? null,
+				sessionId: before?.sessionId ?? null,
+				previousVersion: before?.previousVersion ?? null,
+				hostPid: before?.hostPid ?? null,
+				survivedPid: beforeCurrentPid,
+				hostInstanceId: before?.hostInstanceId ?? null,
+				survivedHostInstanceId: beforeCurrentInstanceId,
+				alive: beforeAlive,
+				health: beforeRow?.health ?? null,
+				hostLaunchMode: beforeRow?.hostLaunchMode ?? null,
+			},
+			backend: {
+				launchMode: backendLaunchMode,
+				processId: diagnostics?.runtimeIdentity?.backend?.processId ?? null,
+				underStarter: localNetworkStatus?.underStarter ?? null,
+				starterBuild: observedStarterUuid,
+				appUsesSharedLibrary: Boolean(appUsesSharedLibrary),
+				appUuid: expectedUuid,
+			},
+			afterTerminal: {
+				agentId: afterTerminal?.agentId ?? null,
+				sessionId: afterTerminal?.sessionId ?? null,
+				...terminalObserved,
+			},
+			afterChat: {
+				agentId: afterChat?.agentId ?? null,
+				sessionId: afterChatRow?.session_id ?? afterChat?.sessionId ?? null,
+				...chatObserved,
+			},
+			fallbacks: {
+				hmuxStarterFallbackCount: newHmuxFallbacks,
+				backendRanWithoutStarterCount: newBackendFallbacks,
+				hmuxTotal: totalHmuxFallbacks,
+				hmuxBefore: baselineHmux,
+				backendTotal: totalBackendFallbacks,
+				backendBefore: baselineBackend,
+			},
+		},
+	};
+}

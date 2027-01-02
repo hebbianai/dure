@@ -10,7 +10,7 @@ import {
 	evaluateUpdateSessionCheck,
 	findSessionRow,
 	parseJsonOutput,
-} from "./macos-release-session-check.mjs";
+} from "./lib/macos-release-session-eval.mjs";
 
 const scriptPath = fileURLToPath(new URL("./macos-release-session-check.mjs", import.meta.url));
 const APP_UUID = "453C9392-521C-3C46-872B-9239EC538656";
