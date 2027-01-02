@@ -3436,6 +3436,14 @@ setTimeout(() => {
         { name: "jev_evaluate" },
         { name: "apps" },
         { name: "apps_write" },
+        {
+          name: "quote_resolve",
+          annotations: {
+            readOnlyHint: true,
+            destructiveHint: false,
+            openWorldHint: false,
+          },
+        },
       ],
     });
     const eventRead = result.tools.find(

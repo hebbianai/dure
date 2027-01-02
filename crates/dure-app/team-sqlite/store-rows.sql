@@ -129,3 +129,8 @@ UPDATE message SET replaced_by = 2 WHERE conversation = 'conversation.id' AND se
 
 -- step 19 -> 20
 UPDATE delivery SET message_update = '{"after":1,"retracted":false}';
+
+-- step 20 -> 21
+UPDATE message SET person_origin = 'app' WHERE conversation = 'conversation.id' AND seq = 1;
+INSERT INTO quote (id, conversation, seq, created_by, created_at_ms)
+VALUES ('quo-0123456789abcdef0123456789abcdef', 'conversation.id', 1, 'principal.id', 1700000040000);

@@ -20,6 +20,9 @@ export function activityColumn(session) {
   if (state.compactingSinceMs !== undefined) {
     return `compacting for ${formatDuration(session.liveness.observedAtMs - state.compactingSinceMs)}`;
   }
+  if (state.quietSinceMs !== undefined) {
+    return `no output for ${formatDuration(session.liveness.observedAtMs - state.quietSinceMs)}`;
+  }
   return state.backgroundWork ? "waiting+background" : state.activity;
 }
 

@@ -27,8 +27,9 @@ use dure_app::{
 };
 use dure_team::conversation::Message;
 use dure_team::frame::Cursor;
+use dure_team::home::HomeRefusal;
 use dure_team::host::feature::MESSAGES_REPLACE;
-use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query, Reply};
+use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query, Refusal, Reply};
 use dure_team::id::{AgentRef, HomeId};
 use dure_team_sqlite::StoreError;
 use serde::Deserialize;
@@ -72,26 +73,44 @@ pub(crate) async fn dispatch(
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    dispatch_from_connection(state, operation, body, false).await
+}
+
+/// Dispatches a personal-workspace operation arriving on a local socket where
+/// `verified_desktop` was decided from the connection itself via
+/// `check_local_desktop_peer` (never from the request body, #5695).
+pub(crate) async fn dispatch_from_connection(
+    state: &ServiceState,
+    operation: &str,
+    body: &Value,
+    verified_desktop: bool,
+) -> Result<Value, BackendDispatchError> {
     match operation {
         STATUS => {
             parse::<StatusRequest>(body)?;
             let workspace = state.phone_hub.personal().await?;
             Ok(status(&workspace).await)
         }
-        _ => serve(state, None, operation, body).await,
+        _ => {
+            let origin = verified_desktop.then_some(dure_team::conversation::PersonOrigin::App);
+            serve(state, None, origin, operation, body).await
+        }
     }
 }
 
 /// Serves an operation on the workspace: on `given`, for a phone's request,
 /// which must not wait for the hub, since the hub may be waiting for its phones
-/// to be let go. Without it, on the one this backend hosts now.
+/// to be let go. Without it, on the one this backend hosts now. `origin` is
+/// set only from the connection itself (`App` from a verified desktop peer,
+/// `Phone` from a paired phone).
 pub(super) async fn serve(
     state: &ServiceState,
     given: Option<&Arc<PersonalWorkspace>>,
+    origin: Option<dure_team::conversation::PersonOrigin>,
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
-    serve_for(state, given, None, operation, body).await
+    serve_for(state, given, None, origin, operation, body).await
 }
 
 /// Like [`serve`], naming `acting_phone` when a paired phone sent the
@@ -100,14 +119,25 @@ pub(super) async fn serve_for(
     state: &ServiceState,
     given: Option<&Arc<PersonalWorkspace>>,
     acting_phone: Option<&str>,
+    origin: Option<dure_team::conversation::PersonOrigin>,
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     match operation {
         QUERY => {
             let request: QueryRequest = parse(body)?;
-            let (opened, home) = opened(state, given).await?;
             let who = who(state, request.agent.as_ref()).await?;
+            // Resolving a quote never founds a personal workspace on disk when
+            // none exists yet.
+            if matches!(request.query, Query::Quote { .. }) && given.is_none() {
+                let Some(_) = existing(state).await? else {
+                    return Ok(decided::<Answer>(
+                        Decided::Refused(Refusal::UnknownQuote),
+                        |answer| json!({ "schemaVersion": 1, "answer": answer }),
+                    ));
+                };
+            }
+            let (opened, home) = opened(state, given).await?;
             let personal = matches!(who, Who::Person { .. });
             let mut query = request.query;
             let mut kept = Vec::new();
@@ -120,15 +150,31 @@ pub(super) async fn serve_for(
                 _ => None,
             };
             let asked = loop {
+                let quote_id = match &query {
+                    Query::Quote { id } => Some(id.clone()),
+                    _ => None,
+                };
                 let mut asked = opened
                     .ask(&home, who.clone(), query)
                     .await
                     .map_err(personal_error)?;
+                if matches!(asked, Decided::RefusedAtHome(HomeRefusal::NotRegistered))
+                    && matches!(who, Who::Agent(_))
+                    && let Some(id) = quote_id
+                {
+                    asked = opened
+                        .resolve_quote_as_local_agent(&home, id)
+                        .await
+                        .map_err(personal_error)?;
+                }
                 if let Decided::Done(answer) = &mut asked {
                     if personal {
                         opened
                             .project_orders(state, &home, answer, given.is_some())
                             .await;
+                    }
+                    if let Answer::Quote(quote) = answer {
+                        personal_direct::name_quote(state, &opened, quote).await?;
                     }
                     if let Answer::Recent(page) = answer {
                         personal_direct::name_parties(
@@ -182,6 +228,22 @@ pub(super) async fn serve_for(
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
+            // Minting a quote never founds a personal workspace on disk when
+            // none exists yet.
+            if matches!(request.command, Command::Quote { .. }) && given.is_none() {
+                let speaking = speaker(state, request.agent.as_ref()).await?;
+                if existing(state).await?.is_none() {
+                    let result = if speaking.is_some() {
+                        Decided::RefusedAtHome(HomeRefusal::NotRegistered)
+                    } else {
+                        Decided::Refused(Refusal::Denied(dure_team::policy::DenyReason::NoGrant))
+                    };
+                    return Ok(decided::<Reply>(
+                        result,
+                        |reply| json!({ "schemaVersion": 1, "reply": reply }),
+                    ));
+                }
+            }
             let (opened, home) = opened(state, given).await?;
             if given.is_some() {
                 check_alert_reply(&opened, &home, &request.command).await?;
@@ -275,7 +337,10 @@ pub(super) async fn serve_for(
                 .map_err(personal_error)?,
                 None => None,
             };
-            let mut ran = match opened.run_with_launch(&home, who, command, launched).await {
+            let mut ran = match opened
+                .run_with_launch_origin(&home, who, command, launched, origin)
+                .await
+            {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };

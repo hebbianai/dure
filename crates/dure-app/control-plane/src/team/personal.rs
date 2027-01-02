@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dure_team::conversation::DeliveryState;
+use dure_team::conversation::{DeliveryState, PersonOrigin};
 use dure_team::frame::Cursor;
 use dure_team::home::{
     AgentSettings, Held, HomeAgent, HomeChange, HomeFacts, HomeRefusal, InboxRef, Turn, act,
@@ -478,6 +478,35 @@ impl Opened {
         self.serve_as(home, &who, asked, Vec::new()).await
     }
 
+    /// Resolves a quote for a live local agent of this backend that has never
+    /// been registered in the personal workspace yet (#5695): read-only, with
+    /// no rows written, while still enforcing the workspace's agent and quote
+    /// feature flags. Personal workspaces do not offer `audit.v1`, so no audit
+    /// entry is dropped by running read-only under the workspace owner.
+    pub(crate) async fn resolve_quote_as_local_agent(
+        &self,
+        home: &HomeId,
+        id: dure_team::id::QuoteId,
+    ) -> Result<Decided<Answer>, PersonalError> {
+        let query = Query::Quote { id };
+        let asked = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
+            if !host.features.contains(&dure_team::host::feature::AGENTS) {
+                return Served {
+                    answer: Err(Refusal::FeatureMissing {
+                        feature: dure_team::host::feature::AGENTS.to_string(),
+                    }),
+                    changes: Vec::new(),
+                    effects: Vec::new(),
+                };
+            }
+            serve_query(host, caller, &query)
+        };
+        let who = Who::Person {
+            present: BTreeSet::new(),
+        };
+        self.serve_as(home, &who, asked, Vec::new()).await
+    }
+
     /// Carries out a command of `who`: an agent's as it leaves this
     /// backend, the person's with what this backend knows of its agents
     /// filled in. A command only a backend sends on its own is never taken
@@ -500,7 +529,25 @@ impl Opened {
         command: Command,
         launched: Option<dure_team::conversation::Delivery>,
     ) -> Result<Decided<Reply>, PersonalError> {
-        self.run_keeping(home, who, command, Vec::new(), launched)
+        self.run_keeping(home, who, command, Vec::new(), launched, None)
+            .await
+    }
+
+    /// [`Self::run_with_launch`], recording the verified connection origin
+    /// (`App` or `Phone`) for a person's message or edit when proven by the
+    /// backend's connection layer (#5695).
+    pub(crate) async fn run_with_launch_origin(
+        &self,
+        home: &HomeId,
+        who: Who,
+        command: Command,
+        launched: Option<dure_team::conversation::Delivery>,
+        origin: Option<PersonOrigin>,
+    ) -> Result<Decided<Reply>, PersonalError> {
+        let verified = matches!(who, Who::Person { .. })
+            .then_some(origin)
+            .flatten();
+        self.run_keeping(home, who, command, Vec::new(), launched, verified)
             .await
     }
 
@@ -514,6 +561,7 @@ impl Opened {
         command: Command,
         keep: Vec<HomeChange>,
         launched: Option<dure_team::conversation::Delivery>,
+        origin: Option<PersonOrigin>,
     ) -> Result<Decided<Reply>, PersonalError> {
         if matches!(
             command,
@@ -541,7 +589,7 @@ impl Opened {
         for (index, command) in commands.into_iter().enumerate() {
             let launch = launched.clone();
             let ran = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
-                let mut served = direct::serve_sent(host, ids, caller, &command, false);
+                let mut served = direct::serve_sent(host, ids, caller, &command, false, origin);
                 if served.answer.is_ok()
                     && let Some(id) = launch
                 {

@@ -10,13 +10,24 @@ use super::post::Posting;
 use super::{Change, Host, Refusal, Reply};
 use crate::ask::{Answers, Ask, AskAnswer, AskResponse, AskState, MAX_BY_AHEAD_MS};
 use crate::conversation::Conversation;
-use crate::id::{PrincipalId, ResourceId};
+use crate::id::{ClientId, PrincipalId, ResourceId};
 use crate::names::action;
 use crate::policy::Actor;
 
 /// The most questions one conversation has open at a time. Each waits for
 /// the person; an agent withdraws one before it asks more.
 pub const MAX_OPEN_ASKS: usize = 20;
+
+/// Client ID prefix used by Work when forwarding a teammate's question into
+/// the owner's direct conversation with their agent (#5686).
+pub(super) const FORWARDED_QUESTION_PREFIX: &str = "question-org-";
+
+/// Whether `client_id` marks a teammate's question forwarded by Work into the
+/// owner's conversation (#5686): those words are the teammate's, not the
+/// owner's own answer or quotable words.
+pub(super) fn is_forwarded_question(client_id: &ClientId) -> bool {
+    client_id.as_str().starts_with(FORWARDED_QUESTION_PREFIX)
+}
 
 /// What an agent says became of a question it asked.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -144,7 +155,7 @@ impl Draft<'_> {
             // Work's forwarded questions are new topics. An agent can ask
             // for a decision between the owner's press and this transaction.
             // Never let quoted words settle it as a free-form owner reply.
-            if !only.is_empty() && posting.client_id.as_str().starts_with("question-org-") {
+            if !only.is_empty() && is_forwarded_question(posting.client_id) {
                 return Err(Refusal::InvalidAnswer("open_question".into()));
             }
             return Ok(match <[_; 1]>::try_from(only) {

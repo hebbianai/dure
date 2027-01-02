@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { callJevMcpTool, jevMcpTool } from "./jev-mcp-tool.mjs";
 import { appControlMcpTools, callAppControlMcpTool } from "./app-control-mcp-tools.mjs";
+import { callQuoteResolveMcpTool, quoteResolveMcpTool } from "./quote-mcp-tool.mjs";
 import {
   createOrchestrationRequest,
   defaultOrchestrationEndpoint,
@@ -694,7 +695,7 @@ export async function handleMcpRequest(
     };
   }
   if (message.method === "tools/list") {
-    return { tools: [...tools, ...appControlMcpTools, jevMcpTool, appsTool, appsWriteTool] };
+    return { tools: [...tools, ...appControlMcpTools, jevMcpTool, appsTool, appsWriteTool, quoteResolveMcpTool] };
   }
   if (message.method !== "tools/call") throw new Error(`unsupported MCP method: ${message.method}`);
   const endpoint = defaultOrchestrationEndpoint(environment);
@@ -702,6 +703,7 @@ export async function handleMcpRequest(
   const input = message.params?.arguments ?? {};
   if (name === appsTool.name) return toolResult(await callApps(endpoint, input, environment));
   if (name === appsWriteTool.name) return toolResult(await callAppsWrite(endpoint, input, environment));
+  if (name === quoteResolveMcpTool.name) return callQuoteResolveMcpTool(endpoint, input, environment, dependencies);
   if (name === "jev_evaluate") return callJevMcpTool(input, environment, dependencies);
   const appResult = await callAppControlMcpTool(name, input, environment, dependencies);
   if (appResult !== undefined) return appResult;

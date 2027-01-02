@@ -211,6 +211,51 @@ async fn phone_name(
 }
 
 /// Fills in what the core does not know of this backend's agents in a
+/// resolved quote: the current or last-known names of the agent whose DM the
+/// quote came from and of the agent that asked a settled question (#5695).
+pub(super) async fn name_quote(
+    state: &ServiceState,
+    opened: &crate::team::Opened,
+    quote: &mut dure_team::quote::ResolvedQuote,
+) -> Result<(), BackendDispatchError> {
+    let mut agents = Vec::new();
+    if let Some(agent) = &quote.place.with_agent {
+        agents.push(agent.clone());
+    }
+    if let Some(agent) = quote
+        .question
+        .as_ref()
+        .and_then(|question| question.asked_by_agent.as_ref())
+    {
+        agents.push(agent.clone());
+    }
+    if agents.is_empty() {
+        return Ok(());
+    }
+    let last = opened
+        .last_names(agents.clone())
+        .await
+        .map_err(personal_error)?;
+    let mut names = std::collections::BTreeMap::new();
+    for agent in agents {
+        if let std::collections::btree_map::Entry::Vacant(slot) = names.entry(agent) {
+            let live = live_name(state, slot.key()).await?;
+            let fallback = last.get(slot.key()).cloned();
+            slot.insert(live.or(fallback));
+        }
+    }
+    if let Some(agent) = &quote.place.with_agent {
+        quote.place.with_agent_name = names.get(agent).cloned().flatten();
+    }
+    if let Some(question) = &mut quote.question
+        && let Some(agent) = &question.asked_by_agent
+    {
+        question.asked_by_agent_name = names.get(agent).cloned().flatten();
+    }
+    Ok(())
+}
+
+/// Fills in what the core does not know of this backend's agents in a
 /// `recent` page: the name each goes by, the one it last went by once it is
 /// gone, whether this backend still runs it, and its provider and project,
 /// which one read says for the whole page (#3622).
