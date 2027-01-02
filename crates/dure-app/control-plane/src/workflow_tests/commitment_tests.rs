@@ -1,7 +1,9 @@
 use super::child_result_delivery_tests::{ChatConversation, RecordingCommands, chat_agent};
 use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
-use dure_app::{COMMITMENT_CAPABILITY_V1, CommitmentPartyKindV1, NewCommitmentV1};
+use dure_app::{
+    AgentTimelineLifecycleStateV1, COMMITMENT_CAPABILITY_V1, CommitmentPartyKindV1, NewCommitmentV1,
+};
 
 async fn commitment_request(state: &Arc<ServiceState>, operation: &str, body: Value) -> Value {
     request_over_test_connection(Arc::clone(state), operation, COMMITMENT_CAPABILITY_V1, body).await
@@ -552,8 +554,9 @@ async fn compaction_reminder_steers_active_turns_without_waking_idle_agents_and_
             .is_empty()
     );
 
-    // Start an active turn on the Chat agent, advance past the 5-minute advisory backoff,
-    // and verify the reminder steers into the active turn exactly once for this compaction stop.
+    // Start an active turn on the Chat agent: because Advice::Wait does not
+    // apply a 5-minute backoff, the reminder steers immediately into the active
+    // turn once for this compaction stop.
     {
         let scout = chats.get_mut("agent-scout").unwrap();
         let started = scout.conversation.lifecycle(
@@ -562,13 +565,12 @@ async fn compaction_reminder_steers_active_turns_without_waking_idle_agents_and_
         );
         scout.conversation.commit(&state, vec![started]).await;
     }
-    let after_backoff = stop_end + 400_000;
     crate::commitments::remind_after_compaction(
         &state,
         &scout_id,
         "conv-1",
         stop_end,
-        after_backoff,
+        stop_end + 200,
     )
     .await;
     crate::commitments::remind_after_compaction(
@@ -576,7 +578,7 @@ async fn compaction_reminder_steers_active_turns_without_waking_idle_agents_and_
         &scout_id,
         "conv-1",
         stop_end,
-        after_backoff + 400_000,
+        stop_end + 400_000,
     )
     .await;
     let steered = chats["agent-scout"].provider.steered();
@@ -597,9 +599,9 @@ async fn unavailable_terminal_agent_keeps_retry_and_does_not_starve_other_agents
     // An app-started terminal agent has a checkpoint binding but no managed runtime selection.
     seed_native_owner(&state, "agent-terminal", "sess-term-1", "ws-term-1").await;
 
-    // Seed 35 overdue commitments (more than DUE_BATCH_LIMIT=32) for the unreachable terminal
-    // agent ahead of one overdue commitment for the live Chat agent.
-    for i in 0..35i64 {
+    // Seed 270 overdue commitments (more than MAX_DUE_ITEMS_PER_PASS=256) for the
+    // unreachable terminal agent ahead of one overdue commitment for the live Chat agent.
+    for i in 0..270i64 {
         state
             .store
             .add_commitment(
@@ -636,17 +638,19 @@ async fn unavailable_terminal_agent_keeps_retry_and_does_not_starve_other_agents
         .unwrap()
         .to_owned();
 
-    // One pass paginates past all 35 unavailable terminal commitments and wakes agent-scout.
+    // One pass deduplicates unavailable agents, paginates past all 270 stuck rows,
+    // and wakes agent-scout in a single pass.
     let next = crate::commitments::process_due_once(&state, 5_000).await;
-    assert!(
-        next.is_some(),
-        "retry should be scheduled for unavailable terminal agent"
-    );
+    assert_eq!(next, Some(5_000 + 60_000));
 
-    // The live Chat agent received its wake despite 35 unavailable rows ahead of it.
+    // The live Chat agent received its wake despite 270 unavailable rows ahead of it.
     let delivered = drain_delivered(&state, scout).await;
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     assert!(delivered[0].contains(&scout_id), "{}", delivered[0]);
+
+    // A subsequent pass with zero progress schedules LOOK_AGAIN_MS (60s), never 500ms spin.
+    let next_idle = crate::commitments::process_due_once(&state, 6_000).await;
+    assert_eq!(next_idle, Some(6_000 + 60_000));
 
     // The app-started terminal agent was NOT falsely settled as agent_gone.
     let terminal_item = commitment_request(
@@ -658,6 +662,140 @@ async fn unavailable_terminal_agent_keeps_retry_and_does_not_starve_other_agents
     assert!(
         terminal_item["result"]["commitment"]["wakeOutcome"].is_null(),
         "{terminal_item}"
+    );
+}
+
+#[tokio::test]
+async fn mutations_refuse_missing_peer_and_project_slash_name_disambiguates_agents() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    for (proj_id, proj_name, ws_id, agent_id) in [
+        ("proj-alpha", "Alpha", "ws-alpha", "agent-alpha"),
+        ("proj-beta", "Beta", "ws-beta", "agent-beta"),
+    ] {
+        let project_id = ProjectIdV1::new(proj_id).unwrap();
+        let workspace_id = WorkspaceIdV1::new(ws_id).unwrap();
+        state
+            .store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: project_id.clone(),
+                root_path: format!("/work/{proj_id}"),
+                display_name: proj_name.into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        state
+            .store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: workspace_id.clone(),
+                project_id,
+                root_path: format!("/work/{proj_id}"),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        state
+            .store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: AgentIdV1::new(agent_id).unwrap(),
+                workspace_id,
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                display_name: "worker".into(),
+                created_at_ms: 2,
+                updated_at_ms: 2,
+            })
+            .await
+            .unwrap();
+    }
+    let state = Arc::new(state);
+
+    // Every mutating commitment operation fails closed with not_the_agent when peer is None
+    // (e.g. persistent connection or exited local client).
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    for (op, body) in [
+        (
+            "commitment.add",
+            json!({
+                "schemaVersion": 1,
+                "to": "person",
+                "dueAtMs": 2_000_000_000_000i64,
+                "text": "Unauthenticated write",
+            }),
+        ),
+        (
+            "commitment.move",
+            json!({
+                "schemaVersion": 1,
+                "commitmentId": "owe-1234567890",
+                "dueAtMs": 2_000_000_000_000i64,
+            }),
+        ),
+        (
+            "commitment.done",
+            json!({
+                "schemaVersion": 1,
+                "commitmentId": "owe-1234567890",
+            }),
+        ),
+        (
+            "commitment.cancel",
+            json!({
+                "schemaVersion": 1,
+                "commitmentId": "owe-1234567890",
+            }),
+        ),
+    ] {
+        let mut wire = orchestration_backend_request(&state, "no-peer", "", Value::Null);
+        wire.operation = op.into();
+        wire.expected.required_capabilities = vec![COMMITMENT_CAPABILITY_V1.into()];
+        wire.body = body;
+        let err = dispatch_authorized(&state, authority.clone(), &wire, None)
+            .await
+            .expect_err(&format!("{op} must fail without peer"));
+        assert_eq!(err.code, "not_the_agent", "{op}");
+    }
+
+    // Disambiguate two agents named "worker" in different projects via "Alpha/worker".
+    let ambiguous = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "worker",
+            "dueAtMs": 2_000_000_000_000i64,
+            "text": "Check build",
+        }),
+    )
+    .await;
+    assert_eq!(ambiguous["kind"], BACKEND_ERROR_KIND, "{ambiguous}");
+    assert_eq!(ambiguous["error"]["code"], "commitment_multiple_agents");
+
+    let qualified = commitment_request(
+        &state,
+        "commitment.add",
+        json!({
+            "schemaVersion": 1,
+            "to": "Alpha/worker",
+            "dueAtMs": 2_000_000_000_000i64,
+            "text": "Check Alpha build",
+        }),
+    )
+    .await;
+    assert_eq!(qualified["kind"], BACKEND_RESPONSE_KIND, "{qualified}");
+    assert_eq!(
+        qualified["result"]["commitment"]["counterpartAgentId"],
+        "agent-alpha"
+    );
+    assert_eq!(
+        qualified["result"]["commitment"]["counterpartKind"],
+        "agent"
     );
 }
 

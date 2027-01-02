@@ -4493,7 +4493,10 @@ pub(crate) async fn dispatch_authorized(
     request: &BackendRequest,
     peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
-    if request.operation == inbox_wake_policy::PUT && peer.is_none() {
+    if (request.operation == inbox_wake_policy::PUT
+        || commitments::MUTATION_OPERATIONS.contains(&request.operation.as_str()))
+        && peer.is_none()
+    {
         return Err(BackendDispatchError::terminal("not_the_agent"));
     }
     if matches!(

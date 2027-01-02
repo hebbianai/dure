@@ -94,7 +94,7 @@ export function parseOweCommand(command, args) {
     if (VALUE_FLAGS.has(arg)) {
       const value = rest[index + 1];
       if (value === undefined) throw new Error(missingOptionValue(arg));
-      if (value.startsWith("--")) {
+      if (arg !== "--note" && value.startsWith("--")) {
         throw usage(`${arg} needs a value.`);
       }
       const key = arg === "--owner" ? "by" : arg.slice(2);
@@ -149,7 +149,7 @@ export function parseOweCommand(command, args) {
 
   if (action === "show") {
     forbid(["to", "due", "in", "by", "all", "status", "note", "idempotency-key"], "show");
-    if (options.positional.length !== 1) {
+    if (options.positional.length !== 1 || !options.positional[0].trim()) {
       throw usage("dure owe show requires exactly one commitment ID.");
     }
     return { action, commitmentId: options.positional[0].trim(), ...options };
@@ -157,7 +157,7 @@ export function parseOweCommand(command, args) {
 
   if (action === "move") {
     forbid(["to", "by", "all", "status", "idempotency-key"], "move");
-    if (options.positional.length === 0) {
+    if (options.positional.length === 0 || !options.positional[0].trim()) {
       throw usage("dure owe move requires a commitment ID.");
     }
     const [commitmentId, ...noteParts] = options.positional;
@@ -170,7 +170,7 @@ export function parseOweCommand(command, args) {
 
   // done | cancel
   forbid(["to", "due", "in", "by", "all", "status", "idempotency-key"], action);
-  if (options.positional.length === 0) {
+  if (options.positional.length === 0 || !options.positional[0].trim()) {
     throw usage(`dure owe ${action} requires a commitment ID.`);
   }
   const [commitmentId, ...noteParts] = options.positional;
@@ -256,9 +256,11 @@ export function formatCommitmentShow(commitment, nowMs) {
     `Owner:       ${commitment.owner}${commitment.ownerAgentId ? ` (${commitment.ownerAgentId})` : ""}`,
     `To:          ${commitment.counterpart} [${commitment.counterpartKind}]${commitment.counterpartAgentId ? ` (${commitment.counterpartAgentId})` : ""}`,
     `Due:         ${formatLocalTime(commitment.dueAtMs)} (${formatIsoSafe(commitment.dueAtMs)}${commitment.status === "open" ? `, ${formatRelativeDue(commitment.dueAtMs, nowMs)}` : ""})`,
-    `Text:        ${commitment.text}`,
+    `Text:        ${commitment.text.replace(/\r?\n/gu, "\n             ")}`,
   ];
-  if (commitment.note) lines.push(`Note:        ${commitment.note}`);
+  if (commitment.note) {
+    lines.push(`Note:        ${commitment.note.replace(/\r?\n/gu, "\n             ")}`);
+  }
   lines.push(`Created:     ${formatLocalTime(commitment.createdAtMs)}`);
   if (commitment.closedAtMs != null) lines.push(`Closed:      ${formatLocalTime(commitment.closedAtMs)}`);
   if (commitment.wokenAtMs != null) {

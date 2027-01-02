@@ -2,15 +2,15 @@
 //! record, list, inspect, reschedule, complete, cancel, wake when due,
 //! and re-surface open commitments after compaction or session changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use dure_app::{
-    AgentIdV1, COMMITMENT_SCHEMA_VERSION_V1, CommitmentListFilterV1, CommitmentPartyKindV1,
-    CommitmentRecordV1, CommitmentStatusV1, CommitmentWakeOutcomeV1, DomainStore,
-    DomainStoreErrorV1, MAX_COMMITMENT_TEXT_BYTES_V1, NewCommitmentV1,
+    AgentIdV1, AgentTurnIdV1, COMMITMENT_SCHEMA_VERSION_V1, CommitmentListFilterV1,
+    CommitmentPartyKindV1, CommitmentRecordV1, CommitmentStatusV1, CommitmentWakeOutcomeV1,
+    DomainStore, DomainStoreErrorV1, MAX_COMMITMENT_TEXT_BYTES_V1, NewCommitmentV1,
     normalize_commitment_line_endings, validate_commitment_id, validate_due_at_ms,
     validate_idempotency_key, validate_optional_note, validate_party, validate_text,
 };
@@ -32,6 +32,8 @@ pub(crate) const MOVE: &str = "commitment.move";
 pub(crate) const CANCEL: &str = "commitment.cancel";
 
 pub(crate) const OPERATIONS: [&str; 6] = [ADD, LIST, SHOW, DONE, MOVE, CANCEL];
+/// Operations that mutate commitments and require a verified single-request peer.
+pub(crate) const MUTATION_OPERATIONS: [&str; 4] = [ADD, MOVE, DONE, CANCEL];
 /// Operations that consume verified OS peer identity on the local socket.
 pub(crate) const PEER_OPERATIONS: [&str; 5] = [ADD, LIST, MOVE, DONE, CANCEL];
 
@@ -41,36 +43,100 @@ const LOOK_AGAIN_MS: i64 = 60_000;
 const MIN_WAIT_MS: i64 = 500;
 const DUE_BATCH_LIMIT: usize = 32;
 const MAX_DUE_ITEMS_PER_PASS: usize = 256;
+const MAX_DUE_PAGES_PER_PASS: usize = 64;
 const MAX_REMINDER_ITEMS: usize = 8;
 const MAX_SUMMARY_ITEM_BYTES: usize = 160;
 const MAX_SUMMARY_TOTAL_BYTES: usize = 1_536;
 const COMPACTION_REMINDER_BACKOFF_MS: i64 = 5 * 60_000;
+const MAX_COMPACTION_REFUSAL_RETRIES: u32 = 5;
 
-/// Per-agent backoff for post-compaction commitment reminders when delivery
-/// cannot complete immediately.
+#[derive(Clone, Debug)]
+struct CompactionReminderEntry {
+    stop_end_ms: i64,
+    attempts: u32,
+    refused_turn: Option<AgentTurnIdV1>,
+    retry_after_ms: i64,
+}
+
+/// Per-agent delivery state and backoff for post-compaction commitment reminders.
 #[derive(Default)]
 pub(crate) struct CompactionReminderBackoff {
-    retry_after: Mutex<BTreeMap<AgentIdV1, i64>>,
+    entries: Mutex<BTreeMap<AgentIdV1, CompactionReminderEntry>>,
 }
 
 impl CompactionReminderBackoff {
-    fn is_cooling_down(&self, agent_id: &AgentIdV1, now: i64) -> bool {
-        self.retry_after
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(agent_id)
-            .is_some_and(|until| now < *until)
+    fn prepare(
+        &self,
+        agent_id: &AgentIdV1,
+        stop_end_ms: i64,
+        now: i64,
+    ) -> Option<(u32, Option<AgentTurnIdV1>)> {
+        let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = guard
+            .entry(agent_id.clone())
+            .or_insert_with(|| CompactionReminderEntry {
+                stop_end_ms,
+                attempts: 0,
+                refused_turn: None,
+                retry_after_ms: 0,
+            });
+        if entry.stop_end_ms != stop_end_ms {
+            entry.stop_end_ms = stop_end_ms;
+            entry.attempts = 0;
+            entry.refused_turn = None;
+            entry.retry_after_ms = 0;
+        }
+        if now < entry.retry_after_ms {
+            return None;
+        }
+        Some((entry.attempts, entry.refused_turn.clone()))
     }
 
-    fn defer(&self, agent_id: &AgentIdV1, until: i64) {
-        self.retry_after
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(agent_id.clone(), until);
+    fn record_refused(
+        &self,
+        agent_id: &AgentIdV1,
+        stop_end_ms: i64,
+        turn_id: AgentTurnIdV1,
+        now: i64,
+    ) {
+        let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = guard
+            .entry(agent_id.clone())
+            .or_insert_with(|| CompactionReminderEntry {
+                stop_end_ms,
+                attempts: 0,
+                refused_turn: None,
+                retry_after_ms: 0,
+            });
+        if entry.stop_end_ms != stop_end_ms {
+            entry.stop_end_ms = stop_end_ms;
+            entry.attempts = 0;
+        }
+        entry.attempts = entry.attempts.saturating_add(1);
+        entry.refused_turn = Some(turn_id);
+        entry.retry_after_ms = if entry.attempts >= MAX_COMPACTION_REFUSAL_RETRIES {
+            now.saturating_add(COMPACTION_REMINDER_BACKOFF_MS)
+        } else {
+            0
+        };
+    }
+
+    fn defer(&self, agent_id: &AgentIdV1, stop_end_ms: i64, until: i64) {
+        let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = guard
+            .entry(agent_id.clone())
+            .or_insert_with(|| CompactionReminderEntry {
+                stop_end_ms,
+                attempts: 0,
+                refused_turn: None,
+                retry_after_ms: 0,
+            });
+        entry.stop_end_ms = stop_end_ms;
+        entry.retry_after_ms = until;
     }
 
     fn clear(&self, agent_id: &AgentIdV1) {
-        self.retry_after
+        self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(agent_id);
@@ -166,6 +232,10 @@ fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
             BackendDispatchError::terminal("commitment_idempotency_key_reused")
                 .with_message(&reason)
         }
+        DomainStoreErrorV1::IdentityConflict {
+            entity: "commitment_id",
+            ..
+        } => "commitment_store_failed".into(),
         DomainStoreErrorV1::IdentityConflict { reason, .. } => {
             BackendDispatchError::terminal("commitment_already_closed").with_message(&reason)
         }
@@ -198,33 +268,32 @@ async fn authenticate_mutator(
     claim: Option<&CallerAgentClaimV1>,
 ) -> Result<AuthenticatedCaller, BackendDispatchError> {
     if let Some(claim) = claim
-        && !claim.is_valid()
+        && (!claim.is_valid() || (claim.agent_id.is_some() && claim.session.is_some()))
     {
         return Err(request_invalid("invalid caller claim"));
     }
-    if let Some(peer) = peer {
-        let verified = agent_process::checked_caller(state, peer)
-            .await
-            .map_err(|_| {
-                not_the_agent("Only the owning agent or the person can change this commitment.")
-            })?;
-        match verified {
-            Some(agent_id) => {
-                if let Some(claim) = claim
-                    && claim.agent(state).await.as_ref() != Some(&agent_id)
-                {
-                    return Err(not_the_agent(
-                        "An agent can only act on its own commitments.",
-                    ));
-                }
-                return Ok(AuthenticatedCaller::Agent(agent_id));
-            }
-            None => {
-                // Proven non-agent local process (person).
-                return Ok(AuthenticatedCaller::Person);
-            }
+    let Some(peer) = peer else {
+        return Err(not_the_agent(
+            "Only the owning agent or the person can change this commitment.",
+        ));
+    };
+    let verified = agent_process::checked_caller(state, peer)
+        .await
+        .map_err(|_| {
+            not_the_agent("Only the owning agent or the person can change this commitment.")
+        })?;
+    if let Some(agent_id) = verified {
+        if let Some(claim) = claim
+            && claim.agent(state).await.as_ref() != Some(&agent_id)
+        {
+            return Err(not_the_agent(
+                "An agent can only act on its own commitments.",
+            ));
         }
+        return Ok(AuthenticatedCaller::Agent(agent_id));
     }
+    // Non-agent local process (person's terminal, or `dure gateway` forwarding a
+    // remote caller claim). When a claim is provided, scope mutations to that agent.
     if let Some(claim) = claim {
         if let Some(agent_id) = claim.agent(state).await
             && state
@@ -254,9 +323,9 @@ async fn resolve_reader_agent(
         return Err(request_invalid("invalid caller claim"));
     }
     if let Some(peer) = peer
-        && let Ok(verified) = agent_process::checked_caller(state, peer).await
+        && let Ok(Some(verified)) = agent_process::checked_caller(state, peer).await
     {
-        return Ok(verified);
+        return Ok(Some(verified));
     }
     if let Some(claim) = claim
         && let Some(agent_id) = claim.agent(state).await
@@ -925,7 +994,8 @@ pub(crate) async fn successor_appendix(
 
 /// Delivers one idempotent advisory reminder of open commitments after a live
 /// context compaction stop. Uses `AgentInbox::advise` so idle agents never
-/// start an unprompted turn, and backs off on transient failures.
+/// start an unprompted turn, bumps the input ID on `Advice::Refused` retries,
+/// and backs off only on terminal/lookup failures.
 pub(crate) async fn remind_after_compaction(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -933,11 +1003,7 @@ pub(crate) async fn remind_after_compaction(
     stop_end_ms: i64,
     now: i64,
 ) {
-    if !state.is_mutation_authority()
-        || state
-            .commitments_compaction_backoff
-            .is_cooling_down(agent_id, now)
-    {
+    if !state.is_mutation_authority() {
         return;
     }
     let Ok((items, total)) = state
@@ -948,13 +1014,23 @@ pub(crate) async fn remind_after_compaction(
         return;
     };
     if items.is_empty() {
+        state.commitments_compaction_backoff.clear(agent_id);
         return;
     }
-    let recipient = recipient_for_agent(state, agent_id).await;
-    let Ok(Some(inbox)) = AgentInbox::of(state, &recipient).await else {
+    let Some((attempts, refused_turn)) =
         state
             .commitments_compaction_backoff
-            .defer(agent_id, now.saturating_add(COMPACTION_REMINDER_BACKOFF_MS));
+            .prepare(agent_id, stop_end_ms, now)
+    else {
+        return;
+    };
+    let recipient = recipient_for_agent(state, agent_id).await;
+    let Ok(Some(inbox)) = AgentInbox::of(state, &recipient).await else {
+        state.commitments_compaction_backoff.defer(
+            agent_id,
+            stop_end_ms,
+            now.saturating_add(COMPACTION_REMINDER_BACKOFF_MS),
+        );
         return;
     };
     let key = short_digest(&[
@@ -963,10 +1039,14 @@ pub(crate) async fn remind_after_compaction(
         conversation,
         &stop_end_ms.to_string(),
     ]);
+    let mut input_id = format!("commitment-compact-{key}");
+    if attempts > 0 {
+        input_id.push_str(&format!("-{}", attempts + 1));
+    }
     let message = InboxMessage {
         ids: InboxMessageIds {
-            interaction_id: format!("message.commitment-compact.{key}"),
-            input_id: format!("commitment-compact-{key}"),
+            interaction_id: format!("message.{input_id}"),
+            input_id,
         },
         title: "Open commitments after compaction".to_owned(),
         markdown: format_open_summary(&items, total, now),
@@ -974,7 +1054,7 @@ pub(crate) async fn remind_after_compaction(
         hearing: Hearing::NextStep,
         chat_notice: None,
     };
-    match inbox.advise(state, message, None).await {
+    match inbox.advise(state, message, refused_turn.as_ref()).await {
         Advice::Accepted | Advice::Unknown => {
             state.commitments_compaction_backoff.clear(agent_id);
             let _ = state
@@ -982,12 +1062,44 @@ pub(crate) async fn remind_after_compaction(
                 .mark_commitments_compaction_reminded(agent_id, stop_end_ms)
                 .await;
         }
-        Advice::Wait | Advice::WaitForChange | Advice::RetryTerminal | Advice::Refused(_) => {
-            state
-                .commitments_compaction_backoff
-                .defer(agent_id, now.saturating_add(COMPACTION_REMINDER_BACKOFF_MS));
+        Advice::Refused(turn_id) => {
+            state.commitments_compaction_backoff.record_refused(
+                agent_id,
+                stop_end_ms,
+                turn_id,
+                now,
+            );
+        }
+        Advice::Wait | Advice::WaitForChange => {}
+        Advice::RetryTerminal => {
+            state.commitments_compaction_backoff.defer(
+                agent_id,
+                stop_end_ms,
+                now.saturating_add(COMPACTION_REMINDER_BACKOFF_MS),
+            );
         }
     }
+}
+
+async fn is_unmanaged_terminal_agent_still_present(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    recipient: &ChildParent,
+) -> bool {
+    matches!(
+        recipient,
+        ChildParent::Agent {
+            session: Some(_),
+            ..
+        }
+    ) && state.store.agent(agent_id).await.ok().flatten().is_some()
+        && state
+            .store
+            .agent_runtime_selection(agent_id)
+            .await
+            .ok()
+            .flatten()
+            .is_none()
 }
 
 /// Processes due commitments up to `now` across keyset-paginated batches so
@@ -999,11 +1111,19 @@ pub(crate) async fn process_due_once(state: &ServiceState, now: i64) -> Option<i
         return Some(now.saturating_add(LOOK_AGAIN_MS));
     }
     let mut cursor: Option<(i64, i64, String)> = None;
-    let mut visited = 0usize;
+    let mut attempted = 0usize;
+    let mut pages = 0usize;
+    let mut made_progress = 0usize;
     let mut next_ms: Option<i64> = None;
     let mut hit_pass_cap = false;
+    let mut unavailable_agents: HashSet<AgentIdV1> = HashSet::new();
 
     loop {
+        if pages >= MAX_DUE_PAGES_PER_PASS {
+            hit_pass_cap = true;
+            break;
+        }
+        pages += 1;
         let after = cursor
             .as_ref()
             .map(|(due, created, id)| (*due, *created, id.as_str()));
@@ -1027,10 +1147,15 @@ pub(crate) async fn process_due_once(state: &ServiceState, now: i64) -> Option<i
                 commitment.created_at_ms,
                 commitment.commitment_id.clone(),
             ));
-            visited += 1;
             let Some(agent_id) = commitment.owner_agent_id.clone() else {
                 continue;
             };
+            if unavailable_agents.contains(&agent_id) {
+                let retry_at = now.saturating_add(LOOK_AGAIN_MS);
+                next_ms = Some(next_ms.map_or(retry_at, |existing| existing.min(retry_at)));
+                continue;
+            }
+            attempted += 1;
             let recipient = recipient_for_agent(state, &agent_id).await;
             let outcome = match AgentInbox::waking(state, &recipient).await {
                 Ok(Some(inbox)) => {
@@ -1049,11 +1174,18 @@ pub(crate) async fn process_due_once(state: &ServiceState, now: i64) -> Option<i
                         }
                     }
                 }
-                Ok(None) => Some(CommitmentWakeOutcomeV1::AgentGone),
+                Ok(None) => {
+                    if is_unmanaged_terminal_agent_still_present(state, &agent_id, &recipient).await
+                    {
+                        None
+                    } else {
+                        Some(CommitmentWakeOutcomeV1::AgentGone)
+                    }
+                }
                 Err(_) => None,
             };
             if let Some(outcome) = outcome {
-                let _ = state
+                match state
                     .store
                     .mark_commitment_woken(
                         &commitment.commitment_id,
@@ -1061,12 +1193,20 @@ pub(crate) async fn process_due_once(state: &ServiceState, now: i64) -> Option<i
                         now,
                         outcome,
                     )
-                    .await;
+                    .await
+                {
+                    Ok(_) => made_progress += 1,
+                    Err(_) => {
+                        let retry_at = now.saturating_add(LOOK_AGAIN_MS);
+                        next_ms = Some(next_ms.map_or(retry_at, |existing| existing.min(retry_at)));
+                    }
+                }
             } else {
+                unavailable_agents.insert(agent_id);
                 let retry_at = now.saturating_add(LOOK_AGAIN_MS);
                 next_ms = Some(next_ms.map_or(retry_at, |existing| existing.min(retry_at)));
             }
-            if visited >= MAX_DUE_ITEMS_PER_PASS {
+            if attempted >= MAX_DUE_ITEMS_PER_PASS {
                 hit_pass_cap = true;
                 break;
             }
@@ -1076,8 +1216,13 @@ pub(crate) async fn process_due_once(state: &ServiceState, now: i64) -> Option<i
         }
     }
     if hit_pass_cap {
-        let soon = now.saturating_add(MIN_WAIT_MS);
-        return Some(next_ms.map_or(soon, |existing| existing.min(soon)));
+        let wait = if made_progress > 0 {
+            MIN_WAIT_MS
+        } else {
+            LOOK_AGAIN_MS
+        };
+        let again = now.saturating_add(wait);
+        return Some(next_ms.map_or(again, |existing| existing.min(again)));
     }
     next_ms
 }

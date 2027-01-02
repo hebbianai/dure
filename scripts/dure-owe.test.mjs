@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { backendModuleCommand } from "../cli/lib/backend-module-commands.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { parseCommitmentDue } from "../cli/lib/due-time.mjs";
 import {
   formatCommitmentList,
@@ -45,6 +46,9 @@ describe("parseCommitmentDue", () => {
     });
     expect(parseCommitmentDue({ due: "2027-01-03T12:00+09:00" }, NOW)).toEqual({
       dueAtMs: Date.UTC(2027, 0, 3, 3, 0, 0),
+    });
+    expect(parseCommitmentDue({ due: "2027-01-03T12:00:00.123456Z" }, NOW)).toEqual({
+      dueAtMs: Date.UTC(2027, 0, 3, 12, 0, 0, 123),
     });
     expect(parseCommitmentDue({ in: "30m" }, NOW)).toEqual({
       dueAtMs: NOW + 30 * 60_000,
@@ -103,6 +107,7 @@ describe("parseCommitmentDue", () => {
 
       const springNow = Date.parse("2026-03-08T00:30:00-05:00");
       expect(parseCommitmentDue({ due: "2026-03-08 02:30" }, springNow).usage).toContain("--due");
+      expect(parseCommitmentDue({ due: "Mar 8 02:30" }, springNow).usage).toContain("--due");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -153,8 +158,14 @@ describe("parseOweCommand and module wiring", () => {
       commitmentId: "owe-1234",
       note: "Merged",
     });
+    expect(parseOweCommand("owe", ["done", "owe-1234", "--note", "--flag-like"])).toMatchObject({
+      action: "done",
+      commitmentId: "owe-1234",
+      note: "--flag-like",
+    });
     expect(() => parseOweCommand("owe", ["add", "--due", "09:00", "missing to"])).toThrow(/--to/);
     expect(() => parseOweCommand("owe", ["list", "--by", "--json"])).toThrow(/--by needs a value/);
+    expect(() => parseOweCommand("owe", ["show", "   "])).toThrow(/commitment ID/);
     expect(() => parseOweCommand("owe", ["unknown"])).toThrow(/Unknown subcommand/);
     expect(() => parseOweCommand("owe", ["list", "--status", "bogus"])).toThrow(/--status/);
   });
@@ -271,10 +282,9 @@ describe("runOweCommand", () => {
   it("explains clearly when an older backend lacks commitments.v1", async () => {
     const h = makeHarness({
       handler: () => {
-        const error = new Error("missing capability");
-        error.code = "backend_transport_capability_missing";
-        error.details = { capability: "commitments.v1" };
-        throw error;
+        throw new BackendTransportError("backend_transport_capability_missing", {
+          details: { capability: "commitments.v1" },
+        });
       },
     });
     expect(await h.run(["list"])).toBe(2);

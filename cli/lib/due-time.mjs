@@ -27,11 +27,12 @@ const MONTHS = Object.freeze({
  * `allowCompound` is true, combinations like `1h30m` or `2d4h`.
  */
 function parseDurationMs(raw, { allowCompound = false } = {}) {
-  const text = raw.trim().toLowerCase();
+  const trimmed = raw.trim();
   if (!allowCompound) {
-    const parts = /^([1-9][0-9]*)([smhd])$/u.exec(text);
+    const parts = /^([1-9][0-9]*)([smhd])$/u.exec(trimmed);
     return parts ? Number(parts[1]) * UNIT_MS[parts[2]] : null;
   }
+  const text = trimmed.toLowerCase();
   if (!/^(?:[1-9][0-9]*[smhd])+$/u.test(text)) return null;
   let total = 0;
   const seen = new Set();
@@ -105,7 +106,7 @@ function isValidCalendarDate(year, month, day) {
 }
 
 function parseIsoWithZone(text) {
-  const match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})[tT ]([01][0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9])(?:\.([0-9]{1,3}))?)?(?:[zZ]|([+-])([01][0-9]|2[0-3]):?([0-5][0-9]))$/u.exec(
+  const match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})[tT ]([01][0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9])(?:\.([0-9]{1,9}))?)?(?:[zZ]|([+-])([01][0-9]|2[0-3]):?([0-5][0-9]))$/u.exec(
     text,
   );
   if (!match) return null;
@@ -150,8 +151,16 @@ function parseMonthDayTime(text, now) {
     return buildValidatedLocalMs(explicitYear, monthIndex, day, hour, minute, second, now);
   }
   const currentYear = new Date(now).getFullYear();
+  if (!isValidCalendarDate(currentYear, monthIndex + 1, day)) return null;
   const thisYear = buildValidatedLocalMs(currentYear, monthIndex, day, hour, minute, second, now);
-  if (thisYear !== null && thisYear > now) return thisYear;
+  if (thisYear === null) {
+    // Valid calendar date this year, so null indicates a nonexistent spring-forward DST hour.
+    // Do not silently push it a full year ahead if that day has not already passed.
+    const endOfDayThisYear = new Date(currentYear, monthIndex, day, 23, 59, 59, 999).getTime();
+    if (endOfDayThisYear > now) return null;
+  } else if (thisYear > now) {
+    return thisYear;
+  }
   return buildValidatedLocalMs(currentYear + 1, monthIndex, day, hour, minute, second, now);
 }
 
