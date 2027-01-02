@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 	isAgentPaneSeen: vi.fn(() => false),
 	notifyPrefs: vi.fn(),
 	systemNotify: vi.fn(async () => ({ accepted: true })),
+	systemWithdraw: vi.fn(async () => undefined),
 }));
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -15,6 +16,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 vi.mock("@/lib/settings/notify", () => ({
 	notifyPrefs: mocks.notifyPrefs,
 	systemNotify: mocks.systemNotify,
+	systemWithdraw: mocks.systemWithdraw,
 }));
 vi.mock("@/lib/workspace/layout/agentPaneLocations", async (original) => ({
 	...(await original<typeof import("@/lib/workspace/layout/agentPaneLocations")>()),
@@ -1285,4 +1287,124 @@ it("tells the person once, only when a worker's lead left its request open for a
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
 	await vi.advanceTimersByTimeAsync(120_000);
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+});
+
+it("withdraws an agent's desktop alert once its approval settles, and keeps it while disconnected (#5689)", async () => {
+	let snapshot = working;
+	const { client, connections } = fakeClient(() => snapshot);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	onTestFinished(() => {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	});
+	await flushMicrotasks();
+
+	snapshot = {
+		...working,
+		revision: "2",
+		observedThroughOutputSeq: "12",
+		activity: "waiting",
+		attention: "approval_required",
+		attentionId: "approval-1",
+		source: "provider_event",
+	};
+	connections[0].emit(snapshot);
+	await flushMicrotasks();
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	const eventId = `hmux:${agent.sessionId}:${working.terminalEpoch}:attention:approval-1`;
+	expect(mocks.systemNotify).toHaveBeenLastCalledWith(
+		expect.any(String),
+		expect.any(String),
+		expect.objectContaining({ eventId }),
+	);
+	expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+
+	// Disconnecting leaves state unknown: the alert stays.
+	connections[0].disconnect();
+	await flushMicrotasks();
+	expect(useAgentAttention.getState().displayStates[agent.id]).toBe("unknown");
+	expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+
+	// Reconnecting with the approval answered withdraws the exact alert.
+	snapshot = {
+		...working,
+		revision: "3",
+		observedThroughOutputSeq: "13",
+		activity: "working",
+		attention: "none",
+		source: "provider_event",
+	};
+	await vi.advanceTimersByTimeAsync(1_000);
+	await flushMicrotasks();
+	expect(mocks.systemWithdraw).toHaveBeenCalledTimes(1);
+	expect(mocks.systemWithdraw).toHaveBeenCalledWith([eventId]);
+});
+
+it("keeps a failed turn's alert while the agent rests after failure, and withdraws it once resumed (#5689)", async () => {
+	const { client, connections } = fakeClient(() => working);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	onTestFinished(() => {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	});
+	await flushMicrotasks();
+
+	connections[0].emit({
+		...working,
+		revision: "2",
+		observedThroughOutputSeq: "12",
+		activity: "waiting",
+		attention: "error",
+		attentionId: "err-1",
+		source: "provider_event",
+	});
+	await flushMicrotasks();
+	const eventId = `hmux:${agent.sessionId}:${working.terminalEpoch}:attention:err-1`;
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+
+	// Real order: Host streams lifecycle "exited" BEFORE async readRestingAgents
+	// records restingSince/restingAfterFailure. The failure alert must stay
+	// across the brief "exited" flash and after restingAfterFailure lands.
+	connections[0].emit({
+		...working,
+		revision: "3",
+		observedThroughOutputSeq: "13",
+		lifecycle: "exited",
+		activity: "waiting",
+		attention: "none",
+		source: "process_lifecycle",
+	});
+	await flushMicrotasks();
+	expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+
+	useAgentAttention.setState({
+		restingSince: { [agent.id]: Date.now() },
+		restingAfterFailure: { [agent.id]: true },
+	});
+	await flushMicrotasks();
+	expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+
+	// Resuming clears restingAfterFailure and starts working: the failure alert withdraws.
+	useAgentAttention.setState({
+		restingSince: {},
+		restingAfterFailure: {},
+	});
+	connections[0].emit({
+		...working,
+		revision: "4",
+		observedThroughOutputSeq: "14",
+		lifecycle: "running",
+		activity: "working",
+		attention: "none",
+		source: "provider_event",
+	});
+	await flushMicrotasks();
+	expect(mocks.systemWithdraw).toHaveBeenCalledTimes(1);
+	expect(mocks.systemWithdraw).toHaveBeenCalledWith([eventId]);
 });

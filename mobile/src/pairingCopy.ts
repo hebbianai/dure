@@ -20,13 +20,31 @@ const ERRORS: Readonly<Record<string, string>> = {
   // This phone's secure store did not keep the pairing key. The store's own
   // sentence and status stay behind the code.
   identity_not_kept: "pairing.error.keyNotSaved",
-  pairing_not_a_code: "pairing.error.notCode",
 };
 
-/** The sentence, and the code on a line of its own. */
+/** The next step for an unusable pairing code, shown without a bare error code. */
+const OFFER_ERRORS = new Map([
+  ["hub_offer_not_an_offer", "pairing.error.offerNotCode"],
+  ["pairing_not_a_code", "pairing.error.offerNotCode"],
+  ["hub_offer_newer_version", "pairing.error.offerNewerVersion"],
+  ["hub_offer_malformed", "pairing.error.offerUnreadable"],
+]);
+
 function worded(error: CommandError): Notice {
+  const offer = OFFER_ERRORS.get(error.code);
+  if (offer !== undefined) return { title: t(offer) };
   const copy = ERRORS[error.code];
-  return { title: copy === undefined ? error.message : t(copy), detail: error.code };
+  if (copy !== undefined) return { title: t(copy), detail: error.code };
+  if (error.code === "hub_offer" || error.code.startsWith("hub_offer_")) {
+    return { title: t("pairing.error.offerUnreadable") };
+  }
+  return { title: error.message, detail: error.code };
+}
+
+/** Preview only decodes the code, even when a newer backend names a failure differently. */
+export function describeOfferError(error: unknown): Notice {
+  if (!isCommandError(error)) return { title: String(error) };
+  return { title: t(OFFER_ERRORS.get(error.code) ?? "pairing.error.offerUnreadable") };
 }
 
 export function describePairingError(error: unknown): Notice {

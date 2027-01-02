@@ -25,75 +25,28 @@ use crate::catalog::{read_exact_or_end, refusal_in, CatalogError, ReadEnd, LENGT
 /// the statement "the box must be new enough to have the reader".
 pub const GATEWAY_REQUEST_VERSION_SOURCE_CONTROL: u16 = 8;
 
-/// The version that carries *which* answer to compute.
-///
-/// A box that admits this one answers all three tabs. A box that does not is
-/// not broken — it is a box whose `hmux` predates the commits and pull-request
-/// readers, and it still answers the changes tab at version 8. Which is why
-/// [`request`] picks the version from the want rather than always sending the
-/// newer one: sending 9 for the changes tab would turn every box in the field
-/// from "answers one tab" into "answers nothing".
-pub const GATEWAY_REQUEST_VERSION_SOURCE_CONTROL_WANT: u16 = 9;
-
-/// Which tab is asking.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Want {
-    #[default]
-    Changes,
-    Commits,
-    PullRequest,
-}
-
-impl Want {
-    fn wire(self) -> Option<&'static str> {
-        match self {
-            // The changes tab has an older way to ask, and it is the one every
-            // box already serves. Asking it the new way buys nothing and costs
-            // every box that has not been updated.
-            Self::Changes => None,
-            Self::Commits => Some("commits"),
-            Self::PullRequest => Some("pull_request"),
-        }
-    }
-}
-
 /// The answer-document version this build understands.
 pub const SUPPORTED_SOURCE_CONTROL_VERSION: u16 = 1;
 
 /// The framed document that asks for one session's source-control status.
 ///
-/// Three identifiers and, for the two newer tabs, a closed choice of which
-/// answer to compute. There is deliberately no path, no revision and no
-/// argument field: the box resolves the directory from its own Host state, and
-/// any of those would turn a directory read into a command channel.
-///
-/// The version comes from the want, not from this build's ceiling. Version 8
-/// is the shape every box in the field serves, and the changes tab still sends
-/// exactly it — byte for byte — so updating the phone never stops an
-/// un-updated box from answering the tab it always answered.
+/// The box resolves the directory from its own session state.
 #[must_use]
-pub fn request(request_id: &str, session_id: &str, workspace_id: &str, want: Want) -> Vec<u8> {
-    let mut question = serde_json::json!({
+pub fn request(request_id: &str, session_id: &str, workspace_id: &str) -> Vec<u8> {
+    let question = serde_json::json!({
         "request_id": request_id,
         "session_id": session_id,
         "workspace_id": workspace_id,
     });
-    let version = match want.wire() {
-        Some(wire) => {
-            question["want"] = serde_json::Value::String(wire.to_string());
-            GATEWAY_REQUEST_VERSION_SOURCE_CONTROL_WANT
-        }
-        None => GATEWAY_REQUEST_VERSION_SOURCE_CONTROL,
-    };
     let payload = serde_json::json!({
-        "gateway_request_version": version,
+        "gateway_request_version": GATEWAY_REQUEST_VERSION_SOURCE_CONTROL,
         "request": { "source_control_status": question }
     })
     .to_string();
     let mut framed = Vec::with_capacity(LENGTH_PREFIX_BYTES + payload.len());
     framed.extend_from_slice(
         &u32::try_from(payload.len())
-            .expect("three bounded identifiers and one closed word are far below u32::MAX")
+            .expect("three bounded identifiers are far below u32::MAX")
             .to_be_bytes(),
     );
     framed.extend_from_slice(payload.as_bytes());
@@ -258,68 +211,9 @@ pub struct SourceControlSnapshot {
     pub files: Vec<SourceControlFile>,
     #[serde(default)]
     pub truncated: bool,
-    /// The box actually read the file list. Absent from a version-8 answer,
-    /// where it was always true — the file list was the only thing v8 could
-    /// be asked for. See [`SourceControlBody`] for why absent is not false
-    /// everywhere else.
+    /// Older boxes can omit this flag.
     #[serde(default)]
     pub files_read: bool,
-    /// Absent means this tab did not ask. An older box sends neither key, and
-    /// the screen says so rather than drawing an empty list as "none".
-    #[serde(default)]
-    pub commits: Option<SourceControlCommits>,
-    #[serde(default)]
-    pub review: Option<SourceControlReview>,
-}
-
-/// What the commits tab got.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SourceControlCommits {
-    Read {
-        #[serde(default)]
-        commits: Vec<SourceControlCommitRow>,
-        #[serde(default)]
-        truncated: bool,
-    },
-    Unavailable {
-        reason: String,
-    },
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-pub struct SourceControlCommitRow {
-    pub short_sha: String,
-    #[serde(default)]
-    pub subject: String,
-    #[serde(default)]
-    pub author: String,
-    #[serde(default)]
-    pub when: String,
-}
-
-/// What the pull-request tab got.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SourceControlReview {
-    Open {
-        number: u64,
-        #[serde(default)]
-        title: String,
-        #[serde(default)]
-        state: String,
-        #[serde(default)]
-        url: String,
-        #[serde(default)]
-        is_draft: bool,
-        #[serde(default)]
-        base_ref: String,
-    },
-    /// Asked, and there is none yet — the state the create button exists for.
-    None,
-    Unavailable {
-        reason: String,
-    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -401,15 +295,6 @@ impl SourceControlError {
 /// A second document is malformed rather than ignored: this question has one
 /// answer, and a stream that carries two is not the protocol this build is
 /// speaking.
-///
-/// There is no downgrade retry *here*, and there does not need to be. The
-/// older way to ask exists only for the changes tab, and [`request`] already
-/// sends exactly it for that want — so a box that refuses version 9 is a box
-/// being asked for commits or a review, which it genuinely cannot answer.
-/// [`SourceControlError::Unsupported`] is the honest end of that road: the fix
-/// is on that box, and the screen says so. Retrying at version 8 would fetch
-/// the changed files and draw them under a heading that asked for something
-/// else.
 pub fn read<R: Read>(
     source: &mut R,
     maximum: usize,
@@ -494,7 +379,7 @@ mod tests {
     /// rather than a dangerous one, which is still worth catching here.
     #[test]
     fn the_request_carries_three_identifiers_and_no_path() {
-        let bytes = request("r-1", "s-1", "w-1", Want::Changes);
+        let bytes = request("r-1", "s-1", "w-1");
         let payload = String::from_utf8(bytes[LENGTH_PREFIX_BYTES..].to_vec()).expect("utf8");
 
         assert!(payload.contains(r#""gateway_request_version":8"#));
@@ -503,60 +388,17 @@ mod tests {
         assert!(!payload.contains("args"));
     }
 
-    /// The changes tab keeps speaking the version every box already serves.
-    ///
-    /// This is the assertion that stops a phone update from turning every
-    /// un-updated box from "answers one tab" into "answers nothing": there IS
-    /// an older way to ask this one, it returns the same answer, and asking the
-    /// new way buys nothing.
     #[test]
     fn the_changes_tab_still_asks_the_way_every_box_already_answers() {
-        let bytes = request("r-1", "s-1", "w-1", Want::Changes);
+        let bytes = request("r-1", "s-1", "w-1");
         let payload = String::from_utf8(bytes[LENGTH_PREFIX_BYTES..].to_vec()).expect("utf8");
 
         assert!(payload.contains(r#""gateway_request_version":8"#));
         assert!(!payload.contains("want"));
     }
 
-    /// The two newer tabs name what they want, at the version that carries it.
     #[test]
-    fn the_newer_tabs_name_their_question_at_their_own_version() {
-        for (want, wire) in [
-            (Want::Commits, "commits"),
-            (Want::PullRequest, "pull_request"),
-        ] {
-            let bytes = request("r-1", "s-1", "w-1", want);
-            let payload = String::from_utf8(bytes[LENGTH_PREFIX_BYTES..].to_vec()).expect("utf8");
-
-            assert!(payload.contains(r#""gateway_request_version":9"#), "{wire}");
-            assert!(payload.contains(&format!(r#""want":"{wire}""#)), "{wire}");
-            // Still no way to name a directory or an argument.
-            assert!(!payload.contains("path"), "{wire}");
-            assert!(!payload.contains("args"), "{wire}");
-        }
-    }
-
-    /// An answer that carries commits reaches the caller as commits, and an
-    /// answer that carries none of the new keys — every box in the field today
-    /// — still parses.
-    #[test]
-    fn the_new_answers_are_read_and_an_old_box_still_parses() {
-        let with_commits = framed(
-            r#"{"gateway_source_control_version":1,"request_id":"r-1","session_id":"s-1","workspace_id":"w-1","kind":"read","vcs":"git","root":"/repo","branch":"fix/payment-retry","comparison":"none","files":[],"truncated":false,"files_read":false,"commits":{"kind":"read","commits":[{"short_sha":"1fb0321","subject":"size the guard","author":"kattpish","when":"2 hours ago"}],"truncated":false}}"#,
-        );
-        let SourceControlBody::Read(snapshot) = read(&mut with_commits.as_slice(), 1 << 20)
-            .expect("read")
-            .body
-        else {
-            panic!("a read answer");
-        };
-        assert!(!snapshot.files_read);
-        let Some(SourceControlCommits::Read { commits, .. }) = snapshot.commits else {
-            panic!("the commits tab must carry commits");
-        };
-        assert_eq!(commits[0].short_sha, "1fb0321");
-
-        // The shape every box in the field sends today.
+    fn an_old_box_still_parses() {
         let old_box = framed(
             r#"{"gateway_source_control_version":1,"request_id":"r-1","session_id":"s-1","workspace_id":"w-1","kind":"read","vcs":"git","root":"/repo","comparison":"merge_base","files":[],"truncated":false}"#,
         );
@@ -565,39 +407,10 @@ mod tests {
         else {
             panic!("a read answer");
         };
-        assert!(snapshot.commits.is_none());
-        assert!(snapshot.review.is_none());
-    }
-
-    /// "No review yet" is the state the create button exists for, and it must
-    /// not arrive looking like a failure.
-    #[test]
-    fn a_branch_with_no_review_is_told_apart_from_a_review_that_could_not_be_read() {
-        let none = framed(
-            r#"{"gateway_source_control_version":1,"request_id":"r-1","session_id":"s-1","workspace_id":"w-1","kind":"read","vcs":"git","root":"/repo","comparison":"none","files":[],"truncated":false,"review":{"kind":"none"}}"#,
-        );
-        let unavailable = framed(
-            r#"{"gateway_source_control_version":1,"request_id":"r-1","session_id":"s-1","workspace_id":"w-1","kind":"read","vcs":"git","root":"/repo","comparison":"none","files":[],"truncated":false,"review":{"kind":"unavailable","reason":"not_authenticated"}}"#,
-        );
-
-        let body = read(&mut none.as_slice(), 1 << 20).expect("read").body;
-        let SourceControlBody::Read(snapshot) = body else {
-            panic!("a read answer");
-        };
-        assert_eq!(snapshot.review, Some(SourceControlReview::None));
-
-        let body = read(&mut unavailable.as_slice(), 1 << 20)
-            .expect("read")
-            .body;
-        let SourceControlBody::Read(snapshot) = body else {
-            panic!("a read answer");
-        };
-        assert_eq!(
-            snapshot.review,
-            Some(SourceControlReview::Unavailable {
-                reason: "not_authenticated".to_string()
-            })
-        );
+        assert_eq!(snapshot.comparison, "merge_base");
+        assert_eq!(snapshot.branch, None);
+        assert!(!snapshot.files_read);
+        assert!(snapshot.files.is_empty());
     }
 
     #[test]

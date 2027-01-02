@@ -3,6 +3,7 @@
 // and words of the lists the flows show.
 import type {
 	TeamCreateDraft,
+	TeamFlowsSnapshot,
 	TeamHostedWorkspace,
 	TeamJoinProgress,
 	TeamMember,
@@ -10,7 +11,8 @@ import type {
 	TeamWaitingJoin,
 	TeamWorkspace,
 } from "@/lib/team/flows/flowsModel";
-import type { TeamListedConversation } from "@/lib/team/teamModel";
+import { organizationControls } from "@/lib/team/grantedControls";
+import type { ConversationKey, TeamChannelsSnapshot, TeamListedConversation } from "@/lib/team/teamModel";
 
 /** The most conversations one invite brings someone into
  * (`MAX_INVITE_CONVERSATIONS` in the core's join). */
@@ -63,6 +65,43 @@ export function inviteChannels(
 		.sort((a, b) =>
 			(a.conversation.name ?? "").localeCompare(b.conversation.name ?? ""),
 		);
+}
+
+/** Agent questions are for workspaces this app founded and still hosts,
+ * with a current membership log that agrees with the host. */
+export function ownedAgentWorkspace(
+	flows: TeamFlowsSnapshot,
+	channels: TeamChannelsSnapshot,
+	organization: string,
+) {
+	const workspace = flows.workspaces.find((each) => each.id === organization);
+	const here = flows.hosted.find((each) => each.id === organization);
+	const team = channels.organizations.find((each) => each.id === organization);
+	if (!here?.created || here.state !== "active" || !workspace?.manages || workspace.role !== "owner" ||
+		!team?.owner || team.personal || team.memoryBroken || team.membershipConflict ||
+		team.peopleOutOfDate || team.restored || team.leftOut || team.unchecked) return;
+	return workspace;
+}
+
+/** The ordinary workspace menu handles invites that would share anything else. */
+export function agentInviteTarget(
+	flows: TeamFlowsSnapshot,
+	channels: TeamChannelsSnapshot,
+	organization: string,
+	key: ConversationKey | undefined,
+	agentName: string,
+) {
+	const workspace = ownedAgentWorkspace(flows, channels, organization);
+	const grants = organizationControls(channels.organizations.find((each) => each.id === organization)?.granted ?? []);
+	const listed = channels.conversations.get(organization) ?? [];
+	const channel = listed.length === 1 && inviteChannels(listed)[0];
+	const empty = channel && !channel.placeNotice && channel.conversation.visibility === "private" &&
+		channel.conversation.name === agentName && channel.conversation.lastSeq === 0;
+	const ready = workspace?.members.length === 1 && workspace.members[0].you && grants.createChannel &&
+		grants.invite && !flows.invites.get(organization)?.length && !flows.waiting.get(organization)?.length &&
+		(listed.length === 0 || empty);
+	const target = ready && empty && channel.key === key ? channel.conversation.id : undefined;
+	return { ready, target };
 }
 
 /** Joins ready to admit first, then the ones still answering, each by the

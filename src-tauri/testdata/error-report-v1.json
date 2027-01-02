@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "kind": "dure.error-report",
+  "createdAt": "2027-01-02T00:01:00.000Z",
+  "app": {
+    "frontendBuildId": "0.0.1+sample",
+    "channel": "sample"
+  },
+  "incident": {
+    "fingerprint": "error-v1-11c98e98473889f9",
+    "boundary": "app",
+    "surface": "main",
+    "occurredAt": "2027-01-02T00:00:00.000Z",
+    "error": {
+      "name": "SampleError",
+      "message": "sample failure",
+      "stack": "SampleError: sample failure\n at Sample (src/Sample.tsx:1:2)"
+    },
+    "componentStack": "\n at Sample (src/Sample.tsx:1:2)"
+  },
+  "diagnostics": [
+    {
+      "kind": "backend_loop",
+      "code": "sample_loop",
+      "reference": "sample/src/loop.rs:12"
+    },
+    {
+      "kind": "backend_receipt",
+      "code": "sample_receipt",
+      "reference": "receipt-1"
+    },
+    {
+      "kind": "backend_version",
+      "code": "0.0.1",
+      "reference": "build-1"
+    },
+    {
+      "kind": "hmux_connection",
+      "code": "sample_connection",
+      "reference": "connection-1"
+    },
+    {
+      "kind": "render",
+      "code": "sample_render",
+      "reference": "render-1"
+    }
+  ],
+  "reproduction": {
+    "notes": "sample notes"
+  },
+  "privacy": {
+    "redactionVersion": 1,
+    "redactionMarker": "[redacted]",
+    "excludedByDefault": [
+      "terminal_scrollback",
+      "prompts",
+      "credentials",
+      "environment_values",
+      "absolute_paths",
+      "attachments"
+    ]
+  }
+}

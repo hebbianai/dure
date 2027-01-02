@@ -770,13 +770,11 @@ export const hubRemoteGitStatus = (
 	boxId: string,
 	sessionId: string,
 	workspaceId: string,
-	want: "changes" | "commits" | "pull_request" | "branches" | "reviewers" | undefined,
 ) =>
 	invoke<RemoteGitStatus>("hub_remote_git_status", {
 		boxId,
 		sessionId,
 		workspaceId,
-		want: want ?? null,
 	});
 
 export const hubGitStatusResult = (

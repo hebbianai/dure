@@ -15,7 +15,7 @@ const OFFER = { offer: true, withdraw: false, status: undefined };
 
 /** Ruled on #1682: a trial's keys are never brought along. */
 const WONT_MOVE =
-  "Workspaces made in the trial won't move to the version that keeps its keys in the protected keychain. Don't keep anything in them that has to last.";
+  "When Dure starts using the protected keychain, it stops hosting earlier trial workspaces. Create a new workspace and invite its members again. Don't keep anything in the trial that has to last.";
 
 const offeredText = (on) => `Team chat is now offered on this Mac, for an internal trial. It isn't a released feature.
 

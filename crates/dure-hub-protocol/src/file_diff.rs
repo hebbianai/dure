@@ -17,9 +17,7 @@
 //! **출처**다: 답하는 쪽이 먼저 자기 변경 목록을 읽고, 그 목록에 없는 경로는
 //! 거절한다. 폰은 고르기만 하고, 무엇을 고를 수 있는지는 저장소가 정한다.
 //!
-//! `commit` 도 같은 규칙이다. 커밋 목록이 준 짧은 sha 를 그대로 돌려보내고,
-//! 답하는 쪽은 그것이 16진수인지 확인한 뒤에야 argv 로 만든다 — 16진수는
-//! 플래그가 될 수 없고 경로가 될 수도 없다.
+//! The reader validates an optional commit ID as hexadecimal before passing it to Git.
 
 use crate::frame::{self, FrameError};
 use crate::versioned::{Document, DocumentError};
@@ -67,8 +65,7 @@ pub struct HubFileDiffResult {
     /// 이진 파일인가. 참이면 `patch` 는 없고, 그것은 실패가 아니다.
     #[serde(default)]
     pub binary: bool,
-    /// 더해진/지워진 줄. 목록이 이미 말했지만, 이 화면은 목록 없이도 열릴 수
-    /// 있다(커밋 상세에서 온 경우). 모르면 없다 — 0 이 아니다.
+    /// Unknown line counts stay absent so the phone can distinguish them from zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

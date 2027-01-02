@@ -113,10 +113,11 @@ const sameProfiles = (one: ReadonlySet<string>, other: ReadonlySet<string>) =>
 	one.size === other.size && [...one].every((profile) => other.has(profile));
 
 /** Keeps this window's list on the app's backends and current, while the
- * window is seen. Work, the rail, the badge, the menu and quick message
- * share both the backend catalog and the single watch per backend. */
-export function watchDirectConversations(): () => void {
-	return directConversations().watch();
+ * window is seen (or while hidden when `background` is set). Work, the rail,
+ * the badge, the menu, quick message and alert withdrawal share both the
+ * backend catalog and the single watch per backend. */
+export function watchDirectConversations(options?: { background?: boolean }): () => void {
+	return directConversations().watch(options);
 }
 
 /** The list, kept current while whoever calls this is on the screen. */

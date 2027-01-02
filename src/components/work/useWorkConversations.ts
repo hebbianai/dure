@@ -14,6 +14,8 @@ import {
 } from "@/lib/agents/chat/conversationPresentationState";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import type { TeamUnread } from "@/lib/team/teamUnread";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
 import {
 	type ListAgent,
@@ -24,6 +26,7 @@ import {
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { teammateQuestionsByRow } from "@/lib/work/unreadAsCounted";
 import { unlistedChatWaits, waitingStarts } from "@/lib/work/workNeedsPerson";
 import { workListAgents } from "@/lib/work/workListAgents";
 import { useWorkListChoices } from "@/lib/work/workListStore";
@@ -57,6 +60,7 @@ let baseCache:
 			starts: unknown;
 			waits: unknown;
 			unlistedWaits: ReadonlySet<string>;
+			teammateQuestions?: TeamUnread["teammateQuestions"];
 			result: WorkBaseList;
 	  }
 	| undefined;
@@ -131,6 +135,7 @@ export function useWorkConversations() {
 	const opening = useWorkConversationStore((state) => state.opening);
 	const starts = useFailedStarts((state) => state.starts);
 	const waits = useFailedStarts((state) => state.waits);
+	const teammateQuestions = useTeamUnread((state) => state.teammateQuestions);
 	const unlistedWaits = useSyncExternalStore(
 		subscribeUnlistedWaits,
 		readUnlistedWaits,
@@ -150,6 +155,7 @@ export function useWorkConversations() {
 			baseCache.startedKey === startedKey &&
 			baseCache.starts === starts &&
 			baseCache.waits === waits &&
+			baseCache.teammateQuestions === teammateQuestions &&
 			baseCache.unlistedWaits === unlistedWaits
 		) {
 			return baseCache.result;
@@ -161,6 +167,7 @@ export function useWorkConversations() {
 			waitingStarts({ starts, waits }, direct.rows, agents),
 			starts,
 			unlistedWaits,
+			teammateQuestionsByRow(teammateQuestions),
 		);
 		baseCache = {
 			agents,
@@ -175,10 +182,11 @@ export function useWorkConversations() {
 			starts,
 			waits,
 			unlistedWaits,
+			teammateQuestions,
 			result,
 		};
 		return result;
-	}, [agents, pins, relations, needsPerson, displayStates, restingSince, activityTimes, direct.rows, startedKey, starts, waits, unlistedWaits]);
+	}, [agents, pins, relations, needsPerson, displayStates, restingSince, activityTimes, direct.rows, startedKey, starts, waits, unlistedWaits, teammateQuestions]);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);

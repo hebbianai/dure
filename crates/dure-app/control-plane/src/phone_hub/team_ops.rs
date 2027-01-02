@@ -17,19 +17,23 @@ use dure_team::identity::{Attestation, PublicKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{HomeState, Hosting, Versioned, hosted, parse, storage_failure};
+use super::{
+    Choice, HomeState, Hosting, PhoneHubService, Versioned, hosted, parse, storage_failure,
+    switch_not_kept,
+};
 use crate::BackendDispatchError;
-use crate::team::{Listed, SignedCommand, State, TeamHostError};
+use crate::team::{self, Listed, SignedCommand, State, TeamHost, TeamHostError};
 
 pub(super) const CREATE: &str = "phone_hub.team_create";
 pub(super) const SEAL: &str = "phone_hub.team_seal";
 pub(super) const LIST: &str = "phone_hub.team_list";
+pub(super) const PROTECT: &str = "phone_hub.team_protect";
 pub(super) const FREEZE: &str = "phone_hub.team_freeze";
 pub(super) const UNFREEZE: &str = "phone_hub.team_unfreeze";
 pub(super) const DELETE: &str = "phone_hub.team_delete";
 
 /// The host operations on team organizations.
-pub(super) const OPERATIONS: [&str; 6] = [CREATE, SEAL, LIST, FREEZE, UNFREEZE, DELETE];
+pub(super) const OPERATIONS: [&str; 7] = [CREATE, SEAL, LIST, PROTECT, FREEZE, UNFREEZE, DELETE];
 
 /// How members reach this host, while the hub gives them a way.
 pub(super) fn route(state: &HomeState) -> Option<Route> {
@@ -46,13 +50,31 @@ pub(super) fn route(state: &HomeState) -> Option<Route> {
 
 pub(super) async fn dispatch(
     hosting: &mut Hosting,
+    service: &PhoneHubService,
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    if operation == PROTECT {
+        return protect(hosting, service, parse(body)?).await;
+    }
     // What gives waits for the switch; what takes away never does (D0 6).
     if [CREATE, SEAL, UNFREEZE].contains(&operation) && !hosting.switch.on() {
         return Err(BackendDispatchError::from("team_link_off"));
     }
+    // The backend can change between the desktop's status and its next
+    // call. Check which host it meant here, under the same lock. Older
+    // callers may manage either host, but can only found in the trial.
+    let mut request = body.clone();
+    let required = match request.as_object_mut().and_then(|o| o.remove("protected")) {
+        Some(Value::Bool(protected)) => Some(protected),
+        Some(_) => return Err(BackendDispatchError::from("phone_hub_request_invalid")),
+        None if operation == CREATE => Some(false),
+        None => None,
+    };
+    if required.is_some_and(|protected| protected != hosting.team.protected()) {
+        return Err(BackendDispatchError::from("phone_hub_request_invalid"));
+    }
+    let body = &request;
     match operation {
         CREATE => create(hosting, parse(body)?).await,
         SEAL => {
@@ -72,7 +94,7 @@ pub(super) async fn dispatch(
             Ok(replied(unfrozen.map_err(team_error)?))
         }
         LIST => {
-            parse::<ListRequest>(body)?;
+            super::expect_schema(body)?;
             let listed = hosting.team.list().await.map_err(team_error)?;
             let failed = hosting.team_faults.organizations();
             let organizations: Vec<Value> = listed
@@ -89,6 +111,50 @@ pub(super) async fn dispatch(
         }
         _ => Err(BackendDispatchError::from("phone_hub_operation_unknown")),
     }
+}
+
+/// Retire the trial host, including any connections already admitted. The
+/// hub holds its lock throughout. On a storage failure the old host stays
+/// closed, and another call can finish the switch. Repeated calls leave
+/// the new host's members connected.
+async fn protect(
+    hosting: &mut Hosting,
+    service: &PhoneHubService,
+    request: ProtectRequest,
+) -> Result<Value, BackendDispatchError> {
+    if hosting.switch.offered.is_none() {
+        return Err(BackendDispatchError::from("team_link_not_offered"));
+    }
+    if hosting.team.needs_protection() || hosting.switch.choice == Choice::Trial {
+        hosting.stop_team_link().await;
+        hosting.team.close().await;
+        // Persist the protected choice first. A stop before the directory
+        // is made must leave an older host off and a current one unable
+        // to serve the trial stores.
+        if hosting.switch.choice == Choice::Trial {
+            service
+                .switch
+                .choose(&hosting.lock, Choice::Protected)
+                .map_err(switch_not_kept)?;
+            hosting.switch.choice = Choice::Protected;
+        }
+        let home = service.team.protect().map_err(storage_failure)?;
+        let host = TeamHost::open(home, &hosting.lock, team::system_clock());
+        hosting.team = std::sync::Arc::new(host);
+    }
+    let names = if request.list_trial {
+        let trial = service.team.clone();
+        tokio::task::spawn_blocking(move || trial.trial_names())
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let organizations: Vec<Value> = names
+        .into_iter()
+        .map(|(id, name)| json!({ "organizationId": id, "name": name }))
+        .collect();
+    Ok(json!({ "schemaVersion": 1, "organizations": organizations }))
 }
 
 /// Founds an organization unsealed, with the team's name at the relay made
@@ -239,8 +305,11 @@ struct FreezeRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ListRequest {
+struct ProtectRequest {
     schema_version: u16,
+    /// Only Settings asks for names. A status refresh reads no trial store.
+    #[serde(default)]
+    list_trial: bool,
 }
 
 #[derive(Deserialize)]
@@ -262,7 +331,7 @@ impl Versioned for SignedRequest {
     }
 }
 
-impl Versioned for ListRequest {
+impl Versioned for ProtectRequest {
     fn schema_version(&self) -> u16 {
         self.schema_version
     }

@@ -152,7 +152,13 @@ A release with the profile does this in its `build` job:
   entitlements and identity. The bundle must start and get its access group, and
   must be refused a group it doesn't hold. The same bundle without the profile
   must be stopped at launch, and an ad-hoc copy must be refused the group. The
-  probe only looks up an item that never exists.
+  launch checks look up an item that never exists. On disposable hosted
+  runners a separate probe (`scripts/native/keychain-access-probe.m`)
+  must add, read and delete a device-only item without prompts. It must
+  find no such item in the login keychain. Both an ad-hoc copy and a
+  signed copy without entitlements must be refused read, delete and add.
+  Any failure stops the entitled release. The log and summary show the
+  results without printing the item. Other runners skip the item check.
 - Tauri signs every target with one entitlements file. The Hmux sidecars it
   would reach are copied out of the bundle, where no profile vouches for them,
   and the system would stop them. So Tauri builds and signs without
@@ -173,6 +179,23 @@ Actions → Variables) and dispatch a release. Run the check above, then delete
 the variable, or set it to `on`, to use the profile again. Any other value
 stops the build. An installed app that still starts updates to the unentitled
 build as usual. An app that can't start has to be replaced from the DMG by hand.
+
+**Cost of going back.** A signed build without the access group uses the login
+keychain and its original team records. It cannot use protected team keys,
+seals or records until an entitled build returns. Neither build imports,
+moves or deletes the other store. App sign-ins, the app's signing key,
+project secrets and the mail index keep their existing storage throughout.
+
+On the first switch to protected hosting the backend closes the trial link,
+including current member connections. It keeps trial workspaces on disk and
+lists their names once in Settings → Workspaces so the owner can create new
+workspaces and invite the members again. The new hosting directory keeps the
+backend from serving old workspaces after a restart. An enabled link uses a
+version of the saved choice that earlier backends read as off.
+Turning off the entitlement doesn't undo this
+switch. An unentitled app cannot found a workspace on a host that has
+switched. If a rollback leaves owners unable to manage membership, turn off
+team chat on that computer until the entitlement is restored.
 
 ### Dictation helper
 
