@@ -219,6 +219,7 @@ export const RELEASE_TOOLING_WORKFLOW_FILES = Object.freeze([
   "scripts/qa/macos-package-smoke.sh",
   "scripts/qa/macos-process-windows.swift",
   "scripts/qa/macos-release-launch-check.sh",
+  "scripts/qa/macos-release-session-check.mjs",
   "scripts/release-dependencies.mjs",
   "scripts/release-public.mjs",
   "scripts/release-queue-wait.mjs",
