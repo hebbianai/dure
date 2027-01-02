@@ -1244,7 +1244,7 @@ mod tests {
         let intruder = AgentIdV1::new("agent-intruder").unwrap();
         let forbidden = store
             .release_resource_reservations(
-                ResourceReleaseTarget::ById("res-4"),
+                ResourceReleaseTarget::ById("res-4b"),
                 &ReservationCaller::VerifiedAgent(&intruder),
                 now2,
             )
@@ -1255,7 +1255,7 @@ mod tests {
         // Owner can release by ID.
         let released = store
             .release_resource_reservations(
-                ResourceReleaseTarget::ById("res-4"),
+                ResourceReleaseTarget::ById("res-4b"),
                 &ReservationCaller::Owner,
                 now2,
             )
