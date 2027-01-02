@@ -393,18 +393,36 @@ export const mobilePairingSupportsHostIds = () =>
 
 export interface PhoneAccess {
 	deviceId: string;
-	hosts: { id: string; installed: boolean; unconfirmed: boolean; unmanaged: boolean }[];
+	hosts: {
+		id: string;
+		installed: boolean;
+		unconfirmed: boolean;
+		unmanaged: boolean;
+		grant?: "adding" | "failed" | AccessOutcome;
+	}[];
+	/** The phone sent a key that this computer hasn't confirmed as recorded. */
+	keyPending?: boolean;
+}
+
+export interface PhoneAccessList {
+	devices: PhoneAccess[];
+	/** Null while the backend doesn't answer. */
+	serverKeys?: boolean | null;
+	/** The phone whose invitation still runs: it may be getting its key. */
+	inviting?: string;
 }
 
 export type AccessOutcome =
 	| "added" | "removed" | "connectionsPending" | "unmanaged" | "updateRequired" | "unreachable"
-	| "identityChanged" | "destinationChanged" | "notSent";
+	| "identityChanged" | "destinationChanged" | "notSent"
+	| "removing" | "keyPending" | "keyConflict";
 
-export const mobilePairingAccess = () => invoke<PhoneAccess[]>("mobile_pairing_access");
+export const mobilePairingAccess = () =>
+	invoke<PhoneAccess[] | PhoneAccessList>("mobile_pairing_access");
 export const mobilePairingSetAccess = (deviceId: string, hostId: string, enabled: boolean) =>
 	invoke<AccessOutcome>("mobile_pairing_set_access", { deviceId, hostId, enabled });
-export const onMobilePairingAccess = (callback: () => void) =>
-	listen<unknown>("mobile-pairing-access-changed", () => callback());
+export const onMobilePairingAccess = (callback: (phonesChanged: boolean) => void) =>
+	listen<unknown>("mobile-pairing-access-changed", ({ payload }) => callback(payload === true));
 
 export const mobilePairingNetworks = () =>
 	invoke<NetworkChoice[]>("mobile_pairing_networks");
@@ -481,6 +499,13 @@ export interface PairedDevice {
 	/** Set on a phone that redeemed a one-time code: when, and whether it has
 	 *  connected since. */
 	redeemed?: { at_ms: number; connected: boolean };
+	/** The hub reports the state of a submission without exposing the key. */
+	servers?: {
+		source?: "redemption" | "later";
+		needs_server_key?: boolean;
+		sends_server_key?: boolean;
+		refused?: boolean;
+	};
 	/** Whether alerts reach the phone, and until when (#660). Absent while it
 	 *  takes none, and from a computer that predates it. */
 	alerts?: DeviceAlerts;

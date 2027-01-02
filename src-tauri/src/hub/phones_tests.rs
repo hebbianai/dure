@@ -75,6 +75,7 @@ struct Invites<'a> {
     invited: Mutex<Option<bool>>,
     relay_only: bool,
     recording: bool,
+    can_reserve: bool,
 }
 
 impl<'a> Invites<'a> {
@@ -92,6 +93,7 @@ impl<'a> Invites<'a> {
             invited: Mutex::new(None),
             relay_only: false,
             recording: false,
+            can_reserve: false,
         }
     }
 }
@@ -103,7 +105,7 @@ impl SshInvites for Invites<'_> {
     async fn reserve(&self, id: &str, ids: &[String], _: std::time::Instant) -> bool {
         assert_eq!(id, "phone-1");
         assert_eq!(ids, self.expected_hosts);
-        true
+        self.can_reserve
     }
     fn relay_only(&self) -> bool {
         self.relay_only
@@ -173,7 +175,7 @@ fn hub(script: &ScriptedBackend) -> BackendHub<&ScriptedBackend> {
 
 #[tokio::test]
 async fn only_a_supported_computer_offers_recording_and_the_invite_is_independent() {
-    for (on, backend, full_host, relay_only, flag) in [
+    for (hmux, backend, full_host, relay_only, flag) in [
         (false, true, false, false, false),
         (true, false, false, false, false),
         (true, true, true, false, false),
@@ -193,7 +195,8 @@ async fn only_a_supported_computer_offers_recording_and_the_invite_is_independen
             .then("phone_hub.draw_code", Ok(drawn()));
         let invites = Invites {
             relay_only,
-            recording: on,
+            recording: true,
+            can_reserve: hmux,
             ..Invites::new(&script)
         };
         let made = offer(&hub(&script), &invites, request()).await.unwrap();
