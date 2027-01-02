@@ -57,20 +57,31 @@ describe("backendLoopNotice", () => {
 			[...rustLoops].sort(),
 		);
 
-		for (const loop of rustLoops) {
-			const issues = collectFailingBackendLoops(
-				backend("local", [
-					{ loop, place: "control-plane/src/lib.rs:1", sinceMs: 1_700_000_000_000 },
-				]),
-				[],
-			);
-			const notice = visibleBackendLoopNotice(issues, []);
-			expect(notice).not.toBeNull();
-			const message = backendLoopNoticeMessage(notice!);
-			expect(message.length).toBeGreaterThan(10);
-			expect(message).not.toContain("_");
-			expect(message).not.toContain("work.backendLoop.");
+		for (const lang of ["en", "ko"] as const) {
+			setLang(lang);
+			for (const loop of rustLoops) {
+				const issues = collectFailingBackendLoops(
+					backend("local", [
+						{
+							loop,
+							place: "control-plane/src/lib.rs:1",
+							sinceMs: 1_700_000_000_000,
+						},
+					]),
+					[],
+				);
+				const notice = visibleBackendLoopNotice(issues, []);
+				expect(notice).not.toBeNull();
+				const message = backendLoopNoticeMessage(notice!);
+				expect(message.length).toBeGreaterThan(10);
+				expect(message).not.toContain("_");
+				expect(message).not.toContain("work.backendLoop.");
+				if (lang === "ko") {
+					expect(message).toMatch(/^지금은 Dure가 .+ 수 없습니다\.$/);
+				}
+			}
 		}
+		setLang("en");
 	});
 
 	it("uses plain words for pull_requests, remote servers, multiple loops, and unknown or prototype-named loops", () => {
@@ -124,6 +135,20 @@ describe("backendLoopNotice", () => {
 		expect(backendLoopNoticeMessage(visibleBackendLoopNotice(many, [])!)).toBe(
 			"Dure can't watch your pull requests right now. 2 other background tasks aren't running.",
 		);
+
+		setLang("ko");
+		expect(
+			backendLoopNoticeMessage(
+				visibleBackendLoopNotice(remoteUnknown, [])!,
+				"Build Box",
+			),
+		).toBe(
+			"Build Box — 지금은 Dure의 백그라운드 작업 일부가 실행되지 않습니다. 다른 백그라운드 작업 1개도 실행되지 않습니다.",
+		);
+		expect(backendLoopNoticeMessage(visibleBackendLoopNotice(many, [])!)).toBe(
+			"지금은 Dure가 풀 리퀘스트를 지켜볼 수 없습니다. 다른 백그라운드 작업 2개도 실행되지 않습니다.",
+		);
+		setLang("en");
 	});
 
 	it("keeps dismissals while a backend is unreachable and prunes them only after confirmed recovery", () => {

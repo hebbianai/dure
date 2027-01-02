@@ -25,6 +25,7 @@
   "agents.startFailure.terminalSetupThere",
   "agents.startFailure.terminalUseChatHere",
   "agents.startFailure.terminalUseChatThere",
+  "app.errorReport.backgroundLoopNotesPlaceholder",
   "common.backend.updatingData",
   "settings.backends.commandMessages.direct.one",
   "settings.backends.commandMessages.direct.other",

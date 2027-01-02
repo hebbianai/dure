@@ -126,6 +126,12 @@ describe("WorkBackendLoopBanner", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Report error" }));
 
 		const preview = await screen.findByLabelText("Error report JSON preview");
+		const notes = screen.getByLabelText(
+			"Steps to reproduce and expected behavior",
+		) as HTMLTextAreaElement;
+		expect(notes.placeholder).toBe(
+			"Anything you noticed before this message (optional).",
+		);
 		const json = preview.textContent ?? "";
 		expect(json).toContain('"boundary": "backend-loop"');
 		expect(json).toContain('"code": "pull_requests"');
@@ -252,6 +258,34 @@ describe("WorkBackendLoopBanner", () => {
 		});
 		expect(screen.getByRole("status").textContent).toContain(
 			"Dure can't watch your pull requests right now.",
+		);
+	});
+
+	it("renders Korean notice and background-loop note placeholder when lang is ko", async () => {
+		setLang("ko");
+		useBackendCompatibilityStore.setState({
+			localBackend: localStatus([
+				{
+					loop: "pull_requests",
+					place: "control-plane/src/pull_requests.rs:42",
+					sinceMs: 1_700_000_000_000,
+				},
+			]),
+		});
+
+		render(<WorkBackendLoopBanner />);
+
+		expect(screen.getByRole("status").textContent).toContain(
+			"지금은 Dure가 풀 리퀘스트를 지켜볼 수 없습니다.",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "오류 보고" }));
+
+		await screen.findByLabelText("오류 보고서 JSON 미리보기");
+		const notes = screen.getByLabelText(
+			"재현 방법과 기대한 동작",
+		) as HTMLTextAreaElement;
+		expect(notes.placeholder).toBe(
+			"이 안내가 나오기 전에 눈에 띈 점이 있으면 적으세요(선택).",
 		);
 	});
 });

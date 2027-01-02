@@ -13,6 +13,7 @@ export const app: Record<string, string> = {
 	"app.errorReport.notSentNotice": "복사와 저장은 아래 JSON 그대로를 사용합니다. 보내기는 그 아래에 나열된 항목도 추가로 전송합니다. 아직 아무것도 전송되지 않았습니다.",
 	"app.errorReport.notesLabel": "재현 방법과 기대한 동작",
 	"app.errorReport.notesPlaceholder": "오류가 발생하기 직전에 한 일을 적어주세요.",
+	"app.errorReport.backgroundLoopNotesPlaceholder": "이 안내가 나오기 전에 눈에 띈 점이 있으면 적으세요(선택).",
 	"app.errorReport.reviewTitle": "오류 보고서 검토",
 	"app.errorReport.saveDialogTitle": "오류 보고서 저장",
 	"app.errorReport.saveFailed": "진단 보고서를 저장하지 못했습니다: {error}",
