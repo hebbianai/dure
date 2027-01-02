@@ -1,4 +1,8 @@
 use super::*;
+use dure_app::{
+    ProjectIdV1, ProjectRedactionPatternKindV1, ProjectRedactionPatternV1,
+    ProjectRedactionProfileV1, ProjectRedactionRuleAuthorV1,
+};
 use serde_json::{Value, json};
 
 fn facts() -> Facts {
@@ -18,7 +22,7 @@ fn facts() -> Facts {
 fn examples_report_only_kinds_and_lines() {
     let cases: Vec<(String, Value)> = serde_json::from_str(include_str!("examples.json")).unwrap();
     for (index, (text, expected)) in cases.iter().enumerate() {
-        let found = findings(text, &facts(), &HashSet::new());
+        let found = findings(text, &facts(), None, &HashSet::new());
         if let Some(n) = expected.as_u64() {
             assert_eq!(found.len() as u64, n);
         } else {
@@ -35,14 +39,14 @@ fn the_exact_path_and_email_must_be_in_the_commit() {
     use Search::Contents;
     let published = HashSet::from([Contents("/home/moon"), Contents("test@bluebox.dev")]);
     assert_eq!(
-        findings(text, &facts, &published),
+        findings(text, &facts, None, &published),
         vec![Finding {
             kind: Kind::HomePath,
             line: 1
         }]
     );
     let published = HashSet::from([Contents("/home/moon/file.rs"), Contents("test@bluebox.dev")]);
-    assert!(findings(text, &facts, &published).is_empty());
+    assert!(findings(text, &facts, None, &published).is_empty());
 }
 
 #[tokio::test]
@@ -77,8 +81,9 @@ async fn repository_files_at_the_cloud_commit_alone_exempt_matches() {
     git(&["add", "readme"]);
     git(&["commit", "-qm", "Add test file"]);
     let facts = facts();
-    let check =
-        async |provider, limit| against_repository(text, &facts, Some(root), provider, limit).await;
+    let check = async |provider, limit| {
+        against_repository(text, &facts, None, Some(root), provider, limit).await
+    };
     assert_eq!(check("codex", LIMIT).await.len(), 3);
     assert_eq!(
         check("claude", LIMIT).await,
@@ -109,6 +114,7 @@ fn non_latin_computer_names_and_known_homes() {
     let found = findings(
         "달새에서 실행\n/home/runner/project",
         &facts,
+        None,
         &HashSet::new(),
     );
     assert_eq!(
@@ -133,7 +139,7 @@ fn non_latin_computer_names_and_known_homes() {
         "/home/settings/profile",
         "mnt/home/settings/profile",
     ] {
-        assert_eq!(findings(text, &facts, &HashSet::new()).len(), 1);
+        assert_eq!(findings(text, &facts, None, &HashSet::new()).len(), 1);
     }
 }
 
@@ -151,10 +157,10 @@ fn this_computers_home_is_found_in_every_way_to_write_its_drive() {
         "/mnt/c/users/user",
         "-IC:\\Users\\user\\include",
     ] {
-        let found = findings(text, &facts, &HashSet::new());
+        let found = findings(text, &facts, None, &HashSet::new());
         assert_eq!(found.len(), 1, "{text}");
     }
-    assert!(findings("/d/Users/user/src", &facts, &HashSet::new()).is_empty());
+    assert!(findings("/d/Users/user/src", &facts, None, &HashSet::new()).is_empty());
 }
 
 async fn named_files() -> tempfile::TempDir {
@@ -196,21 +202,28 @@ async fn only_committed_paths_exempt_the_occurrences_in_them() {
         ..facts()
     };
     let text = "See docs/moon.local, docs/blue-box, ivy@3birds.dev and orchid.lan.\nwork7\nblue-box\nmoon.local\nfern.lan\nother/blue-box\nwork7/file";
-    let found = against_repository(text, &facts, Some(root), "claude", LIMIT).await;
+    let found = against_repository(text, &facts, None, Some(root), "claude", LIMIT).await;
     assert_eq!(
         found.iter().map(|f| f.line).collect::<Vec<_>>(),
         [3, 4, 5, 6, 7]
     );
     assert_eq!(
-        against_repository(text, &facts, Some(root), "claude", Duration::ZERO)
+        against_repository(text, &facts, None, Some(root), "claude", Duration::ZERO)
             .await
             .len(),
         10
     );
     assert_eq!(
-        against_repository("src/vol/frost/teal", &facts, Some(root), "claude", LIMIT)
-            .await
-            .len(),
+        against_repository(
+            "src/vol/frost/teal",
+            &facts,
+            None,
+            Some(root),
+            "claude",
+            LIMIT
+        )
+        .await
+        .len(),
         1
     );
 }
@@ -225,13 +238,13 @@ fn short_computer_names_need_six_characters() {
             host: Some(host.into()),
             ..facts()
         };
-        assert_eq!(findings(text, &facts, &HashSet::new()).len(), 2);
+        assert_eq!(findings(text, &facts, None, &HashSet::new()).len(), 2);
     }
     let facts = Facts {
         host: Some("frost.local".into()),
         ..facts()
     };
-    assert!(findings("frost", &facts, &HashSet::new()).is_empty());
+    assert!(findings("frost", &facts, None, &HashSet::new()).is_empty());
 }
 
 #[cfg(unix)]
@@ -246,6 +259,7 @@ async fn older_git_supports_cloud_task_and_release_checks() {
         let found = against_repository(
             "orchid.lan\nmoonlight",
             &facts(),
+            None,
             Some(root),
             "claude",
             LIMIT,
@@ -304,4 +318,165 @@ fn full_list_fits_the_backend_transport() {
     let error = refusal("claude", &findings);
     assert!(error.message.len() <= 512);
     assert_eq!(error.details.unwrap()["findings"], json!(findings));
+}
+
+#[test]
+fn project_redaction_profile_rules_always_block_cloud_and_never_leak_values() {
+    let mut profile = ProjectRedactionProfileV1::empty(ProjectIdV1::new("proj-a").unwrap(), 1000);
+    profile
+        .upsert_pattern(
+            ProjectRedactionPatternV1 {
+                name: "corp-url".into(),
+                kind: ProjectRedactionPatternKindV1::Wildcard,
+                pattern: "https://*.corp.example".into(),
+                case_sensitive: false,
+                replacement: None,
+                added_by: Some(ProjectRedactionRuleAuthorV1::Person),
+            },
+            1000,
+        )
+        .unwrap();
+    profile
+        .upsert_pattern(
+            ProjectRedactionPatternV1 {
+                name: "secret-dir".into(),
+                kind: ProjectRedactionPatternKindV1::Wildcard,
+                pattern: "*/secret-project".into(),
+                case_sensitive: true,
+                replacement: None,
+                added_by: Some(ProjectRedactionRuleAuthorV1::Person),
+            },
+            1000,
+        )
+        .unwrap();
+
+    // Even if the values were "published", project redaction rules are never exempted.
+    let published = HashSet::from([
+        Search::Contents("https://api.corp.example/login"),
+        Search::Contents("/srv/secret-project/file"),
+    ]);
+    let text = "Hello world\nCheck https://api.corp.example/login\nRead /srv/secret-project/file";
+    let found = findings(text, &Facts::default(), Some(&profile), &published);
+    assert_eq!(
+        found,
+        vec![
+            Finding {
+                kind: Kind::ProjectRule,
+                line: 2
+            },
+            Finding {
+                kind: Kind::ProjectRule,
+                line: 3
+            },
+        ]
+    );
+
+    let err = refusal("codex", &found);
+    let msg = &err.message;
+    assert!(!msg.contains("api.corp.example"), "{msg}");
+    assert!(!msg.contains("secret-project"), "{msg}");
+    assert!(
+        msg.contains("Line 2 has a project redaction match"),
+        "{msg}"
+    );
+    assert!(msg.contains("line 3 a project redaction match"), "{msg}");
+
+    // Known redaction markers emitted by `dure redact` (including a rule name
+    // ending in `.internal`) do not cause false-positive cloud refusals.
+    let mut dotted = ProjectRedactionProfileV1::empty(ProjectIdV1::new("proj-a").unwrap(), 1000);
+    dotted
+        .upsert_pattern(
+            ProjectRedactionPatternV1 {
+                name: "corp.internal".into(),
+                kind: ProjectRedactionPatternKindV1::Wildcard,
+                pattern: "*.corp.internal".into(),
+                case_sensitive: false,
+                replacement: None,
+                added_by: Some(ProjectRedactionRuleAuthorV1::Person),
+            },
+            1000,
+        )
+        .unwrap();
+    assert!(
+        findings(
+            "Connect to [redacted:corp.internal]",
+            &Facts::default(),
+            Some(&dotted),
+            &HashSet::new()
+        )
+        .is_empty()
+    );
+
+    // Path wildcards catch percent-encoded, +, @, Hangul segments, and `?` suffixes;
+    // URL wildcards catch userinfo (`user@host`), Korean particles, `+`, and `@`;
+    // bare wildcards match inside `%XX` and `+`-joined query values.
+    let mut extended = ProjectRedactionProfileV1::empty(ProjectIdV1::new("proj-ext").unwrap(), 100);
+    for (name, pat) in [
+        ("tenants", "/srv/tenants/*"),
+        ("corp-url", "https://*.corp.example"),
+        ("tenant-q", "/srv/tenant?"),
+        ("bare-host", "*.corp.example"),
+        ("vendor-tok", "acme-*"),
+    ] {
+        extended
+            .upsert_pattern(
+                ProjectRedactionPatternV1 {
+                    name: name.into(),
+                    kind: ProjectRedactionPatternKindV1::Wildcard,
+                    pattern: pat.into(),
+                    case_sensitive: false,
+                    replacement: None,
+                    added_by: Some(ProjectRedactionRuleAuthorV1::Person),
+                },
+                100,
+            )
+            .unwrap();
+    }
+    for line in [
+        "Inspect /srv/tenants/acme%20corp/plan",
+        "Inspect /srv/tenants/홍길동/plan.md",
+        "Inspect /srv/tenants/team+a@b/doc",
+        "Open https://bob@db.corp.example/x",
+        "https://db.corp.example에 접속",
+        "주소는https://db.corp.example",
+        "git+https://db.corp.example/repo",
+        "pkg@https://db.corp.example/x",
+        "Read /srv/tenant1/file",
+        "Read /srv/tenant1에",
+        "next=https%3A%2F%2Fdb.corp.example%2Flogin",
+        "q=foo+acme-corp",
+    ] {
+        assert_eq!(
+            findings(line, &Facts::default(), Some(&extended), &HashSet::new()),
+            vec![Finding {
+                kind: Kind::ProjectRule,
+                line: 1
+            }],
+            "expected cloud finding for {line:?}"
+        );
+    }
+}
+
+#[test]
+fn clean_cache_ignores_stale_revision_after_forget() {
+    let clean = Clean::default();
+    let rev_before = clean.revision();
+    clean.forget();
+    assert_ne!(clean.revision(), rev_before);
+
+    let checked = Checked {
+        digest: dure_app::AgentSpawnPromptDigestV1::sha256("hello"),
+        provider: "codex".into(),
+        project: "proj-a".into(),
+        confirmed: false,
+    };
+    clean.keep_if_revision(checked.clone(), rev_before);
+    assert!(
+        !clean.holds(&checked),
+        "stale clean entry from before forget() must not be kept"
+    );
+
+    let rev_now = clean.revision();
+    clean.keep_if_revision(checked.clone(), rev_now);
+    assert!(clean.holds(&checked));
 }

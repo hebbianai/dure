@@ -47,7 +47,7 @@ export const PARENT_OPTIONS = new Set([...PARENT_CHOICES, "backend", "json"]);
 export const QUEUE_OPTIONS = new Set(["first", "backend", "json"]);
 const CONVERSATION_ONLY = ["provider", "name", "idempotency-key", "worktree"];
 const NOT_WITH_CONVERSATION = ["cwd", "space", "cursor", "move-plan", "when-idle", "without-background-work", "stop-processes",
-  "timeout", "permission-override", "anyway", "first", ...PARENT_CHOICES];
+  "timeout", "permission-override", "anyway", "redact", "first", ...PARENT_CHOICES];
 
 const first = (checks) => {
   for (const check of checks) {
@@ -144,6 +144,8 @@ function actionProblem(given, read, words, switchValues) {
     () => action === "rename" && !words[2].trim() && "The new name is empty.",
     () => !choices && action !== "rename" && words.length > 2 && `dure runs ${action} takes one agent, not ${words.length - 1}.`,
     () => given("cursor") && action !== "list" && "--cursor goes with dure runs list.",
+    () => given("redact") && action !== "show" && "--redact goes with dure runs show.",
+    () => given("redact") && given("json") && "--redact produces redacted text and cannot be combined with --json.",
     () => given("cursor") && !isDureDomainIdV1(read("cursor")) && "--cursor takes the nextCursor that dure runs list --json printed.",
     () => action === "open" && !read("space") && "dure runs open needs the Space for the pane: --space ID|NAME. dure spaces list prints both.",
     () => action !== "open" && given("space") && "--space goes with dure runs open.",

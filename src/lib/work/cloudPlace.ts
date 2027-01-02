@@ -238,6 +238,7 @@ export function privateFindingNotice(value: unknown) {
 		case "login":
 		case "private_host":
 		case "key":
+		case "project_rule":
 			return { kind, line, text: t(`work.place.why.${kind}`, { line }) } as const;
 	}
 }

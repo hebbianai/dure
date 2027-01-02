@@ -301,6 +301,7 @@ export function parseOpts(args, { run = false } = {}) {
     else if (a === "--install-root") opts.installRoot = take();
     else if (a === "--transport-ref") opts.transportRef = take();
     else if (a === "--hook-json") opts.hookJson = true;
+    else if (a === "--redact") opts.redact = true;
     else if (a === "--json") opts.json = true;
     else if (a === "--verbose") opts.verbose = true;
     else if (a === "--check") opts.check = true;

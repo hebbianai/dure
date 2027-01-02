@@ -29,6 +29,8 @@ describe("where Dure sent a task from the phone", () => {
 			.toBe("Dure chose Studio: 3 changed files aren't pushed, so the cloud wouldn't see them.");
 		expect(say(here({ reason: "cloud_task_private", kind: "email" })))
 			.toBe("Dure chose Studio: the task has an email address, so it wasn't sent to the cloud.");
+		expect(say(here({ reason: "cloud_task_private", kind: "project_rule" })))
+			.toBe("Dure chose Studio: the task has something this project keeps private, so it wasn't sent to the cloud.");
 		expect(say(here({ reason: "room" })))
 			.toBe("Dure chose Studio: no account that can run this project in Codex Cloud has room.");
 		expect(say(here({ reason: "setup", code: "cloud_sign_in" }))).toContain("Sign in to Codex with a ChatGPT account");
@@ -45,5 +47,7 @@ describe("where Dure sent a task from the phone", () => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
 		expect(say(here({ reason: "unpublished", files: 0, commits: 1 })))
 			.toBe("Dure가 Studio에서 실행합니다. 커밋 1개가 푸시되지 않아 클라우드에서 볼 수 없습니다.");
+		expect(say(here({ reason: "cloud_task_private", kind: "project_rule" })))
+			.toBe("Dure가 Studio에서 실행합니다. 작업에 이 프로젝트에서 비공개로 정한 내용이 있어 클라우드로 보내지 않았습니다.");
 	});
 });

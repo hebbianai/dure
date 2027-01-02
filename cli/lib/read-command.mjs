@@ -11,9 +11,9 @@ import { collectSessionRead, formatSessionRead, sessionReadExitCode } from "./se
 export const READ_HELP = `dure read — observe a terminal screen or Chat conversation
 
 Usage:
-  dure read <agent-or-session> [-n N] [--workspace ID] [--deadline-ms N] [--json]
-  dure read <session-id> --workspace ID --backend ID [-n N] [--json]
-  dure read <agent-or-session> --follow [-n N]
+  dure read <agent-or-session> [-n N] [--workspace ID] [--deadline-ms N] [--redact [--project ID] | --json]
+  dure read <session-id> --workspace ID --backend ID [-n N] [--redact [--project ID] | --json]
+  dure read <agent-or-session> --follow [-n N] [--redact [--project ID]]
 
 For Chat agents, including Cloud, read returns the same transcript as dure transcript.
 Use -n for the latest N entries and --json for the structured transcript. A Run name or
@@ -52,14 +52,14 @@ export function backendScreenReader(backend, sessionId, opts) {
 
 /** Read and follow one conversation. A name is resolved just once, so
  * a later Run with the same name cannot take over a follow. */
-export function conversationReader({ query, agent, opts, backend, loadRegistry, requestBackend }) {
+export function conversationReader({ query, agent, opts, backend, loadRegistry, requestBackend, onProject }) {
   const profile = agent?.interactionProfile;
   let identity = agent
     ? { agentId: agent.id, expectedInteractionSessionId: profile?.interactionSessionId }
     : { selector: query, registry: loadRegistry(), workspaceId: opts.workspace, short: !opts.json };
   return async (signal) => {
     const transcript = await collectBackendAgentTranscript({
-      ...identity, backend, requestBackend, signal,
+      ...identity, backend, requestBackend, signal, onProject,
       deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
       entryLimit: opts.all ? null : opts.lines || 20,
     });
@@ -82,7 +82,7 @@ export function conversationReader({ query, agent, opts, backend, loadRegistry, 
  * conversation: `findSession(signal)` makes it whole (wholeSessionPair). One
  * outside the list is read only where `local` Hmux can look it up. It is
  * resolved once, so nothing named the same later takes over a follow. */
-export function unlistedReader({ query, opts, backend, loadRegistry, readSession, local = false, requestBackend,
+export function unlistedReader({ query, opts, backend, loadRegistry, readSession, local = false, requestBackend, onProject,
   findSession = (signal) => wholeSessionPair({ sessionId: query, alone: true, registry: loadRegistry(),
     list: (keep) => sessionCensus(keep, { backend: local ? undefined : backend, signal }) }) }) {
   const isId = idBeginning(query) !== null;
@@ -99,6 +99,13 @@ export function unlistedReader({ query, opts, backend, loadRegistry, readSession
         retry: (agentId) => ["read", agentId, ...(opts.backendSpecified ? ["--backend", backend.profile.id] : [])],
       }).catch((failed) => ({ error: failed }))
       : { error: backend.error ?? { code: "run_not_found", message: `No Agent or Session named ${query} was found.` } };
+    if (agent || observation) {
+      onProject?.({
+        projectId: observation?.projectionContext?.project?.projectId ?? agent?.projectId,
+        projectPath: observation?.projectionContext?.project?.rootPath ?? agent?.cwd,
+        projectName: agent?.project,
+      });
+    }
     if (session) return readSession(session);
     signal?.throwIfAborted?.();
     if (error) {
@@ -107,7 +114,7 @@ export function unlistedReader({ query, opts, backend, loadRegistry, readSession
       if (found) return found;
       throw Object.assign(new Error(error.candidates ? ambiguousSelectionText(error) : error.message ?? error.code), { code: error.code });
     }
-    const conversation = conversationReader({ agent: { id: agent.agentId }, opts, backend, requestBackend });
+    const conversation = conversationReader({ agent: { id: agent.agentId }, opts, backend, requestBackend, onProject });
     if (!isId || agentRuntimeChatBinding(observation)) return conversation;
     try {
       const first = await conversation(signal);
