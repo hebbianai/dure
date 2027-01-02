@@ -5,7 +5,8 @@ use tokio::time::{Duration, Instant};
 
 use super::child_limit_stop_tests::limited_turn;
 use super::child_result_delivery_tests::{
-    ChatConversation, move_child_to_chat, report_child, spawn_child_linked_to,
+    ChatConversation, move_child_to_chat, quiet_pass, report_child, report_quiet_child,
+    spawn_child_linked_to,
 };
 use super::*;
 use crate::child_result_delivery::{self, ChildResultDeliveries};
@@ -629,6 +630,73 @@ async fn a_run_started_from_a_computer_leaves_its_results_for_that_agent() {
         .await
         .unwrap();
     assert_eq!(later["entries"], json!([]), "{later}");
+}
+
+#[tokio::test]
+async fn a_quiet_child_reaches_its_linked_parent_once_and_still_finishes() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let read = || {
+        outbox_request(
+            &state,
+            "client_outbox.read",
+            read_body_accepting(0, &["message", "child_result", "child_quiet"]),
+        )
+    };
+    read().await.unwrap();
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "remote-lead" } }),
+    )
+    .await;
+    let host = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let since = crate::now_ms().unwrap() - 8_000_000;
+    report_quiet_child(&state, &host, since);
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    quiet_pass(&state, &mut deliveries).await;
+    assert!(!state.run_links.is_settled(&child.operation_id));
+    let page = read().await.unwrap();
+    let entries = page["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{page}");
+    let entry = &entries[0];
+    assert_eq!(entry["recipient"], json!({"agentId": "remote-lead"}));
+    assert_eq!(entry["sender"]["agentId"], child.plan.agent_id.as_str());
+    assert_eq!(
+        entry["content"],
+        json!({"kind":"child_result", "operationId":child.operation_id, "outcome":"quiet"})
+    );
+    outbox_request(
+        &state,
+        "client_outbox.settle",
+        json!({
+            "schemaVersion": 1, "clientId": COMPUTER,
+            "settlements": [{"entryId": entry["entryId"], "outcome": "delivered"}]
+        }),
+    )
+    .await
+    .unwrap();
+    let mut restarted = ChildResultDeliveries::new(&state);
+    quiet_pass(&state, &mut restarted).await;
+    assert_eq!(read().await.unwrap()["entries"], json!([]));
+
+    // The next wait in the same turn has its own ID. If the parent is
+    // offline, the completed turn takes the place of the obsolete warning.
+    report_quiet_child(&state, &host, since + 4_000_000);
+    quiet_pass(&state, &mut restarted).await;
+    let again = read().await.unwrap();
+    assert_eq!(again["entries"][0]["content"]["outcome"], "quiet");
+    assert_ne!(again["entries"][0]["entryId"], entry["entryId"]);
+    report_child(&state, &host, "ready", "waiting", ("none", None), "1");
+    quiet_pass(&state, &mut restarted).await;
+    let done = read().await.unwrap();
+    assert_eq!(done["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(done["entries"][0]["content"]["outcome"], "turn_completed");
+    assert!(state.run_links.is_settled(&child.operation_id));
 }
 
 /// A child stopped at its provider's limit leaves what this backend knows of
