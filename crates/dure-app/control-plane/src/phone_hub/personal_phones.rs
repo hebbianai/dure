@@ -84,7 +84,14 @@ impl PersonalBackend for PersonalPhones {
         let (workspace, asked) = (Arc::clone(&self.workspace), operation.to_string());
         self.phones
             .run(operation, within, asks, |state| async move {
-                personal_ops::serve(&state, Some(&workspace), &asked, &body).await
+                personal_ops::serve(
+                    &state,
+                    Some(&workspace),
+                    Some(dure_team::conversation::PersonOrigin::Phone),
+                    &asked,
+                    &body,
+                )
+                .await
             })
     }
 

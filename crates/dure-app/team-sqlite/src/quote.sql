@@ -1,7 +1,8 @@
--- Verifiable single-message quote references (#5695). Minting one requires
--- reading its conversation; resolving one by its unguessable id returns only
--- that message (and any question it directly settled), never the rest of the
--- conversation.
+-- Verifiable single-message quote references and verified person-origin
+-- recording (#5695). Only a person's message proved from its connection
+-- (`app` or `phone`) may be quoted; older or unverified messages keep NULL.
+ALTER TABLE message ADD COLUMN person_origin TEXT;
+
 CREATE TABLE quote (
     id TEXT NOT NULL PRIMARY KEY,
     conversation TEXT NOT NULL,

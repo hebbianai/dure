@@ -218,6 +218,15 @@ impl Writer<'_> {
                 ];
                 sql::ADD_QUOTE.write_one(self.connection, values)
             }
+            Change::SetMessageOrigin {
+                conversation,
+                seq,
+                origin,
+            } => {
+                let origin = origin.as_ref().map(row::name).transpose()?;
+                let values = params![conversation.as_str(), bound(*seq), origin];
+                sql::SET_MESSAGE_ORIGIN.write_one(self.connection, values)
+            }
             Change::SetNotifications { .. } | Change::Mute { .. } => {
                 Err(StoreError::NotKept("notification choices"))
             }

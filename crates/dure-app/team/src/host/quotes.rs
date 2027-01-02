@@ -3,7 +3,7 @@
 use super::decide::Draft;
 use super::{Caller, Change, Host, Refusal, Reply};
 use crate::ask::{AskAnswer, AskResponse, AskState};
-use crate::conversation::{ConversationKind, Message, Visibility};
+use crate::conversation::{ConversationKind, Message, PersonOrigin, Visibility};
 use crate::id::{PrincipalId, PrincipalKind, QuoteId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, DenyReason, MAX_MANAGERS, MAX_REQUESTERS};
@@ -38,6 +38,7 @@ impl Draft<'_> {
             if target.body.trim().is_empty() {
                 return Err(refused("empty"));
             }
+            let _ = self.host.check_person_origin(conversation, &target)?;
             let _ = self.host.inspect_answer_context(conversation, &target)?;
             target.seq
         } else if let Some(ask) = &target.ask {
@@ -76,6 +77,7 @@ impl Draft<'_> {
             if answer.body.trim().is_empty() {
                 return Err(refused("empty"));
             }
+            let _ = self.host.check_person_origin(conversation, &answer)?;
             let _ = self.host.inspect_answer_context(conversation, &answer)?;
             answer.seq
         } else {
@@ -173,6 +175,28 @@ impl Host<'_> {
         Ok(())
     }
 
+    /// Verifies that the backend proved this person message came from a
+    /// verified person client (`app` or `phone`), or — in a Team Space — was
+    /// cryptographically signed by the member's certified device.
+    fn check_person_origin(
+        &self,
+        conversation: &ResourceId,
+        message: &Message,
+    ) -> Result<Option<PersonOrigin>, Refusal> {
+        let origin = self.facts.message_origin(conversation, message.seq);
+        if origin.is_some_and(PersonOrigin::is_verified) {
+            return Ok(origin);
+        }
+        let org_kind = self
+            .facts
+            .organization(self.organization)
+            .map_or(OrganizationKind::Personal, |org| org.kind);
+        if org_kind == OrganizationKind::Team && message.signed.is_some() {
+            return Ok(None);
+        }
+        Err(refused("unverified_origin"))
+    }
+
     /// Validates any `message.answers` relationship for both minting and
     /// resolving a quote. Fails closed on secret prompts, unknown future ask
     /// variants, deleted target messages (including word-answered questions),
@@ -255,6 +279,7 @@ impl Host<'_> {
         if message.body.trim().is_empty() {
             return Err(refused("empty"));
         }
+        let origin = self.check_person_origin(&quote.conversation, &message)?;
         let conversation = self
             .facts
             .conversation(&quote.conversation)
@@ -285,6 +310,7 @@ impl Host<'_> {
             signed: message.signed.is_some(),
             device: message.device,
             sent_at_ms: message.sent_at_ms,
+            origin,
         };
 
         let channel_name = (conversation.kind == ConversationKind::Channel

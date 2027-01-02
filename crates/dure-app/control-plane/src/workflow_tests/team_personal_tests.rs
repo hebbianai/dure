@@ -729,10 +729,51 @@ async fn a_personal_watch_refuses_an_agent_claim() {
 
 #[tokio::test]
 async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_founding_on_miss() {
-    let (_root, state, _, _) = fixture(Vec::new()).await;
-    state.phone_hub.host(Weak::new()).await.unwrap();
+    use crate::phone_hub::test_support::personal_phones;
+    use dure_phone_hub::permission::{Asks, PhonePermission};
+    use dure_phone_hub::personal::PersonalBackend as _;
+    use tokio::io::AsyncWriteExt as _;
+
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
     known_agent(&state, "agent-lead", "project-one").await;
     known_agent(&state, "agent-worker", "project-one").await;
+
+    // Sends one raw JSON backend request over a real local socket (`handle_connection`).
+    async fn over_socket(state: &Arc<ServiceState>, capabilities: &[&str], body: Value) -> Value {
+        let (mut client_stream, server_stream) = crate::fixture_stream::pair().await;
+        let served = tokio::spawn(crate::handle_connection(
+            Arc::clone(state),
+            server_stream.into(),
+        ));
+        let envelope = json!({
+            "schemaVersion": 1,
+            "apiVersion": BACKEND_PROTOCOL_API,
+            "kind": BACKEND_REQUEST_KIND,
+            "requestId": "req-quote-origin",
+            "operation": "team.personal_command",
+            "expected": {
+                "backendId": state.descriptor.backend_id,
+                "generation": state.descriptor.generation,
+                "protocol": { "major": 1, "minor": 0 },
+                "requiredCapabilities": capabilities,
+            },
+            "body": body,
+        });
+        let line = format!("{envelope}\n");
+        client_stream.write_all(line.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        crate::first_line(&mut client_stream, &mut response, 65_536)
+            .await
+            .unwrap();
+        drop(client_stream);
+        let _ = served.await;
+        let parsed: Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(parsed["kind"], BACKEND_RESPONSE_KIND, "{parsed}");
+        parsed["result"].clone()
+    }
 
     // Resolving an unknown quote before any personal workspace exists refuses
     // without founding the workspace on disk.
@@ -758,7 +799,7 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
     .await;
     assert_eq!(refused(unknown_agent), "team_agent_unknown");
 
-    // Open lead's DM with the person, ask a --permission question, and answer it.
+    // Open lead's DM with the person and post a --permission question as lead.
     let opened = request(
         &state,
         "team.personal_open",
@@ -767,7 +808,7 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
     .await
     .unwrap();
     let dm: ResourceId = serde_json::from_value(opened["conversation"].clone()).unwrap();
-    let question = dure_team::ask::Question {
+    let permission_question = || dure_team::ask::Question {
         response: Some(dure_team::ask::AskResponse::Select {
             options: vec![
                 dure_team::ask::AskOption {
@@ -787,6 +828,9 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
         permission: true,
         ..dure_team::ask::Question::default()
     };
+
+    // 1. Signed desktop app over local socket: answer to a permission question
+    //    is marked `app` and can be quoted & resolved by an unregistered local agent.
     let asked = command(
         &state,
         Some("agent-lead"),
@@ -797,7 +841,7 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: client("c-q1"),
-            ask: Some(Box::new(question)),
+            ask: Some(Box::new(permission_question())),
             answers: None,
             replaces: None,
             signed: None,
@@ -806,32 +850,38 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
     .await
     .unwrap();
     let q_seq = asked["reply"]["seq"].as_u64().unwrap();
-    let answered = command(
-        &state,
-        None,
-        &Command::Post {
-            conversation: dm.clone(),
-            thread: None,
-            body: String::new(),
-            mentions: Vec::new(),
-            attachments: Vec::new(),
-            client_id: client("c-a1"),
-            ask: None,
-            answers: Some(Box::new(dure_team::ask::Answers {
-                seq: q_seq,
-                value: Some(dure_team::ask::AskAnswer::Select {
-                    option_ids: vec!["1".into()],
-                }),
-            })),
-            replaces: None,
-            signed: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(answered["reply"]["reply"], "posted");
 
-    // Lead mints a quote by the question's seq.
+    state.storage_inspection.set_test_allow_desktop_caller(true);
+    state
+        .storage_inspection
+        .set_test_signed_desktop_caller(true);
+    let answered = over_socket(
+        &state,
+        &[TEAM],
+        json!({
+            "schemaVersion": 1,
+            "command": Command::Post {
+                conversation: dm.clone(),
+                thread: None,
+                body: String::new(),
+                mentions: Vec::new(),
+                attachments: Vec::new(),
+                client_id: client("c-a1"),
+                ask: None,
+                answers: Some(Box::new(dure_team::ask::Answers {
+                    seq: q_seq,
+                    value: Some(dure_team::ask::AskAnswer::Select {
+                        option_ids: vec!["1".into()],
+                    }),
+                })),
+                replaces: None,
+                signed: None,
+            }
+        }),
+    )
+    .await;
+    assert_eq!(answered["reply"]["reply"], "posted", "{answered}");
+
     let quoted = command(
         &state,
         Some("agent-lead"),
@@ -858,10 +908,209 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
     let quote = &resolved["answer"]["with"];
     assert_eq!(quote["body"], "Approve");
     assert_eq!(quote["author"]["kind"], "person");
+    assert_eq!(quote["author"]["origin"], "app");
     assert_eq!(quote["place"]["withAgent"], "agent-lead");
     assert!(quote["place"]["withAgentName"].as_str().is_some());
     assert_eq!(quote["question"]["permission"], true);
     assert_eq!(quote["question"]["body"], "Deploy v2 to staging?");
     assert_eq!(quote["question"]["askedByAgent"], "agent-lead");
     assert!(quote["question"]["askedByAgentName"].as_str().is_some());
+
+    // 2. Paired phone (`PersonalPhones`) message is marked `phone` and can be quoted.
+    let phones = Arc::new(personal_phones(&state).await);
+    let phone_post = json!({
+        "schemaVersion": 1,
+        "command": post(&dm, "Approved from my phone.", "c-phone-1"),
+    });
+    let phones_for_post = Arc::clone(&phones);
+    let phone_posted = tokio::task::spawn_blocking(move || {
+        let permission = PhonePermission::new(true);
+        phones_for_post
+            .request(
+                "team.personal_command",
+                phone_post,
+                Duration::from_secs(10),
+                Asks::Writes(&permission),
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let phone_seq = phone_posted["reply"]["seq"].as_u64().unwrap();
+    let phone_quoted = command(
+        &state,
+        Some("agent-lead"),
+        &Command::Quote {
+            conversation: dm.clone(),
+            seq: phone_seq,
+        },
+    )
+    .await
+    .unwrap();
+    let phone_quote_id: dure_team::id::QuoteId =
+        serde_json::from_value(phone_quoted["reply"]["id"].clone()).unwrap();
+    let phone_resolved = query(
+        &state,
+        Some("agent-worker"),
+        &Query::Quote {
+            id: phone_quote_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        phone_resolved["answer"]["with"]["body"],
+        "Approved from my phone."
+    );
+    assert_eq!(
+        phone_resolved["answer"]["with"]["author"]["origin"],
+        "phone"
+    );
+
+    // 3. Messages sent any other way still post cleanly as the person,
+    //    but CANNOT be quoted (`unverified_origin`), even if the request body
+    //    tries to claim an origin.
+    // (a) Unverified local socket (CLI / script / agent calling without agent claim).
+    state
+        .storage_inspection
+        .set_test_allow_desktop_caller(false);
+    state
+        .storage_inspection
+        .set_test_signed_desktop_caller(false);
+    let cli_post = over_socket(
+        &state,
+        &[TEAM],
+        json!({
+            "schemaVersion": 1,
+            "personOrigin": "app",
+            "command": post(&dm, "Forged by local CLI", "c-cli-1"),
+        }),
+    )
+    .await;
+    let cli_seq = cli_post["reply"]["seq"].as_u64().unwrap();
+    let cli_quote = command(
+        &state,
+        Some("agent-lead"),
+        &Command::Quote {
+            conversation: dm.clone(),
+            seq: cli_seq,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        cli_quote["refused"],
+        json!({ "refused": "invalid_quote", "why": "unverified_origin" })
+    );
+
+    // (b) Unsigned desktop / Linux (`allow = true`, `signed = false`).
+    state.storage_inspection.set_test_allow_desktop_caller(true);
+    state
+        .storage_inspection
+        .set_test_signed_desktop_caller(false);
+    let unsigned_post = over_socket(
+        &state,
+        &[TEAM],
+        json!({
+            "schemaVersion": 1,
+            "command": post(&dm, "Unsigned build message", "c-unsigned-1"),
+        }),
+    )
+    .await;
+    let unsigned_seq = unsigned_post["reply"]["seq"].as_u64().unwrap();
+    let unsigned_quote = command(
+        &state,
+        Some("agent-lead"),
+        &Command::Quote {
+            conversation: dm.clone(),
+            seq: unsigned_seq,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        unsigned_quote["refused"],
+        json!({ "refused": "invalid_quote", "why": "unverified_origin" })
+    );
+
+    // (c) Over SSH gateway (`backend.transport.ssh_gateway`) even if signed flag is true.
+    state
+        .storage_inspection
+        .set_test_signed_desktop_caller(true);
+    let ssh_post = over_socket(
+        &state,
+        &[TEAM, "backend.transport.ssh_gateway"],
+        json!({
+            "schemaVersion": 1,
+            "command": post(&dm, "Sent over SSH gateway", "c-ssh-1"),
+        }),
+    )
+    .await;
+    let ssh_seq = ssh_post["reply"]["seq"].as_u64().unwrap();
+    let ssh_quote = command(
+        &state,
+        Some("agent-lead"),
+        &Command::Quote {
+            conversation: dm.clone(),
+            seq: ssh_seq,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ssh_quote["refused"],
+        json!({ "refused": "invalid_quote", "why": "unverified_origin" })
+    );
+
+    // (d) Direct `personal_ops::dispatch` (no verified connection).
+    let direct_post = command(&state, None, &post(&dm, "Direct dispatch", "c-direct-1"))
+        .await
+        .unwrap();
+    let direct_seq = direct_post["reply"]["seq"].as_u64().unwrap();
+    let direct_quote = command(
+        &state,
+        Some("agent-lead"),
+        &Command::Quote {
+            conversation: dm.clone(),
+            seq: direct_seq,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        direct_quote["refused"],
+        json!({ "refused": "invalid_quote", "why": "unverified_origin" })
+    );
+
+    // 4. An unverified edit to an already-quoted phone message clears its
+    //    verified origin so tampered text can never resolve as a quote.
+    state
+        .storage_inspection
+        .set_test_allow_desktop_caller(false);
+    let tampered = over_socket(
+        &state,
+        &[TEAM],
+        json!({
+            "schemaVersion": 1,
+            "command": Command::Edit {
+                conversation: dm.clone(),
+                seq: phone_seq,
+                body: "Tampered text".into(),
+                signed: None,
+            }
+        }),
+    )
+    .await;
+    assert_eq!(tampered["reply"], json!({ "reply": "done" }), "{tampered}");
+    let after_tamper = query(
+        &state,
+        Some("agent-worker"),
+        &Query::Quote { id: phone_quote_id },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        after_tamper["refused"],
+        json!({ "refused": "invalid_quote", "why": "unverified_origin" })
+    );
 }

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ask::{AskAnswer, AskResponse};
-use crate::conversation::ConversationKind;
+use crate::conversation::{ConversationKind, PersonOrigin};
 use crate::id::{
     AgentRef, DeviceId, Handle, PrincipalId, PrincipalKind, QuoteId, ResourceId, RoleName,
 };
@@ -45,6 +45,10 @@ pub struct QuotedAuthor {
     pub device: Option<DeviceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at_ms: Option<u64>,
+    /// How the person's message arrived when the backend proved the connection
+    /// (`app` or `phone`), never taken from a request body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PersonOrigin>,
 }
 
 /// Minimal provenance of where the person spoke, without revealing the

@@ -4,7 +4,7 @@ use super::log::LogEntry;
 use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
-use crate::conversation::{Conversation, Delivery, Message, Range};
+use crate::conversation::{Conversation, Delivery, Message, PersonOrigin, Range};
 use crate::decision::Decision;
 use crate::file::Upload;
 use crate::id::{
@@ -289,6 +289,10 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     /// The quote reference already minted for this exact message, if any.
     fn quote_for(&self, conversation: &ResourceId, seq: u64) -> Option<Quote>;
+
+    /// The verified connection origin recorded for this message (`app` or
+    /// `phone`), or `None` if it was not proven to come from the person.
+    fn message_origin(&self, conversation: &ResourceId, seq: u64) -> Option<PersonOrigin>;
 
     /// What every file kept for `member` weighs, whether a message carries
     /// it yet or not: each file's bytes rounded up to the kibibyte

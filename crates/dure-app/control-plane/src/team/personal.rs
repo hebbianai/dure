@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dure_team::conversation::DeliveryState;
+use dure_team::conversation::{DeliveryState, PersonOrigin};
 use dure_team::frame::Cursor;
 use dure_team::home::{
     AgentSettings, Held, HomeAgent, HomeChange, HomeFacts, HomeRefusal, InboxRef, Turn, act,
@@ -529,7 +529,25 @@ impl Opened {
         command: Command,
         launched: Option<dure_team::conversation::Delivery>,
     ) -> Result<Decided<Reply>, PersonalError> {
-        self.run_keeping(home, who, command, Vec::new(), launched)
+        self.run_keeping(home, who, command, Vec::new(), launched, None)
+            .await
+    }
+
+    /// [`Self::run_with_launch`], recording the verified connection origin
+    /// (`App` or `Phone`) for a person's message or edit when proven by the
+    /// backend's connection layer (#5695).
+    pub(crate) async fn run_with_launch_origin(
+        &self,
+        home: &HomeId,
+        who: Who,
+        command: Command,
+        launched: Option<dure_team::conversation::Delivery>,
+        origin: Option<PersonOrigin>,
+    ) -> Result<Decided<Reply>, PersonalError> {
+        let verified = matches!(who, Who::Person { .. })
+            .then_some(origin)
+            .flatten();
+        self.run_keeping(home, who, command, Vec::new(), launched, verified)
             .await
     }
 
@@ -543,6 +561,7 @@ impl Opened {
         command: Command,
         keep: Vec<HomeChange>,
         launched: Option<dure_team::conversation::Delivery>,
+        origin: Option<PersonOrigin>,
     ) -> Result<Decided<Reply>, PersonalError> {
         if matches!(
             command,
@@ -570,7 +589,7 @@ impl Opened {
         for (index, command) in commands.into_iter().enumerate() {
             let launch = launched.clone();
             let ran = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
-                let mut served = direct::serve_sent(host, ids, caller, &command, false);
+                let mut served = direct::serve_sent(host, ids, caller, &command, false, origin);
                 if served.answer.is_ok()
                     && let Some(id) = launch
                 {

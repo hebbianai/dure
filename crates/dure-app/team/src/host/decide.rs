@@ -13,7 +13,7 @@ use crate::admission::{
     Counter, CounterKey, MEMBER_AGENT_WRITES, MEMBER_CHANGES, MEMBER_MANAGING, MEMBER_MARKS,
     MEMBER_WRITES, ORGANIZATION_EVENTS,
 };
-use crate::conversation::{Conversation, DeliveryState};
+use crate::conversation::{Conversation, DeliveryState, PersonOrigin};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
 use crate::policy::{Actor, Condition, Context, DenyReason, RelationRow, Subject, check_row};
@@ -40,7 +40,7 @@ pub(super) fn decide_framed(
     command: &Command,
     frame: &[String],
 ) -> Result<Outcome, Refusal> {
-    decide_as(host, ids, caller, command, frame, false)
+    decide_as(host, ids, caller, command, frame, false, None)
 }
 
 /// Decides a command of the backend that holds its agents' secrets (#2843):
@@ -52,7 +52,20 @@ pub(super) fn decide_held(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
-    decide_as(host, ids, caller, command, &[], true)
+    decide_as(host, ids, caller, command, &[], true, None)
+}
+
+/// Decides a command whose connection the backend proved came from the
+/// person's verified Dure app or paired phone (#5695). No client request body
+/// names this origin.
+pub(super) fn decide_from_person(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    origin: PersonOrigin,
+) -> Result<Outcome, Refusal> {
+    decide_as(host, ids, caller, command, &[], false, Some(origin))
 }
 
 fn decide_as(
@@ -62,6 +75,7 @@ fn decide_as(
     command: &Command,
     frame: &[String],
     held: bool,
+    person_origin: Option<PersonOrigin>,
 ) -> Result<Outcome, Refusal> {
     // Whoever waits to be let in sends two commands, which ask for themselves
     // who sends them: sealing what they founded, and what a join still needs.
@@ -78,6 +92,7 @@ fn decide_as(
     host.speaks(frame)?;
     let mut draft = Draft::new(host, ids, caller);
     draft.held = held;
+    draft.person_origin = person_origin;
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
     draft.admit_write(command)?;
@@ -177,6 +192,9 @@ pub(super) struct Draft<'a> {
     /// Whether the backend that holds its agents' secrets sent it
     /// ([`decide_held`]).
     pub(super) held: bool,
+    /// Verified connection origin for a person's message, decided by the
+    /// backend from the connection itself ([`decide_from_person`]).
+    pub(super) person_origin: Option<PersonOrigin>,
 }
 
 impl<'a> Draft<'a> {
@@ -190,6 +208,7 @@ impl<'a> Draft<'a> {
             changes: Vec::new(),
             effects: Vec::new(),
             held: false,
+            person_origin: None,
         }
     }
 

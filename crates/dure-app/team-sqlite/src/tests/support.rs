@@ -3,11 +3,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use dure_team::conversation::Visibility;
+use dure_team::conversation::{PersonOrigin, Visibility};
 use dure_team::host::feature::{EVERY, PERSONAL_FEATURES};
 use dure_team::host::{
     Answer, Caller, Change, Command, Host, HostFacts, IdSource, Query, Refusal, Reply, Route,
-    Served, found_personal, freeze, serve_command,
+    Served, found_personal, freeze, serve_command, serve_person_command,
 };
 use dure_team::id::KeystoreClass;
 use dure_team::id::{
@@ -571,6 +571,32 @@ impl Both {
         expected
     }
 
+    /// Sends a command whose connection proved the person's client (`app` or
+    /// `phone`), in both the in-memory host and the SQLite store.
+    pub(super) async fn run_from_person(
+        &mut self,
+        caller: &Caller,
+        command: &Command,
+        origin: PersonOrigin,
+    ) -> Result<Reply, Refusal> {
+        let expected = self
+            .memory
+            .run_from_person(&self.policy, caller, command, origin);
+        let caller_copy = caller.clone();
+        let command_copy = command.clone();
+        let answer = self
+            .store
+            .serve(move |host, ids| {
+                serve_person_command(host, ids, &caller_copy, &command_copy, origin)
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{command:?} by {caller:?}: {error}"));
+        assert_eq!(answer, expected, "{command:?} by {caller:?}");
+        self.runner.told();
+        self.alerted = self.memory.alerts().len();
+        expected
+    }
+
     /// Uploads `bytes` as `name` for `conversation`, in both: the store
     /// keeps the bytes that came in, and the in-memory host what they are
     /// said to be.
@@ -688,6 +714,7 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
 /// local use time and step 15's decisions are removed.
 pub(super) const UNDO_13: &str = "
     DROP TABLE quote;
+    ALTER TABLE message DROP COLUMN person_origin;
     ALTER TABLE delivery DROP COLUMN message_update;
     DROP INDEX message_replaced;
     DROP INDEX message_version;

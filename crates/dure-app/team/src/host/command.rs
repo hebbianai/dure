@@ -11,7 +11,8 @@ use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::ask::{Answers, Ask, Question};
 use crate::audit::AuditEntry;
 use crate::conversation::{
-    Conversation, Delivery, DeliveryState, Message, NotDelivered, SignedAs, Visibility,
+    Conversation, Delivery, DeliveryState, Message, NotDelivered, PersonOrigin, SignedAs,
+    Visibility,
 };
 use crate::decision::Decision;
 use crate::file::{Received, Upload};
@@ -877,6 +878,14 @@ pub enum Change {
     },
     /// Keeps a verifiable quote reference to one person-authored message.
     PutQuote(Box<Quote>),
+    /// Records or clears how a person's message arrived when the backend
+    /// checked its connection (`app` or `phone`, or `None` after an unverified
+    /// edit). Never taken from a request body (#5695).
+    SetMessageOrigin {
+        conversation: ResourceId,
+        seq: u64,
+        origin: Option<PersonOrigin>,
+    },
     /// Appends an entry to the audit log. It names its own place and the
     /// hash of the entry before it: a store that finds either wrong
     /// refuses the whole change set.
@@ -952,6 +961,8 @@ impl Change {
             | Self::RevokeRelation(_)
             // Where a question stands is one small mark on its message.
             | Self::SetAsk { .. }
+            // So is the verified connection origin of a person's message.
+            | Self::SetMessageOrigin { .. }
             // So is which version of it is the next.
             | Self::SetReplacedBy { .. }
             | Self::DeleteMessage { .. }

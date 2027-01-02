@@ -7,7 +7,9 @@
 mod support;
 
 use dure_team::ask::{Answers, AskAnswer, AskOption, AskResponse, Question};
-use dure_team::conversation::{ConversationKind, Delivery, DeliveryState, Sender, Visibility};
+use dure_team::conversation::{
+    ConversationKind, Delivery, DeliveryState, PersonOrigin, Sender, Visibility,
+};
 use dure_team::file::Received;
 use dure_team::host::feature::PERSONAL_FEATURES;
 use dure_team::host::{Acting, Answer, AskTo, Caller, Change, Command, Query, Refusal, Reply};
@@ -117,6 +119,17 @@ impl Personal {
     }
 
     fn post(&mut self, caller: &Caller, body: &str, edit: impl FnOnce(&mut Command)) -> u64 {
+        let origin = caller.acting.is_none().then_some(PersonOrigin::App);
+        self.post_with_origin(caller, body, origin, edit)
+    }
+
+    fn post_with_origin(
+        &mut self,
+        caller: &Caller,
+        body: &str,
+        origin: Option<PersonOrigin>,
+        edit: impl FnOnce(&mut Command),
+    ) -> u64 {
         self.sent += 1;
         let mut command = Command::Post {
             conversation: self.lead_dm.clone(),
@@ -131,8 +144,14 @@ impl Personal {
             signed: None,
         };
         edit(&mut command);
-        let Ok(Reply::Posted { seq, .. }) = self.host.run(&self.policy, caller, &command) else {
-            panic!("posted");
+        let reply = match origin {
+            Some(origin) => self
+                .host
+                .run_from_person(&self.policy, caller, &command, origin),
+            None => self.host.run(&self.policy, caller, &command),
+        };
+        let Ok(Reply::Posted { seq, .. }) = reply else {
+            panic!("posted: {reply:?}");
         };
         seq
     }
@@ -373,7 +392,7 @@ fn live_edits_and_deletions_are_reflected_when_resolving_a_quote() {
     let seq = ws.post(&person, "Deploy to staging.", |_| {});
     let id = ws.quote(&lead, seq).expect("quoted");
 
-    // Edit updates live resolved text and sets edited_at_ms.
+    // Verified edit (e.g. from paired phone) updates live resolved text and keeps it quotable.
     let edit_caller = Caller {
         context: Context {
             now_ms: NOW + 5_000,
@@ -382,7 +401,7 @@ fn live_edits_and_deletions_are_reflected_when_resolving_a_quote() {
         ..person.clone()
     };
     assert_eq!(
-        ws.host.run(
+        ws.host.run_from_person(
             &ws.policy,
             &edit_caller,
             &Command::Edit {
@@ -390,13 +409,39 @@ fn live_edits_and_deletions_are_reflected_when_resolving_a_quote() {
                 seq,
                 body: "Hold off on staging.".to_string(),
                 signed: None,
-            }
+            },
+            PersonOrigin::Phone,
         ),
         Ok(Reply::Done)
     );
     let updated = ws.resolve(&worker, &id).expect("resolved after edit");
     assert_eq!(updated.body, "Hold off on staging.");
     assert_eq!(updated.edited_at_ms, Some(NOW + 5_000));
+    assert_eq!(updated.author.origin, Some(PersonOrigin::Phone));
+
+    // An unverified edit (counting as the person, without verified app/phone
+    // connection) clears the origin so forged edits can never be quoted.
+    assert_eq!(
+        ws.host.run(
+            &ws.policy,
+            &edit_caller,
+            &Command::Edit {
+                conversation: ws.lead_dm.clone(),
+                seq,
+                body: "Deploy everything now.".to_string(),
+                signed: None,
+            }
+        ),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        ws.resolve(&worker, &id),
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
+    assert_eq!(
+        ws.quote(&lead, seq),
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
 
     // Deleting the message prevents resolving retracted words.
     assert_eq!(
@@ -1063,4 +1108,70 @@ fn secrets_empty_deleted_answers_and_reply_thread_context() {
     assert!(!resolved_reply.place.in_thread);
     assert!(resolved_reply.place.is_reply);
     assert!(resolved_reply.question.is_none());
+}
+
+#[test]
+fn only_messages_proved_from_app_or_phone_can_be_quoted() {
+    let mut ws = personal();
+    let person = ws.person();
+    let lead = ws.as_agent(&ws.lead);
+    let worker = ws.as_agent(&ws.worker);
+
+    // App-origin message can be quoted and reports origin: App.
+    let app_seq = ws.post_with_origin(
+        &person,
+        "Ship staging from desktop.",
+        Some(PersonOrigin::App),
+        |_| {},
+    );
+    let app_id = ws.quote(&lead, app_seq).expect("app message quoted");
+    let app_resolved = ws.resolve(&worker, &app_id).expect("app quote resolved");
+    assert_eq!(app_resolved.author.origin, Some(PersonOrigin::App));
+
+    // Phone-origin message can be quoted and reports origin: Phone.
+    let phone_seq = ws.post_with_origin(
+        &person,
+        "Ship staging from phone.",
+        Some(PersonOrigin::Phone),
+        |_| {},
+    );
+    let phone_id = ws.quote(&lead, phone_seq).expect("phone message quoted");
+    let phone_resolved = ws
+        .resolve(&worker, &phone_id)
+        .expect("phone quote resolved");
+    assert_eq!(phone_resolved.author.origin, Some(PersonOrigin::Phone));
+
+    // Unverified person message (e.g. CLI, older message, or unproved build)
+    // still posts cleanly, but cannot be quoted even though it counts as the person.
+    let unverified_seq = ws.post_with_origin(&person, "Unverified person words.", None, |_| {});
+    assert_eq!(
+        ws.quote(&lead, unverified_seq),
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
+
+    // Same for an unverified answer to a permission question: cannot be quoted
+    // via either the question seq or the answer seq.
+    let q_seq = ws.post(&lead, "Run production migration?", |cmd| {
+        if let Command::Post { ask, .. } = cmd {
+            *ask = Some(Box::new(permission_choice()));
+        }
+    });
+    let unverified_a_seq = ws.post_with_origin(&person, "", None, |cmd| {
+        if let Command::Post { answers, .. } = cmd {
+            *answers = Some(Box::new(Answers {
+                seq: q_seq,
+                value: Some(AskAnswer::Select {
+                    option_ids: vec!["1".to_string()],
+                }),
+            }));
+        }
+    });
+    assert_eq!(
+        ws.quote(&lead, q_seq),
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
+    assert_eq!(
+        ws.quote(&lead, unverified_a_seq),
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
 }

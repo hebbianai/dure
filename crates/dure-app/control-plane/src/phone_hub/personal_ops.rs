@@ -73,22 +73,40 @@ pub(crate) async fn dispatch(
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    dispatch_from_connection(state, operation, body, false).await
+}
+
+/// Dispatches a personal-workspace operation arriving on a local socket where
+/// `verified_desktop` was decided from the connection itself via
+/// `check_local_desktop_peer` (never from the request body, #5695).
+pub(crate) async fn dispatch_from_connection(
+    state: &ServiceState,
+    operation: &str,
+    body: &Value,
+    verified_desktop: bool,
+) -> Result<Value, BackendDispatchError> {
     match operation {
         STATUS => {
             parse::<StatusRequest>(body)?;
             let workspace = state.phone_hub.personal().await?;
             Ok(status(&workspace).await)
         }
-        _ => serve(state, None, operation, body).await,
+        _ => {
+            let origin = verified_desktop.then_some(dure_team::conversation::PersonOrigin::App);
+            serve(state, None, origin, operation, body).await
+        }
     }
 }
 
 /// Serves an operation on the workspace: on `given`, for a phone's request,
 /// which must not wait for the hub, since the hub may be waiting for its phones
-/// to be let go. Without it, on the one this backend hosts now.
+/// to be let go. Without it, on the one this backend hosts now. `origin` is
+/// set only from the connection itself (`App` from a verified desktop peer,
+/// `Phone` from a paired phone).
 pub(super) async fn serve(
     state: &ServiceState,
     given: Option<&Arc<PersonalWorkspace>>,
+    origin: Option<dure_team::conversation::PersonOrigin>,
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
@@ -292,7 +310,10 @@ pub(super) async fn serve(
                 .map_err(personal_error)?,
                 None => None,
             };
-            let mut ran = match opened.run_with_launch(&home, who, command, launched).await {
+            let mut ran = match opened
+                .run_with_launch_origin(&home, who, command, launched, origin)
+                .await
+            {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };

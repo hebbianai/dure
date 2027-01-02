@@ -13,7 +13,7 @@ use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
 use crate::ask::AskState;
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{
-    Conversation, Delivery, DeliveryState, Message, Range, looks_like, set_reaction,
+    Conversation, Delivery, DeliveryState, Message, PersonOrigin, Range, looks_like, set_reaction,
 };
 use crate::decision::Decision;
 use crate::file::Upload;
@@ -22,7 +22,8 @@ use crate::host::{
     FoundedPersonal, Founding, Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame,
     LogEntry, Notice, Outcome, Query, Refusal, Reply, Route, SearchCursor, Served, Sought,
     announce, decide, dispatch, forgotten, found, found_personal, freeze, greeted, log_keeps,
-    opened, serve_command, serve_held_command, serve_join, serve_query, swept,
+    opened, serve_command, serve_held_command, serve_join, serve_person_command, serve_query,
+    swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -80,6 +81,8 @@ pub struct MemoryHost {
     last_decision: u64,
     /// Verifiable quote references, by quote id.
     quotes: BTreeMap<QuoteId, Quote>,
+    /// Verified connection origins recorded for person messages.
+    origins: BTreeMap<(ResourceId, u64), PersonOrigin>,
     disk: Disk,
     retention: BTreeMap<Option<ResourceId>, Retention>,
     prefs: BTreeMap<(PrincipalId, Option<ResourceId>), NotificationPref>,
@@ -177,6 +180,7 @@ impl MemoryHost {
             decisions: BTreeMap::new(),
             last_decision: 0,
             quotes: BTreeMap::new(),
+            origins: BTreeMap::new(),
             disk: Disk::default(),
             retention: BTreeMap::new(),
             prefs: BTreeMap::new(),
@@ -366,6 +370,27 @@ impl MemoryHost {
         command: &Command,
     ) -> Result<Reply, Refusal> {
         self.carry_out(policy, caller, command, serve_held_command)
+    }
+
+    /// Carries out one command whose connection the backend proved came from
+    /// the person's verified Dure app or paired phone (#5695).
+    pub fn run_from_person(
+        &mut self,
+        policy: &Policy,
+        caller: &Caller,
+        command: &Command,
+        origin: PersonOrigin,
+    ) -> Result<Reply, Refusal> {
+        let mut ids = self.ids.clone();
+        let host = self.hosting(policy);
+        let Served {
+            answer, changes, ..
+        } = serve_person_command(&host, &mut ids, caller, command, origin);
+        if answer.is_ok() {
+            self.ids = ids;
+        }
+        self.apply(changes);
+        answer
     }
 
     fn carry_out(
@@ -639,6 +664,7 @@ impl MemoryHost {
                     deleted_at_ms,
                     signed,
                 } => {
+                    self.origins.remove(&(conversation.clone(), seq));
                     if let Some(message) = self.messages.get_mut(&(conversation.clone(), seq)) {
                         for file in &message.attachments {
                             let file = (conversation.clone(), file.id.clone());
@@ -765,6 +791,7 @@ impl MemoryHost {
                     self.follows.retain(|(at, root), _| !gone(at, *root));
                     self.quotes
                         .retain(|_, quote| !swept(&quote.conversation, quote.seq));
+                    self.origins.retain(|(at, seq), _| !swept(at, *seq));
                     if let Some(found) = self.conversations.get_mut(&conversation) {
                         found.purged_through = through;
                     }
@@ -782,6 +809,18 @@ impl MemoryHost {
                 Change::PutQuote(quote) => {
                     self.quotes.insert(quote.id.clone(), *quote);
                 }
+                Change::SetMessageOrigin {
+                    conversation,
+                    seq,
+                    origin,
+                } => match origin {
+                    Some(origin) => {
+                        self.origins.insert((conversation, seq), origin);
+                    }
+                    None => {
+                        self.origins.remove(&(conversation, seq));
+                    }
+                },
                 Change::SetLimit { limit, place, to } => match to {
                     Some(to) => {
                         self.limits.insert((limit, place), to);
@@ -1491,6 +1530,10 @@ impl HostFacts for MemoryHost {
             .values()
             .find(|quote| &quote.conversation == conversation && quote.seq == seq)
             .cloned()
+    }
+
+    fn message_origin(&self, conversation: &ResourceId, seq: u64) -> Option<PersonOrigin> {
+        self.origins.get(&(conversation.clone(), seq)).copied()
     }
 
     fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {

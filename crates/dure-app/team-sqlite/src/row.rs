@@ -116,6 +116,17 @@ pub(crate) fn named<T: DeserializeOwned>(
         .map_err(|why| StoreError::corrupt(column, why))
 }
 
+pub(crate) fn maybe_named<T: DeserializeOwned>(
+    row: &Row<'_>,
+    column: &'static str,
+) -> Result<Option<T>, StoreError> {
+    let text: Option<String> = row.get(column)?;
+    text.map(|text| {
+        serde_json::from_value(Value::String(text)).map_err(|why| StoreError::corrupt(column, why))
+    })
+    .transpose()
+}
+
 pub(crate) fn decoded<T: DeserializeOwned>(
     row: &Row<'_>,
     column: &'static str,

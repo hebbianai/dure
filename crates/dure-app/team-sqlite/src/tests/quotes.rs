@@ -1,7 +1,8 @@
-//! Verifiable quotes (#5695) in SQLite: behaves identically to the in-memory
-//! host and survives reopening the store file.
+//! Verifiable quotes and verified person-origin persistence (#5695) in SQLite:
+//! behaves identically to the in-memory host and survives reopening the store file.
 
 use dure_team::ask::{Answers, AskAnswer, AskOption, AskResponse, Question};
+use dure_team::conversation::PersonOrigin;
 use dure_team::host::{Answer, Command, Query, Refusal, Reply};
 use dure_team::id::{ClientId, ResourceId};
 
@@ -55,6 +56,33 @@ async fn quotes_match_memory_host_and_survive_reopen() {
     let lead_caller = acting(&mina, &lead, NOW);
     let worker_caller = acting(&mina, &worker, NOW);
 
+    // An unverified person post (not proved from app or phone) still posts,
+    // but cannot be quoted in either store.
+    let Ok(Reply::Posted {
+        seq: unverified_seq,
+        ..
+    }) = both
+        .run(
+            &person,
+            &post(&dm, "p-unverified", "Unverified words", None, None),
+        )
+        .await
+    else {
+        panic!("unverified post");
+    };
+    assert_eq!(
+        both.run(
+            &lead_caller,
+            &Command::Quote {
+                conversation: dm.clone(),
+                seq: unverified_seq,
+            },
+        )
+        .await,
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
+
+    // Verified App answer to a permission question can be quoted by either seq.
     let Ok(Reply::Posted { seq: q_seq, .. }) = both
         .run(
             &lead_caller,
@@ -71,7 +99,7 @@ async fn quotes_match_memory_host_and_survive_reopen() {
         panic!("question posted");
     };
     let Ok(Reply::Posted { seq: a_seq, .. }) = both
-        .run(
+        .run_from_person(
             &person,
             &post(
                 &dm,
@@ -85,6 +113,7 @@ async fn quotes_match_memory_host_and_survive_reopen() {
                     }),
                 }),
             ),
+            PersonOrigin::App,
         )
         .await
     else {
@@ -117,7 +146,31 @@ async fn quotes_match_memory_host_and_survive_reopen() {
     };
     assert_eq!(from_q, from_a);
 
-    // Worker cannot read lead's DM, yet resolves the quote identically in both stores.
+    // Verified Phone message can also be quoted.
+    let Ok(Reply::Posted { seq: phone_seq, .. }) = both
+        .run_from_person(
+            &person,
+            &post(&dm, "p-phone", "Looks good from phone.", None, None),
+            PersonOrigin::Phone,
+        )
+        .await
+    else {
+        panic!("phone post");
+    };
+    let Ok(Reply::Quoted { id: phone_quote }) = both
+        .run(
+            &lead_caller,
+            &Command::Quote {
+                conversation: dm.clone(),
+                seq: phone_seq,
+            },
+        )
+        .await
+    else {
+        panic!("quoted phone message");
+    };
+
+    // Worker cannot read lead's DM, yet resolves both quotes identically in both stores.
     let Ok(Answer::Quote(resolved)) = both
         .ask(&worker_caller, &Query::Quote { id: from_q.clone() })
         .await
@@ -125,9 +178,24 @@ async fn quotes_match_memory_host_and_survive_reopen() {
         panic!("worker resolved quote");
     };
     assert_eq!(resolved.body, "Approve");
+    assert_eq!(resolved.author.origin, Some(PersonOrigin::App));
     assert!(resolved.question.as_ref().is_some_and(|q| q.permission));
 
-    // Reopen SQLite store and verify quote persists cleanly.
+    let Ok(Answer::Quote(phone_resolved)) = both
+        .ask(
+            &worker_caller,
+            &Query::Quote {
+                id: phone_quote.clone(),
+            },
+        )
+        .await
+    else {
+        panic!("worker resolved phone quote");
+    };
+    assert_eq!(phone_resolved.body, "Looks good from phone.");
+    assert_eq!(phone_resolved.author.origin, Some(PersonOrigin::Phone));
+
+    // Reopen SQLite store and verify quotes and person_origin persist cleanly.
     both.reopen().await;
     let Ok(Answer::Quote(after_reopen)) = both
         .ask(&worker_caller, &Query::Quote { id: from_q.clone() })
@@ -136,6 +204,37 @@ async fn quotes_match_memory_host_and_survive_reopen() {
         panic!("resolved after reopen");
     };
     assert_eq!(after_reopen, resolved);
+
+    // An unverified edit clears person_origin in both stores and survives reopen.
+    assert_eq!(
+        both.run(
+            &person,
+            &Command::Edit {
+                conversation: dm.clone(),
+                seq: phone_seq,
+                body: "Tampered without app/phone proof.".to_string(),
+                signed: None,
+            },
+        )
+        .await,
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        both.ask(
+            &worker_caller,
+            &Query::Quote {
+                id: phone_quote.clone(),
+            },
+        )
+        .await,
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
+    both.reopen().await;
+    assert_eq!(
+        both.ask(&worker_caller, &Query::Quote { id: phone_quote })
+            .await,
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
 
     // Deleting the person's answer invalidates the quote in both stores.
     assert_eq!(

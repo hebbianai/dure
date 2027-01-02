@@ -6,7 +6,7 @@ use std::path::Path;
 
 use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
 use dure_team::audit::{AuditEntry, AuditRecord, Denial, Window};
-use dure_team::conversation::{Conversation, Delivery, Message, Range};
+use dure_team::conversation::{Conversation, Delivery, Message, PersonOrigin, Range};
 use dure_team::decision::Decision;
 use dure_team::file::Upload;
 use dure_team::host::{Among, Disk, HostFacts, LogEntry, SearchCursor, Sought};
@@ -677,6 +677,14 @@ impl HostFacts for Facts<'_> {
     fn quote_for(&self, conversation: &ResourceId, seq: u64) -> Option<Quote> {
         let values = params![conversation.as_str(), bound(seq)];
         self.found(sql::QUOTE_FOR.one(self.connection, values, row::quote))
+    }
+
+    fn message_origin(&self, conversation: &ResourceId, seq: u64) -> Option<PersonOrigin> {
+        let values = params![conversation.as_str(), bound(seq)];
+        self.found(sql::MESSAGE_ORIGIN.one(self.connection, values, |row| {
+            row::maybe_named(row, "person_origin")
+        }))
+        .flatten()
     }
 
     fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {

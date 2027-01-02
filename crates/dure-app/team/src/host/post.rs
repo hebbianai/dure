@@ -146,6 +146,16 @@ impl Draft<'_> {
         }
         let append = Change::AppendMessage(Box::new(message.clone()));
         self.changes.push(append);
+        if self.is_person(&actor.principal)
+            && self.caller.acting.is_none()
+            && let Some(origin) = self.person_origin
+        {
+            self.changes.push(Change::SetMessageOrigin {
+                conversation: posting.conversation.clone(),
+                seq,
+                origin: Some(origin),
+            });
+        }
         self.changes.extend(settles);
         if let Some(replaced) = replaces {
             self.changes.push(Change::SetReplacedBy {
@@ -408,6 +418,18 @@ impl Draft<'_> {
             edited_at_ms: self.context.now_ms,
             signed,
         });
+        if self.is_person(&actor.principal) {
+            let origin = if self.caller.acting.is_none() {
+                self.person_origin
+            } else {
+                None
+            };
+            self.changes.push(Change::SetMessageOrigin {
+                conversation: conversation.clone(),
+                seq,
+                origin,
+            });
+        }
         Ok(Reply::Done)
     }
 

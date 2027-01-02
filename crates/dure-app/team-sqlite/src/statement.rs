@@ -310,8 +310,12 @@ statements! {
     DELETE_MESSAGE =
         "UPDATE message SET body = '', mentions = '[]', reactions = '[]', deleted_at_ms = ?3,
                             sent_at_ms = NULL, ask = NULL, answers = NULL, secret_used_at_ms = NULL, secret_offer = NULL, secret_wait = NULL,
-                            signed = ?4
+                            person_origin = NULL, signed = ?4
          WHERE conversation = ?1 AND seq = ?2";
+    MESSAGE_ORIGIN =
+        "SELECT person_origin FROM message WHERE conversation = ?1 AND seq = ?2";
+    SET_MESSAGE_ORIGIN =
+        "UPDATE message SET person_origin = ?3 WHERE conversation = ?1 AND seq = ?2";
     /// Only the approval on this exact card, and only once. A removed
     /// message or a failed update cannot authorize delivery.
     USE_SECRET =
