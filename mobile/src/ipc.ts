@@ -7,7 +7,7 @@ import { watchCommands } from "./watchCommands";
 import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { ServerReport } from "./census";
-import type { ServerAccess, ServerEntry, ServerLabelEdit } from "./servers";
+import type { ServerAccess, ServerDisplay, ServerEntry, ServerLabelEdit } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { EndedSessionOffers } from "./sessionResume";
@@ -28,10 +28,7 @@ export interface CommandError {
 }
 
 /** Rust `ServerRow` — 항목 + 키가 있는지 여부. 키 자체는 절대 넘어오지 않는다. */
-export interface ServerRow extends ServerEntry {
-  display_label?: string;
-  /** The granting computer already named in display_label. */
-  display_hub_id?: string;
+export interface ServerRow extends ServerEntry, ServerDisplay {
   has_attach_key: boolean;
   has_list_key: boolean;
 }

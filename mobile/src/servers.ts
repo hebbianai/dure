@@ -24,8 +24,14 @@ export interface ServerEntry {
   attach_key_confinement: string;
 }
 
-/** The native display name is shared with alerts. It never enters a draft. */
-export function serverName(row: { label: string; display_label?: string }): string {
+/** The name the native side shows, shared with alerts. It never enters a draft. */
+export interface ServerDisplay {
+  display_label?: string;
+  /** The granting computer already named in `display_label`. */
+  display_hub_id?: string;
+}
+
+export function serverName(row: ServerDisplay & { label: string }): string {
   return row.display_label ?? row.label;
 }
 
