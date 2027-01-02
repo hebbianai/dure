@@ -123,8 +123,12 @@ interface Standing {
 }
 
 const ANSWERED_RECHECK_MS = 5 * 60_000;
-/** One that waits for an older backend to end is asked again sooner: that is
- * over within seconds, or it becomes something to show. */
+/** This computer's own backend answers over a local socket; kept strictly below
+ * BACKEND_WATCH_INTERVAL_MS (60s) so the 60s watch tick does not skip odd
+ * minutes due to IPC latency. */
+const LOCAL_ANSWERED_RECHECK_MS = 45_000;
+/** One that waits for an older backend to end, or has a failing background
+ * loop, is asked again sooner on the next watch or visibility pass. */
 const WAITING_RECHECK_MS = 30_000;
 
 /** How long a refusal that stands is kept: the backend there may change
@@ -289,9 +293,13 @@ export function createBackendReleaseTracker(
 				runtime.now() +
 				(failures > 0
 					? backendFeedRetryDelayMs(failures)
-					: observation.state === "reported" && observation.waitsForPrevious
+					: observation.state === "reported" &&
+							(observation.waitsForPrevious ||
+								(observation.failingLoops?.length ?? 0) > 0)
 						? WAITING_RECHECK_MS
-						: ANSWERED_RECHECK_MS),
+						: profile.kind === "local"
+							? LOCAL_ANSWERED_RECHECK_MS
+							: ANSWERED_RECHECK_MS),
 		});
 		return answer(observation);
 	}
