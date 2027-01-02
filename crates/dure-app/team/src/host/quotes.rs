@@ -38,8 +38,8 @@ impl Draft<'_> {
             if target.body.trim().is_empty() {
                 return Err(refused("empty"));
             }
-            let _ = self.host.check_person_origin(conversation, &target)?;
             let _ = self.host.inspect_answer_context(conversation, &target)?;
+            let _ = self.host.check_person_origin(conversation, &target)?;
             target.seq
         } else if let Some(ask) = &target.ask {
             match ask.question.response {
@@ -77,8 +77,8 @@ impl Draft<'_> {
             if answer.body.trim().is_empty() {
                 return Err(refused("empty"));
             }
-            let _ = self.host.check_person_origin(conversation, &answer)?;
             let _ = self.host.inspect_answer_context(conversation, &answer)?;
+            let _ = self.host.check_person_origin(conversation, &answer)?;
             answer.seq
         } else {
             return Err(refused("not_a_person"));
@@ -279,13 +279,12 @@ impl Host<'_> {
         if message.body.trim().is_empty() {
             return Err(refused("empty"));
         }
+        let answer_context = self.inspect_answer_context(&quote.conversation, &message)?;
         let origin = self.check_person_origin(&quote.conversation, &message)?;
         let conversation = self
             .facts
             .conversation(&quote.conversation)
             .ok_or(Refusal::UnknownQuote)?;
-
-        let answer_context = self.inspect_answer_context(&quote.conversation, &message)?;
         let is_reply = matches!(answer_context, AnswerContext::PlainReply);
         let question = match answer_context {
             AnswerContext::Question(question) => Some(*question),

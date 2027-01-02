@@ -148,7 +148,7 @@ impl Draft<'_> {
         self.changes.push(append);
         if self.is_person(&actor.principal)
             && self.caller.acting.is_none()
-            && let Some(origin) = self.person_origin
+            && let Some(origin) = self.person_origin.filter(|origin| origin.is_verified())
         {
             self.changes.push(Change::SetMessageOrigin {
                 conversation: posting.conversation.clone(),
@@ -419,8 +419,17 @@ impl Draft<'_> {
             signed,
         });
         if self.is_person(&actor.principal) {
-            let origin = if self.caller.acting.is_none() {
-                self.person_origin
+            // An edit can only preserve (never create) verified origin: both
+            // the original message and this edit must come from a verified
+            // person connection, so an unverified message with forged reply
+            // links can never be promoted by a later edit (#5695).
+            let had_verified = self
+                .host
+                .facts
+                .message_origin(conversation, seq)
+                .is_some_and(crate::conversation::PersonOrigin::is_verified);
+            let origin = if had_verified && self.caller.acting.is_none() {
+                self.person_origin.filter(|origin| origin.is_verified())
             } else {
                 None
             };

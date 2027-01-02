@@ -215,7 +215,7 @@ impl Opened {
         };
         let named = vec![HomeChange::Named { agent, name }];
         Ok(
-            match self.run_keeping(home, who, open, named, None).await? {
+            match self.run_keeping(home, who, open, named, None, None).await? {
                 Decided::Done(Reply::Conversation { id }) => Decided::Done((id, principal)),
                 Decided::Done(other) => return Err(unexpected(&other)),
                 Decided::Refused(refusal) => Decided::Refused(refusal),

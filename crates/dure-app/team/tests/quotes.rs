@@ -1177,6 +1177,26 @@ fn only_messages_proved_from_app_or_phone_can_be_quoted() {
         Err(Refusal::InvalidQuote("unverified_origin".into()))
     );
 
+    // Editing an unverified message from a verified app never promotes it to quotable.
+    assert_eq!(
+        ws.host.run_from_person(
+            &ws.policy,
+            &person,
+            &Command::Edit {
+                conversation: ws.lead_dm.clone(),
+                seq: unverified_seq,
+                body: "Edited from verified desktop.".to_string(),
+                signed: None,
+            },
+            PersonOrigin::App,
+        ),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        ws.quote(&lead, unverified_seq),
+        Err(Refusal::InvalidQuote("unverified_origin".into()))
+    );
+
     // Same for an unverified answer to a permission question: cannot be quoted
     // via either the question seq or the answer seq.
     let q_seq = ws.post(&lead, "Run production migration?", |cmd| {

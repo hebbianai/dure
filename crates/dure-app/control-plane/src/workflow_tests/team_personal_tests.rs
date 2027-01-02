@@ -742,7 +742,11 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
     known_agent(&state, "agent-worker", "project-one").await;
 
     // Sends one raw JSON backend request over a real local socket (`handle_connection`).
-    async fn over_socket(state: &Arc<ServiceState>, capabilities: &[&str], body: Value) -> Value {
+    async fn over_socket_raw(
+        state: &Arc<ServiceState>,
+        capabilities: &[&str],
+        body: Value,
+    ) -> Value {
         let (mut client_stream, server_stream) = crate::fixture_stream::pair().await;
         let served = tokio::spawn(crate::handle_connection(
             Arc::clone(state),
@@ -757,7 +761,10 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
             "expected": {
                 "backendId": state.descriptor.backend_id,
                 "generation": state.descriptor.generation,
-                "protocol": { "major": 1, "minor": 0 },
+                "protocol": {
+                    "minimum": { "major": 1, "minor": 0 },
+                    "maximum": { "major": 1, "minor": 0 },
+                },
                 "requiredCapabilities": capabilities,
             },
             "body": body,
@@ -770,7 +777,11 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
             .unwrap();
         drop(client_stream);
         let _ = served.await;
-        let parsed: Value = serde_json::from_slice(&response).unwrap();
+        serde_json::from_slice(&response).unwrap()
+    }
+
+    async fn over_socket(state: &Arc<ServiceState>, capabilities: &[&str], body: Value) -> Value {
+        let parsed = over_socket_raw(state, capabilities, body).await;
         assert_eq!(parsed["kind"], BACKEND_RESPONSE_KIND, "{parsed}");
         parsed["result"].clone()
     }
@@ -970,20 +981,37 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
     // 3. Messages sent any other way still post cleanly as the person,
     //    but CANNOT be quoted (`unverified_origin`), even if the request body
     //    tries to claim an origin.
-    // (a) Unverified local socket (CLI / script / agent calling without agent claim).
+    // (a) Unverified local socket (CLI / script / agent calling without agent claim):
+    //     top-level unknown fields like `personOrigin` are rejected outright, and
+    //     smuggling `personOrigin` inside `command` still posts unverified.
     state
         .storage_inspection
         .set_test_allow_desktop_caller(false);
     state
         .storage_inspection
         .set_test_signed_desktop_caller(false);
-    let cli_post = over_socket(
+    let smuggled_top = over_socket_raw(
         &state,
         &[TEAM],
         json!({
             "schemaVersion": 1,
             "personOrigin": "app",
-            "command": post(&dm, "Forged by local CLI", "c-cli-1"),
+            "command": post(&dm, "Smuggled top-level origin", "c-cli-top"),
+        }),
+    )
+    .await;
+    assert_eq!(smuggled_top["kind"], BACKEND_ERROR_KIND, "{smuggled_top}");
+    assert_eq!(smuggled_top["error"]["code"], "team_request_invalid");
+
+    let mut smuggled_cmd =
+        serde_json::to_value(post(&dm, "Forged by local CLI", "c-cli-1")).unwrap();
+    smuggled_cmd["personOrigin"] = json!("app");
+    let cli_post = over_socket(
+        &state,
+        &[TEAM],
+        json!({
+            "schemaVersion": 1,
+            "command": smuggled_cmd,
         }),
     )
     .await;
@@ -1087,6 +1115,9 @@ async fn verifiable_quotes_resolve_across_agents_and_enrich_names_without_foundi
     state
         .storage_inspection
         .set_test_allow_desktop_caller(false);
+    state
+        .storage_inspection
+        .set_test_signed_desktop_caller(false);
     let tampered = over_socket(
         &state,
         &[TEAM],

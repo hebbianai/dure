@@ -5666,14 +5666,14 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                 .iter()
                                 .any(|cap| cap == "backend.transport.ssh_gateway")
                             && {
-                                let same_peer = peer.as_ref().filter(|peer| {
+                                let same_peer = caller.peer.filter(|peer| {
                                     agent_process::peer_of(reader.get_ref()).as_ref() == Some(*peer)
                                 });
                                 matches!(
                                     agent_process::check_local_desktop_peer(
                                         &state,
                                         reader.get_ref(),
-                                        opened.as_ref(),
+                                        caller.opened,
                                         same_peer,
                                     ),
                                     Ok(true)
