@@ -58,7 +58,7 @@ use dure_app::{
     AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
     AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
     AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _, AgentTurnEffectStateV1,
-    AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
+    AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX, CodexCloudContactLostV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
@@ -75,8 +75,6 @@ use crate::{ServiceState, now_ms};
 const TAIL_ROWS: usize = 64;
 /// How long after its cut a turn is told of.
 const TOLD_WITHIN_MS: i64 = 60 * 60 * 1000;
-/// How long after a lost cloud turn Dure asks for its answer.
-const ASKED_WITHIN_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// How soon the loop looks whether the last try came to anything.
 const LAST_TRY_RECHECK_MS: i64 = 60 * 1000;
@@ -201,7 +199,28 @@ pub(crate) async fn ask_for_lost_answer(
     let Some(lost) = lost_turn(binding, &page.rows).filter(|lost| lost.awaits_answer) else {
         return Ok(None);
     };
-    let until = lost.exit.created_at_ms.saturating_add(ASKED_WITHIN_MS);
+    let id = format!(
+        "{CODEX_CLOUD_ANSWER_INPUT_PREFIX}{}",
+        lost.exit.item_id.as_str()
+    );
+    let deadline = |rows: &[AgentTimelineRowV1]| {
+        CodexCloudContactLostV1::answer_deadline(&binding.provider_id, rows, &id)
+    };
+    let until = match deadline(&page.rows) {
+        Some(until) => until,
+        // After enough restarts the first loss can be outside the tail.
+        None if page.has_more => {
+            let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
+                state.agent_conversations.service().clone(),
+                binding,
+            )
+            .await
+            .map_err(|_| failed())?;
+            let snapshot = journal.existing_rows().await.map_err(|_| failed())?;
+            deadline(&snapshot.rows).unwrap_or(0)
+        }
+        None => 0,
+    };
     if let Some(question) = lost.question {
         if now_ms < until {
             return Ok(Some(until));
@@ -224,10 +243,6 @@ pub(crate) async fn ask_for_lost_answer(
         let withdrawn = state.agent_conversations.cancel_queued(&request).await;
         return withdrawn.map(|()| None).map_err(|_| failed());
     }
-    let id = format!(
-        "{CODEX_CLOUD_ANSWER_INPUT_PREFIX}{}",
-        lost.exit.item_id.as_str()
-    );
     let intent = input_intent(binding, id, MISSED_ANSWER.into()).map_err(|_| failed())?;
     state
         .agent_conversations
