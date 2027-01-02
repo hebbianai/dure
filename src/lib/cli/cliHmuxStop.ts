@@ -139,7 +139,7 @@ function stopSelector(params: Record<string, unknown>) {
 		(backendProfileId !== undefined &&
 			!isDureBackendProfileIdV1(backendProfileId)) ||
 		params.name !== undefined ||
-		params.targetPanelId !== undefined
+		(params.targetPanelId !== undefined && backendProfileId === undefined)
 	) {
 		throw new PaneCommandError(
 			"invalid_request",

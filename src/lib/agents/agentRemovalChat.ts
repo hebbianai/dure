@@ -1,7 +1,7 @@
 import { countQueuedMessages } from "../../../cli/lib/contracts/agent-removal.mjs";
 import type { AgentRemovalPlan } from "@/lib/agents/agentRemovalRuntime";
 import { isTauri } from "@/lib/ipc/core";
-import { hasAgentDraftInWindows, hasLocalAgentDraft } from "@/lib/workspace/window/mountedPaneWindow";
+import { agentDraftWindow, hasLocalAgentDraft } from "@/lib/workspace/window/mountedPaneWindow";
 import { listOf, t } from "@/lib/i18n";
 import { createDureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import {
@@ -13,6 +13,7 @@ import type { Agent } from "@/types";
 export interface AgentRemovalChat {
 	readonly queued: number | null;
 	readonly draft: boolean;
+	readonly draftWindow?: string;
 	readonly keepWorktree: boolean;
 }
 
@@ -39,9 +40,14 @@ export async function worktreeHasConversationHolder(plans: readonly AgentRemoval
 /** Read without opening a Chat or waking its session. The backend owns the
  * queue, while this device can also have a draft for the Agent. */
 export async function readAgentRemovalChat(agent: Agent): Promise<AgentRemovalChat | undefined> {
+	const local = hasLocalAgentDraft(agent.id);
+	const owner = !local && isTauri() ? await agentDraftWindow(agent.id).catch(() => null) : undefined;
+	const draft = local || !!owner;
+	const draftWindow = owner ?? undefined;
 	if (!agent.interactionProfile) {
 		// A terminal Agent can still have a draft in its Work composer.
-		return hasLocalAgentDraft(agent.id) ? { queued: 0, draft: true, keepWorktree: false } : undefined;
+		if (!draft && owner !== null) return undefined;
+		return { queued: owner === null ? null : 0, draft, draftWindow, keepWorktree: false };
 	}
 	const { backendProfileId: profileId, interactionSessionId } = agent.interactionProfile;
 	const runtime = await createDureAgentRuntimeClient({ profileId })
@@ -54,12 +60,10 @@ export async function readAgentRemovalChat(agent: Agent): Promise<AgentRemovalCh
 		),
 		interactionSessionId,
 	);
-	const draft = hasLocalAgentDraft(agent.id) || (isTauri()
-		? await hasAgentDraftInWindows(agent.id).catch(() => null)
-		: false);
 	return {
-		queued: draft === null && queued === 0 ? null : queued,
-		draft: draft === true,
+		queued: owner === null && queued === 0 ? null : queued,
+		draft,
+		draftWindow,
 		keepWorktree: !runtime || keepChatWorktree(runtime),
 	};
 }

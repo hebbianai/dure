@@ -238,13 +238,15 @@ function samplePanes(
 
 /** A pane can take its draft into a different window. Ask about presence
  * only, including when a window has a draft but no mounted pane. */
-export async function hasAgentDraftInWindows(
+export async function agentDraftWindow(
 	agentId: string,
 	transport: PaneWindowCollector = collector,
-): Promise<boolean | null> {
+): Promise<string | undefined | null> {
 	const { samples, expectedWindowLabels } = await samplePanes({ agentId }, undefined, transport, 500);
-	if ([...samples.values()].some((sample) => sample.hasDraft)) return true;
-	return expectedWindowLabels.every((label) => samples.get(label)?.hasDraft === false) ? false : null;
+	for (const sample of samples.values()) {
+		if (sample.hasDraft) return sample.windowLabel;
+	}
+	return expectedWindowLabels.every((label) => samples.get(label)?.hasDraft === false) ? undefined : null;
 }
 
 /** Observe the mounted Dockviews afresh; this retains no pane/window registry.

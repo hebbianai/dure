@@ -42,6 +42,9 @@ import {
 	prepareAgentRemoval,
 } from "@/lib/agents/resourceLifecycle";
 import { t } from "@/lib/i18n";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { isTauri } from "@/lib/ipc/core";
+import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 import { gitStatus } from "@/lib/ipc";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
 import { openAgentInWork } from "@/lib/work/openWorkConversation";
@@ -108,7 +111,7 @@ function useRemovalChats(agents: readonly Agent[]) {
 		agents: readonly Agent[];
 		chats: (AgentRemovalChat | undefined)[];
 	}>();
-	const hasChats = useStore((state) => agents.some(({ id, interactionProfile }) => interactionProfile || state.chatDrafts[id]));
+	const hasChats = useStore((state) => isTauri() || agents.some(({ id, interactionProfile }) => interactionProfile || state.chatDrafts[id]));
 	useEffect(() => {
 		if (!hasChats) return;
 		let cancelled = false;
@@ -128,7 +131,7 @@ function useRemovalChats(agents: readonly Agent[]) {
 		keepWorktree: held || chats?.some((chat) => chat?.keepWorktree),
 		warnings: chats?.flatMap((chat, index) => {
 			const text = chat && agentRemovalChatWarning(chat);
-			return text ? [{ agent: agents[index], text }] : [];
+			return text ? [{ agent: agents[index], text, draftWindow: chat?.draftWindow }] : [];
 		}),
 		async stillCurrent(deletingWorktree: boolean, steps: readonly RemovalStep[]) {
 			if (!chats) return !hasChats;
@@ -208,10 +211,13 @@ export function KillAgentDialog({
 	const cancel = () => {
 		onClose();
 		if (steps.length || !warnings?.length) return;
-		const { agent: source } = warnings.find(({ agent }) => agent.id === confirmedAgent.id) ?? warnings[0];
+		const { agent: source, draftWindow } = warnings.find(({ agent }) => agent.id === confirmedAgent.id) ?? warnings[0];
 		const current = useStore.getState().agents.find(({ id }) => id === source.id);
 		if (current && sameAgentRemovalTarget(current, agentRemovalRegistrationIdentity(source))) {
-			void openAgentInWork(current);
+			if (!draftWindow) void openAgentInWork(current);
+			else void WebviewWindow.getByLabel(draftWindow)
+				.then((owner) => owner ? bringWindowForward(owner) : openAgentInWork(current))
+				.catch(() => openAgentInWork(current));
 		}
 	};
 

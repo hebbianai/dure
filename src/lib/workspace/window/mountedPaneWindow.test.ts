@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
 import {
 	type PaneWindowCollector,
-	hasAgentDraftInWindows,
+	agentDraftWindow,
 	resolveMountedPaneWindow,
 	revalidateMountedPaneWindow,
 } from "./mountedPaneWindow";
@@ -71,11 +71,11 @@ afterEach(() => {
 it("checks the other window for unsent work even when its Chat is not mounted", async () => {
 	const main = { ...sample("main"), hasDraft: false };
 	const remote = { ...sample("win-100-2"), paneId: undefined, agentId: "chat", mounts: [] };
-	const read = (hasDraft?: boolean) => hasAgentDraftInWindows("chat", collector([
+	const read = (hasDraft?: boolean) => agentDraftWindow("chat", collector([
 		main, { ...remote, hasDraft },
 	]));
-	await expect(read(true)).resolves.toBe(true);
-	await expect(read(false)).resolves.toBe(false);
+	await expect(read(true)).resolves.toBe("win-100-2");
+	await expect(read(false)).resolves.toBeUndefined();
 	await expect(read()).resolves.toBeNull();
 });
 

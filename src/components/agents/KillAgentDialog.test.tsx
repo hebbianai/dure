@@ -12,7 +12,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/ipc", () => ({
   gitStatus: vi.fn(),
 }));
-const chat = vi.hoisted(() => ({ inspect: vi.fn(), readQueue: vi.fn(), open: vi.fn() }));
+const chat = vi.hoisted(() => ({ window: vi.fn(), focus: vi.fn(), lookup: vi.fn(), inspect: vi.fn(), readQueue: vi.fn(), open: vi.fn() }));
+vi.mock("@/lib/workspace/window/mountedPaneWindow", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/mountedPaneWindow")>()),
+	agentDraftWindow: chat.window,
+}));
+vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: chat.focus }));
+vi.mock("@tauri-apps/api/webviewWindow", async (original) => ({
+	...(await original<typeof import("@tauri-apps/api/webviewWindow")>()),
+	WebviewWindow: { getByLabel: chat.lookup },
+}));
 vi.mock("@/lib/work/openWorkConversation", () => ({ openAgentInWork: chat.open }));
 vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
 	createDureAgentRuntimeClient: () => chat,
@@ -186,6 +195,23 @@ describe("KillAgentDialog", () => {
 			press();
 			await waitFor(() => expect(executeAgentRemoval).toHaveBeenCalledTimes(2));
 			expect(prepareAgentRemoval).toHaveBeenCalledOnce();
+		});
+
+		it("returns to the window holding the Work draft on Cancel", async () => {
+			vi.stubGlobal("isTauri", true);
+			try {
+				const owner = { label: "win-100-2" };
+				chat.window.mockResolvedValueOnce(owner.label);
+				chat.lookup.mockResolvedValueOnce(owner);
+				useStore.setState({ agents: [dedicatedAgent] });
+				render(<KillAgentDialog agent={dedicatedAgent} onClose={vi.fn()} />);
+				await screen.findByText(/lose your draft/);
+				fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+				await waitFor(() => expect(chat.focus).toHaveBeenCalledWith(owner));
+				expect(chat.open).not.toHaveBeenCalled();
+			} finally {
+				vi.unstubAllGlobals();
+			}
 		});
 
 		it("warns for a Work draft on a terminal Agent without querying a Chat queue", async () => {
