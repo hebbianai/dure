@@ -210,6 +210,10 @@ fn every_command(team: &mut Team) -> Vec<Command> {
             seq: 1,
         },
         Command::RemoveDecision { number: 1 },
+        Command::Quote {
+            conversation: general(),
+            seq: 1,
+        },
         Command::Unsupported,
     ];
     let kinds: BTreeSet<usize> = commands.iter().map(kind).collect();
@@ -217,7 +221,7 @@ fn every_command(team: &mut Team) -> Vec<Command> {
     commands
 }
 
-const KINDS: usize = 38;
+const KINDS: usize = 39;
 
 /// Which kind of command it is, by a match with nothing caught by default: a
 /// command the core gains does not compile here until [`every_command`]
@@ -263,6 +267,7 @@ fn kind(command: &Command) -> usize {
         Command::SetAsk { .. } => 35,
         Command::KeepDecision { .. } => 36,
         Command::RemoveDecision { .. } => 37,
+        Command::Quote { .. } => 38,
     }
 }
 
@@ -320,6 +325,9 @@ fn queries() -> Vec<Query> {
         Query::Audit {
             after: 0,
             limit: 20,
+        },
+        Query::Quote {
+            id: dure_team::id::QuoteId::new("quo-00000000000000000000000000000001").expect("id"),
         },
         Query::Unsupported,
     ]

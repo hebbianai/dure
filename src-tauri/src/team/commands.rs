@@ -1369,6 +1369,7 @@ fn person_reads(query: &Query) -> bool {
         | Query::Recent { .. }
         | Query::DirectWith { .. }
         | Query::Decisions { .. }
+        | Query::Quote { .. }
         | Query::Unsupported => false,
     }
 }
@@ -3002,6 +3003,7 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         // workspace keeps it, through its backend (#2846).
         | Command::KeepDecision { .. }
         | Command::RemoveDecision { .. }
+        | Command::Quote { .. }
         // An agent's backend's, the host's adapter's, a moderator's and an
         // owner's: never what a window sends for its person.
         | Command::RegisterAgent { .. }

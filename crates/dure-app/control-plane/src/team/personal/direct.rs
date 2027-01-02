@@ -11,12 +11,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dure_team::ask::Question;
-use dure_team::conversation::{Message, Range, dm_parties};
+use dure_team::conversation::{Message, PersonOrigin, Range, dm_parties};
 use dure_team::decision::{Decision, MAX_DECISIONS};
 use dure_team::home::{HomeChange, act, outgoing};
 use dure_team::host::{
     Among, AskTo, Caller, Change, Command, Host, HostFacts, IdSource, MAX_OPEN_ASKS, Refusal,
-    Reply, Served, serve_command, serve_held_command,
+    Reply, Served, serve_command, serve_held_command, serve_person_command,
 };
 use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
 
@@ -223,7 +223,7 @@ impl Opened {
         };
         let named = vec![HomeChange::Named { agent, name }];
         Ok(
-            match self.run_keeping(home, who, open, named, None).await? {
+            match self.run_keeping(home, who, open, named, None, None).await? {
                 Decided::Done(Reply::Conversation { id }) => Decided::Done((id, principal)),
                 Decided::Done(other) => return Err(unexpected(&other)),
                 Decided::Refused(refusal) => Decided::Refused(refusal),
@@ -347,7 +347,7 @@ impl Opened {
                     answer,
                     changes,
                     effects,
-                } = serve_sent(host, ids, &caller, &post, held);
+                } = serve_sent(host, ids, &caller, &post, held, None);
                 match answer {
                     Ok(Reply::Posted { seq, .. }) => {
                         let placed = posted(host.facts, &changes, &conversation, seq)
@@ -419,7 +419,7 @@ impl Opened {
                         answer,
                         changes,
                         effects,
-                    } = serve_sent(host, ids, caller, &post, held);
+                    } = serve_sent(host, ids, caller, &post, held, None);
                     let answer = answer.map(|reply| match reply {
                         Reply::Posted { seq, .. } => posted(host.facts, &changes, &target, seq)
                             .map(|message| Placed::of(host.facts, &person, &message))
@@ -675,9 +675,12 @@ pub(super) fn serve_sent(
     caller: &Caller,
     command: &Command,
     held: bool,
+    origin: Option<PersonOrigin>,
 ) -> Served<Reply> {
     let served = if held {
         serve_held_command(host, ids, caller, command)
+    } else if let Some(origin) = origin {
+        serve_person_command(host, ids, caller, command, origin)
     } else {
         serve_command(host, ids, caller, command)
     };

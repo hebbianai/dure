@@ -146,6 +146,17 @@ impl Draft<'_> {
         }
         let append = Change::AppendMessage(Box::new(message.clone()));
         self.changes.push(append);
+        if self.is_person(&actor.principal)
+            && self.caller.acting.is_none()
+            && !super::ask::is_forwarded_question(posting.client_id)
+            && let Some(origin) = self.person_origin.filter(|origin| origin.is_verified())
+        {
+            self.changes.push(Change::SetMessageOrigin {
+                conversation: posting.conversation.clone(),
+                seq,
+                origin: Some(origin),
+            });
+        }
         self.changes.extend(settles);
         if let Some(replaced) = replaces {
             self.changes.push(Change::SetReplacedBy {
@@ -408,6 +419,30 @@ impl Draft<'_> {
             edited_at_ms: self.context.now_ms,
             signed,
         });
+        if self.is_person(&actor.principal) {
+            // An edit can only preserve (never create) verified origin: both
+            // the original message and this edit must come from a verified
+            // person connection, so an unverified message with forged reply
+            // links can never be promoted by a later edit (#5695).
+            let had_verified = self
+                .host
+                .facts
+                .message_origin(conversation, seq)
+                .is_some_and(crate::conversation::PersonOrigin::is_verified);
+            let origin = if had_verified
+                && self.caller.acting.is_none()
+                && !super::ask::is_forwarded_question(&message.client_id)
+            {
+                self.person_origin.filter(|origin| origin.is_verified())
+            } else {
+                None
+            };
+            self.changes.push(Change::SetMessageOrigin {
+                conversation: conversation.clone(),
+                seq,
+                origin,
+            });
+        }
         Ok(Reply::Done)
     }
 

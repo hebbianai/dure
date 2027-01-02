@@ -20,9 +20,10 @@ use crate::conversation::{ConversationKind, DeliveryState, Message, Range, Visib
 use crate::decision::{Decision, MAX_DECISIONS, check_project};
 use crate::file::Attachment;
 use crate::frame::Cursor;
-use crate::id::{Action, AgentRef, AttachmentId, PrincipalId, ResourceId};
+use crate::id::{Action, AgentRef, AttachmentId, PrincipalId, QuoteId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, Attested, Context, DenyReason, PageRequest, authorized_objects};
+use crate::quote::ResolvedQuote;
 use crate::resource::ResourceRef;
 use crate::wire::or_bare;
 
@@ -141,6 +142,10 @@ pub enum Query {
     /// What the person decided for `project`, oldest first (#2846): read by
     /// the person and by their agents, before an agent asks.
     Decisions { project: String },
+    /// Resolves one verifiable quote reference to its live person-authored
+    /// message (and any question it directly settled), without access to the
+    /// rest of the source conversation (#5695).
+    Quote { id: QuoteId },
     /// A query this build does not know.
     #[serde(other)]
     Unsupported,
@@ -178,6 +183,7 @@ pub enum Answer {
     /// whoever was answered this.
     Attachment(Attachment),
     Decisions(Vec<Decision>),
+    Quote(Box<ResolvedQuote>),
     /// An answer a newer host gave that this build does not know.
     #[serde(other)]
     Unknown,
@@ -518,6 +524,9 @@ pub(super) fn answer_framed(
             let decisions = host.facts.decisions(project, MAX_DECISIONS);
             Ok(Answer::Decisions(decisions))
         }
+        Query::Quote { id } => host
+            .resolve_quote(&actor, caller, id)
+            .map(|quote| Answer::Quote(Box::new(quote))),
         Query::Unsupported => Err(Refusal::Unsupported),
     }
 }
