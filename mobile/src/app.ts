@@ -2188,12 +2188,11 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
-    const listing = homeListing();
-    const computers = sheetComputers({ ...state, places: home.reach(), held: listing.held });
+    const computers = sheetComputers({ ...state, places: home.reach(), held: homeListing().held });
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
-        ...listing,
+        ...homeListing(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
         approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: asks.keys.answers(), folderAnswers: asks.folders.answersFor(folderCards(Object.values(state.hubSessions))),
