@@ -2,7 +2,7 @@
 // reads them (`workAgentListing.ts`); the row, its menu and the line over the
 // conversation's box show the same one and run its two ways out.
 import { create } from "zustand";
-import { providerRefusal, startStepSentence } from "@/lib/agents/startStepWords";
+import { startRefusal, startStepSentence } from "@/lib/agents/startStepWords";
 import { currentLang, t } from "@/lib/i18n";
 import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { errorMessage } from "@/lib/payloadGuards";
@@ -85,7 +85,7 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 			await act(start);
 			return true;
 		} catch (cause) {
-			const refusal = providerRefusal(cause);
+			const refusal = startRefusal(cause);
 			if (refusal) {
 				const { profileId, target } = start.authority;
 				const server = target.source === "ssh"

@@ -1,11 +1,10 @@
 use dure_app::{
     AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentInteractionProfileV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1,
-    AgentRuntimeCloseIntentV1, AgentRuntimeCloseOwnerV1, AgentRuntimeCloseRecordV1,
-    AgentRuntimeCloseStateV1, AgentRuntimeCloseStore, AgentRuntimeTransitionRecordV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentSpawnParentClientV1,
-    AgentTimelineStore, DomainStore, DomainStoreErrorV1, OperationIdV1,
-    validate_client_outbox_client_id,
+    AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeCloseStore, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionStore, AgentSpawnParentClientV1, AgentTimelineStore, DomainStore,
+    DomainStoreErrorV1, OperationIdV1, validate_client_outbox_client_id,
 };
 use dure_app_sqlite::StopRequester;
 use serde::Deserialize;
@@ -233,11 +232,7 @@ async fn stop_failed_target(
     }
     // A wake publishes its binding before it starts the provider. Reconcile
     // that exact launch, including a lost reply, without ever starting it.
-    if transition.is_requested_chat_wake()
-        && transition.target_failure.as_ref().is_some_and(|failure| {
-            failure.provider_code == AgentRuntimeTransitionRecordV1::REMOVED_TARGET
-        })
-    {
+    if transition.is_stopped_chat_wake() {
         let binding = state
             .store
             .agent_interaction_for_agent(&close.intent.source.agent_id)
@@ -382,34 +377,29 @@ async fn load_or_admit(
     body: &AgentRuntimeStopBodyV1,
     stopped_by: Option<&StopRequester>,
 ) -> Result<AgentRuntimeCloseRecordV1, BackendDispatchError> {
-    let intent = prepare_close_intent(state, attempt_id, body).await?;
-    state
+    let (intent, wake) = prepare_close(state, attempt_id, body).await?;
+    let close = state
         .store
-        .admit_agent_runtime_close_by(&intent, stopped_by)
+        .admit_agent_runtime_close_by(&intent, stopped_by, wake.as_deref())
         .await
-        .map_err(store_error)
+        .map_err(store_error)?;
+    state.held_wakes.forget(&body.agent_id);
+    Ok(close)
 }
 
+#[cfg(test)]
 pub(super) async fn prepare_close_intent(
     state: &ServiceState,
     attempt_id: &str,
     body: &AgentRuntimeStopBodyV1,
 ) -> Result<AgentRuntimeCloseIntentV1, BackendDispatchError> {
-    Ok(prepare_close(
-        state,
-        attempt_id,
-        body,
-        AgentRuntimeCloseOwnerV1::RuntimeStop,
-    )
-    .await?
-    .0)
+    Ok(prepare_close(state, attempt_id, body).await?.0)
 }
 
 pub(super) async fn prepare_close(
     state: &ServiceState,
     attempt_id: &str,
     body: &AgentRuntimeStopBodyV1,
-    owner: AgentRuntimeCloseOwnerV1,
 ) -> Result<
     (
         AgentRuntimeCloseIntentV1,
@@ -460,22 +450,21 @@ pub(super) async fn prepare_close(
     )?;
     let (source, source_authority, stopped_transition) = if let Some(transition) = active_transition
     {
-        let removing_wake = owner == AgentRuntimeCloseOwnerV1::AgentRemoval
-            && transition.is_requested_chat_wake()
+        let closing_wake = transition.is_requested_chat_wake()
             && matches!(
                 transition.state,
                 AgentRuntimeTransitionStateV1::SourceStopped
                     | AgentRuntimeTransitionStateV1::TargetStarted
             );
-        if !removing_wake
+        if !closing_wake
             && transition.state != AgentRuntimeTransitionStateV1::RepairRequired
             && !transition.is_dormant()
         {
             return Err(conflict("agent_runtime_stop_conflict"));
         }
-        let (source, authority) = transition.runtime_for_removal(at).map_err(store_error)?;
+        let (source, authority) = transition.runtime_for_close(at).map_err(store_error)?;
         let stopped = transition.stopped_transition_for_close();
-        if removing_wake {
+        if closing_wake {
             wake = Some(Box::new(transition));
         }
         (source, authority, stopped)

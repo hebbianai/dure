@@ -30,6 +30,7 @@ pub(super) fn classify_execution(
             stage: match failure {
                 CommandFailure::Spawn
                 | CommandFailure::ProgramNotFound
+                | CommandFailure::Blocked
                 | CommandFailure::StdinPrepare => PluginNativeCommandHostFailureV2::Spawn,
                 CommandFailure::StdoutUnavailable
                 | CommandFailure::StdoutConfigure

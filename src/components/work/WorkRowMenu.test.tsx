@@ -76,6 +76,7 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	useStore.setState({ pinnedPanes: {} });
 	useWorkNewStore.getState().close();
 	mocks.muted = false;
 	useWorkListChoices.setState(noChoices);
@@ -193,6 +194,51 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
 		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }));
 		expect(mocks.pin).toHaveBeenLastCalledWith(pinned, false);
+	});
+
+	it("offers Move up and Move down in the row menu for pinned rows and updates the pin order (#5685)", () => {
+		const first = row("first", true);
+		const second = row("second", true);
+		if (!first.agent || !second.agent) throw new Error("Missing agents");
+		first.agent.pinned = 0;
+		second.agent.pinned = 1;
+		useStore.getState().setAgentPinned("local", "first", true);
+		useStore.getState().setAgentPinned("local", "second", true);
+		mocks.rows = [first, second];
+		const rendered = render(<WorkConversationList />);
+
+		// Top pinned row: Move up disabled, Move down enabled.
+		fireEvent.contextMenu(named("first"));
+		expect(screen.getByRole("menuitem", { name: t("work.row.moveUp") }).getAttribute("aria-disabled")).toBe("true");
+		const moveDown = screen.getByRole("menuitem", { name: t("work.row.moveDown") });
+		expect(moveDown.getAttribute("aria-disabled")).toBeNull();
+		fireEvent.click(moveDown);
+		expect(Object.keys(useStore.getState().pinnedPanes)).toEqual([
+			"@agent:local\nsecond",
+			"@agent:local\nfirst",
+		]);
+
+		// Bottom pinned row: Move up enabled, Move down disabled.
+		useStore.setState({ pinnedPanes: {} });
+		useStore.getState().setAgentPinned("local", "first", true);
+		useStore.getState().setAgentPinned("local", "second", true);
+		fireEvent.contextMenu(named("second"));
+		expect(screen.getByRole("menuitem", { name: t("work.row.moveDown") }).getAttribute("aria-disabled")).toBe("true");
+		const moveUp = screen.getByRole("menuitem", { name: t("work.row.moveUp") });
+		expect(moveUp.getAttribute("aria-disabled")).toBeNull();
+		fireEvent.click(moveUp);
+		expect(Object.keys(useStore.getState().pinnedPanes)).toEqual([
+			"@agent:local\nsecond",
+			"@agent:local\nfirst",
+		]);
+
+		// Single pinned row: both Move up and Move down are disabled.
+		rendered.unmount();
+		mocks.rows = [first];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("first"));
+		expect(screen.getByRole("menuitem", { name: t("work.row.moveUp") }).getAttribute("aria-disabled")).toBe("true");
+		expect(screen.getByRole("menuitem", { name: t("work.row.moveDown") }).getAttribute("aria-disabled")).toBe("true");
 	});
 
 	it("mutes and unmutes the agent's alerts through their owner", () => {

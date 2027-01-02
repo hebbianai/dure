@@ -228,6 +228,7 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
       "scripts/lib/release-gate.mjs",
       "scripts/manage-hosted-signing-keychain.sh",
       "scripts/qa/macos-release-launch-check.sh",
+      "scripts/qa/macos-release-session-check.mjs",
       "scripts/qa/macos-package-smoke.sh",
       "scripts/qa/macos-process-windows.swift",
       "scripts/qa/linux-package-smoke.sh",

@@ -274,7 +274,8 @@ pub async fn resolve_base_commit(
         None,
     )
     .await
-    .map_err(|_| "agent_spawn_worktree_base_invalid".to_string())?;
+    // Git itself failed: that says nothing about the commit.
+    .map_err(|failure| failure.code)?;
     if !output.status.success() {
         return Err("agent_spawn_worktree_base_invalid".into());
     }
@@ -284,6 +285,27 @@ pub async fn resolve_base_commit(
         return Err("agent_spawn_worktree_base_invalid".into());
     }
     Ok(resolved.into())
+}
+
+/// Whether HEAD is a branch that has no commit yet, so that no worktree can
+/// start from it. A HEAD that Git can't read isn't one.
+pub async fn has_no_commit(project_root: &Path) -> bool {
+    let Ok(head) = git_output(project_root, ["symbolic-ref", "--quiet", "HEAD"], None).await else {
+        return false;
+    };
+    let Some(branch) = single_line(&head.stdout).filter(|_| head.status.success()) else {
+        return false;
+    };
+    let Ok(found) = git_output(
+        project_root,
+        ["for-each-ref", "--count=1", "--format=%(refname)", branch],
+        None,
+    )
+    .await
+    else {
+        return false;
+    };
+    found.status.success() && found.stdout.is_empty() && found.stderr.is_empty()
 }
 
 pub async fn resolve_branch_base(project_root: &Path, branch: &str) -> Result<String, String> {
@@ -318,7 +340,10 @@ pub async fn validate_preview_policy(
     };
     validate_branch(project_root, branch)
         .await
-        .map_err(|_| "agent_spawn_worktree_branch_invalid".to_string())?;
+        .map_err(|failure| match failure.code.as_str() {
+            "workspace_branch_invalid" => "agent_spawn_worktree_branch_invalid".to_string(),
+            _ => failure.code,
+        })?;
     resolve_base_commit(project_root, Some(base_commit_sha)).await?;
     if new_plan
         && *branch_mode == AgentSpawnBranchModeV1::Create
@@ -595,5 +620,65 @@ pub mod tests {
         }
         assert_ne!(resolve_base_commit(root, None).await.unwrap(), base);
         base
+    }
+}
+
+#[cfg(all(test, unix))]
+mod without_git_tests {
+    use super::{
+        AgentSpawnBranchModeV1, AgentSpawnWorktreePolicyV1, resolve_base_commit,
+        validate_preview_policy,
+    };
+
+    const CHILD: &str = "DURE_TEST_WITHOUT_GIT";
+
+    fn policy(branch: &str) -> AgentSpawnWorktreePolicyV1 {
+        AgentSpawnWorktreePolicyV1::Dedicated {
+            base_commit_sha: "0".repeat(40),
+            branch: branch.into(),
+            branch_mode: AgentSpawnBranchModeV1::Create,
+            checkout_path: None,
+        }
+    }
+
+    /// Runs itself again with an empty search path: this process keeps its own,
+    /// which other tests use.
+    #[tokio::test]
+    async fn a_missing_git_is_not_taken_for_a_missing_commit() {
+        let folder = tempfile::tempdir().unwrap();
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(
+                resolve_base_commit(folder.path(), None).await,
+                Err("workspace_git_unavailable".into())
+            );
+            assert_eq!(
+                validate_preview_policy(folder.path(), &policy("agent/work"), true).await,
+                Err("workspace_git_unavailable".into())
+            );
+            return;
+        }
+        // Git answers here, and there is no commit.
+        assert_eq!(
+            resolve_base_commit(folder.path(), None).await,
+            Err("agent_spawn_worktree_base_invalid".into())
+        );
+        assert_eq!(
+            validate_preview_policy(folder.path(), &policy("not a branch"), true).await,
+            Err("agent_spawn_worktree_branch_invalid".into())
+        );
+        // Another crate's tests include this file under a path of their own.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg(format!(
+                "{module}::a_missing_git_is_not_taken_for_a_missing_commit"
+            ))
+            .env("PATH", folder.path())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
     }
 }

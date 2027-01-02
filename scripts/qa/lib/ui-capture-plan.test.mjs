@@ -13,11 +13,29 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("shows a project awaiting renewed server access in both widths", () => {
+    for (const fixture of ["apps-server", "apps-server-narrow"]) {
+      const views = uiCaptureViews(UI_CAPTURE_FIXTURES[fixture]);
+      for (const scene of ["server-key-changed", "server-key-changed-ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+      }
+    }
+  });
+
   it("shows push decisions and the company notice in English and Korean", () => {
     const views = uiCaptureViews(UI_CAPTURE_FIXTURES["git-push"]);
     for (const state of ["public", "unknown", "internal", "force", "force-checking"]) {
       for (const lang of ["en", "ko"]) {
         for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: `${state}-${lang}`, theme });
+      }
+    }
+  });
+
+  it("shows what an update brought in both languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["whats-new"]);
+    for (const scene of ["line", "three", "internal", "narrow", "settings"]) {
+      for (const lang of ["", "-ko"]) {
+        for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene: scene + lang, theme });
       }
     }
   });
@@ -400,4 +418,15 @@ it("covers Add by address at both widths in English and Korean", () => {
       }
     }
   }
+});
+
+it("captures Work Pinned drag reorder, drag-to-pin, and row menu in light and dark", () => {
+  const fixture = UI_CAPTURE_FIXTURES["work-pinned-reorder"];
+  expect(fixture?.viewport).toEqual({ width: 304, height: 500 });
+  expect(fixture?.viewportForScene("menu")).toEqual({ width: 520, height: 560 });
+  expect(uiCaptureViews(fixture)).toEqual(
+    ["drag-reorder", "drag-pin", "menu"].flatMap((scene) =>
+      ["light", "dark"].map((theme) => ({ scene, theme })),
+    ),
+  );
 });

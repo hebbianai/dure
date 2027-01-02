@@ -34,6 +34,7 @@ mod os;
 mod server;
 #[cfg(test)]
 mod test_sources;
+mod wait;
 #[cfg(unix)]
 mod wire;
 
@@ -50,6 +51,7 @@ pub use os::{
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use os::{ProcessState, process_state};
 use std::time::Duration;
+pub use wait::DureWait;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AgentProcess {
@@ -73,6 +75,9 @@ pub struct ProcessTreeUsage {
     /// already reaped used. Reaping moves a child's time into its parent, so
     /// the total only drops when a process leaves the tree some other way.
     pub cpu_time: Duration,
+    /// An opaque comparison of the tree across samples, absent during an
+    /// explicit CLI wait. For timing silence only, never process identity.
+    pub quiet_key: Option<std::num::NonZeroU64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

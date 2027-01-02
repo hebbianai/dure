@@ -16,7 +16,7 @@ use super::recent::{RecentCursor, RecentPage};
 use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Event, Watched, watch};
 use super::{Among, Caller, Host, Refusal};
-use crate::conversation::{ConversationKind, DeliveryState, Message, Range};
+use crate::conversation::{ConversationKind, DeliveryState, Message, Range, Visibility};
 use crate::decision::{Decision, MAX_DECISIONS, check_project};
 use crate::file::Attachment;
 use crate::frame::Cursor;
@@ -480,6 +480,13 @@ pub(super) fn answer_framed(
                 .filter(|(_, spec)| spec.on == resource.kind)
                 .filter(|(action, _)| {
                     host.allows(&actor, (*action).clone(), resource, &caller.context)
+                })
+                .filter(|(action, _)| match action.as_str() {
+                    action::CONVERSATION_CREATE => {
+                        host.channel_available(&actor, Visibility::Private)
+                    }
+                    action::MEMBER_INVITE => host.can_invite(&actor),
+                    _ => true,
                 })
                 .map(|(action, _)| action.clone())
                 .collect();

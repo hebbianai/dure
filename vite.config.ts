@@ -19,6 +19,7 @@ import {
   parseDevLaunchFrontendReady,
 } from "./scripts/lib/dev-launch-contract.mjs";
 import { createContentSecurityPolicyPlugin } from "./scripts/lib/vite-content-security-policy.mjs";
+import { whatsNewPlugin } from "./scripts/lib/whats-new.mjs";
 import { createCoordinatedDeployHmrPlugin } from "./scripts/lib/vite-coordinated-deploy-hmr.mjs";
 import { requireCurrentNodeDependencyInstall } from "./scripts/node-dependency-preflight.mjs";
 import { resolveQaLogPath } from "./scripts/qa/lib/qa-log-receipt.mjs";
@@ -235,6 +236,11 @@ export default defineConfig(async ({ command }) => ({
         ),
       },
     } : undefined,
+    // What changed in each version, for the app's What's new (#5714). A
+    // worktree build is no version a person updates to, so it has no list.
+    process.env.VITE_DURE_WORKTREE_RELEASE_PROFILE
+      ? undefined
+      : (whatsNewPlugin({ root: __dirname, version: packageVersion }) as Plugin),
     // dev에서만 JSX DOM 요소에 data-dure-src(파일:줄)를 심는다 — Design Mode가
     // 집은 요소의 소스 위치를 에이전트에게 함께 주기 위한 것이다(React 19에서
     // _debugSource가 제거돼 런타임에서 알 방법이 없다). 프로덕션 번들에 넣으면

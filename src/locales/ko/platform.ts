@@ -1,6 +1,13 @@
 export const platform: Record<string, string> = {
 	"platform.updater.installed": "Dure {version} 설치됨",
 	"platform.updater.reminder": "Dure {version} 준비됨",
+	"platform.whatsNew.title": "변경 사항",
+	"platform.whatsNew.since": "{version} 이후",
+	"platform.whatsNew.more": "{count}개 더 보기",
+	"platform.whatsNew.onlyInternalSince": "{version} 이후에는 내부 변경만 있습니다.",
+	"platform.whatsNew.onlyInternal": "{version}에는 내부 변경만 있습니다.",
+	"platform.whatsNew.area.commandLine": "명령줄",
+	"platform.whatsNew.area.elsewhere": "기타",
 	"platform.updater.versionReady": "Dure {version}을 사용할 수 있습니다.",
 	"platform.externalOpen.failed": "링크를 열지 못했습니다: {error}",
 	"platform.updater.updateAvailable": "업데이트 가능",

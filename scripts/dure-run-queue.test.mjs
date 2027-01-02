@@ -566,6 +566,18 @@ describe("automatic short-memory waiting (#4858 slice 4)", () => {
     expect(start).not.toHaveProperty("worktree");
   });
 
+  it("waits with the commit of the folder that keeps the task here", async () => {
+    const backend = queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY]);
+    const requestBackend = vi.fn(async () => ({ result: { queued: true, item: { position: 1, queueId: "queued", title: "Fix" } } }));
+    const why = { reason: "unpublished", files: 0, commits: 1, baseCommitSha: "b".repeat(40) };
+    const args = { backend, requestBackend, projectPath: "/repo", providerId: "codex", why,
+      startedByAgent: true, prompt: "Fix", idempotencyKey: "queued-base" };
+    await enqueueAgentRunWhenMemoryShort(args);
+    expect(requestBackend.mock.calls[0][1].body.start.baseCommitSha).toBe("b".repeat(40));
+    await enqueueAgentRunWhenMemoryShort({ ...args, worktree: { kind: "project_root" } });
+    expect(requestBackend.mock.calls[1][1].body.start).not.toHaveProperty("baseCommitSha");
+  });
+
   it("says why a private task stays here when it must also wait for memory", async () => {
     const backend = queueBackend([AGENT_SPAWN_QUEUE_CAPABILITY, AGENT_SPAWN_QUEUE_MEMORY_GUARD_CAPABILITY]);
     const requestBackend = vi.fn(async () => ({ result: { queued: true, item: { position: 1, queueId: "queued", title: "Fix" } } }));

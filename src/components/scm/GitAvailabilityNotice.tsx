@@ -31,7 +31,9 @@ export function GitAvailabilityNotice({
 			title={t(
 				state.status === "missing"
 					? "panels.git.availability.missing"
-					: "panels.git.availability.unknown",
+					: state.status === "blocked"
+						? "panels.git.availability.blocked"
+						: "panels.git.availability.unknown",
 			)}
 		>
 			<div className="space-y-2">

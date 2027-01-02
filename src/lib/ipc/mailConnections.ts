@@ -6,12 +6,15 @@ import { appServerTarget } from "@/lib/ipc/appServer";
 import { asRecord } from "@/lib/payloadGuards";
 
 // Subscribe before the first read so a grant change cannot fall between them.
-export function watchMailConnections(refresh: () => void, { used, remote }: { used?: () => void; remote?: boolean } = {}) {
+export function watchMailConnections(refresh: (reason?: "server") => void, { used, remote }: { used?: () => void; remote?: boolean } = {}) {
 	let active = true;
 	const read = () => { if (active) refresh(); };
 	const unlisten = listen("mail-connections-changed", event => {
+		if (!active) return;
 		if (event?.payload === "usage") used?.();
-		else if (event?.payload !== "server" || remote) read();
+		else if (event?.payload === "server") {
+			if (remote) refresh("server");
+		} else refresh();
 	});
 	void unlisten.then(read, read);
 	return () => {
@@ -35,6 +38,7 @@ export interface MailProject {
 		readonly server: string;
 		readonly user: string;
 		readonly name: string;
+		readonly keyChanged?: boolean;
 		readonly used?: { readonly agent: string; readonly at: number };
 	};
 	readonly id: string;
@@ -104,11 +108,11 @@ function readProject(value: unknown): MailProject {
 	if (typeof id !== "string" || !id || typeof scopeId !== "string" || !scopeId ||
 		typeof rootId !== "string" || !rootId || typeof repositoryId !== "string" || !repositoryId) invalid();
 	if (remote === undefined) return { id, scopeId, rootId, repositoryId };
-	const { key, server, user, name, used, target } = asRecord(remote) ?? {};
+	const { key, server, user, name, used, target, keyChanged = false } = asRecord(remote) ?? {};
 	if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key) ||
 		typeof server !== "string" || !server || server === "local" || typeof user !== "string" || !user ||
-		typeof name !== "string" || !name) invalid();
-	const details = { key, server, user, name, target: appServerTarget(target, server) };
+		typeof name !== "string" || !name || typeof keyChanged !== "boolean") invalid();
+	const details = { key, server, user, name, keyChanged, target: appServerTarget(target, server) };
 	if (details.target.remote.user !== user) invalid();
 	if (used == null) return { id, scopeId, rootId, repositoryId, remote: details };
 	const { agent, at } = asRecord(used) ?? {};

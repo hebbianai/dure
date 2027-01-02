@@ -18,4 +18,6 @@ export const pushCommands = {
     channel.onmessage = onActivation;
     await invoke<void>("push_activations", { channel });
   },
+  /** Withdraw shown alerts whose computer now reports them read or settled. */
+  reconcileDeliveredAlerts: () => invoke<void>("push_reconcile_delivered_alerts"),
 };

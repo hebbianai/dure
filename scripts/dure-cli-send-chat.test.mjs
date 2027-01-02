@@ -24,7 +24,7 @@ describe("chat input through the backend's conversation", () => {
     const input = await send(f);
     const [start] = f.writes();
     expect(input).toEqual({ agentId: "agent-chat", sessionId: "claude-chat-conversation", enter: true,
-      byteLength: 6, receipt: { kind: "structured_chat", delivery: "sent", inputId: start.body.clientMessageId } });
+      byteLength: 6, sentAtMs: 7, receipt: { kind: "structured_chat", delivery: "sent", inputId: start.body.clientMessageId } });
     expect(start).toMatchObject({ operation: "agent_conversation.start_turn",
       requiredCapabilities: ["agent_conversation.start_turn"],
       body: { schemaVersion: 1, interactionSessionId: "claude-chat-conversation", runtime: binding.runtime,

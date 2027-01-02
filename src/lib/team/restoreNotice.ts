@@ -44,6 +44,7 @@ export interface LostLine {
 export function lostLines(
 	restored: TeamRestored,
 	manages: boolean,
+	canInvite = manages,
 ): LostLine[] {
 	return restored.lost.map((lost, index) => ({
 		key: `${index}:${lost.kind}:${lost.person.principal}`,
@@ -53,7 +54,7 @@ export function lostLines(
 			person: personLabel(lost.person),
 			by: lost.by ? byLabel(lost.by) : "",
 		},
-		...(manages && lost.action
+		...(manages && lost.action && (lost.action !== "invite" || canInvite)
 			? { action: { kind: lost.action, person: lost.person } }
 			: {}),
 	}));
@@ -88,9 +89,10 @@ export function shownRestore(
 	restored: TeamRestored,
 	manages: boolean,
 	putAway: readonly string[],
+	canInvite = manages,
 ): ShownRestore | undefined {
 	const away = new Set(putAway);
-	const all = lostLines(restored, manages);
+	const all = lostLines(restored, manages, canInvite);
 	const lines = all.filter((line) => !away.has(line.id));
 	const ordered = [
 		...lines.filter((line) => line.action),

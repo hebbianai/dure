@@ -405,7 +405,7 @@ async fn removal_retires_only_the_exact_wake_and_rolls_back_with_its_close() {
             .await
             .is_err()
     );
-    (close.source, close.source_authority) = started.runtime_for_removal(150).unwrap();
+    (close.source, close.source_authority) = started.runtime_for_close(150).unwrap();
     close.stopped_transition = started.stopped_transition_for_close();
     let admitted = store
         .admit_agent_runtime_removal_from_by(&close, &plan(), None, None, Some(&started))

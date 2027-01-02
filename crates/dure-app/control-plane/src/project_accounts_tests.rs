@@ -1495,7 +1495,7 @@ async fn untrusted_project_accounts_folder_fails_closed_for_starts_and_signed_ou
     assert_eq!(switches_ok[0].agent_id.as_str(), "agent-open");
 }
 
-struct CloudPreflightRuntime;
+pub(super) struct CloudPreflightRuntime;
 
 impl structured_provider_runtime::StructuredProviderRuntime for CloudPreflightRuntime {
     fn cloud_preflight(

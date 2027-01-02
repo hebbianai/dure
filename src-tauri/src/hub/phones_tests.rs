@@ -129,15 +129,11 @@ impl SshInvites for Invites<'_> {
         unimplemented!("only a removal asks")
     }
 
-    async fn revoke(
-        &self,
-        _: &[String],
-        _: bool,
-    ) -> Result<Vec<PairingRevokeFailure>, String> {
+    async fn revoke(&self, _: &RemovedPhone, _: bool) -> Result<Taken, String> {
         unimplemented!("only a removal asks")
     }
 
-    async fn take_back(&self, _: &str, _: bool) -> Result<Vec<PairingRevokeFailure>, String> {
+    async fn take_back(&self, _: &str, _: bool) -> Result<Taken, String> {
         unimplemented!("only a removal asks")
     }
 
@@ -293,7 +289,7 @@ async fn a_one_time_code_puts_a_secret_and_the_same_invite_in_the_qr() {
 
 #[tokio::test]
 async fn a_relay_only_code_needs_no_address_and_leaves_no_removal() {
-    use super::super::removed_phones::{RemovedPhones, Unwritten, settle_code};
+    use super::super::removed_phones::{settle_code, RemovedPhones, Unwritten};
     for (address, outcome) in [
         ("", Withdrawal::Withdrawn),
         ("192.168.0.11", Withdrawal::Gone),
@@ -402,7 +398,7 @@ async fn it_registers_no_phone_when_the_backend_draws_no_code() {
 
 #[test]
 fn old_device_ids_take_back_only_unused_registrations_and_their_invites() {
-    use super::super::removed_phones::{RemovedPhones, Unwritten, settle_code};
+    use super::super::removed_phones::{settle_code, RemovedPhones, Unwritten};
     use dure_phone_hub::devices::DeviceRegistry;
     use dure_phone_hub::pairing_codes::PairingCodes;
 
@@ -512,7 +508,11 @@ async fn a_failed_ssh_invite_takes_the_code_back() {
     assert_eq!(script.asked.lock().unwrap()[5].1["deviceId"], "phone-1");
     assert_eq!(
         *invites.asked.lock().unwrap(),
-        ["open phone-1", "start 192.168.0.11 phone-1", "close phone-1"]
+        [
+            "open phone-1",
+            "start 192.168.0.11 phone-1",
+            "close phone-1"
+        ]
     );
 }
 
@@ -564,7 +564,12 @@ async fn drawing_a_code_removes_the_devices_nobody_came_back_for() {
     let mut all = others.clone();
     all.push(device("abandoned", long_ago, false));
     let with = listed(json!(all));
-    let no_answer = || Err(BackendHubError::failed("backend_transport_timeout", "No answer"));
+    let no_answer = || {
+        Err(BackendHubError::failed(
+            "backend_transport_timeout",
+            "No answer",
+        ))
+    };
     for (answer, after, removed) in [
         (REVOKED(), None, Some(Cut::Saved)),
         (no_answer(), Some(without), Some(Cut::Unsaved)),
@@ -1115,7 +1120,14 @@ async fn a_host_no_phone_holds_is_not_asked() {
         here: &here,
         there: Some(&there),
     };
-    alert(&hubs, Route::Backend, done_event(), None, Some(&on_build_box())).await;
+    alert(
+        &hubs,
+        Route::Backend,
+        done_event(),
+        None,
+        Some(&on_build_box()),
+    )
+    .await;
     alert(&hubs, Route::Backend, done_event(), None, None).await;
     assert_eq!(
         here.operations(),
@@ -1245,15 +1257,11 @@ impl SshInvites for &Recorded {
         unimplemented!("only a removal asks")
     }
 
-    async fn revoke(
-        &self,
-        _: &[String],
-        _: bool,
-    ) -> Result<Vec<PairingRevokeFailure>, String> {
+    async fn revoke(&self, _: &RemovedPhone, _: bool) -> Result<Taken, String> {
         unimplemented!("only a removal asks")
     }
 
-    async fn take_back(&self, _: &str, _: bool) -> Result<Vec<PairingRevokeFailure>, String> {
+    async fn take_back(&self, _: &str, _: bool) -> Result<Taken, String> {
         unimplemented!("only a removal asks")
     }
 
@@ -1455,7 +1463,10 @@ async fn a_hub_that_could_not_save_a_removal_has_made_it() {
     for (answer, cut) in [
         (REVOKED(), Ok(Cut::Saved)),
         (error(REMOVAL_UNSAVED), Ok(Cut::Unsaved)),
-        (error("phone_hub_storage_failed"), Err("an error".to_string())),
+        (
+            error("phone_hub_storage_failed"),
+            Err("an error".to_string()),
+        ),
     ] {
         let script = ScriptedBackend::default().then("phone_hub.revoke", answer);
         assert_eq!(PhoneHost::revoke(&hub(&script), "phone-1").await, cut);

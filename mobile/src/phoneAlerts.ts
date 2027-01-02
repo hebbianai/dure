@@ -18,14 +18,51 @@ export function createPhoneAlerts(options: {
   changed(state: PushSyncState): void;
   /** The system's sheet was answered; `settings` are already saved. */
   asked(settings: SettingsPreferences, permission: NotificationPermission): void;
+  /** Override for tests; defaults to the native delivered-alert reconciliation command. */
+  reconcile?: () => Promise<void>;
 }) {
   const push = createPushSync({
     permission: () => notificationPermission(false),
     synchronize: ipc.syncPushNotifications,
     changed: options.changed,
   });
+  const reconcileDelivered = options.reconcile ?? ipc.reconcileDeliveredAlerts;
   let asked = false;
   let disposed = false;
+  let reconciling = false;
+  let reconcileAgain = false;
+
+  function reconcile(): void {
+    if (
+      disposed ||
+      document.visibilityState !== "visible" ||
+      typeof reconcileDelivered !== "function"
+    ) {
+      return;
+    }
+    if (reconciling) {
+      reconcileAgain = true;
+      return;
+    }
+    reconciling = true;
+    let pending: Promise<void>;
+    try {
+      pending = Promise.resolve(reconcileDelivered());
+    } catch {
+      pending = Promise.reject(undefined);
+    }
+    void pending
+      .catch(() => undefined)
+      .finally(() => {
+        reconciling = false;
+        if (reconcileAgain && !disposed && document.visibilityState === "visible") {
+          reconcileAgain = false;
+          reconcile();
+        } else {
+          reconcileAgain = false;
+        }
+      });
+  }
 
   function sync(): void {
     const { notifications, language } = options.settings();
@@ -57,9 +94,13 @@ export function createPhoneAlerts(options: {
   }
 
   const syncInFront = () => {
-    if (document.visibilityState === "visible") sync();
+    if (document.visibilityState === "visible") {
+      sync();
+      reconcile();
+    }
   };
   document.addEventListener("visibilitychange", syncInFront);
+  reconcile();
 
   return {
     sync,

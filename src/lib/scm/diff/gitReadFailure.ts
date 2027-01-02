@@ -13,6 +13,7 @@ import { t } from "@/lib/i18n";
  */
 const MESSAGE_KEYS = {
 	reader_missing: "scm.gitRead.readerMissing",
+	reader_blocked: "panels.git.availability.blocked",
 	timed_out: "scm.gitRead.timedOut",
 	output_too_large: "scm.gitRead.outputTooLarge",
 	reader_failed: "scm.gitRead.readerFailed",

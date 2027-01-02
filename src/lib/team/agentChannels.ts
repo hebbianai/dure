@@ -28,6 +28,10 @@ export interface AgentChannel extends AgentWorkspace {
 const prefix = () => `dure.team.agentChannel.v1:${frontendAppChannel()}:`;
 const keyOf = (organization: OrganizationId) => prefix() + organization;
 const changed = new EventTarget();
+// The host has already created the workspace by the time its id is known.
+// Keep a failed first write available to Work in this window after Cancel.
+// Only a pending request can live here. It never authorizes an invitation.
+const unsaved = new Map<string, string>();
 
 export function subscribeAgentChannels(listener: () => void) {
 	const storage = (event: StorageEvent) => {
@@ -72,25 +76,29 @@ export function agentChannel(organization: OrganizationId) {
 }
 
 export function useAgentChannelSetup(organization: OrganizationId) {
-	const raw = useSyncExternalStore(subscribeAgentChannels, () => read(organization));
+	const raw = useSyncExternalStore(subscribeAgentChannels, () => read(organization) ?? unsaved.get(keyOf(organization)) ?? null);
 	return useMemo(() => parse(organization, raw), [organization, raw]);
 }
 
 export async function rememberAgentChannel(channel: AgentChannel | PendingAgentChannel): Promise<boolean> {
 	const key = keyOf(channel.organization);
 	const value = JSON.stringify(channel);
+	let saved = false;
 	try {
 		clientStorage.setItem(key, value);
 		await flushClientStorage(key);
-		if (read(channel.organization) !== value) return false;
-		changed.dispatchEvent(new Event("change"));
-		return true;
+		saved = read(channel.organization) === value;
 	} catch {
-		return false;
+		// The caller shows the storage failure and offers Retry.
 	}
+	if (saved) unsaved.delete(key);
+	else if ("clientId" in channel) unsaved.set(key, value);
+	if (saved || "clientId" in channel) changed.dispatchEvent(new Event("change"));
+	return saved;
 }
 
 export function forgetAgentChannel(organization: OrganizationId) {
+	unsaved.delete(keyOf(organization));
 	clientStorage.removeItem(keyOf(organization));
 	changed.dispatchEvent(new Event("change"));
 }
