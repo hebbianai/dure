@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { agentPinKey, pinnedAgentKeys } from "@/lib/agents/agentPin";
 import {
 	convergeDurableIdEntities,
 	convergeDurableRecord,
@@ -14,7 +15,6 @@ import {
 	panelsFromLayout,
 	removePanelIdsFromLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
-import { agentPinKey } from "@/lib/agents/agentPin";
 import {
 	agentFixture,
 	managedBindingFixture,
@@ -2162,17 +2162,24 @@ describe("agent pin convergence", () => {
 		});
 		expect(Object.keys(fromOlderApp.pinnedPanes)).toEqual([b, a, "space-a:term:1"]);
 
-		// A newer window reorders and saves; normalizing again as an older app's trueRecord does keeps every pin and order.
+		// A newer window reorders and adds a pin; normalizing again as an older app's trueRecord does keeps every pin and agent order.
 		const reordered = {
 			...fromOlderApp,
-			pinnedPanes: { "space-a:term:1": true, [a]: true, [c]: true, [b]: true },
+			pinnedPanes: { [a]: true, [c]: true, [b]: true, "space-a:term:1": true },
 		};
 		const merged = convergePersistedAppState(fromOlderApp, reordered, fromOlderApp);
 		const readByOlderApp = normalizePersistedState(merged);
+		expect(pinnedAgentKeys(readByOlderApp.pinnedPanes)).toEqual([a, c, b]);
+		expect(readByOlderApp.pinnedPanes).toEqual({
+			[a]: true,
+			[c]: true,
+			"space-a:term:1": true,
+			[b]: true,
+		});
 		expect(Object.keys(readByOlderApp.pinnedPanes)).toEqual([
-			"space-a:term:1",
 			a,
 			c,
+			"space-a:term:1",
 			b,
 		]);
 	});
