@@ -5,6 +5,7 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useWorkStartQueueStore } from "@/lib/work/workStartQueueStore";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 
@@ -18,6 +19,7 @@ export async function openWorkRow(row: {
 	if (row.place) return openWorkConversation(row.place);
 	await bringWindowForward();
 	useWorkNewStore.getState().close();
+	useWorkStartQueueStore.getState().clearSelection();
 	useWorkConversationStore.getState().select(row.key);
 	// As a conversation opens: a folded sidebar stays folded.
 	useWindowSidebarStore.getState().setTab("work");

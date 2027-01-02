@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TeamWatched } from "@/lib/team/client/contract";
 import { type KeptPost, type KeptPosts, RESEND_WITHIN_MS } from "@/lib/team/client/keptPosts";
 import { createPersonalTeamClient, type PersonalCalls } from "@/lib/team/client/personalTeamClient";
+import { questionPostId } from "@/lib/team/client/questionPost";
 
 const ORG = "org-build";
 const ME = "prn-me";
@@ -119,6 +120,40 @@ afterEach(() => {
 });
 
 describe("a post that got no answer", () => {
+	it("leaves a teammate's question with Work while resending ordinary posts on reconnect", async () => {
+		const there = server();
+		const posts = keeper();
+		const asked = client(there.calls, posts);
+		const clientId = questionPostId({ organization: "org-pair" }, { seq: 3, editedAtMs: NOW });
+		there.state.down = true;
+		expect(await asked.command(ORG, { ...POST, clientId })).toEqual({ refused: { reason: "unavailable" } });
+		expect(await asked.command(ORG, POST)).toEqual({ refused: { reason: "not_sent" } });
+		expect(posts.list().map((post) => post.clientId)).toEqual([POST.clientId]);
+
+		there.state.down = false;
+		const stop = client(there.calls, posts).watch(ORG, () => {});
+		await there.answers();
+		expect(there.state.posted.map((post) => post.clientId)).toEqual([POST.clientId]);
+		expect(await asked.tryAgain(ORG, clientId)).toBeNull();
+		expect(there.calls.command).toHaveBeenCalledTimes(3);
+		stop();
+	});
+
+	it("leaves no retry in another window when the host took Ask but its reply was lost", async () => {
+		const there = server();
+		const posts = keeper();
+		const asked = client(there.calls, posts);
+		const post = { ...POST, clientId: questionPostId({ organization: "org-pair" }, { seq: 4 }) };
+		there.state.deaf = true;
+		expect(await asked.command(ORG, post)).toEqual({ refused: { reason: "unavailable" } });
+		expect(posts.list()).toEqual([]);
+		there.state.deaf = false;
+		await client(there.calls, posts).tryAllAgain(ORG, []);
+		expect(there.calls.command).toHaveBeenCalledOnce();
+		expect(await asked.command(ORG, post)).toMatchObject({ reply: "posted", seq: 8 });
+		expect(there.state.posted).toHaveLength(1);
+	});
+
 	it("keeps the words across a request deadline and confirms the original post once", async () => {
 		const there = server();
 		const posts = keeper();

@@ -5,6 +5,7 @@
 // follows the live rule.
 import {
 	type ChatAlertCandidate,
+	linkedQuestionChannel,
 	listedAlert,
 	type UncountedAlerts,
 } from "@/lib/team/chatAlerts";
@@ -73,11 +74,12 @@ export function catchUpPlan(
 ): CatchUpPlan {
 	const reads: CatchUpRead[] = [];
 	const rest = { messages: 0, conversations: 0 };
+	const link = linkedQuestionChannel(state);
 	for (const [conversation, listed] of state.listed) {
 		const after = Math.max(marks.get(conversation) ?? 0, listed.lastReadSeq);
 		const newer = listed.conversation.lastSeq - after;
 		if (newer <= 0) continue;
-		const waiting = Math.min(unreadForPerson(listed, nowMs), newer);
+		const waiting = Math.min(unreadForPerson(listed, nowMs, link?.conversation === conversation), newer);
 		if (waiting === 0) continue;
 		if (reads.length < MAX_CAUGHT_UP) reads.push({ conversation, after });
 		else {
