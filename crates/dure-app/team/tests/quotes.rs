@@ -7,10 +7,13 @@
 mod support;
 
 use dure_team::ask::{Answers, AskAnswer, AskOption, AskResponse, Question};
-use dure_team::conversation::{ConversationKind, Visibility};
+use dure_team::conversation::{ConversationKind, Delivery, DeliveryState, Sender, Visibility};
+use dure_team::file::Received;
 use dure_team::host::feature::PERSONAL_FEATURES;
-use dure_team::host::{Acting, Answer, AskTo, Caller, Command, Query, Refusal, Reply};
-use dure_team::id::{ClientId, DeviceId, PrincipalId, PrincipalKind, QuoteId, ResourceId};
+use dure_team::host::{Acting, Answer, AskTo, Caller, Change, Command, Query, Refusal, Reply};
+use dure_team::id::{
+    ClientId, DeliveryId, DeviceId, PrincipalId, PrincipalKind, QuoteId, ResourceId,
+};
 use dure_team::memory::MemoryHost;
 use dure_team::policy::{Attested, Context, DenyReason, Policy, PolicyFacts};
 use dure_team::principal::{DeviceFacts, OrganizationKind, Standing};
@@ -756,10 +759,50 @@ fn quote_resolution_enforces_standing_and_expiry_for_principals_agents_and_manag
     world
         .host
         .policy_facts()
-        .add_principal(world.lead.clone(), lead_facts);
+        .add_principal(world.lead.clone(), lead_facts.clone());
     assert_eq!(
         world.resolve(&world.as_agent(&world.worker), &quote_id),
         Err(Refusal::Denied(DenyReason::ManagerCeiling))
+    );
+
+    // Restore lead as active manager, then run worker on behalf of an
+    // unauthorized requester (`for_delivery`): Requester denies resolution.
+    lead_facts.standing = Standing::Active;
+    world
+        .host
+        .policy_facts()
+        .add_principal(world.lead.clone(), lead_facts);
+    let delivery_id = DeliveryId::new("dlv-outsider").expect("id");
+    let outsider_id = PrincipalId::new("prn-outsider").expect("id");
+    world.host.apply(vec![Change::AddDelivery(Delivery {
+        id: delivery_id.clone(),
+        home: home("home-mina"),
+        agent: agent("worker"),
+        principal: world.worker.clone(),
+        conversation: world.lead_dm.clone(),
+        seq,
+        thread: seq,
+        sender: Sender {
+            author: outsider_id.clone(),
+            kind: PrincipalKind::new(PrincipalKind::PERSON).expect("kind"),
+            requester: outsider_id,
+            through: Vec::new(),
+        },
+        update: None,
+        body: String::new(),
+        state: DeliveryState::Taken,
+        created_at_ms: NOW,
+    })]);
+    let worker_for_outsider = Caller {
+        acting: Some(Acting {
+            agent: world.worker.clone(),
+            for_delivery: Some(delivery_id),
+        }),
+        ..local(&world.mina)
+    };
+    assert_eq!(
+        world.resolve(&worker_for_outsider, &quote_id),
+        Err(Refusal::Denied(DenyReason::Requester))
     );
 }
 
@@ -863,31 +906,57 @@ fn secrets_empty_deleted_answers_and_reply_thread_context() {
     let mut world = personal();
 
     // Secret prompt cannot be quoted via either question or answer.
-    let secret_q = world.post(
-        &world.as_agent(&world.lead),
-        "Enter the deploy API token",
-        |cmd| {
-            if let Command::Post { ask, .. } = cmd {
-                *ask = Some(Box::new(Question {
-                    response: Some(AskResponse::Secret {
-                        label: "API token".to_string(),
-                        name: "DEPLOY_TOKEN".to_string(),
-                        command: "deploy.sh".to_string(),
-                        folder: "/work/app".to_string(),
-                    }),
-                    ..Question::default()
-                }));
-            }
-        },
-    );
-    let secret_a = world.post(&world.person(), "Provided secret.", |cmd| {
-        if let Command::Post { answers, .. } = cmd {
-            *answers = Some(Box::new(Answers {
-                seq: secret_q,
-                value: Some(AskAnswer::Secret { given: true }),
-            }));
-        }
-    });
+    // `AskResponse::Secret` and `AskAnswer::Secret { given: true }` require
+    // `held == true` (`run_held`), and card answers must have an empty body.
+    let secret_q_cmd = Command::Post {
+        conversation: world.lead_dm.clone(),
+        thread: None,
+        body: "Enter the deploy API token".to_string(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: ClientId::new("c-secret-q").expect("id"),
+        ask: Some(Box::new(Question {
+            response: Some(AskResponse::Secret {
+                label: "API token".to_string(),
+                name: "DEPLOY_TOKEN".to_string(),
+                command: "deploy.sh".to_string(),
+                folder: "/work/app".to_string(),
+            }),
+            ..Question::default()
+        })),
+        answers: None,
+        replaces: None,
+        signed: None,
+    };
+    let Ok(Reply::Posted { seq: secret_q, .. }) =
+        world
+            .host
+            .run_held(&world.policy, &world.as_agent(&world.lead), &secret_q_cmd)
+    else {
+        panic!("secret question posted");
+    };
+    let secret_a_cmd = Command::Post {
+        conversation: world.lead_dm.clone(),
+        thread: None,
+        body: String::new(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: ClientId::new("c-secret-a").expect("id"),
+        ask: None,
+        answers: Some(Box::new(Answers {
+            seq: secret_q,
+            value: Some(AskAnswer::Secret { given: true }),
+        })),
+        replaces: None,
+        signed: None,
+    };
+    let Ok(Reply::Posted { seq: secret_a, .. }) =
+        world
+            .host
+            .run_held(&world.policy, &world.person(), &secret_a_cmd)
+    else {
+        panic!("secret answer posted");
+    };
     assert_eq!(
         world.quote(&world.as_agent(&world.lead), secret_q),
         Err(Refusal::InvalidQuote("secret".into()))
@@ -897,8 +966,27 @@ fn secrets_empty_deleted_answers_and_reply_thread_context() {
         Err(Refusal::InvalidQuote("secret".into()))
     );
 
-    // Whitespace-only person message cannot be quoted.
-    let empty_seq = world.post(&world.person(), "   \n  ", |_| {});
+    // Attachment-only person message (empty text body) cannot be quoted.
+    let upload = Command::Upload {
+        conversation: world.lead_dm.clone(),
+        name: "note.txt".to_string(),
+        received: Received {
+            bytes: 4,
+            sha256: "0".repeat(64),
+            media_type: "text/plain".to_string(),
+        },
+        client_id: ClientId::new("c-upload").expect("id"),
+    };
+    let Ok(Reply::Uploaded { attachment }) =
+        world.host.run(&world.policy, &world.person(), &upload)
+    else {
+        panic!("attachment uploaded");
+    };
+    let empty_seq = world.post(&world.person(), "", |cmd| {
+        if let Command::Post { attachments, .. } = cmd {
+            *attachments = vec![attachment];
+        }
+    });
     assert_eq!(
         world.quote(&world.as_agent(&world.lead), empty_seq),
         Err(Refusal::InvalidQuote("empty".into()))
@@ -914,7 +1002,7 @@ fn secrets_empty_deleted_answers_and_reply_thread_context() {
             }
         },
     );
-    let perm_a = world.post(&world.person(), "Approve", |cmd| {
+    let perm_a = world.post(&world.person(), "", |cmd| {
         if let Command::Post { answers, .. } = cmd {
             *answers = Some(Box::new(Answers {
                 seq: perm_q,

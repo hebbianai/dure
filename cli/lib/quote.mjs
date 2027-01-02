@@ -14,7 +14,6 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { decided, personsConversation, sendPersonalWorkspace } from "./personal-workspace.mjs";
 import { TEAM_CAPABILITY } from "./workspace-features.mjs";
 
-const QUOTES_FEATURE = "messages.quote.v1";
 const MAX_QUOTES_PER_SEND = 5;
 
 const POSITIVE_SEQ = /^[1-9][0-9]{0,18}$/u;

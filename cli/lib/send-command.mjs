@@ -501,7 +501,7 @@ async function sendCommand(args, {
     throw invalidSendArguments("--quote cannot be attached to a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
   if (quoteRefs.length > 0) {
-    if (inbox) requireInputSize(text);
+    requireInputSize(text);
     let quoteIds;
     try {
       quoteIds = await prepareSendQuotes({ refs: quoteRefs, backend, remote, requestBackend, environment });

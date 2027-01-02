@@ -213,8 +213,9 @@ impl Host<'_> {
                 Query::Attachment { conversation, .. } => {
                     (action::FILE_READ, within(conversation), Kept::OthersOnce)
                 }
-                // What happened in every conversation the asker reads.
-                Query::Watch { .. } => {
+                // What happened in every conversation the asker reads, or a
+                // single quote resolved by an authorized organization reader.
+                Query::Watch { .. } | Query::Quote { .. } => {
                     (action::ORGANIZATION_READ, organization(), Kept::OthersOnce)
                 }
                 // What was said in any conversation the asker reads. It
@@ -225,8 +226,7 @@ impl Host<'_> {
                     conversation: None, ..
                 }
                 | Query::Recent { .. }
-                | Query::DirectWith { .. }
-                | Query::Quote { .. } => {
+                | Query::DirectWith { .. } => {
                     (action::CONVERSATION_READ, organization(), Kept::OthersOnce)
                 }
                 // Reading the audit is recorded for everyone who does.

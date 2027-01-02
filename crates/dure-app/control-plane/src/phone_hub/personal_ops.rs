@@ -205,7 +205,7 @@ pub(super) async fn serve(
                     let result = if speaking.is_some() {
                         Decided::RefusedAtHome(HomeRefusal::NotRegistered)
                     } else {
-                        Decided::Refused(Refusal::UnknownConversation)
+                        Decided::Refused(Refusal::Denied(dure_team::policy::DenyReason::NoGrant))
                     };
                     return Ok(decided::<Reply>(
                         result,

@@ -46,7 +46,7 @@ function wantsJson(args) {
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === "--") break;
     if (args[index] === "--backend") {
-      index += 1;
+      if (args[index + 1] && !args[index + 1].startsWith("-")) index += 1;
       continue;
     }
     if (args[index] === "--json") return true;

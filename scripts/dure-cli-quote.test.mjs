@@ -589,7 +589,7 @@ describe("dure quote edge cases and formatting hardening", () => {
       return {
         result: {
           schemaVersion: 1,
-          refused: { refused: "revoked", proof: { seq: 4 } },
+          refused: { refused: "revoked", why: { proof: { seq: 4 } } },
         },
       };
     });
@@ -601,6 +601,8 @@ describe("dure quote edge cases and formatting hardening", () => {
       errorOutput: (text) => stderr.push(text),
     });
     expect(status).toBe(1);
+    expect(stderr.join("")).toContain("revoked");
+    expect(stderr.join("")).toContain('"seq":4');
     expect(stderr.join("")).not.toContain("[object Object]");
 
     const formatted = formatResolvedQuote({
