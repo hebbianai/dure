@@ -73,6 +73,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.compaction.cancel": "Don't compact",
 	"agents.compaction.waiting": "Starts when the agent finishes its current turn.",
 	"agents.clearName.backendOutdated": "Update Dure on the computer running this agent to clear its name.",
+	"agents.progress.noOutput": "No output",
 	"agents.progress.unconfirmed": "Progress unconfirmed",
 	"agents.progress.unconfirmedDescription": "No new activity signal has been received for 5 minutes. The agent may still be thinking or generating a long tool call. This does not confirm a stall. Check its output before deciding to interrupt.",
 	"agents.programStatus.permission": "Needs permission",

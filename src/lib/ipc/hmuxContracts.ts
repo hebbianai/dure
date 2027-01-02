@@ -74,6 +74,8 @@ export interface HmuxAgentRuntimeState {
 	 * omit it. */
 	attentionSinceUnixMs?: number;
 	compactingSinceUnixMs?: number;
+	/** Start of the Host's observed quiet interval in this foreground turn. */
+	quietSinceUnixMs?: number;
 	source:
 		| "provider_event"
 		| "orchestration_event"

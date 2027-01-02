@@ -714,6 +714,10 @@ pub struct AgentRuntimeStateProjection {
     /// Older Hosts omit it and older readers ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting_since_unix_ms: Option<u64>,
+    /// Start of prolonged foreground silence with little process activity,
+    /// on the Host clock. Presentation only. Older Hosts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since_unix_ms: Option<u64>,
     pub source: AgentRuntimeStateSource,
     // Additive turn-completion counter. Completed turns are counted rather
     // than modeled as an activity value so a completion that leaves the
@@ -1057,6 +1061,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("has_attention_id", &self.attention_id.is_some())
             .field("attention_since_unix_ms", &self.attention_since_unix_ms)
             .field("compacting_since_unix_ms", &self.compacting_since_unix_ms)
+            .field("quiet_since_unix_ms", &self.quiet_since_unix_ms)
             .field("source", &self.source)
             .field("turn_completed_count", &self.turn_completed_count)
             .field("last_turn_by_person", &self.last_turn_by_person)

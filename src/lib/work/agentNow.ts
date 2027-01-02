@@ -65,6 +65,7 @@ export type AgentNow =
 			sinceMs?: number;
 			compactingSinceMs?: number;
 			heavyTurnWait?: HeavyTurnWait;
+			quietSinceMs?: number;
 			unconfirmed?: true;
 			switchingAccount?: true;
 	  }
@@ -84,7 +85,7 @@ export type AgentNow =
 /** What the app holds of the agent. */
 export interface AgentNowFacts {
 	runtime?: Pick<HmuxAgentRuntimeState, "lifecycle" | "programStatus"> &
-		Partial<Pick<HmuxAgentRuntimeState, "activity" | "backgroundWork" | "progress" | "compactingSinceUnixMs">>;
+		Partial<Pick<HmuxAgentRuntimeState, "activity" | "backgroundWork" | "progress" | "compactingSinceUnixMs" | "quietSinceUnixMs">>;
 	/** A Chat dates compaction from the exact driver, independently of its timeline. */
 	chatCompactingSinceMs?: number;
 	/** Whether a live stream supports `runtime`; without one its program's
@@ -230,13 +231,11 @@ export function agentNow(
 	if (display === "working" || display === "connecting") {
 		const reported = workingProgramMessage(runtime, observed);
 		const sinceMs = workingSinceMs(facts);
-		// As the pane's own badge reads it, and never from a snapshot no live
-		// stream supports.
-		const unconfirmed =
-			observed !== false &&
-			runtime?.lifecycle === "running" &&
-			runtime.activity === "working" &&
-			runtime.progress?.progress_unconfirmed === true;
+		const liveTurn = observed !== false && runtime && runs(runtime);
+		const quietSinceMs = display === "working" && liveTurn && compactingSinceMs === undefined && !heavyTurnWait
+			? runtime.quietSinceUnixMs
+			: undefined;
+		const unconfirmed = liveTurn && runtime.progress?.progress_unconfirmed === true;
 		return {
 			kind: "responding",
 			display,
@@ -246,7 +245,8 @@ export function agentNow(
 				heavyTurnWait !== undefined && { heavyTurnWait }),
 			...(reported ? { reported } : {}),
 			...(sinceMs !== undefined ? { sinceMs } : {}),
-			...(unconfirmed && compactingSinceMs === undefined && heavyTurnWait === undefined
+			...(quietSinceMs !== undefined && { quietSinceMs }),
+			...(unconfirmed && quietSinceMs === undefined && compactingSinceMs === undefined && heavyTurnWait === undefined
 				? { unconfirmed: true }
 				: {}),
 			...(display === "connecting" && recovery.switchingAccount ? { switchingAccount: true } : {}),

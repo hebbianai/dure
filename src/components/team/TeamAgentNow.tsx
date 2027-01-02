@@ -21,7 +21,7 @@ import {
 	useQuietProgressNowMs,
 	useVerifiedAgentActivityAt,
 	useRestingText,
-	useWorkedFor,
+	useResponseTiming,
 } from "@/components/team/useAgentNow";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
@@ -45,7 +45,6 @@ import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 import { type AgentStop, unansweredSinceMs } from "@/lib/work/agentNow";
 import { agentNowAllowsUnfinished } from "@/lib/work/unfinishedNotice";
-import { formatHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -254,12 +253,7 @@ export function TeamAgentNow({
 		departed,
 	);
 	// A move to another account began after the message its work counts from.
-	const worked = useWorkedFor(
-		now?.kind === "responding" && !now.switchingAccount ? now.compactingSinceMs ?? now.sinceMs : undefined,
-	);
-	const heavyTurnWorked = useWorkedFor(
-		now?.kind === "responding" ? now.heavyTurnWait?.sinceMs : undefined,
-	);
+	const { time: worked, wait } = useResponseTiming(now?.kind === "responding" ? now : undefined);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
 	const liveActivityAtMs = useVerifiedAgentActivityAt(partner, profile);
@@ -360,15 +354,11 @@ export function TeamAgentNow({
 		}
 		return unfinishedBar ?? <NowLine>{state}</NowLine>;
 	}
-	if (now.compactingSinceMs === undefined && now.heavyTurnWait) {
+	if (wait) {
 		return (
 			<NowLine>
-				<span data-slot="work-heavy-turn-wait" className="min-w-0 truncate tabular-nums">
-					{formatHeavyTurnWait(now.heavyTurnWait, heavyTurnWorked, {
-						one: () => t("work.conversations.heavyTurnWaitOne"),
-						other: (count) => t("work.conversations.heavyTurnWaitOther", { count }),
-						elapsed: (time) => t("work.conversations.heavyTurnWaitElapsed", { time }),
-					})}
+				<span data-slot={now.heavyTurnWait ? "work-heavy-turn-wait" : "work-no-output"} className="min-w-0 truncate tabular-nums">
+					{wait}
 				</span>
 			</NowLine>
 		);

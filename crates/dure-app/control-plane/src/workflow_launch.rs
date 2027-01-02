@@ -733,6 +733,7 @@ mod launch_prompt_tests {
             attention,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id: (attention != Attention::None).then(|| "attention-1".into()),
             source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: turns.into(),

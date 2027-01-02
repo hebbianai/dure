@@ -71,6 +71,7 @@ export const agents: Record<string, string> = {
 	"agents.compaction.cancel": "Não compactar",
 	"agents.compaction.waiting": "Começa quando o agente terminar o turno atual.",
 	"agents.clearName.backendOutdated": "Atualize o Dure no computador que executa este agente para limpar o nome dele.",
+	"agents.progress.noOutput": "Sem saída",
 	"agents.progress.unconfirmed": "Progresso não confirmado",
 	"agents.progress.unconfirmedDescription": "Nenhum novo sinal de atividade foi recebido nos últimos 5 minutos. O agente pode continuar pensando ou gerando uma chamada longa de ferramenta. Isso não confirma um travamento. Confira a saída antes de decidir interrompê-lo.",
 	"agents.programStatus.permission": "Precisa de permissão",

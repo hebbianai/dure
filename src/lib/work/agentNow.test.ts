@@ -51,6 +51,19 @@ describe("agentNow", () => {
 		}
 	});
 
+	it("only dates silence for a live foreground turn without a more specific wait", () => {
+		const runtime = { ...running(undefined), activity: "working" as const, quietSinceUnixMs: 500 };
+		expect(agentNow("working", { runtime, observed: true })).toMatchObject({ quietSinceMs: 500 });
+		for (const facts of [
+			{ runtime, observed: false },
+			{ runtime: { ...runtime, backgroundWork: true as const } },
+			{ runtime: { ...runtime, compactingSinceUnixMs: 123 } },
+			{ runtime, heavyTurnWait: { ahead: 1, sinceMs: 456 } },
+		]) {
+			expect(agentNow("working", facts)).not.toHaveProperty("quietSinceMs");
+		}
+	});
+
 	it("says its Host has had no sign of activity for long, as the pane's badge does, and only from a live stream", () => {
 		const progress = (progress_unconfirmed: boolean) =>
 			({ progress_unconfirmed }) as NonNullable<HmuxAgentRuntimeState["progress"]>;

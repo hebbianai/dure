@@ -42,6 +42,7 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
                 attention: crate::AgentRuntimeAttention::None,
                 attention_since_unix_ms: None,
                 compacting_since_unix_ms: None,
+                quiet_since_unix_ms: None,
                 attention_id: None,
                 source: crate::AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: "1".into(),

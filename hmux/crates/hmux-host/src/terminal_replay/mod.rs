@@ -671,6 +671,7 @@ pub struct TerminalReplay {
     /// brings the provider's report, so it needs the launch's word only once.
     launch_conversation_in_doubt: bool,
     process_load: Option<ProcessLoadObservation>,
+    low_cpu_since: Option<Instant>,
     recovered_presentation: Option<RecoveredPresentation>,
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
     // Input delivery and provider activity are independent. A submitted input
@@ -1121,6 +1122,7 @@ impl TerminalReplay {
             conversation_identity_sequence: None,
             launch_conversation_in_doubt: false,
             process_load: None,
+            low_cpu_since: None,
             recovered_presentation: None,
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
@@ -1325,6 +1327,9 @@ impl TerminalReplay {
             || line_changed
             || self.offered_dialog_appears(received_at)
             || self.limit_menu_changed()
+            || self
+                .agent_runtime_state()
+                .is_some_and(|state| state.quiet_since_unix_ms.is_some())
         {
             self.republish_presentation(received_at)?
         } else {
@@ -1445,13 +1450,6 @@ impl TerminalReplay {
         });
         self.execution_location = Some(projection);
         Ok(changed)
-    }
-
-    /// Keeps the latest load reading. Load is pulled with snapshots, never
-    /// broadcast, so a reading changing every window costs no subscriber
-    /// traffic.
-    pub fn observe_process_load(&mut self, observation: ProcessLoadObservation) {
-        self.process_load = Some(observation);
     }
 
     pub fn observe_agent_identity(
@@ -2858,6 +2856,7 @@ impl TerminalReplay {
             attention: observation.attention,
             attention_since_unix_ms: None,
             compacting_since_unix_ms: None,
+            quiet_since_unix_ms: None,
             attention_id,
             source: observation.source,
             turn_completed_count,
