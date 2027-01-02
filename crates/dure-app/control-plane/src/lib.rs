@@ -163,6 +163,7 @@ mod provider_model_catalog;
 mod provider_recovery_api;
 mod refusal_record;
 mod release_use;
+mod resource_reservation;
 pub use release_use::release_use;
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
@@ -4622,6 +4623,25 @@ pub(crate) async fn dispatch_authorized(
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body, peer))
                 .await
         }
+        resource_reservation::RESERVE
+        | resource_reservation::RELEASE
+        | resource_reservation::LIST
+        | resource_reservation::BLACKOUT_PUT
+        | resource_reservation::BLACKOUT_REMOVE
+        | resource_reservation::PRECEDENCE_SET
+        | resource_reservation::PRECEDENCE_REMOVE => {
+            boxed_operation(|| {
+                resource_reservation::invoke(
+                    state,
+                    &request.operation,
+                    &request.body,
+                    &request.expected.required_capabilities,
+                    peer,
+                    false,
+                )
+            })
+            .await
+        }
         heavy_turn::LIST_OPERATION | heavy_turn::CONFIGURE_OPERATION => {
             boxed_operation(|| heavy_turn::invoke(state, &request.operation, &request.body)).await
         }
@@ -5631,15 +5651,26 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         let started = std::time::Instant::now();
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
+                        let reservation_peer_op =
+                            resource_reservation::needs_peer(&request.operation);
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
                                 || (alone
                                     && (mail
                                         || request.operation == work_claim::PUT
+                                        || (reservation_peer_op
+                                            && agent_process::is_still(
+                                                opened.as_ref(),
+                                                reader.get_ref(),
+                                            ))
                                         || request.operation == inbox_wake_policy::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        let reservation_via_gateway = reservation_peer_op
+                            && opened
+                                .as_ref()
+                                .is_some_and(|program| program.is_gateway_peer());
                         let app_writer = opened
                             .as_ref()
                             .filter(|program| {
@@ -5695,6 +5726,19 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         &request.request_id,
                                         &request.expected.required_capabilities,
                                     )
+                                    .await;
+                                }
+                                if reservation_peer_op {
+                                    return boxed_operation(|| {
+                                        resource_reservation::invoke(
+                                            &dispatch_state,
+                                            &request.operation,
+                                            &request.body,
+                                            &request.expected.required_capabilities,
+                                            peer.as_ref(),
+                                            reservation_via_gateway,
+                                        )
+                                    })
                                     .await;
                                 }
                                 dispatch_authorized(
