@@ -7,6 +7,7 @@ mod fresh_restart;
 mod removal;
 mod resume_interop;
 mod scheduled_lifecycle;
+mod start_after_stop;
 
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run the deferred runtime control-plane smoke"]
