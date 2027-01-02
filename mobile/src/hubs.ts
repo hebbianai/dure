@@ -41,8 +41,9 @@ export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & FolderQue
     sessions: probe.sessions,
     // Only functions travel with the listing. A clock sample is never part
     // of the census comparison, including when a computer omits its clock.
-    ...(probe.sessions.some(({ presentation }) =>
-      presentation?.workingSinceMs !== undefined || presentation?.compactingSinceMs !== undefined ||
+    // An attached chat can start a turn while this list is out of sight.
+    ...(probe.sessions.some(({ presentation, conversation }) =>
+      conversation || presentation?.workingSinceMs !== undefined || presentation?.compactingSinceMs !== undefined ||
       presentation?.heavyTurnWait !== undefined || presentation?.quietSinceMs !== undefined)
       ? { turnClock: turnClock(probe.now_unix_ms) } : {}),
     newerPhoneFeature: probe.newer_phone_feature,

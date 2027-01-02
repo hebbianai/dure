@@ -724,6 +724,59 @@ describe("the chat view", () => {
       expect(container.querySelector(".agent-load:not([hidden])")?.textContent).toBe(line);
     });
 
+    it("updates only the minute while the terminal reports no output and clears it when the time goes", async () => {
+      vi.useFakeTimers();
+      const { container, controller } = open();
+      controller.observe(working());
+      controller.setVisible(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const status = container.querySelector(".chat__status")!;
+      expect(status.textContent).toBe(t("chat.status.working"));
+
+      const quietSinceMs = Date.now() - 83 * MINUTE;
+      controller.observe(working({ quietSinceMs }));
+      const words = status.querySelector(".working-turn--quiet");
+      const why = status.querySelector(".working-turn__description");
+      expect(words?.textContent).toBe("No output · 1 hr 23 min");
+      expect(status.getAttribute("role")).toBe("status");
+      expect(status.querySelector(".dure-loader")).toBeNull();
+      expect(why?.textContent).toBe(t("agents.progress.noOutputDescription", { check: "Open its terminal to check." }));
+      expect(words?.querySelector('[aria-live="off"]')?.textContent).toBe(" · 1 hr 23 min");
+
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(words?.textContent).toBe("No output · 1 hr 24 min");
+      expect(status.querySelector(".working-turn--quiet")).toBe(words);
+      expect(status.querySelector(".working-turn__description")).toBe(why);
+      controller.observe(working({ quietSinceMs: quietSinceMs + 2 * MINUTE }));
+      expect(words?.textContent).toBe("No output · 1 hr 22 min");
+      controller.observe(working());
+      expect(status.textContent).toBe(t("chat.status.working"));
+      expect(status.querySelector(".dure-loader")).not.toBeNull();
+    });
+
+    it("defers to compaction and shows no silence outside a connected working turn", async () => {
+      const { container, controller } = open({ now: () => 90 * MINUTE });
+      controller.setVisible(true);
+      await flush();
+      const quiet = working({ quietSinceMs: MINUTE });
+      const status = container.querySelector(".chat__status")!;
+      controller.observe({ ...quiet, compactingSinceMs: 88 * MINUTE });
+      expect(status.textContent).toBe("Compacting its conversation · 2 min");
+      for (const next of [
+        working({ ...quiet, attention: "input_required" }),
+        working({ ...quiet, attention: "approval_required" }),
+        working({ ...quiet, backgroundWork: true }),
+        runtime({ ...quiet, activity: "waiting" }),
+        runtime({ ...quiet, lifecycle: "exited" }),
+        undefined,
+      ]) {
+        controller.observe(quiet);
+        expect(status.textContent).toContain("No output");
+        controller.observe(next);
+        expect(status.querySelector(".working-turn--quiet, .working-turn__description")).toBeNull();
+      }
+    });
+
     it("uses the compaction clock for a manual compaction at rest and during a turn", async () => {
       const { container } = open({ now: () => 3 * MINUTE });
       controller?.setVisible(true);

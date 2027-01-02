@@ -53,6 +53,7 @@ const surface = mountStructuredTerminal(
 let prompt = "";
 // `?view=chat` opens the session on its Chat, where a scripted computer
 // streams one working turn (`chatFixture.ts`): `&step=<ms>` paces it,
+// `&no-output` holds it at 83 minutes without output,
 // `&history=<n>` puts n earlier exchanges above it, `&read=<i>` scrolls the
 // log back to message i once it is drawn, as a person reading back,
 // `&end=failed` ends the turn on an API error after its second message,
@@ -92,6 +93,7 @@ let session = model.hubs[0].sessions[0];
 if (server !== null) session = { ...session, provider_id: "claude", launch_program: "claude" };
 const chatFixture = createChatFixture({
 	stepMs: Number(query.get("step") ?? 2_500),
+	quietSinceMs: query.has("no-output") ? Date.now() - 83 * 60_000 : undefined,
 	history: Number(query.get("history") ?? 0),
 	end: query.get("end") === "failed" ? "failed" : "done",
 	held: Number(query.get("held") ?? 0),

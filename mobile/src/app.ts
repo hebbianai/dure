@@ -3674,6 +3674,7 @@ export function startApp(root: HTMLElement): () => void {
     chat?.dispose();
     const created = createChatView({
       queueKey: key,
+      attachedNow: screenState.source.kind === "hub" ? state.hubSessions[screenState.source.id]?.turnClock?.attachedNow : undefined,
       ...chatSession(screenState.session),
       ...sessionChatChannel(screenState, {
         current: () => state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : undefined,
@@ -3714,9 +3715,7 @@ export function startApp(root: HTMLElement): () => void {
     chat = created;
     chatKey = key;
     const runtime = state.terminalRuntime;
-    if (runtime && runtime.attachmentId === screenState.attached.terminal.attachment_id) {
-      created.observe(runtime.runtime);
-    }
+    if (runtime && runtime.attachmentId === screenState.attached.terminal.attachment_id) created.observe(runtime.runtime);
     return created;
   }
 

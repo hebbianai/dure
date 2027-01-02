@@ -438,7 +438,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(element("span", undefined, t(WAIT_TEXT[wait])));
     } else if (!timeline) {
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
-    } else if (typeof turn === "object" && shown && shown.kind !== "working") {
+    } else if (typeof turn === "object" && shown && shown.kind !== "working" && shown.kind !== "unconfirmed") {
       showTurn(shown, turn.turnClock);
       load.compactingShown(shown.kind === "compacting");
       status.hidden = false;

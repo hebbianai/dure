@@ -5612,6 +5612,33 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
   });
 
+  it.each(["waiting", "working"] as const)("times an attached turn on the computer listed as %s until disconnect", async (displayState) => {
+    const { ipc } = await import("./ipc");
+    const now = Date.now() - 7 * 60_000;
+    const open = ipc.hubOpen;
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({ ...await open(id), now_unix_ms: now }));
+    try {
+      const root = await openConversation({
+        presentation: { displayState, workingSinceMs: displayState === "working" ? now - 100 * 60_000 : undefined },
+      });
+      const record = new TextEncoder().encode(JSON.stringify({
+        kind: "control", body: { kind: "agent_runtime_state", payload: {
+          lifecycle: "running", activity: "working", attention: "none", revision: "2",
+          quiet_since_unix_ms: now - 83 * 60_000,
+        } },
+      }));
+      pendingTerminalReads.get(activeAttachmentId!)!.resolve(record.buffer);
+      await settle();
+      const line = () => root.querySelector(".chat__status .working-turn--quiet");
+      expect(line()?.textContent).toBe("No output · 1 hr 23 min");
+      pendingTerminalReads.get(activeAttachmentId!)!.reject(new Error("Connection lost"));
+      await settle();
+      expect(line()).toBeNull();
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it("opens the terminal straight from the card of an approval that is answered there", async () => {
     hubRows = [hubRow()];
     hubCatalogSessions = [{

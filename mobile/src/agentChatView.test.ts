@@ -350,6 +350,17 @@ describe("the chat of a chat-owned agent", () => {
       .toBe("Release walkthrough reads it once it has compacted.");
   });
 
+  it("keeps the timeline's working line when the listing cannot confirm progress", async () => {
+    const { container } = open({
+      fetch: async () => answer(timeline({ turn: { turn_id: "turn-2" } })),
+      works: () => ({ progressUnconfirmed: true }),
+    });
+    await flush();
+    const status = container.querySelector(".chat__status")!;
+    expect(status.textContent).toBe(t("chat.status.working"));
+    expect(status.querySelector(".dure-loader")).not.toBeNull();
+  });
+
   it("keeps the chat-only explanation mounted until the computer stops reporting no output", async () => {
     vi.useFakeTimers();
     const now = Date.now();
