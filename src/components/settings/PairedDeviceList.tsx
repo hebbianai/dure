@@ -174,7 +174,7 @@ function AccessRow({
 	server,
 	access,
 	conflict,
-	keyPending,
+	keyRecorded,
 	disabled,
 	read,
 }: {
@@ -182,7 +182,7 @@ function AccessRow({
 	server: ReturnType<typeof pairingServerLabels>[number];
 	access: PhoneAccess["hosts"][number];
 	conflict: boolean;
-	keyPending: boolean;
+	keyRecorded: boolean;
 	disabled: boolean;
 	read: () => Promise<void>;
 }) {
@@ -215,7 +215,7 @@ function AccessRow({
 	// Another window can finish a failed request. A retry must never
 	// become the opposite change when the registry refreshes.
 	const grant = access.grant;
-	const settled = reply?.outcome === "keyPending" && !keyPending;
+	const settled = reply?.outcome === "keyPending" && keyRecorded;
 	const changeResult = (settled ? undefined : reply) ?? (grant && grant !== "adding" ? { enabled: true, outcome: grant } : undefined);
 	const outcome = unconfirmed || changeResult?.enabled !== installed || changeResult?.outcome === "connectionsPending"
 		? changeResult?.outcome : undefined;
@@ -384,7 +384,7 @@ export function DeviceList({
 												server={server}
 												access={access}
 												conflict={line === "settings.mobile.access.keyConflict"}
-												keyPending={phone?.keyPending === true}
+												keyRecorded={serverKeys === true && !phone?.keyPending}
 												disabled={revoking !== undefined}
 												read={read}
 											/>

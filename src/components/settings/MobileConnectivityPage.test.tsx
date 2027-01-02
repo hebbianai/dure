@@ -403,6 +403,17 @@ describe("Direct server access for a paired phone", () => {
 		expect(mobilePairingSetAccess.mock.calls).toEqual(Array(3).fill(["one", "build", true]));
 	});
 
+	it("keeps the reason for a refused On where this computer can't record the key", async () => {
+		mobilePairingAccess.mockResolvedValue({ serverKeys: false, devices: listed([]) });
+		mobilePairingSetAccess.mockResolvedValue("keyPending");
+		open();
+		const toggle = await build();
+		fireEvent.click(toggle);
+		await within(toggle.closest("li")!).findByText(t("settings.mobile.access.keyPending"));
+		await act(async () => onMobilePairingAccess.mock.lastCall?.[0](false));
+		expect(within(toggle.closest("li")!).getByText(t("settings.mobile.access.keyPending"))).toBeTruthy();
+	});
+
 	it("shows a conflict once above the switches and still permits Off", async () => {
 		useStore.setState({ sshHosts: hosts });
 		hubDevices.mockResolvedValue([{ device_id: "one", label: "Pixel", servers: { refused: true } }]);
