@@ -195,6 +195,46 @@ fn request_if_under_starter() -> (bool, bool, Option<String>) {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+/// Returns the starter install root when `executable` has the installed
+/// `<install_root>/<64-hex-sha256>/Dure.app/Contents/MacOS/Dure` layout.
+fn starter_install_root(executable: &std::path::Path) -> Option<&std::path::Path> {
+    let mut cursor = executable;
+    for expected in ["Dure", "MacOS", "Contents", "Dure.app"] {
+        if cursor.file_name().and_then(|name| name.to_str()) != Some(expected) {
+            return None;
+        }
+        cursor = cursor.parent()?;
+    }
+    let version = cursor.file_name()?.to_str()?;
+    let is_sha256 = version.len() == 64
+        && version
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !is_sha256 {
+        return None;
+    }
+    cursor.parent()
+}
+
+#[cfg(any(target_os = "macos", test))]
+/// Whether `canonical_candidate` matches the currently installed starter
+/// executable or an older `<sha256>/Dure.app/Contents/MacOS/Dure` copy in the
+/// same starter install folder (so agents started under a previous starter
+/// build still count as running under the starter).
+fn executable_matches_installed_starter(
+    canonical_candidate: &std::path::Path,
+    expected_canonical: &std::path::Path,
+) -> bool {
+    if canonical_candidate == expected_canonical {
+        return true;
+    }
+    let Some(expected_root) = starter_install_root(expected_canonical) else {
+        return false;
+    };
+    starter_install_root(canonical_candidate) == Some(expected_root)
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::ffi::{OsStr, c_void};
@@ -321,9 +361,9 @@ mod macos {
         if path == expected_canonical {
             return true;
         }
-        fs::canonicalize(path)
-            .ok()
-            .is_some_and(|canonical| canonical == expected_canonical)
+        fs::canonicalize(path).ok().is_some_and(|canonical| {
+            super::executable_matches_installed_starter(&canonical, expected_canonical)
+        })
     }
 
     pub(super) fn host_pid_under_starter(
@@ -552,6 +592,53 @@ mod tests {
             rows[4].get(HOST_LAUNCH_MODE_FIELD),
             Some(&json!(LAUNCHD_STARTER_MODE))
         );
+    }
+
+    #[test]
+    fn installed_starter_match_counts_previous_sha256_versions_in_same_root() {
+        let root =
+            std::path::Path::new("/Users/tester/.local/share/hebbian-ide-cli/session-starter");
+        let old_sha = "a".repeat(64);
+        let current_sha = "b".repeat(64);
+        let current_exe = root.join(&current_sha).join("Dure.app/Contents/MacOS/Dure");
+        let old_exe = root.join(&old_sha).join("Dure.app/Contents/MacOS/Dure");
+
+        assert!(executable_matches_installed_starter(
+            &current_exe,
+            &current_exe
+        ));
+        assert!(executable_matches_installed_starter(&old_exe, &current_exe));
+
+        // Different install root, non-sha256 directory, uppercase hex, or wrong binary name are rejected.
+        let other_root_exe = std::path::Path::new("/tmp/session-starter")
+            .join(&old_sha)
+            .join("Dure.app/Contents/MacOS/Dure");
+        assert!(!executable_matches_installed_starter(
+            &other_root_exe,
+            &current_exe
+        ));
+        assert!(!executable_matches_installed_starter(
+            &root.join("current/Dure.app/Contents/MacOS/Dure"),
+            &current_exe
+        ));
+        assert!(!executable_matches_installed_starter(
+            &root
+                .join("A".repeat(64))
+                .join("Dure.app/Contents/MacOS/Dure"),
+            &current_exe
+        ));
+        assert!(!executable_matches_installed_starter(
+            &root.join(&old_sha).join("Dure.app/Contents/MacOS/Other"),
+            &current_exe
+        ));
+        assert!(!executable_matches_installed_starter(
+            &root.join(&old_sha).join("Other.app/Contents/MacOS/Dure"),
+            &current_exe
+        ));
+        // Arbitrary expected path outside the versioned layout matches only itself.
+        let plain = std::path::Path::new("/nonexistent/starter/Dure");
+        assert!(executable_matches_installed_starter(plain, plain));
+        assert!(!executable_matches_installed_starter(&old_exe, plain));
     }
 
     #[cfg(target_os = "macos")]
