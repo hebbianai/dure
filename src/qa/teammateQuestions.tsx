@@ -38,24 +38,36 @@ export async function teammateFixture(agentId: string, agentName: string, body: 
 	await rememberAgentChannel(channel);
 	const actions = channelsActions(store, host.client);
 	const fake = createFakeTeamFlows("start", { onWorkspace() {}, onGone() {} });
-	function Team({ children }: { children: ReactNode }) {
-		const state = useSyncExternalStore(store.subscribe, store.getState);
-		const source = useMemo(() => ({
-			client: host.client, snapshot: channelsSnapshot(state, organization, false, "team"), actions,
-		}), [state]);
-		const snapshot = {
-			...fake.getSnapshot(),
-			workspaces: flowsWorkspaces(state.workspaces),
-			hosted: [{ id: organization, name: "Questions", created: true, state: "active" as const }],
-		};
-		return (
-			<TeamChannelsProvider source={source}>
-				<TeamFlowsProvider source={{ snapshot, actions: fake.actions }}>
-					<JoinedChannels.Provider value={source}>{children}</JoinedChannels.Provider>
-					<TeamFlowsDialogs />
-				</TeamFlowsProvider>
-			</TeamChannelsProvider>
-		);
-	}
-	return { Team, host, channel, stop: store.stop };
+	return { host, store, channel, stop: store.stop, actions, fake };
+}
+
+export function TeammateFixture({ fixture, children }: {
+	fixture?: Awaited<ReturnType<typeof teammateFixture>>;
+	children: ReactNode;
+}) {
+	return fixture ? <Joined fixture={fixture}>{children}</Joined> : children;
+}
+
+function Joined({ fixture, children }: {
+	fixture: Awaited<ReturnType<typeof teammateFixture>>;
+	children: ReactNode;
+}) {
+	const { host, store, channel: { organization }, actions, fake } = fixture;
+	const state = useSyncExternalStore(store.subscribe, store.getState);
+	const source = useMemo(() => ({
+		client: host.client, snapshot: channelsSnapshot(state, organization, false, "team"), actions,
+	}), [host, state, organization, actions]);
+	const snapshot = {
+		...fake.getSnapshot(),
+		workspaces: flowsWorkspaces(state.workspaces),
+		hosted: [{ id: organization, name: "Questions", created: true, state: "active" as const }],
+	};
+	return (
+		<TeamChannelsProvider source={source}>
+			<TeamFlowsProvider source={{ snapshot, actions: fake.actions }}>
+				<JoinedChannels.Provider value={source}>{children}</JoinedChannels.Provider>
+				<TeamFlowsDialogs />
+			</TeamFlowsProvider>
+		</TeamChannelsProvider>
+	);
 }

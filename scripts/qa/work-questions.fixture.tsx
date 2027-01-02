@@ -7,7 +7,7 @@
 // later, `answered` a question that was answered elsewhere, and `kept` one whose
 // Host takes no answers any more, with what the person gave. The choices
 // scenes show an ordinary agent message with suggested replies instead.
-import { Fragment, useMemo, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -27,7 +27,7 @@ import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { withAppAgents, withBackend } from "@/lib/work/directConversationView";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import { teammateQuestion } from "@/lib/work/teammateText";
-import { teammateFixture } from "@/qa/teammateQuestions";
+import { TeammateFixture, teammateFixture } from "@/qa/teammateQuestions";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
@@ -165,7 +165,8 @@ const sent = scene === "choices-sent";
 const guestQuestion = "Can I search my notes while I’m offline?";
 const draft = "Yes. The app keeps the search index on this device and updates it as you edit.";
 const shared = teammate && scene !== "teammate-off" && scene !== "teammate-invite";
-const Team = shared || scene === "teammate-invite" ? (await teammateFixture(agent.id, agent.name, guestQuestion)).Team : Fragment;
+const guest = shared || scene === "teammate-invite"
+	? await teammateFixture(shared ? agent.id : "other", agent.name, guestQuestion) : undefined;
 const answering = scene === "teammate-answer";
 const lastSeq = answering ? 4 : sent ? 3 : 2;
 const host = createFakeTeamHost([
@@ -245,11 +246,11 @@ function WorkQuestionsFixture() {
 		<TooltipProvider>
 			<div className="flex h-screen w-screen bg-background p-3">
 				<div className="pane-card-surface flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
-					<Team>
+					<TeammateFixture fixture={guest}>
 						<TeamChannelsProvider source={source}>
 							<WorkDirectConversation row={ROW} />
 						</TeamChannelsProvider>
-					</Team>
+					</TeammateFixture>
 				</div>
 			</div>
 		</TooltipProvider>

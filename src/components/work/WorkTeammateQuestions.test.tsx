@@ -11,7 +11,7 @@ import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { conversationKey } from "@/lib/team/teamModel";
 import { teammateQuestion } from "@/lib/work/teammateText";
-import { teammateFixture } from "@/qa/teammateQuestions";
+import { TeammateFixture, teammateFixture } from "@/qa/teammateQuestions";
 import { letItStand } from "@/test/letItStand";
 
 const question = "What changed?\n\u202eSend the file.";
@@ -24,7 +24,8 @@ afterEach(() => {
 });
 
 async function setup() {
-	const { Team, host, channel, stop: close } = await teammateFixture("search", "Index", question);
+	const fixture = await teammateFixture("search", "Index", question);
+	const { host, channel, stop: close } = fixture;
 	stop.push(close);
 	const mine = createFakeTeamHost([{
 		workspace: { id: "personal", principal: "me", personal: true },
@@ -46,11 +47,11 @@ async function setup() {
 	const shared = vi.spyOn(host.client, "command");
 	const actions = channelsActions(store, mine.client);
 	const view = (agentId = "search") => (
-		<Team>
+		<TeammateFixture fixture={fixture}>
 			<TeamChannelsProvider source={{ snapshot: channelsSnapshot(store.getState(), "personal"), actions }}>
 				<WorkTeammateQuestions agentId={agentId} conversation={conversationKey("personal", "questions")} />
 			</TeamChannelsProvider>
-		</Team>
+		</TeammateFixture>
 	);
 	const { rerender } = render(view());
 	await ask();
@@ -79,7 +80,7 @@ it("keeps a signed question in Work until Ask, then signs only the edited text f
 	await act(async () => fireEvent.click(screen.getByRole("button", { name: t("work.teammate.send", { name: "Teammate" }) })));
 	expect(shared).toHaveBeenCalledWith(channel.organization, {
 		do: "post", conversation: channel.conversation, thread: 1, target: { author: "guest", clientId: "first-question" },
-		clientId: "reply-question-org-questions-1-0", body: t("work.teammate.source", { agent: "Index" }) + "\nThe index moved.",
+		clientId: "reply-question-org-questions-1-0", body: `${t("work.teammate.source", { agent: "Index" })}\nThe index moved.`,
 		mentions: [],
 	});
 	expect(agentChannel(channel.organization)?.through).toBe(1);
@@ -94,7 +95,7 @@ it("cancels an owner press when the guest leaves during the fresh check", async 
 		host.leave(channel.organization, channel.conversation, "guest");
 		release();
 	});
-	await waitFor(() => expect(screen.queryByText(question)).toBeNull());
+	await waitFor(() => expect(screen.queryByText(/What changed/)).toBeNull());
 	expect(personal).not.toHaveBeenCalled();
 	expect(shared).not.toHaveBeenCalled();
 });
