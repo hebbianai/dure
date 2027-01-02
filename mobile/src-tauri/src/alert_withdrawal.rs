@@ -293,8 +293,9 @@ pub struct HubSettlementFacts<'a> {
     pub personal: Option<&'a PersonalSnapshot>,
     pub chat_pages: &'a HashMap<String, AgentChatTimeline>,
     pub local: &'a LocalSettlement,
-    /// When `probe` was requested (Unix ms), set when delivered alerts were
-    /// read *after* the request started (e.g., `hub_open`). State-based alerts
+    /// When `probe` or `personal` was requested (Unix ms), set when delivered
+    /// alerts were read *after* the request started (e.g., `hub_open` and
+    /// `hub_personal_query`). State-based alerts and multi-message summaries
     /// delivered later than this (or without a delivery timestamp) are left
     /// alone so a suspended response never removes a newer alert.
     pub state_asked_at_ms: Option<i64>,
@@ -437,8 +438,11 @@ fn is_delivered_settled(item: &DeliveredAlert, facts: &HubSettlementFacts<'_>) -
             AlertMatter::Kept { conversation, seq } => {
                 is_kept_settled(&conversation, seq, facts.personal)
             }
+            // A summary names only its first waiting message, so monotonic
+            // numbers alone cannot protect a newer summary from an older inbox
+            // snapshot.
             AlertMatter::Summary { conversation, seq } => {
-                is_summary_settled(&conversation, seq, facts.personal)
+                !newer_than_ask && is_summary_settled(&conversation, seq, facts.personal)
             }
             AlertMatter::Limit { waiting } => {
                 !newer_than_ask && is_limit_settled(session, waiting, facts.probe)
@@ -461,10 +465,11 @@ fn is_delivered_settled(item: &DeliveredAlert, facts: &HubSettlementFacts<'_>) -
     }
 
     // Without an extension note, a `<conversation>:<seq>` notice might have
-    // been a multi-message summary; settle it only with full-inbox certainty.
+    // been a multi-message summary; settle it only with full-inbox certainty
+    // from a snapshot not older than the alert.
     if context.kind == Some(PushKind::Message) {
         if let Some((conversation, seq)) = context.message() {
-            return is_summary_settled(conversation, seq, facts.personal);
+            return !newer_than_ask && is_summary_settled(conversation, seq, facts.personal);
         }
     }
 
@@ -816,10 +821,13 @@ pub(crate) fn reconcile_from_probe(app: &tauri::AppHandle, probe: &HubProbe, ask
 
 /// Reconciles delivered alerts for `hub_id` using an already-fetched personal
 /// workspace `recent` response (non-blocking on iOS; no-op on other targets).
+/// `asked_at_ms` is when the query was requested so a delayed inbox snapshot
+/// never removes a newer summary alert.
 pub(crate) fn reconcile_from_personal(
     hub_id: String,
     document: &serde_json::Value,
     first_page: bool,
+    asked_at_ms: i64,
 ) {
     #[cfg(target_os = "ios")]
     {
@@ -839,7 +847,7 @@ pub(crate) fn reconcile_from_personal(
                 personal: Some(&snapshot),
                 chat_pages: &chat_pages,
                 local: &local,
-                state_asked_at_ms: None,
+                state_asked_at_ms: Some(asked_at_ms),
             };
             let settled = settled_identifiers(&delivered, &facts);
             if !settled.is_empty() {
@@ -848,7 +856,7 @@ pub(crate) fn reconcile_from_personal(
         });
     }
     #[cfg(not(target_os = "ios"))]
-    let _ = (hub_id, document, first_page);
+    let _ = (hub_id, document, first_page, asked_at_ms);
 }
 
 /// Fetches the computer's personal workspace `recent` list only if `hub_id`
@@ -1857,6 +1865,86 @@ mod tests {
                 "newer-turn-already-read",
                 "newer-kept-already-read"
             ]
+        );
+    }
+
+    #[test]
+    fn newer_summary_alert_stays_when_inbox_answer_predates_delivery() {
+        let items = vec![
+            delivered_at(
+                "older-summary",
+                900,
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "message", "notice": "cnv-1:5" },
+                    "alertMatter": { "kind": "summary", "conversation": "cnv-1", "seq": 5 }
+                }),
+            ),
+            delivered_at(
+                "newer-summary",
+                1_500,
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "message", "notice": "cnv-1:5" },
+                    "alertMatter": { "kind": "summary", "conversation": "cnv-1", "seq": 5 }
+                }),
+            ),
+            delivered(
+                "undated-summary",
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "message", "notice": "cnv-1:5" },
+                    "alertMatter": { "kind": "summary", "conversation": "cnv-1", "seq": 5 }
+                }),
+            ),
+            delivered_at(
+                "older-unannotated-msg",
+                900,
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "message", "notice": "cnv-1:5" }
+                }),
+            ),
+            delivered_at(
+                "newer-unannotated-msg",
+                1_500,
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "message", "notice": "cnv-1:5" }
+                }),
+            ),
+            // Single kept message delivered after the query still settles by sequence number.
+            delivered_at(
+                "newer-kept",
+                1_500,
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "message", "notice": "cnv-1:5" },
+                    "alertMatter": { "kind": "kept", "conversation": "cnv-1", "seq": 5 }
+                }),
+            ),
+        ];
+
+        let personal = PersonalSnapshot {
+            rows: vec![PersonalRow {
+                conversation: "cnv-1".into(),
+                newest_seq: Some(5),
+                last_read_seq: 5,
+                unread: 0,
+                asking: 0,
+            }],
+            complete: true,
+        };
+        let pages = HashMap::new();
+        let local = LocalSettlement::default();
+        let settled = settled_identifiers(
+            &items,
+            &HubSettlementFacts {
+                hub_id: HUB_A,
+                probe: None,
+                personal: Some(&personal),
+                chat_pages: &pages,
+                local: &local,
+                state_asked_at_ms: Some(1_000),
+            },
+        );
+        assert_eq!(
+            settled,
+            vec!["older-summary", "older-unannotated-msg", "newer-kept"]
         );
     }
 }

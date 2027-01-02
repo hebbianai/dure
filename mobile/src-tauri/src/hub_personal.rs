@@ -212,13 +212,18 @@ pub async fn hub_personal_query(
         }
         _ => None,
     };
+    let asked_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
     let result = hub_conversation::exchange(&app, &id, move |stream, token| {
         query_on_stream(stream, token, input)
     })
     .await;
     if let (Some(first_page), Ok(PersonalOutcome::Result(document))) = (recent_first_page, &result)
     {
-        crate::alert_withdrawal::reconcile_from_personal(id, document, first_page);
+        crate::alert_withdrawal::reconcile_from_personal(id, document, first_page, asked_at_ms);
     }
     result
 }
