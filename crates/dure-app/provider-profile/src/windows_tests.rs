@@ -640,7 +640,7 @@ fn owner_only(path: &Path) -> bool {
 }
 
 /// Makes `owner` own `path`.
-fn give(path: &Path, owner: &str) {
+pub(super) fn give(path: &Path, owner: &str) {
     let given = std::process::Command::new("icacls")
         .arg(path)
         .args(["/setowner", owner])

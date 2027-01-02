@@ -3,7 +3,7 @@
 //! writer has to refuse it: otherwise what others wrote passes for the person's
 //! own. `scripts/account-file-writers.test.mjs` lists the direct writes.
 
-use super::windows_tests::{TrustRoot, others};
+use super::windows_tests::{TrustRoot, give, others};
 use super::*;
 
 /// Puts `content` at `path` the way a file moved in from a shared folder stands
@@ -73,6 +73,16 @@ fn a_file_moved_in_from_a_shared_folder_is_not_replaced() {
     assert!(replace(&path, Old::GoesOn, || others(&path, Some("M"))).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"own");
     others(&path, None);
+    // Its owner can always change it again.
+    give(&path, "*S-1-5-18");
+    assert!(!Entry::at(&path).unwrap().others_may_write());
+    let refused = replace(&path, Old::GoesOn, || ()).unwrap_err();
+    assert!(
+        refused.starts_with("credential_overlay_source_untrusted:"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"own");
+    give(&path, &std::env::var("USERNAME").unwrap());
     assert_eq!(replace(&path, Old::GoesOn, || ()), Ok(true));
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
     // A file that is written anew as a whole takes nothing over.

@@ -95,10 +95,25 @@ pub(super) fn close_directory(path: &Path, label: &str) -> Result<(), String> {
         .map_err(|error| not_secured("credential_directory_untrusted", label, path, &error))
 }
 
+/// Refuses a file whose content may be another account's: one that others may
+/// change, and one that isn't this account's, because its owner can always change
+/// it again. Who may read it stays as it is.
+pub(super) fn counts_as_own(entry: &Entry, what: impl Fn() -> String) -> Result<(), String> {
+    if !entry.is_this_accounts() {
+        return Err(typed_error(
+            "credential_overlay_source_untrusted",
+            format!("{}: {SOMEONE_ELSES}", what()),
+        ));
+    }
+    if entry.others_may_write() {
+        return Err(changeable_by_others(&what()));
+    }
+    Ok(())
+}
+
 /// The settings in `folder`, which say what a provider starts and where it signs
-/// in. Closing the folder leaves an entry that only such a file has, so one that
-/// others may change is refused, and so is another account's: an owner can always
-/// take the access back. Who may read them stays as it is.
+/// in. Closing the folder leaves an entry that only such a file has, so each one
+/// has to count as this account's own.
 pub(super) fn own_settings(folder: &Path) -> Result<(), String> {
     let files = kept_settings::CODEX_FILES
         .iter()
@@ -110,14 +125,7 @@ pub(super) fn own_settings(folder: &Path) -> Result<(), String> {
             format!("{name} in {folder}")
         };
         match Entry::at(&folder.join(name)) {
-            Ok(entry) if !entry.is_this_accounts() => {
-                return Err(typed_error(
-                    "credential_overlay_source_untrusted",
-                    format!("{}: {SOMEONE_ELSES}", what()),
-                ));
-            }
-            Ok(entry) if entry.others_may_write() => return Err(changeable_by_others(&what())),
-            Ok(_) => {}
+            Ok(entry) => counts_as_own(&entry, what)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(typed_error(

@@ -1877,9 +1877,7 @@ impl Old {
     /// would pass for the person's own in it.
     fn may_be_replaced(self, path: &Path) -> Result<(), String> {
         match (self, Entry::at(path)) {
-            (Self::GoesOn, Ok(entry)) if FileGeneration::of(&entry).others_may_change() => {
-                Err(changeable_by_others(&name_in_folder(path)))
-            }
+            (Self::GoesOn, Ok(entry)) => platform::counts_as_own(&entry, || name_in_folder(path)),
             (Self::GoesOn, Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
                 Err(typed_error("credential_overlay_io", error.to_string()))
             }
