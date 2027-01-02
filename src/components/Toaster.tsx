@@ -21,7 +21,8 @@ import {
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { LocalNetworkNotice } from "@/components/settings/LocalNetworkNotice";
 import { SignInExpiryNotice } from "@/components/settings/SignInExpiryNotice";
-import { WhatsNewEntries, WhatsNewList, WhatsNewPopover } from "@/components/settings/WhatsNewList";
+import { WhatsNewEntries, WhatsNewPopover } from "@/components/common/WhatsNewEntries";
+import { WhatsNewList } from "@/components/settings/WhatsNewList";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { useLocalNetworkNotice } from "@/lib/settings/useLocalNetworkNotice";
 import { useSignInExpiryNotice } from "@/lib/usage/useSignInExpiryNotice";

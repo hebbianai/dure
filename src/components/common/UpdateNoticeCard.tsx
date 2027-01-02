@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import type { MouseEvent } from "react";
-import { WhatsNewEntries } from "@/components/settings/WhatsNewList";
+import { WhatsNewEntries } from "@/components/common/WhatsNewEntries";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
