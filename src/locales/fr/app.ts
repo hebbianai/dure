@@ -24,6 +24,7 @@ export const app: Record<string, string> = {
 	"app.errorReport.sendDetailsNotes": "Texte du rapport",
 	"app.errorReport.sendDetailsSummary": "Ce qu'Envoyer transmet en plus",
 	"app.errorReport.sent": "Rapport envoyé. Référence : {reference}",
+	"app.errorReport.backgroundLoopNotesPlaceholder": "Ce que vous avez remarqué avant l’affichage de ce message (facultatif).",
 	"app.menuBar.empty": "Aucune conversation pour l’instant",
 	"app.menuBar.more": "{count} de plus dans Travail…",
 	"app.menuBar.open": "Ouvrir Dure",

@@ -28,6 +28,8 @@ export const work: Record<string, string> = {
 	"work.row.hidden": "숨김 · {count}",
 	"work.row.saveFailed": "작업 목록을 변경하지 못했습니다. 다시 시도하세요.",
 	"work.row.actions": "대화 작업",
+	"work.row.moveUp": "위로 올리기",
+	"work.row.moveDown": "아래로 내리기",
 	"work.detail.showInSpace": "스페이스에서 보기",
 	"work.conversation.label": "대화",
 	"work.backgroundWork.failed": "{n}개 실패",

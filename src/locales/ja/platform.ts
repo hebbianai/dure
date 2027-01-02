@@ -27,4 +27,11 @@ export const platform: Record<string, string> = {
 	"platform.updater.prepareFailed": "ワークスペースを保存できませんでした。Dureは再起動していません。再試行してください。{error}",
 	"platform.updater.installFailed": "インストールできませんでした: {error}。再試行してください。",
 	"platform.updater.restartFailed": "更新はインストールされましたが、Dureを再起動できませんでした: {error}。再起動を再試行してください。",
+	"platform.whatsNew.title": "新着情報",
+	"platform.whatsNew.since": "{version} 以降",
+	"platform.whatsNew.more": "ほか{count}件",
+	"platform.whatsNew.onlyInternalSince": "{version} 以降の変更は内部のみです。",
+	"platform.whatsNew.onlyInternal": "{version} の変更は内部のみです。",
+	"platform.whatsNew.area.commandLine": "コマンドライン",
+	"platform.whatsNew.area.elsewhere": "その他",
 };

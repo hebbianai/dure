@@ -27,4 +27,11 @@ export const platform: Record<string, string> = {
 	"platform.updater.prepareFailed": "无法保存工作区。Dure 尚未重启，请重试。{error}",
 	"platform.updater.installFailed": "安装失败：{error}。请重试。",
 	"platform.updater.restartFailed": "更新已安装，但 Dure 无法重启：{error}。请再次尝试重启。",
+	"platform.whatsNew.title": "更新内容",
+	"platform.whatsNew.since": "自 {version} 起",
+	"platform.whatsNew.more": "另有 {count} 项",
+	"platform.whatsNew.onlyInternalSince": "自 {version} 起仅有内部改动。",
+	"platform.whatsNew.onlyInternal": "{version} 仅有内部改动。",
+	"platform.whatsNew.area.commandLine": "命令行",
+	"platform.whatsNew.area.elsewhere": "其他",
 };
