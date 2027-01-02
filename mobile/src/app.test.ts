@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
+import offerErrors from "../testdata/offer-errors-v1.json";
 import { HOLD_MS } from "./holdDrag";
 import { en } from "./locales/en";
 import { ko } from "./locales/ko";
 import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
-import type { HubProbeSession, SessionResolution } from "./ipc";
+import type { CommandError, HubProbeSession, SessionResolution } from "./ipc";
 import { answered, newFailed, newOffer, newResult } from "../qa/newAgentFixture";
 import type { ProviderMoveAnswer, ProviderMoveInput } from "./providerMoveWire";
 import type { RemoteSession } from "./sessions";
@@ -374,6 +375,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "hub_layouts":
         return Promise.resolve(hubLayouts);
       case "hub_preview":
+        if (hubPreviewError) return Promise.reject(hubPreviewError);
         // Decoded, not connected: the confirm screen runs before any socket
         // opens, so this answers from the payload alone.
         return Promise.resolve({
@@ -813,6 +815,7 @@ let hubUnreachable = false;
 
 /** 참이면 `hub_open`이 `releaseHubOpen()`을 부를 때까지 답하지 않는다. */
 let holdHubOpen = false;
+let hubPreviewError: CommandError | undefined;
 let hubProbeError: { code: string; message: string } | undefined;
 /** The computer is paired, and its first session list failed with this. */
 let hubProbeListError: { code: string; message: string } | undefined;
@@ -1134,6 +1137,8 @@ beforeEach(() => {
   hubLayouts = {};
   hubUnreachable = false;
   holdHubOpen = false;
+  pairFromScanError = undefined;
+  hubPreviewError = undefined;
   hubProbeError = undefined;
   hubProbeListError = undefined;
   hubProbeServersError = undefined;
@@ -1941,8 +1946,10 @@ describe("페어링", () => {
     pick(root, ".paste__submit").click();
     await settle();
 
-    expect(root.querySelector(".toast__title")?.textContent).toBe("This is not an hmux pairing code");
-    expect(root.querySelector(".toast__detail")?.textContent).toBe("pairing_not_a_code");
+    expect(root.querySelector(".toast__title")?.textContent).toBe(
+      "This is not a Dure pairing code. Show a pairing code in Dure on your computer under Settings › Phone.",
+    );
+    expect(root.querySelector(".toast__detail")).toBeNull();
   });
 
   it("says to reset the device when this phone could not save the pairing key", async () => {
@@ -7494,6 +7501,67 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector<HTMLTextAreaElement>(".paste__payload")?.value).toBe(
       "dure-hub:3.eyJib3hfbGFiZWwiOiLrp6Xrtoף",
     );
+  });
+
+  describe.each(["en", "ko"] as const)("offer errors in %s", (language) => {
+    const catalog = language === "en" ? en : ko;
+    const titles: Record<string, string> = {
+      not_an_offer: catalog["pairing.error.offerNotCode"],
+      ssh_pairing: catalog["pairing.error.offerUnreadable"],
+      newer_version: catalog["pairing.error.offerNewerVersion"],
+      malformed: catalog["pairing.error.offerUnreadable"],
+      missing_payload: catalog["pairing.error.offerUnreadable"],
+      unknown: catalog["pairing.error.offerUnreadable"],
+    };
+
+    async function pasteOffer(pasted: string) {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+      const root = await openPairing();
+      // Exercise the hub command even for inputs normally routed to SSH.
+      if (!pasted.startsWith("dure-hub:")) {
+        const { ipc } = await import("./ipc");
+        const flow = vi.spyOn(ipc, "pairingFlowFor").mockResolvedValueOnce("hub");
+        onTestFinished(() => flow.mockRestore());
+      }
+      pick<HTMLTextAreaElement>(root, ".paste__payload").value = pasted;
+      pick(root, ".paste__submit").click();
+      await settle();
+      expect(invocations.find((call) => call.command === "hub_preview")?.args.scanned).toBe(pasted);
+      return root;
+    }
+
+    it("shows only the not-a-code advice when pasting non-code text through the real pairing flow", async () => {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+      pairFromScanError = { code: "pairing_not_a_code", message: "Invalid pairing code" };
+      const root = await openPairing();
+      pick<HTMLTextAreaElement>(root, ".paste__payload").value = "hello";
+      pick(root, ".paste__submit").click();
+      await settle();
+      expect(invocations.find((call) => call.command === "pairing_flow_for")?.args.scanned).toBe("hello");
+      expect(invocations.find((call) => call.command === "pair_from_scan")?.args.scanned).toBe("hello");
+      expect(pick(root, ".toast__title").textContent).toBe(catalog["pairing.error.offerNotCode"]);
+      expect(root.querySelector(".toast__detail")).toBeNull();
+    });
+
+    it.each([
+      ...offerErrors,
+      { case: "unknown", pasted: "dure-hub:5?o=abc", code: "some_unknown_code" },
+    ])("shows only the advice for $case when preview fails", async (entry) => {
+      hubPreviewError = { code: entry.code, message: "from Rust" };
+      const root = await pasteOffer(entry.pasted);
+      expect(pick(root, ".toast__title").textContent).toBe(titles[entry.case]);
+      expect(root.querySelector(".toast__detail")).toBeNull();
+    });
+
+    it.each(offerErrors)("shows only the advice for $case when connecting fails", async (entry) => {
+      hubProbeError = { code: entry.code, message: "from Rust" };
+      const root = await pasteOffer(entry.pasted);
+      pick(root, ".confirm__connect").click();
+      await settle();
+      expect(invocations.find((call) => call.command === "hub_probe")?.args.scanned).toBe(entry.pasted);
+      expect(pick(root, ".pair-notice").textContent).toBe(titles[entry.case]);
+      expect(root.querySelector(".pair-notice__detail")).toBeNull();
+    });
   });
 
   /** Pastes a one-time code, then presses Connect on its confirm screen. */
