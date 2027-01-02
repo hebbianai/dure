@@ -726,11 +726,14 @@ mod tests {
         );
 
         // When adding `turn` would exceed MAX_NOTICE_ANSWER_BYTES, only `turn` is dropped.
-        let largest = HubNoticeAnswer::found("한".repeat(280), None, "k".repeat(64));
+        let mut largest = HubNoticeAnswer::found("\u{20000}".repeat(280), None, "k".repeat(64));
+        largest.reply = Some(NoticeReply::InteractionSessionId(
+            "r".repeat(256).try_into().unwrap(),
+        ));
         assert!(encode(&largest).is_ok());
         let overflow = largest.clone().with_turn(Some(NoticeTurn {
             terminal_epoch: "e".repeat(MAX_TURN_EPOCH_BYTES),
-            turns: 1,
+            turns: MAX_TURN_COUNT,
         }));
         assert_eq!(overflow.turn, None);
         assert_eq!(overflow, largest);
