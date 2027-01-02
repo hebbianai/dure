@@ -2,11 +2,14 @@
 // the workspace menu, the start screen or a row beside the workspaces. It
 // says what is shown; it asks and keeps nothing else.
 import { create } from "zustand";
+import type { AgentChannel, PendingAgentChannel } from "@/lib/team/agentChannels";
 import type { TeamInviteRole } from "@/lib/team/flows/flowsModel";
 import type { OrganizationId } from "@/lib/team/teamModel";
 
 export type TeamFlowDialog =
 	| { kind: "create" }
+	| { kind: "inviteAgent"; agentId: string; agentName: string }
+	| { kind: "resumeAgent"; setup: AgentChannel | PendingAgentChannel }
 	/** A join this app runs, or a new one from a link. */
 	| { kind: "join"; join?: string }
 	| { kind: "invite"; organization: OrganizationId; role?: TeamInviteRole }

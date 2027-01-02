@@ -47,7 +47,7 @@ import { openContextMenuFromElement } from "@/lib/ui/keyboardContextMenu";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { unlistedChatAgentNow } from "@/lib/work/agentNow";
-import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
+import { rowMarkState, rowQuestions, workRowProvider } from "@/lib/work/conversationList";
 import { questionCountLabel } from "@/lib/work/openQuestions";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
@@ -124,7 +124,7 @@ function useAgentWords(
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct) && !unconfirmed;
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
-		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
+		markedUnread || !!row.teammateQuestions || (row.direct !== undefined && waitsForPerson(row.direct));
 	const { unreachable, server } = useUnreachableComputer(row.agent?.profile);
 	const askedAtMs = unanswered ? row.direct?.newest.atMs : undefined;
 	const current =
@@ -139,7 +139,7 @@ function useAgentWords(
 			messageWaits,
 			unanswered,
 			wordsWait,
-			asks: (row.direct?.asking ?? 0) > 0,
+			asks: rowQuestions(row) > 0,
 			unreachable,
 			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
 		},
@@ -329,7 +329,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		readerMessageUnconfirmed(row.direct)
 			? t("work.conversations.deliveryUnconfirmed")
 			: undefined;
-	const questions = row.direct?.asking ?? 0;
+	const questions = rowQuestions(row);
 	const questionWords = questions > 0 && !failedStart && !folderWaits && !unconfirmed
 		? questionCountLabel(questions) : undefined;
 	const unfinishedWords =

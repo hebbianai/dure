@@ -25,6 +25,7 @@ on:
       - .cargo/config.toml
       - .github/workflows/windows-desktop.yml
       - .github/workflows/windows-desktop-build.yml
+      - .github/workflows/windows-desktop-checks.yml
       - crates/**
       - hmux/**
       - package.json
