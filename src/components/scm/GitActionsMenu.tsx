@@ -9,7 +9,7 @@ import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
 import { gitFailure, runGitVerb, type GitVerb, type PushReview } from "@/lib/scm/desktopGit";
 import { sshFailureText } from "@/lib/ssh/sshHostRefusal";
-import { showToast } from "@/lib/toast";
+import { dismissToast, showToast } from "@/lib/toast";
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -43,10 +43,16 @@ export function GitActionsMenu({
   children?: ReactNode;
 }) {
   const run = async (verb: GitVerb, label: string) => {
+    let toast: number | undefined;
+    const progress: PushReview["progress"] = (phase) => {
+      if (toast !== undefined) dismissToast(toast);
+      toast = phase ? showToast(t(phase === "checking" ? "scm.push.checking" : "scm.push.sending"), 60_000) : undefined;
+    };
+    const feedback = verb === "push" ? { ...review, progress } : review;
     try {
       // git의 실패는 결과로 오지만, IPC 자체가 거부되면 reject다 — 둘 다
       // 다이얼로그로 모아 무음 실패 경로를 남기지 않는다.
-      const error = await runGitVerb(project, verb, review).then(
+      const error = await runGitVerb(project, verb, feedback).finally(() => progress(null)).then(
         (result) => result ? gitFailure(result) : undefined,
         sshFailureText,
       );

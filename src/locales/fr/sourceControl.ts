@@ -18,6 +18,8 @@ export const sourceControl: Record<string, string> = {
 	"scm.actions.stash.save": "Stash",
 	"scm.actions.syncChanges": "Synchroniser les modifications",
 	"scm.push.title": "Envoyer ces commits ?",
+	"scm.push.checking": "Vérification des commits…",
+	"scm.push.sending": "Envoi des commits…",
 	"scm.push.one": "1 commit contient une adresse e-mail.",
 	"scm.push.many": "{count} commits contiennent une adresse e-mail.",
 	"scm.push.public": "L’envoi rendra cette adresse visible par tout le monde. Cette action est irréversible.",

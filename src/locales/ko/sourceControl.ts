@@ -18,6 +18,8 @@ export const sourceControl: Record<string, string> = {
 	"scm.actions.stash.save": "스태시 저장",
 	"scm.actions.syncChanges": "변경 내용 동기화",
 	"scm.push.title": "이 커밋을 푸시할까요?",
+	"scm.push.checking": "커밋을 확인하는 중…",
+	"scm.push.sending": "커밋을 푸시하는 중…",
 	"scm.push.one": "커밋 1개에 이메일 주소가 있습니다.",
 	"scm.push.many": "커밋 {count}개에 이메일 주소가 있습니다.",
 	"scm.push.public": "푸시하면 누구나 이 주소를 볼 수 있습니다. 되돌릴 수 없습니다.",

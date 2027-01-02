@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FocusCtxSnapshot } from "@/lib/scm/focusCtxBroadcast";
 import { t } from "@/lib/i18n";
+import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
 
 const mocks = vi.hoisted(() => ({
   gitAvailability: vi.fn(),
@@ -127,6 +128,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  dismissShownToasts();
   useStore.setState({ focusCtx: null, projects: [] });
 });
 
@@ -506,6 +508,73 @@ describe("Show Git Output (#1086, #1105)", () => {
 });
 
 describe("before publishing a commit", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+    return { promise, resolve, reject };
+  }
+
+  async function openForcePush() {
+    openMenu(repoOverflow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.pullPush") }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.forcePush.menu") }));
+  }
+
+  it.each(["cancel", "warning", "clean", "failed"])("opens one force dialog before the check finishes (%s)", async (outcome) => {
+    const check = deferred<unknown>();
+    mocks.gitPushWarning.mockReturnValueOnce(check.promise);
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+    await openForcePush();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("--force-with-lease");
+    expect(dialog.textContent).toContain(t("scm.push.checking"));
+    const force = t("scm.actions.forcePush.title");
+    expect(screen.getByRole("button", { name: force })).toHaveProperty("disabled", true);
+    expect(mocks.gitPushWarning).toHaveBeenCalledTimes(1);
+    if (outcome === "cancel") {
+      fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    await act(async () => {
+      if (outcome === "failed") check.reject(new Error("unavailable"));
+      else check.resolve(outcome === "clean" ? null : { visibility: "public", count: 1, commits: ["c".repeat(40)] });
+    });
+    expect(mocks.gitPushWarning).toHaveBeenCalledTimes(1);
+    expect(mocks.gitExec.mock.calls.some(([, args]) => args.includes("push"))).toBe(false);
+    if (outcome === "cancel") {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      return;
+    }
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(dialog.textContent).not.toContain(t("scm.push.checking"));
+    if (outcome === "warning") expect(dialog.textContent).toContain("cccccccc");
+    const name = outcome === "warning" ? t("scm.push.anyway") : force;
+    expect(screen.getByRole("button", { name })).toHaveProperty("disabled", false);
+    fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+  });
+
+  it("reports the menu push while it checks and while Git sends commits", async () => {
+    const check = deferred<null>();
+    const sent = deferred<Reply>();
+    mocks.gitPushWarning.mockReturnValueOnce(check.promise);
+    mocks.gitExec.mockImplementation(async (_, args) => args.includes("push")
+      ? sent.promise : { code: 0, stdout: "/repo", stderr: "" });
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+    openMenu(repoOverflow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.push") }));
+    const messages = () => shownToasts().map((toast) => toast.text);
+    expect(messages()).toContain(t("scm.push.checking"));
+    await act(async () => check.resolve(null));
+    expect(messages()).not.toContain(t("scm.push.checking"));
+    expect(messages()).toContain(t("scm.push.sending"));
+    await act(async () => sent.resolve({ code: 0, stdout: "", stderr: "" }));
+    expect(messages()).not.toContain(t("scm.push.sending"));
+    expect(messages()).toContain(t("scm.actions.done", { action: t("scm.actions.push") }));
+  });
+
   for (const source of ["card", "graph", "menu", "force"]) {
     it.each(["cancel", "push"])(`checks again or cancels from ${source} on %s`, async (choice) => {
       const first = "a".repeat(40);
@@ -521,16 +590,16 @@ describe("before publishing a commit", () => {
       if (sync) {
         fireEvent.click(source === "card" ? card : screen.getByRole("button", { name: "변경 내용 동기화" }));
       } else {
-        openMenu(repoOverflow());
         if (source === "force") {
-          fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.pullPush") }));
-          fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.forcePush.menu") }));
+          await openForcePush();
         } else {
+          openMenu(repoOverflow());
           fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.push") }));
         }
       }
       const dialog = await screen.findByRole("dialog");
       expect(mocks.gitPushWarning).toHaveBeenCalledWith("/repo", sync ? "sync" : source === "force" ? "forcePush" : "push", null);
+      expect(shownToasts().map((toast) => toast.text)).not.toContain(t("scm.push.checking"));
       expect(dialog.textContent).toContain("aaaaaaa");
       expect(dialog.textContent).not.toContain(first);
       if (source === "force") expect(dialog.textContent).toContain("--force-with-lease");

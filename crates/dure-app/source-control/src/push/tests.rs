@@ -219,16 +219,7 @@ fn missing_history_cannot_clear_a_warning_but_missing_new_commits_do_not_block()
 fn an_unseen_default_tip_is_fetched_without_changing_the_checkout() {
     let dir = checkout();
     let root = dir.path();
-    let other = tempfile::tempdir().unwrap();
-    git(
-        other.path(),
-        &[
-            "clone",
-            "-q",
-            root.join("team/dest.git").to_str().unwrap(),
-            ".",
-        ],
-    );
+    let other = other_clone(root);
     // Distinct parents even if both clones commit in the same second.
     commit(other.path(), KNOWN);
     let fresh = commit(other.path(), NEW);
@@ -296,4 +287,241 @@ fn git_diagnostics_never_enter_the_result() {
     assert!(result.is_none());
     assert!(!format!("{result:?}").contains('@'));
     assert_eq!(serde_json::to_string(&result).unwrap(), "null");
+}
+
+fn other_clone(root: &Path) -> tempfile::TempDir {
+    let other = tempfile::tempdir().unwrap();
+    git(
+        other.path(),
+        &[
+            "clone",
+            "-q",
+            root.join("team/dest.git").to_str().unwrap(),
+            ".",
+        ],
+    );
+    other
+}
+
+#[test]
+fn a_clean_push_does_not_fetch_even_with_many_missing_tips() {
+    let dir = checkout();
+    let root = dir.path();
+    let other = other_clone(root);
+    git(other.path(), &["switch", "-qc", "team"]);
+    for i in 0..24 {
+        commit(other.path(), "elsewhere@example.com");
+        git(other.path(), &["branch", &format!("other-{i}")]);
+    }
+    git(other.path(), &["push", "-q", "--all"]);
+    commit(root, KNOWN);
+    let (mut fetches, mut missing, mut logs) = (0, 0, 0);
+    let result = inspect(
+        Push::Push,
+        |args, input, budget| {
+            let answer = local_git(root, args, input, budget);
+            if args.contains(&"cat-file") {
+                missing = answer.as_ref().unwrap().matches(" missing").count();
+            }
+            if args.contains(&"log") {
+                logs += 1;
+            }
+            if args.contains(&"fetch") {
+                fetches += 1;
+            }
+            answer
+        },
+        |_, _| panic!("unnecessary visibility lookup"),
+    );
+    assert!(result.is_none());
+    assert!(missing >= 24);
+    assert_eq!(logs, 2);
+    assert_eq!(fetches, 0);
+}
+
+#[test]
+fn probing_a_partial_clone_does_not_implicitly_fetch_missing_objects() {
+    let dir = checkout();
+    let root = dir.path();
+    let other = other_clone(root);
+    git(other.path(), &["switch", "-qc", "team"]);
+    let tip = commit(other.path(), NEW);
+    git(other.path(), &["push", "-q", "origin", "team"]);
+    git(root, &["config", "remote.origin.promisor", "true"]);
+    git(
+        root,
+        &["config", "remote.origin.partialclonefilter", "blob:none"],
+    );
+    git(
+        root,
+        &[
+            "--git-dir=team/dest.git",
+            "config",
+            "uploadpack.allowFilter",
+            "true",
+        ],
+    );
+    commit(root, KNOWN);
+    assert!(warnings(root, Push::Push, "").is_empty());
+    let objects = git(
+        root,
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objectname)",
+        ],
+    );
+    assert!(!objects.contains(&tip));
+}
+
+fn fetches_for_clean_push(root: &Path) -> Vec<Vec<String>> {
+    let mut fetches = Vec::new();
+    let result = inspect(
+        Push::Push,
+        |args, input, budget| {
+            if args.contains(&"fetch") {
+                let mut ids: Vec<_> = input
+                    .unwrap()
+                    .lines()
+                    .map(|s| s.split_once(':').unwrap().0.to_owned())
+                    .collect();
+                ids.sort();
+                fetches.push(ids);
+            }
+            local_git(root, args, input, budget)
+        },
+        |_, _| panic!("unnecessary visibility lookup"),
+    );
+    assert!(result.is_none());
+    assert!(git(root, &["for-each-ref", "refs/dure"]).is_empty());
+    fetches
+}
+
+#[test]
+fn a_moved_default_can_clear_the_finding_without_fetching_other_tips() {
+    let dir = checkout();
+    let root = dir.path();
+    let other = other_clone(root);
+    commit(other.path(), KNOWN);
+    let head = commit(other.path(), NEW);
+    git(other.path(), &["switch", "-qc", "team"]);
+    let unrelated = commit(other.path(), "elsewhere@example.com");
+    git(other.path(), &["push", "-q", "--all"]);
+    git(root, &["switch", "-qc", "work"]);
+    git(root, &["config", "push.default", "current"]);
+    commit(root, NEW);
+    let fetches = fetches_for_clean_push(root);
+    assert_eq!(fetches, [vec![head]]);
+    assert!(
+        local_git(
+            root,
+            &["cat-file", "-e", &unrelated],
+            None,
+            crate::addresses::budget()
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn missing_default_and_receiving_tips_come_before_the_other_branch() {
+    let dir = checkout();
+    let root = dir.path();
+    commit(root, NEW);
+    git(
+        root,
+        &["config", "remote.origin.push", "+main:refs/heads/receiving"],
+    );
+    let other = other_clone(root);
+    let head = commit(other.path(), KNOWN);
+    git(other.path(), &["switch", "-qc", "receiving"]);
+    let receiving = commit(other.path(), "elsewhere@example.com");
+    git(
+        other.path(),
+        &["fetch", "-q", root.to_str().unwrap(), "main"],
+    );
+    git(other.path(), &["switch", "-qc", "team", "FETCH_HEAD"]);
+    let team = commit(other.path(), KNOWN);
+    git(other.path(), &["push", "-q", "--all"]);
+
+    let mut history = vec![head, receiving];
+    history.sort();
+    assert_eq!(fetches_for_clean_push(root), [history, vec![team]]);
+}
+
+#[test]
+fn only_a_successful_last_look_clears_a_commit_on_another_branch() {
+    for failure in ["fetch", "deadline", "none"] {
+        let dir = checkout();
+        let root = dir.path();
+        let outgoing = commit(root, NEW);
+        let other = other_clone(root);
+        git(
+            other.path(),
+            &["fetch", "-q", root.to_str().unwrap(), "main"],
+        );
+        git(other.path(), &["switch", "-qc", "team", "FETCH_HEAD"]);
+        commit(other.path(), KNOWN);
+        git(other.path(), &["push", "-q", "origin", "team"]);
+        let mut order = Vec::new();
+        let mut fetched = false;
+        let result = inspect(
+            Push::Push,
+            |args, input, budget| {
+                if args.contains(&"fetch") {
+                    order.push("fetch");
+                    fetched = true;
+                    if failure == "fetch" {
+                        return None;
+                    }
+                }
+                if args.contains(&"log") && args.contains(&"--stdin") {
+                    order.push("log");
+                    if fetched && failure == "deadline" {
+                        let spent =
+                            crate::Budget::until(std::time::Instant::now(), budget.output_limit());
+                        return local_git(root, args, input, spent);
+                    }
+                }
+                local_git(root, args, input, budget)
+            },
+            |_, _| None,
+        );
+        if failure == "none" {
+            assert!(result.is_none());
+        } else {
+            assert_eq!(result.unwrap().commits, [outgoing]);
+        }
+        assert_eq!(order.first(), Some(&"log"));
+        assert_eq!(order.iter().filter(|s| **s == "fetch").count(), 1);
+        if failure != "fetch" {
+            assert_eq!(order, ["log", "fetch", "log"]);
+        }
+        assert!(git(root, &["for-each-ref", "refs/dure"]).is_empty());
+    }
+}
+
+#[test]
+fn the_first_log_has_its_own_budget_after_the_tip_probe() {
+    let dir = checkout();
+    let root = dir.path();
+    let tip = commit(root, NEW);
+    let mut deadlines = Vec::new();
+    let result = inspect(
+        Push::Push,
+        |args, input, budget| {
+            if args.contains(&"push")
+                || args.contains(&"ls-remote")
+                || args.contains(&"cat-file")
+                || args.contains(&"--stdin")
+            {
+                deadlines.push(budget.deadline());
+            }
+            local_git(root, args, input, budget)
+        },
+        |_, _| None,
+    );
+    assert_eq!(result.unwrap().commits, [tip]);
+    assert_eq!(deadlines.len(), 4);
+    assert!(deadlines.windows(2).all(|pair| pair[1] > pair[0]));
 }

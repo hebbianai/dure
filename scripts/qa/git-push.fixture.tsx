@@ -4,8 +4,9 @@ import { usePushReview } from "@/components/scm/PushReview";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import "@/index.css";
 
-const [state, language] = (new URLSearchParams(location.search).get("scene") ?? "public-en").split("-");
-const lang = language === "ko" ? "ko" : "en";
+const scene = new URLSearchParams(location.search).get("scene") ?? "public-en";
+const lang = scene.endsWith("-ko") ? "ko" : "en";
+const state = scene.slice(0, -3);
 await ensureLangLoaded(lang);
 setLang(lang);
 document.documentElement.lang = lang;
@@ -17,6 +18,7 @@ function PushFixture() {
   const { review, feedback } = usePushReview(undefined);
   useEffect(() => {
     if (state === "internal") review.published();
+    else if (state === "force-checking") void review.ask(new Promise<null>(() => {}), true, false);
     else void review.ask({
       visibility: many ? "unknown" : "public",
       count: commits.length,

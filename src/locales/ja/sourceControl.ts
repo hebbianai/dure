@@ -18,6 +18,8 @@ export const sourceControl: Record<string, string> = {
 	"scm.actions.stash.save": "スタッシュ保存",
 	"scm.actions.syncChanges": "変更内容を同期",
 	"scm.push.title": "このコミットをプッシュしますか？",
+	"scm.push.checking": "コミットを確認中…",
+	"scm.push.sending": "コミットをプッシュ中…",
 	"scm.push.one": "1 件のコミットにメールアドレスが含まれています。",
 	"scm.push.many": "{count} 件のコミットにメールアドレスが含まれています。",
 	"scm.push.public": "プッシュすると誰でもこのアドレスを見られるようになります。元には戻せません。",

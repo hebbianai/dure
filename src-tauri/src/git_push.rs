@@ -31,8 +31,13 @@ pub(crate) fn git_push_warning(
     push::inspect(
         mode,
         |args, input, budget| {
+            let probe = if args.first() == Some(&"cat-file") {
+                "GIT_NO_LAZY_FETCH=1 "
+            } else {
+                ""
+            };
             let command = format!(
-                "env LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C {directory} --no-pager --no-optional-locks -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= {}",
+                "env LC_ALL=C GIT_TERMINAL_PROMPT=0 {probe}git -C {directory} --no-pager --no-optional-locks -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.askPass= {}",
                 shell_words::join(args)
             );
             run(command, input, budget, args.contains(&"--dry-run"))

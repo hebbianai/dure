@@ -18,6 +18,8 @@ export const sourceControl: Record<string, string> = {
 	"scm.actions.stash.save": "保存暂存",
 	"scm.actions.syncChanges": "同步更改",
 	"scm.push.title": "要推送这些提交吗？",
+	"scm.push.checking": "正在检查提交…",
+	"scm.push.sending": "正在推送提交…",
 	"scm.push.one": "1 个提交包含电子邮件地址。",
 	"scm.push.many": "{count} 个提交包含电子邮件地址。",
 	"scm.push.public": "推送后，所有人都能看到该地址。此操作无法撤销。",

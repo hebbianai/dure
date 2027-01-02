@@ -47,7 +47,8 @@ const UNDO_TARGET = VERB_ARGS.undoLastCommit[2];
 export type GitVerb = keyof typeof VERB_ARGS;
 
 export interface PushReview {
-	ask(warning: PushWarning | null, force: boolean, changed: boolean): Promise<boolean>;
+	ask(warning: PushWarning | null | Promise<PushWarning | null>, force: boolean, changed: boolean): Promise<boolean>;
+	progress?(phase: "checking" | "sending" | null): void;
 	published(): void;
 }
 
@@ -63,20 +64,27 @@ async function push(
 		? useStore.getState().sshHosts.find((item) => item.id === project.sshHostId)
 		: null;
 	if (host === undefined) throw new Error(t("common.sshHostNotFound"));
-	const inspect = () => gitPushWarning(project.path, mode, host);
 	const force = mode === "forcePush";
-	let warning = await inspect();
+	const inspect = () => {
+		review?.progress?.("checking");
+		return gitPushWarning(project.path, mode, host);
+	};
+	// Force push already needs confirmation. Open it while the first check
+	// runs, and use that same result when comparing what the person saw.
+	let warning = force ? inspect().catch(() => null) : await inspect();
 	let changed = false;
-	while (true) {
-		const risk = warning?.visibility === "internal" ? null : warning;
-		if (!risk && (!force || changed)) break;
-		if (!review || !(await review.ask(risk, force, changed))) return null;
-		warning = await inspect();
-		if (risk && warning && risk.visibility === warning.visibility &&
-			risk.commits.length === warning.commits.length &&
-			risk.commits.every((id, index) => id === warning?.commits[index])) break;
+	while (warning && (warning instanceof Promise || warning.visibility !== "internal")) {
+		review?.progress?.(null);
+		if (!review || !(await review.ask(warning, force, changed))) return null;
+		const shown = await warning;
+		const current = await inspect();
+		warning = current;
+		if (shown && current && shown.visibility === current.visibility &&
+			shown.commits.length === current.commits.length &&
+			shown.commits.every((id, index) => id === current.commits[index])) break;
 		changed = true;
 	}
+	review?.progress?.("sending");
 	const result = await gitExec(project, [...args]);
 	if (result.code === 0 && warning?.visibility === "internal") review?.published();
 	return result;

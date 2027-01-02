@@ -4,7 +4,7 @@ use crate::{Budget, GitReader, addresses, forge};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(all(test, unix))]
 mod tests;
@@ -49,12 +49,28 @@ pub fn inspect(
     mut git: impl FnMut(&[&str], Option<&str>, Budget) -> Option<String>,
     mut gh: impl FnMut(&[&str], Budget) -> Option<String>,
 ) -> Option<Warning> {
-    let budget = addresses::budget();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // A cold tip probe must leave time for the first log. Give each command
+    // a fresh limit within the overall deadline, including the host lookup.
+    let mut run = |args: &[&str], input: Option<&str>| {
+        let step = addresses::budget();
+        let end = match args.first() {
+            // Always try to delete our temporary refs, even after a timeout.
+            Some(&"update-ref") => Instant::now() + Duration::from_secs(2),
+            Some(&"cat-file") => deadline - Duration::from_secs(2),
+            _ => deadline,
+        };
+        let budget = Budget::until(end.min(step.deadline()), step.output_limit());
+        if budget.deadline() <= Instant::now() {
+            return None;
+        }
+        git(args, input, budget)
+    };
     let mut args = vec!["push", "--dry-run", "--porcelain", "--no-verify"];
     if matches!(mode, Push::ForcePush) {
         args.push("--force-with-lease");
     }
-    let plan = git(&args, None, budget)?;
+    let plan = run(&args, None)?;
     let mut commits = Vec::new();
     let mut visibility = Visibility::Internal;
     let mut remotes = None;
@@ -68,7 +84,14 @@ pub fn inspect(
             .filter_map(|line| {
                 let mut fields = line.split('\t');
                 match fields.next()? {
-                    " " | "+" | "*" => fields.next()?.split_once(':'),
+                    " " | "+" | "*" => {
+                        let (source, target) = fields.next()?.split_once(':')?;
+                        Some(Update {
+                            source,
+                            target,
+                            commits: Vec::new(),
+                        })
+                    }
                     _ => None,
                 }
             })
@@ -76,50 +99,18 @@ pub fn inspect(
         if updates.is_empty() {
             continue;
         }
-        let urls =
-            remotes.get_or_insert_with(|| git(&["remote", "-v"], None, budget).unwrap_or_default());
+        let urls = remotes.get_or_insert_with(|| run(&["remote", "-v"], None).unwrap_or_default());
         let url = ssh_url(url, urls);
-        let refs = refresh(url, &mut git, budget);
-        let mut exclusions = String::new();
-        for oid in refs.values() {
-            exclusions.push('^');
-            exclusions.push_str(oid);
-            exclusions.push('\n');
-        }
-        let mut found = Vec::new();
-        for (source, target) in updates {
-            // Revisions travel on stdin, even for a repository with thousands of heads.
-            let input = format!("{source}\n{exclusions}");
-            let mut history = Vec::new();
-            for name in ["HEAD", target] {
-                if let Some(oid) = refs.get(name) {
-                    history.push(oid.as_str());
-                }
-            }
-            let ids = addresses::exposed(
-                |args| {
-                    git(
-                        args,
-                        args.contains(&"--stdin").then_some(input.as_str()),
-                        budget,
-                    )
-                },
-                &["--stdin"],
-                &history,
-                &HashSet::new(),
-            );
-            if let Some(ids) = ids {
-                found.extend(ids);
-            }
-        }
+        let found = review(url, updates, &mut run);
         if found.is_empty() {
             continue;
         }
         let answer = forge::github_repository(url)
+            .filter(|_| Instant::now() < deadline)
             .and_then(|name| {
                 gh(
                     &forge::repository_arguments(&format!("repos/{name}")),
-                    Budget::new(Duration::from_secs(10), 4096),
+                    Budget::until(deadline.min(Instant::now() + Duration::from_secs(10)), 4096),
                 )
             })
             .unwrap_or_default();
@@ -179,90 +170,162 @@ fn oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Ask for today's tips, not remote-tracking refs (which may even describe a
-/// different repository). Fetch objects only when this clone lacks a tip.
-fn refresh(
-    url: &str,
-    git: &mut impl FnMut(&[&str], Option<&str>, Budget) -> Option<String>,
-    budget: Budget,
-) -> HashMap<String, String> {
-    let advertised = git(
-        &[
-            "ls-remote",
-            "--",
-            url,
-            "HEAD",
-            "refs/heads/*",
-            "refs/tags/*",
-        ],
-        None,
-        budget,
-    )
-    .unwrap_or_default();
-    let mut refs: HashMap<_, _> = advertised
-        .lines()
-        .filter_map(|line| {
-            let (id, name) = line.split_once('\t')?;
-            oid(id).then(|| (name.to_owned(), id.to_owned()))
-        })
-        .collect();
-    if refs.is_empty() {
-        return refs;
-    }
-    let mut tips = String::new();
-    for id in refs.values() {
-        tips.push_str(id);
-        tips.push('\n');
-    }
-    let objects = git(
-        &["cat-file", "--batch-check=%(objectname)"],
-        Some(&tips),
-        budget,
-    )
-    .unwrap_or_default();
-    let missing: HashSet<_> = objects
-        .lines()
-        .filter_map(|line| line.strip_suffix(" missing"))
-        .filter(|id| oid(id))
-        .collect();
-    if !missing.is_empty() {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let mut fetch = String::new();
-        let mut remove = String::new();
-        for id in &missing {
-            let name = format!("refs/dure/push/{}-{stamp}/{id}", std::process::id());
-            fetch.push_str(&format!("{id}:{name}\n"));
-            remove.push_str(&format!("delete {name} {id}\n"));
-        }
-        let fetched = git(
+/// The remote's current tips and which of them are not in the clone yet.
+struct Tips {
+    refs: HashMap<String, String>,
+    missing: HashSet<String>,
+}
+
+impl Tips {
+    fn read(git: &mut impl FnMut(&[&str], Option<&str>) -> Option<String>, url: &str) -> Self {
+        let advertised = git(
             &[
-                "fetch",
-                "--stdin",
-                "--atomic",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--no-prune",
-                "--no-recurse-submodules",
-                "--no-auto-maintenance",
-                "--refmap=",
+                "ls-remote",
                 "--",
                 url,
+                "HEAD",
+                "refs/heads/*",
+                "refs/tags/*",
             ],
-            Some(&fetch),
-            budget,
-        );
-        // Clean up even if the fetch spent the entire review budget.
-        git(
-            &["update-ref", "--stdin"],
-            Some(&remove),
-            addresses::budget(),
-        );
-        if fetched.is_none() {
-            refs.retain(|_, id| !missing.contains(id.as_str()));
+            None,
+        )
+        .unwrap_or_default();
+        let refs: HashMap<_, _> = advertised
+            .lines()
+            .filter_map(|line| {
+                let (id, name) = line.split_once('\t')?;
+                oid(id).then(|| (name.to_owned(), id.to_owned()))
+            })
+            .collect();
+        let mut missing: HashSet<_> = refs.values().cloned().collect();
+        if !missing.is_empty() {
+            let mut tips = String::new();
+            for id in &missing {
+                tips.push_str(id);
+                tips.push('\n');
+            }
+            if let Some(objects) = git(&["cat-file", "--batch-check=%(objectname)"], Some(&tips)) {
+                for id in objects.lines() {
+                    missing.remove(id);
+                }
+            }
+        }
+        Self { refs, missing }
+    }
+
+    fn here(&self, name: &str) -> Option<&str> {
+        self.refs
+            .get(name)
+            .filter(|id| !self.missing.contains(*id))
+            .map(String::as_str)
+    }
+}
+
+struct Update<'a> {
+    source: &'a str,
+    target: &'a str,
+    commits: Vec<String>,
+}
+
+/// Each successful look can discard clean updates. A failed read only adds
+/// evidence, so one slow ref cannot hide an earlier finding on another.
+fn review(
+    url: &str,
+    mut updates: Vec<Update<'_>>,
+    git: &mut impl FnMut(&[&str], Option<&str>) -> Option<String>,
+) -> Vec<String> {
+    let mut tips = Tips::read(git, url);
+    loop {
+        let mut exclusions = String::new();
+        for id in tips.refs.values().filter(|id| !tips.missing.contains(*id)) {
+            exclusions.push('^');
+            exclusions.push_str(id);
+            exclusions.push('\n');
+        }
+        for update in &mut updates {
+            let input = format!("{}\n{exclusions}", update.source);
+            let history: Vec<_> = ["HEAD", update.target]
+                .into_iter()
+                .filter_map(|name| tips.here(name))
+                .collect();
+            let mut failed = false;
+            let ids = addresses::exposed(
+                |args| {
+                    let result = git(args, args.contains(&"--stdin").then_some(input.as_str()));
+                    failed |= result.is_none();
+                    result
+                },
+                &["--stdin"],
+                &history,
+                &HashSet::new(),
+            );
+            if let Some(ids) = ids {
+                if failed {
+                    update.commits.extend(ids);
+                } else {
+                    update.commits = ids;
+                }
+            }
+        }
+        updates.retain(|update| !update.commits.is_empty());
+        if updates.is_empty() || tips.missing.is_empty() {
+            break;
+        }
+
+        // Fetch address history first. Only a remaining finding justifies
+        // fetching other refs to check whether the commit itself is there.
+        let mut next: HashSet<_> = updates
+            .iter()
+            .flat_map(|update| ["HEAD", update.target])
+            .filter_map(|name| tips.refs.get(name))
+            .filter_map(|id| tips.missing.take(id))
+            .collect();
+        if next.is_empty() {
+            next = std::mem::take(&mut tips.missing);
+        }
+        if !refresh(url, &next, git) {
+            break;
         }
     }
-    refs
+    updates
+        .into_iter()
+        .flat_map(|update| update.commits)
+        .collect()
+}
+
+fn refresh(
+    url: &str,
+    missing: &HashSet<String>,
+    git: &mut impl FnMut(&[&str], Option<&str>) -> Option<String>,
+) -> bool {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut fetch = String::new();
+    let mut remove = String::new();
+    for id in missing {
+        let name = format!("refs/dure/push/{}-{stamp}/{id}", std::process::id());
+        fetch.push_str(&format!("{id}:{name}\n"));
+        remove.push_str(&format!("delete {name} {id}\n"));
+    }
+    let fetched = git(
+        &[
+            "fetch",
+            "--stdin",
+            "--atomic",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--refmap=",
+            "--",
+            url,
+        ],
+        Some(&fetch),
+    );
+    // Clean up even if the fetch spent the entire review budget.
+    git(&["update-ref", "--stdin"], Some(&remove));
+    fetched.is_some()
 }

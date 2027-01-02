@@ -14,9 +14,10 @@ interface Question {
   warning: PushWarning | null;
   force: boolean;
   changed: boolean;
+  checking: boolean;
 }
 
-function PushDialog({ warning, force, changed, answer }: Question & {
+function PushDialog({ warning, force, changed, checking, answer }: Question & {
   answer: (allow: boolean) => void;
 }) {
   return (
@@ -27,6 +28,7 @@ function PushDialog({ warning, force, changed, answer }: Question & {
           <DialogDescription asChild>
             <div className="space-y-2 leading-relaxed">
               {force && <p>{t("scm.actions.forcePush.confirm")}</p>}
+              {checking && <p role="status">{t("scm.push.checking")}</p>}
               {warning && (
                 <>
                   {changed && <p>{t("scm.push.changed")}</p>}
@@ -44,7 +46,7 @@ function PushDialog({ warning, force, changed, answer }: Question & {
         </DialogHeader>
         <DialogFooter>
           <ConfirmationButton variant="glass" onClick={() => answer(false)}>{t("common.cancel")}</ConfirmationButton>
-          <ConfirmationButton variant="destructive" onClick={() => answer(true)}>
+          <ConfirmationButton variant="destructive" disabled={checking} onClick={() => answer(true)}>
             {warning ? t("scm.push.anyway") : t("scm.actions.forcePush.title")}
           </ConfirmationButton>
         </DialogFooter>
@@ -85,7 +87,18 @@ export function usePushReview(project: Project | undefined) {
       if (active.current !== checkout) return resolve(false);
       pending.current?.(false);
       pending.current = resolve;
-      setQuestion({ warning, force, changed });
+      function show(result: PushWarning | null, checking = false) {
+        // A cancelled or superseded check must not reopen the dialog.
+        if (pending.current !== resolve) return;
+        const warning = result?.visibility === "internal" ? null : result;
+        setQuestion({ warning, force, changed, checking });
+      }
+      if (warning instanceof Promise) {
+        show(null, true);
+        void warning.then((result) => show(result));
+      } else {
+        show(warning);
+      }
     }),
     published: () => {
       if (active.current === checkout) setNotice(true);

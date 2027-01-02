@@ -361,6 +361,11 @@ impl GitReader {
         if let Some(input) = input {
             command.input(input.as_bytes());
         }
+        // A push review probes local tips before deciding whether to fetch.
+        // Otherwise a partial clone can fetch each missing tip in cat-file.
+        if arguments.first() == Some(&"cat-file") {
+            command.env("GIT_NO_LAZY_FETCH", "1");
+        }
         if arguments.contains(&"--dry-run") || arguments == ["remote", "-v"] {
             command.env("LC_ALL", "C");
         }
