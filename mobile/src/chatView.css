@@ -73,6 +73,11 @@
   text-align: center;
 }
 
+.chat__status:has(.working-turn__description) {
+  flex-direction: column;
+  gap: 4px;
+}
+
 /* A sent message and one held behind it are spaced like the conversation. */
 .chat__messages,
 .chat__outgoing {

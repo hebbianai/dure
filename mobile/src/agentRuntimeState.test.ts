@@ -213,6 +213,17 @@ describe("parseAgentRuntimeRecord", () => {
     ).toBeUndefined();
   });
 
+  it("reads the Host's no-output time without losing the runtime to an unreadable time", () => {
+    const working = { ...FULL_PAYLOAD, activity: "working", attention: "none" };
+    const before = parseAgentRuntimeRecord(runtimeRecord(working));
+    const read = (quiet_since_unix_ms: unknown) =>
+      parseAgentRuntimeRecord(runtimeRecord({ ...working, quiet_since_unix_ms }));
+    expect(read(1_700_000_000_000)).toEqual({ ...before, quietSinceMs: 1_700_000_000_000 });
+    for (const invalid of [0, -1, "123", {}, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(read(invalid)).toStrictEqual(before);
+    }
+  });
+
   /** The chat sends during a turn only on the program's own word that it works. */
   it("reads the program's reported state, and anything else as no report", () => {
     const working = { ...FULL_PAYLOAD, activity: "working", attention: "none" };

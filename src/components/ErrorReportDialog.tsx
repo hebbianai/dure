@@ -201,7 +201,11 @@ export function ErrorReportDialog({
               id="error-report-notes"
               className="min-h-20 text-xs"
               maxLength={4096}
-              placeholder={t("app.errorReport.notesPlaceholder")}
+              placeholder={
+                incident.boundary === "backend-loop"
+                  ? t("app.errorReport.backgroundLoopNotesPlaceholder")
+                  : t("app.errorReport.notesPlaceholder")
+              }
               value={notes}
               onChange={(event) => setNotes(event.target.value)}
             />

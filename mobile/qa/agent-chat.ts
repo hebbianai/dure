@@ -64,6 +64,7 @@
  *   each message that is left says that its delivery could not be confirmed.
  *   The computer's session is ready again, so it names no failure to act on.
  * - `running`: a turn runs. `&cannot-stop`: its provider has no Stop (#4082).
+ * - `no-output`: a quiet turn without a terminal.
  * - `stopped`: its person had pressed Stop in the turn the agent's provider
  *   ended on, so the computer ended the turn as stopped and queued nothing.
  * - `unconfirmed`: a message that joined the running turn, whose delivery could
@@ -82,6 +83,7 @@ import type { AgentChatItem } from "../src/agentChatItemWire";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { allowRefusals } from "../src/allowRefusals";
+import { turnClock } from "../src/computerClock";
 import { goesOn } from "../src/goesOn";
 import { agentBox, keepDraft } from "../src/personalKept";
 import { createRequestPresses } from "../src/requestPress";
@@ -94,7 +96,6 @@ import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
-if (query.get("case") === "notices" && query.has("light")) document.documentElement.classList.add("qa-light");
 watchTextSize();
 
 interface Failure {
@@ -306,6 +307,9 @@ const RECONNECT: AgentChatPending = {
 };
 
 const shown = query.has("diff") ? "diff" : query.get("case") ?? "overloaded";
+const now = Date.now();
+const quiet = shown === "no-output" ? { turnClock: turnClock(now), quietSinceMs: now - 83 * 60_000 } : undefined;
+if (query.has("light") && (shown === "notices" || quiet)) document.documentElement.classList.add("qa-light");
 if (shown === "unfinished") document.documentElement.setAttribute("data-screen", "session");
 const cloud = cloudTurnFailures.find(({ code }) => code === shown);
 const replyKey = shown === "reply-changed" || shown === "reply-not-sent" ? { hubId: "laptop", agentId: "qa" } : undefined;
@@ -426,7 +430,7 @@ if (replyKey) {
       notice: { kind: "other", summary: "Dure tells the agent that its last turn was cut off." },
     }, said("agent", "The suite had finished. All 42 login tests pass."));
   }
-} else if (shown === "running") {
+} else if (shown === "running" || quiet) {
   items.push(said("user", "Run the login suite now.", "prompt-2"));
 } else if (shown === "stopped") {
   items.push(
@@ -472,7 +476,7 @@ const timeline: AgentChatTimeline = {
   history_complete: true,
   latest: sequence,
   turn:
-    shown === "queued" || shown === "running"
+    shown === "queued" || shown === "running" || quiet
       ? { turn_id: "turn-2", ...(query.has("cannot-stop") ? { cannot_stop: true } : {}) }
       : null,
   latest_failure:
@@ -515,6 +519,7 @@ const unfinishedChoices = createUnfinishedChoices({
   dismiss: async () => ({ outcome: "dismissed" }),
 });
 const chat = createAgentChatView({
+  works: () => quiet,
   replyKey,
   load: { hubId: "laptop", target: { boxId: "local", agentId: "qa" } },
   watch: load ? async (_, report) => {

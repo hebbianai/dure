@@ -582,6 +582,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.resting_since_ms = None;
     shown.working_since_ms = None;
     shown.compacting_since_ms = None;
+    shown.quiet_since_ms = None;
     shown.progress_unconfirmed = None;
     shown.program_report = None;
     shown.heavy_turn_wait = None;
@@ -644,6 +645,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         // The turn may finish while the screen is gone. Never keep its clock or report.
         working_since_ms: _,
         compacting_since_ms: _,
+        quiet_since_ms: _,
         progress_unconfirmed: _,
         program_report: _,
         heavy_turn_wait: _,
@@ -767,6 +769,26 @@ mod tests {
         let named: RemoteHost =
             serde_json::from_value(serde_json::json!({ "id": "box-1", "name": "Box" })).unwrap();
         assert_eq!(named.ssh, None);
+    }
+
+    #[test]
+    fn only_a_live_row_keeps_the_quiet_time() {
+        let mut shown: SessionPresentation =
+            serde_json::from_str(r#"{"quietSinceMs":42}"#).unwrap();
+        assert_eq!(serde_json::to_value(&shown).unwrap()["quietSinceMs"], 42);
+        assert!(
+            serde_json::to_value(kept_presentation(&shown))
+                .unwrap()
+                .get("quietSinceMs")
+                .is_none()
+        );
+        present_ended(&mut shown);
+        assert!(
+            serde_json::to_value(shown)
+                .unwrap()
+                .get("quietSinceMs")
+                .is_none()
+        );
     }
 
     #[test]

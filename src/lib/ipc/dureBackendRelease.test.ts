@@ -96,6 +96,80 @@ describe("observeDureBackendRelease", () => {
 		}
 	});
 
+	it("parses failingLoops from backend.release troubles and drops malformed or unsafe places", async () => {
+		const invoke = vi.fn(
+			async (_command: string, arguments_: Record<string, unknown>) =>
+				(arguments_.body as { waitsForPrevious?: boolean }).waitsForPrevious
+					? answering({
+							schemaVersion: 1,
+							version: "0.3.171",
+							waitsForPrevious: null,
+							failingLoops: [
+								{
+									loop: "pull_requests",
+									place: "control-plane/src/pull_requests.rs:42",
+									sinceMs: 1_700_000_000_000,
+								},
+								{
+									loop: "pull_requests",
+									place: "control-plane/src/pull_requests.rs:99",
+									sinceMs: 1_700_000_000_001,
+								},
+								{
+									loop: "schedules",
+									place: "/Users/alice/private/file.rs:10",
+									sinceMs: -1,
+								},
+								{
+									loop: "first_prompt",
+									place: "../escape.rs:5",
+									sinceMs: 1_700_000_000_002,
+								},
+								{
+									loop: "idle",
+									place: "./local.rs:5",
+									sinceMs: 9_000_000_000_000_000,
+								},
+								{
+									loop: "Not Valid",
+									place: "a.rs:1",
+									sinceMs: 10,
+								},
+							],
+						})()
+					: answering({ schemaVersion: 1, version: "0.3.171" })(),
+		);
+
+		await expect(observeDureBackendRelease(authority, invoke)).resolves.toEqual(
+			{
+				state: "reported",
+				version: "0.3.171",
+				failingLoops: [
+					{
+						loop: "pull_requests",
+						place: "control-plane/src/pull_requests.rs:42",
+						sinceMs: 1_700_000_000_000,
+					},
+					{
+						loop: "schedules",
+						place: null,
+						sinceMs: null,
+					},
+					{
+						loop: "first_prompt",
+						place: null,
+						sinceMs: 1_700_000_000_002,
+					},
+					{
+						loop: "idle",
+						place: null,
+						sinceMs: null,
+					},
+				],
+			},
+		);
+	});
+
 	it("pings a profile without the release capability to learn whether its backend answers", async () => {
 		const missing = {
 			code: "backend_transport_capability_missing",

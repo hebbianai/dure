@@ -589,6 +589,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1360, height: 780 },
     about: "Space and pane controls",
   },
+  "work-backend-loop": {
+    page: "scripts/qa/work-backend-loop.fixture.html",
+    viewport: { width: 960, height: 640 },
+    viewportForScene: (scene) =>
+      scene === "narrow"
+        ? { width: 360, height: 640 }
+        : scene === "report"
+          ? { width: 960, height: 780 }
+          : undefined,
+    scenes: ["local", "narrow", "server", "multiple", "report"],
+    about: "Failing backend background-loop notice in Work (wide, narrow, remote server, multiple loops) and its error report preview dialog (#5641)",
+  },
   "work-backend-start": {
     page: "scripts/qa/work-backend-start.fixture.html",
     viewport: { width: 1200, height: 640 },

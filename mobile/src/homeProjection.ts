@@ -579,6 +579,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 			presentedState === "waiting" && canShowHeavyTurnWait ? "working" : presentedState;
 		const presentation: PresentedSession | undefined = shown && {
 			...shown,
+			quietSinceMs: presentedState === "working" && source.reachable ? shown.quietSinceMs : undefined,
 			heavyTurnWait:
 				displayState === "working" && canShowHeavyTurnWait ? parsedHeavyTurnWait : undefined,
 			displayState,

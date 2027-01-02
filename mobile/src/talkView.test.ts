@@ -1211,6 +1211,64 @@ describe("talkView", () => {
 		expect(host.querySelector(".chat__status")?.textContent).toBe("Working · 10 min");
 	});
 
+	it.each([
+		["en", "No output · 1 hr 23 min", "Open its terminal to check.", "Check it on the computer."],
+		["ko", "출력 없음 · 1시간 23분", "터미널을 열어 확인하세요.", "컴퓨터에서 확인하세요."],
+	] as const)("explains no output in %s with only the check this phone can make", async (language, line, terminal, computer) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		try {
+			let opens = true;
+			open({ terminal: () => opens ? vi.fn() : undefined });
+			await settle();
+			const turn = { quietSinceMs: AT - 83 * 60_000, turnClock: turnClock(AT), programReport: "Running tests" };
+			view?.agentWorks(turn);
+			const status = host.querySelector(".chat__status")!;
+			expect(status.querySelector(".working-turn--quiet")?.textContent).toBe(line);
+			expect(status.querySelector(".dure-loader, .talk__report, button")).toBeNull();
+			expect(status.textContent).not.toContain("Running tests");
+			const description = status.querySelector(".working-turn__description");
+			expect(description?.textContent).toMatch(language === "en" ? /^The agent's turn has shown no output/ : /^이 시간 동안 에이전트의 작업에 출력이 없고/);
+			expect(description?.textContent?.endsWith(terminal)).toBe(true);
+			opens = false;
+			view?.listed();
+			expect(status.textContent?.endsWith(computer)).toBe(true);
+			expect(status.textContent).not.toContain(terminal);
+			view?.agentWorks({ ...turn, quietSinceMs: undefined });
+			expect(status.querySelector(".working-turn__description")).toBeNull();
+			expect(status.querySelector(".dure-loader")).not.toBeNull();
+			expect(status.textContent).toContain("Running tests");
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
+	});
+
+	it("updates just the silent timer each minute and drops the warning on a failed read", async () => {
+		vi.useFakeTimers({ now: AT + 10 * 60_000 });
+		open({ now: Date.now });
+		await settle();
+		const turn = { quietSinceMs: AT - 83 * 60_000, turnClock: turnClock(AT), progressUnconfirmed: true as const };
+		view?.agentWorks(turn);
+		const status = host.querySelector(".chat__status")!;
+		// A screen reader would read each repaint of the line, not only this one.
+		expect(status.hasAttribute("role")).toBe(false);
+		const line = status.querySelector(".working-turn")!;
+		const description = status.querySelector(".working-turn__description");
+		expect(line.textContent).toBe("No output · 1 hr 23 min");
+		expect(description?.textContent).toContain("Check it on the computer.");
+		vi.advanceTimersByTime(60_000);
+		view?.agentWorks({ ...turn, turnClock: turnClock(AT + 60_000), programReport: "Running tests" });
+		expect(status.querySelector(".working-turn")).toBe(line);
+		expect(status.querySelector(".working-turn__description")).toBe(description);
+		expect(line.textContent).toBe("No output · 1 hr 24 min");
+		view?.agentWorks({ ...turn, quietSinceMs: undefined });
+		expect(status.textContent).toBe("Progress unconfirmed");
+		view?.agentWorks(turn);
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		expect(status.textContent).toBe("");
+	});
+
 	it("shows a quiet heavy-turn waiting line without a spinner and clears it when work resumes", async () => {
 		open();
 		await settle();

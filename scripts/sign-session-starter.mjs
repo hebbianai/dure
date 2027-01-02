@@ -127,6 +127,8 @@ void dure_app_run(void) {
 		);
 		const dylib = path.join(frameworks, "libdure_app.dylib");
 		run("/usr/bin/clang", [
+			"-arch",
+			"arm64",
 			"-dynamiclib",
 			`-mmacosx-version-min=${minSystemVersion}`,
 			"-install_name",
@@ -136,9 +138,14 @@ void dure_app_run(void) {
 			stubSource,
 		]);
 
-		// 1. Same Developer ID identity, hardened runtime, zero entitlements: must load and run.
+		// Pass `runtime,library` (CS_REQUIRE_LV) on the stand-in app so kernel
+		// Library Validation is active even when SIP is disabled (as on
+		// GitHub-hosted macOS 15 runners, where `--options runtime` alone leaves
+		// CS_FORCED_LV unset).
+		// 1. Same Developer ID identity, hardened runtime + Library Validation,
+		// zero entitlements: must load and run.
 		run("codesign", ["--force", "--sign", identity, "--options", "runtime", "--timestamp", dylib]);
-		run("codesign", ["--force", "--sign", identity, "--options", "runtime", "--timestamp", app]);
+		run("codesign", ["--force", "--sign", identity, "--options", "runtime,library", "--timestamp", app]);
 		run("codesign", ["--verify", "--deep", "--strict", app]);
 		const okMarker = path.join(temp, "ok.txt");
 		const okRun = spawnSync(exe, [], {
@@ -154,7 +161,7 @@ void dure_app_run(void) {
 
 		// 2. Ad-hoc library inside the same Developer ID hardened app: must be refused by Library Validation.
 		run("codesign", ["--force", "--sign", "-", dylib]);
-		run("codesign", ["--force", "--sign", identity, "--options", "runtime", "--timestamp", app]);
+		run("codesign", ["--force", "--sign", identity, "--options", "runtime,library", "--timestamp", app]);
 		const dylibInfo = spawnSync("codesign", ["--display", "--verbose=2", dylib], { encoding: "utf8" });
 		if (!/Signature=adhoc/i.test(`${dylibInfo.stdout}\n${dylibInfo.stderr}`)) {
 			throw new Error("session_starter_app_role_adhoc_setup_failed: stub library is not ad-hoc signed");

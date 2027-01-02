@@ -918,6 +918,7 @@ struct ServiceState {
     connection_slots: Arc<Semaphore>,
     heavy_turns: Arc<heavy_turn::HeavyTurns>,
     storage_inspection: storage_api::InspectionWalk,
+    background_loops: service_lifecycle::background_loops::BackgroundLoopHealth,
     replacement: replacement::Replacement,
     /// How long a terminal's stop is asked again while its outcome is
     /// unknown: `managed_stop::OUTCOME_TIMEOUT` outside tests.
@@ -4764,6 +4765,7 @@ pub(crate) async fn dispatch_authorized(
                     "waitsForPrevious": state.wait_for_previous(),
                     "openFilesLow": dure_phone_hub::open_files::too_low(),
                     "logOff": !log_is_on.unwrap_or(false),
+                    "failingLoops": state.background_loops.failing(),
                 }))
             } else {
                 Err("backend_release_invalid".into())

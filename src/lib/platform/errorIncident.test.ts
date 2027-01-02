@@ -150,4 +150,52 @@ describe("error report bundle", () => {
     expect(serialized).not.toContain("/Users/jay");
     expect(serialized).not.toContain("hidden");
   });
+
+  it("preserves safe crate-relative code places on backend_loop diagnostics and redacts unsafe paths", () => {
+    const report = buildErrorReportBundle(
+      createErrorIncident({
+        boundary: "backend-loop",
+        surface: "main",
+        error: new Error(
+          "Background loop pull_requests keeps panicking at control-plane/src/pull_requests.rs:42 (Dure 0.3.171)",
+        ),
+        diagnostics: [
+          {
+            kind: "backend_loop",
+            code: "pull_requests",
+            reference: "control-plane/src/pull_requests.rs:42",
+          },
+          {
+            kind: "backend_loop",
+            code: "schedules",
+            reference: "/Users/alice/secret/schedules.rs:10",
+          },
+          {
+            kind: "backend_version",
+            code: "0.3.171",
+          },
+        ],
+        occurredAt: "2027-01-02T00:00:00Z",
+      }),
+      { app, createdAt: "2027-01-02T00:01:00Z" },
+    );
+
+    expect(report.incident.boundary).toBe("backend-loop");
+    expect(report.diagnostics).toEqual([
+      {
+        kind: "backend_loop",
+        code: "pull_requests",
+        reference: "control-plane/src/pull_requests.rs:42",
+      },
+      {
+        kind: "backend_loop",
+        code: "schedules",
+        reference: "redacted_reference",
+      },
+      {
+        kind: "backend_version",
+        code: "0.3.171",
+      },
+    ]);
+  });
 });

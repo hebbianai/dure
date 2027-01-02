@@ -128,6 +128,48 @@ describe("createBackendReleaseTracker", () => {
 		expect(fake.observe).toHaveBeenCalledTimes(3);
 	});
 
+	it("rechecks local backends every minute and any backend with failing loops every 30 seconds", async () => {
+		const local = testDureBackendProfile("local", "local");
+		const vm = testDureBackendProfile("vm", "ssh");
+		const failingLoop = {
+			loop: "pull_requests",
+			place: "control-plane/src/pull_requests.rs:42",
+			sinceMs: 1_700_000_000_000,
+		};
+		const { fake, advance } = runtime(
+			{
+				local: { state: "reported", version: "0.3.171" },
+				vm: {
+					state: "reported",
+					version: "0.3.171",
+					failingLoops: [failingLoop],
+				},
+			},
+			async (profileId) =>
+				profileId === "local"
+					? {
+							...authority(profileId),
+							target: { source: "local", hostId: "local" },
+						}
+					: authority(profileId),
+			[local, vm],
+		);
+		const check = createBackendReleaseTracker(fake);
+
+		await check();
+		expect(fake.observe).toHaveBeenCalledTimes(2);
+
+		// At 30s, the SSH backend with a failing loop is rechecked so recovery clears promptly.
+		advance(30_000);
+		await check();
+		expect(fake.observe).toHaveBeenCalledTimes(3);
+
+		// At 45s (strictly below the 60s watch tick), the local backend is rechecked too.
+		advance(15_000);
+		await check();
+		expect(fake.observe).toHaveBeenCalledTimes(4);
+	});
+
 	it("asks a backend that did not answer again only after the backoff", async () => {
 		const { fake, advance } = runtime({ vm: { state: "unreachable" } });
 		const check = createBackendReleaseTracker(fake);

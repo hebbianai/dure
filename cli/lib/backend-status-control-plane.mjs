@@ -9,6 +9,7 @@ import { testBackendProfile } from "./backend-profile-preflight.mjs";
 import {
   backendReleaseCurrency,
   backendReleaseNotice,
+  formatFailingLoop,
   NO_TROUBLES,
   observeBackendRelease,
   observeBackendTroubles,
@@ -29,6 +30,10 @@ const OLDER_RELEASE_REASON = "backend_release_older";
 /** A backend that answers and can't change anything yet: an older one that it
  * replaced still runs. */
 const WAITS_FOR_PREVIOUS_REASON = "backend_waits_for_previous";
+
+/** A backend whose persistent background loop keeps panicking past its longest
+ * retry delay (#5641). */
+const FAILING_LOOP_REASON = "backend_loop_failing";
 
 const OUTDATED_TRANSPORT_ERRORS = new Set([
   "backend_transport_backend_mismatch",
@@ -96,6 +101,7 @@ function unavailableControlPlane({
     release: null,
     openFilesLow: null,
     logOff: false,
+    failingLoops: [],
     lastTypedError: error,
     observedAtMs,
     sourceAgeMs: 0,
@@ -199,7 +205,7 @@ export async function inspectSelectedControlPlane({
     const selection = selectProfile(catalog, { environment });
     profile = selection.profile;
     const report = await testProfile(selection, { deadlineMs, environment });
-    const { release, waits, openFilesLow, logOff } = await releaseAndTroubles(profile, {
+    const { release, waits, openFilesLow, logOff, failingLoops = [] } = await releaseAndTroubles(profile, {
       clientVersion,
       deadlineMs: deadlineAt - Date.now(),
       environment,
@@ -207,15 +213,22 @@ export async function inspectSelectedControlPlane({
       observeTroubles,
     });
     const older = release.state === "older";
+    const degradedLoops = failingLoops.length > 0;
     const error = waits
       ? typedError(WAITS_FOR_PREVIOUS_REASON, waitsForPreviousSentence(profile, waits), "control_plane_replacement")
       : older
         ? typedError(OLDER_RELEASE_REASON, backendReleaseNotice(profile.id, release), "control_plane_release")
-        : null;
+        : degradedLoops
+          ? typedError(
+              FAILING_LOOP_REASON,
+              `Background work keeps failing: ${failingLoops.map(formatFailingLoop).join(", ")}`,
+              "control_plane_background_loops",
+            )
+          : null;
     const observedAtMs = now();
     const endpoint = safeEndpoint(profile);
     return {
-      state: waits ? "degraded" : older ? "outdated" : "ready",
+      state: waits ? "degraded" : older ? "outdated" : degradedLoops ? "degraded" : "ready",
       reasonCode: error?.code ?? null,
       identity: {
         backendId: report.backend.id,
@@ -238,6 +251,7 @@ export async function inspectSelectedControlPlane({
       release,
       openFilesLow,
       logOff,
+      failingLoops,
       lastTypedError: error,
       observedAtMs,
       sourceAgeMs: Math.max(0, observedAtMs - report.backend.observedAtMs),
@@ -273,4 +287,10 @@ export function logLine({ target, logOff }, backendLog) {
   const file = backendLog ?? `backend/logs/backend.log in the Dure home on ${target.id}`;
   return [`  log: off, because the backend can't write ${file}. Check that the disk has room, and that ` +
     "logs is a folder and backend.log a file, both owned by the account the backend runs as and closed to others (chmod 700 logs, chmod 600 logs/backend.log)"];
+}
+
+/** Background loops that keep panicking past their longest retry delay. */
+export function failingLoopsLine({ failingLoops }) {
+  if (!Array.isArray(failingLoops) || failingLoops.length === 0) return [];
+  return [`  failing loops: ${failingLoops.map(formatFailingLoop).join(", ")}`];
 }

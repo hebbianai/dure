@@ -23,6 +23,7 @@ export const appEnglishTranslations: Record<string, string> = {
 	"app.errorReport.sendDetailsNotes": "Report text",
 	"app.errorReport.sendDetailsSummary": "What Send also transmits",
 	"app.errorReport.sent": "Report sent. Reference: {reference}",
+	"app.errorReport.backgroundLoopNotesPlaceholder": "Anything you noticed before this message (optional).",
 	"app.menuBar.empty": "No conversations yet",
 	"app.menuBar.more": "{count} more in Work…",
 	"app.menuBar.open": "Open Dure",

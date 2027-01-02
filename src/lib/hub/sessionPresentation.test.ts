@@ -29,6 +29,13 @@ it("carries Work's observations only while working, never dating a turn from the
 	expect(sessionPresentation({ displayState: "waiting", now })).toEqual(sessionPresentation({ displayState: "waiting" }));
 });
 
+it("passes the observed quiet time only for a working turn", () => {
+	const now = { kind: "responding", display: "working", quietSinceMs: 42 } as const;
+	expect(sessionPresentation({ displayState: "working", now })).toHaveProperty("quietSinceMs", 42);
+	expect(sessionPresentation({ displayState: "waiting", now })).not.toHaveProperty("quietSinceMs");
+	expect(sessionPresentation({ displayState: "working" })).not.toHaveProperty("quietSinceMs");
+});
+
 it("sends both clocks during compaction", () => {
 	const now = { kind: "responding", display: "working", sinceMs: 42, compactingSinceMs: 84 } as const;
 	expect(sessionPresentation({ displayState: "working", now })).toMatchObject({ workingSinceMs: 42, compactingSinceMs: 84 });

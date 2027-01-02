@@ -29,6 +29,16 @@ describe("computerClock", () => {
 });
 
 describe("turnClock", () => {
+  it("keeps the computer's time for an attached session while the hidden list stays still", () => {
+    let phone = COMPUTER_NOW + 7 * MINUTE;
+    const clock = turnClock(COMPUTER_NOW, () => phone);
+    clock.pause();
+    phone += MINUTE;
+    expect(clock.now()).toBe(COMPUTER_NOW);
+    expect(clock.running()).toBe(false);
+    expect(clock.attachedNow()).toBe(COMPUTER_NOW + MINUTE);
+  });
+
   it("never goes back for an answer that was longer on its way, and takes a real change", () => {
     let phone = COMPUTER_NOW;
     const clock = turnClock(COMPUTER_NOW, () => phone);

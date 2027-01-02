@@ -2136,7 +2136,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
   function computersSheet(): HTMLElement {
-    return renderComputersSheet(sheetComputers({ ...state, places: home.reach() }), {
+    return renderComputersSheet(sheetComputers({ ...state, places: home.reach(), held: homeListing().held }), {
       dismiss: nativeBack.bind(() => setState({ computersSheet: false })),
       pair: () => leaveForHomeAction(() => { setState({ computersSheet: false }); void startScan(); }),
       // The form, not 설정's list: the row promises a new connection. Back leads to the list the sheet was over.
@@ -2188,11 +2188,11 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
-    const computers = sheetComputers({ ...state, places: home.reach() });
+    const listing = homeListing();
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
-        ...homeListing(),
+        ...listing,
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
         approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: asks.keys.answers(), folderAnswers: asks.folders.answersFor(folderCards(Object.values(state.hubSessions))),
@@ -2202,7 +2202,7 @@ export function startApp(root: HTMLElement): () => void {
           (state.screen.kind === "home" || state.screen.kind === "sessions" ? state.lastConversation : undefined),
         search: state.workSearch, messages: home.messages,
         // The computers sheet's rows, and how many of them answer.
-        computers: footComputers(computers),
+        computers: footComputers(sheetComputers({ ...state, places: home.reach(), held: listing.held })),
         unread,
         // The census distinguishes an empty list from an unanswered request.
         emptyMessage:
@@ -3674,6 +3674,7 @@ export function startApp(root: HTMLElement): () => void {
     chat?.dispose();
     const created = createChatView({
       queueKey: key,
+      attachedNow: screenState.source.kind === "hub" ? state.hubSessions[screenState.source.id]?.turnClock?.attachedNow : undefined,
       ...chatSession(screenState.session),
       ...sessionChatChannel(screenState, {
         current: () => state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : undefined,
@@ -3714,9 +3715,7 @@ export function startApp(root: HTMLElement): () => void {
     chat = created;
     chatKey = key;
     const runtime = state.terminalRuntime;
-    if (runtime && runtime.attachmentId === screenState.attached.terminal.attachment_id) {
-      created.observe(runtime.runtime);
-    }
+    if (runtime && runtime.attachmentId === screenState.attached.terminal.attachment_id) created.observe(runtime.runtime);
     return created;
   }
 
