@@ -195,7 +195,7 @@ describe("dure quote CLI command", () => {
       },
     });
     const rendered = textOut.join("");
-    expect(rendered).toContain(`Verified quote ${QUOTE_ID}`);
+    expect(rendered.split("\n")[0]).toMatch(new RegExp(`^Verified quote ${QUOTE_ID} \\(record on this computer`, "u"));
     expect(rendered).toContain("Author: person (workspace owner)");
     expect(rendered).toContain("Place: direct conversation with lead-agents");
     expect(rendered).toContain("Answered permission question (asked by lead-agents");
@@ -203,6 +203,30 @@ describe("dure quote CLI command", () => {
     expect(rendered).toContain("Options: Approve | Deny");
     expect(rendered).toContain("Selected: Approve");
     expect(rendered).toContain("> Approve");
+    expect(rendered).toContain(
+      "Scope: Answered permission question — counts only for what it asked at that time, also when another agent carries it out; not approval for anything wider.",
+    );
+
+    // Non-permission quote explicitly states it is not approval for money, limits, credentials, or wider permissions,
+    // and names the server when resolved from a remote backend.
+    const remoteText = formatResolvedQuote(
+      { ...SAMPLE_PERSON_QUOTE, author: { ...SAMPLE_PERSON_QUOTE.author, origin: "app" } },
+      { recordOn: { kind: "remote", profile: "build-box", host: "build.internal" } },
+    );
+    expect(remoteText.split("\n")[0]).toBe(
+      `Verified quote ${QUOTE_ID} (record on server build-box, build.internal)`,
+    );
+    expect(remoteText).toContain("Author: person (workspace owner, via Dure app)");
+    expect(remoteText).toContain(
+      "Scope: Shows the person's words, when they said them, and to whom — not approval for money, limits, credentials, or wider permissions.",
+    );
+
+    // Paired phone origin shows in Author line.
+    const phoneText = formatResolvedQuote({
+      ...SAMPLE_PERSON_QUOTE,
+      author: { ...SAMPLE_PERSON_QUOTE.author, origin: "phone" },
+    });
+    expect(phoneText).toContain("Author: person (workspace owner, via paired phone)");
 
     // Team-space quote identifies WHICH person spoke, role, handle, signed, edit time, and open channel.
     const teamText = formatResolvedQuote(SAMPLE_TEAM_QUOTE);
@@ -218,7 +242,7 @@ describe("dure quote CLI command", () => {
     });
     expect(privateTeam).toContain("Place: private team channel");
 
-    // JSON output preserves the structured quote.
+    // JSON output preserves the structured quote and which computer holds the record.
     const jsonOut = [];
     expect(
       await runQuoteCommand(["show", QUOTE_ID_2, "--json"], {
@@ -229,9 +253,10 @@ describe("dure quote CLI command", () => {
         environment: {},
       }),
     ).toBe(0);
-    expect(JSON.parse(jsonOut.join(""))).toEqual({
+    expect(JSON.parse(jsonOut.join(""))).toMatchObject({
       schemaVersion: 1,
       kind: "dure.quote",
+      recordOn: { kind: "local", computer: expect.any(String) },
       quote: SAMPLE_TEAM_QUOTE,
     });
   });
@@ -496,9 +521,10 @@ describe("quote_resolve MCP tool", () => {
       { quoteProfile: async () => LOCAL_BACKEND.profile, quoteRequest },
     );
     expect(resolved.isError).toBe(false);
-    expect(resolved.structuredContent).toEqual({
+    expect(resolved.structuredContent).toMatchObject({
       schemaVersion: 1,
       kind: "dure.quote",
+      recordOn: { kind: "local", computer: expect.any(String) },
       quote: SAMPLE_PERSON_QUOTE,
     });
 
@@ -549,6 +575,10 @@ describe("quote_resolve MCP tool", () => {
       { quoteProfile: remoteProfile, quoteRequest: remoteQuoteRequest },
     );
     expect(remoteResolved.isError).toBe(false);
+    expect(remoteResolved.structuredContent.recordOn).toEqual({
+      kind: "remote",
+      profile: "build-box",
+    });
     expect(remoteProfile).toHaveBeenCalledWith("build");
     expect(remoteQuoteRequest).toHaveBeenCalledTimes(1);
   });
@@ -622,5 +652,22 @@ describe("dure quote edge cases and formatting hardening", () => {
     expect(formatted).toContain("Place: direct conversation with lead (in a thread, reply to an earlier message)");
     expect(formatted).toContain("> Line one\n> Line two");
     expect(formatted).not.toContain("\r");
+
+    // Plain refusal message when Dure can't prove the person wrote the message.
+    const unverifiedErr = [];
+    const unverifiedStatus = await runQuoteCommand(["create", "dm-1:5"], {
+      resolveBackend: async () => LOCAL_BACKEND,
+      requestBackend: async () => ({
+        result: {
+          schemaVersion: 1,
+          refused: { refused: "invalid_quote", why: "unverified_origin" },
+        },
+      }),
+      errorOutput: (text) => unverifiedErr.push(text),
+    });
+    expect(unverifiedStatus).toBe(1);
+    expect(unverifiedErr.join("")).toBe(
+      "Dure can't tell that the person wrote this message, so it can't be quoted. Ask them in Work.",
+    );
   });
 });

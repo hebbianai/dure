@@ -8,6 +8,7 @@
  * gaining access to the rest of that conversation.
  */
 
+import { hostname } from "node:os";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendRefusalCode } from "./backend-transport-error.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -94,6 +95,7 @@ const INVALID_QUOTE_REASONS = Object.freeze({
   question_changed: "The question that message answered was reopened or changed after the person replied.",
   question_deleted: "The question that message answered was deleted, so its answer can no longer be verified.",
   secret: "Secret prompts and their responses cannot be quoted.",
+  unverified_origin: "Dure can't tell that the person wrote this message, so it can't be quoted. Ask them in Work.",
 });
 
 function formatRefusalWhy(why) {
@@ -163,12 +165,39 @@ function translateTransportError(error) {
   return error;
 }
 
+function recordOnOf(backend, computerName) {
+  if (isRemoteBackend(backend)) {
+    const profile = backend.profile.id;
+    const host = backend.profile.transport?.host;
+    return {
+      kind: "remote",
+      profile,
+      ...(host && host !== profile ? { host } : {}),
+    };
+  }
+  const computer = (typeof computerName === "string" ? computerName.trim() : "") || hostname() || "this computer";
+  return { kind: "local", computer };
+}
+
+function formatRecordOn(recordOn) {
+  if (!recordOn) {
+    return formatRecordOn(recordOnOf(null));
+  }
+  if (recordOn.kind === "remote") {
+    const host = recordOn.host && recordOn.host !== recordOn.profile ? `, ${recordOn.host}` : "";
+    return `record on server ${recordOn.profile}${host}`;
+  }
+  const name = recordOn.computer;
+  return name && name !== "this computer" ? `record on this computer (${name})` : "record on this computer";
+}
+
 /** Resolves one verifiable quote ID (`quo-...`) against `backend`. */
 export async function resolveQuote({
   id,
   backend,
   requestBackend = performBackendProfileRequest,
   environment = process.env,
+  computerName,
 }) {
   const trimmed = typeof id === "string" ? id.trim() : "";
   if (!isQuoteId(trimmed)) {
@@ -206,7 +235,7 @@ export async function resolveQuote({
   ) {
     throw quoteError("quote_response_invalid", "The backend returned an invalid quote response.");
   }
-  return { quote };
+  return { quote, recordOn: recordOnOf(backend, computerName) };
 }
 
 /** Mints (or validates an existing) verifiable quote reference on `backend`. */
@@ -328,7 +357,14 @@ function formatTime(ms) {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : "unknown";
 }
 
+function formatOrigin(origin) {
+  if (origin === "app") return "via Dure app";
+  if (origin === "phone") return "via paired phone";
+  return null;
+}
+
 function formatAuthor(author, orgKind) {
+  const origin = formatOrigin(author.origin);
   if (author.displayName || author.handle) {
     const handle = author.handle ? `@${author.handle}` : null;
     const name = author.displayName ?? handle;
@@ -336,13 +372,15 @@ function formatAuthor(author, orgKind) {
       handle && handle !== name ? handle : null,
       author.role ? author.role.replace(/^organization\./u, "") : null,
       author.kind || "person",
+      origin,
       author.signed ? "signed" : null,
       author.standing === "removed" ? "former member" : null,
     ].filter(Boolean);
     return `${name} (${details.join(", ")})`;
   }
   const scope = orgKind === "personal" ? "workspace owner" : author.principal;
-  return `${author.kind || "person"} (${scope})`;
+  const details = [scope, origin].filter(Boolean);
+  return `${author.kind || "person"} (${details.join(", ")})`;
 }
 
 function formatPlace(place) {
@@ -384,12 +422,13 @@ function formatQuestionSelection(question) {
 }
 
 /** Formats a resolved quote for stdout (human-readable text or JSON). */
-export function formatResolvedQuote(quote, { json = false } = {}) {
+export function formatResolvedQuote(quote, { json = false, recordOn } = {}) {
+  const resolvedRecordOn = recordOn ?? recordOnOf(null);
   if (json) {
-    return `${JSON.stringify({ schemaVersion: 1, kind: "dure.quote", quote })}\n`;
+    return `${JSON.stringify({ schemaVersion: 1, kind: "dure.quote", recordOn: resolvedRecordOn, quote })}\n`;
   }
   const lines = [
-    `Verified quote ${quote.id}`,
+    `Verified quote ${quote.id} (${formatRecordOn(resolvedRecordOn)})`,
     `Author: ${formatAuthor(quote.author, quote.place?.organizationKind)}`,
     `Time: ${formatTime(quote.createdAtMs)}`,
   ];
@@ -408,6 +447,12 @@ export function formatResolvedQuote(quote, { json = false } = {}) {
   } else {
     lines.push("", quoteLines(quote.body));
   }
+  lines.push(
+    "",
+    quote.question?.permission
+      ? "Scope: Answered permission question — counts only for what it asked at that time, also when another agent carries it out; not approval for anything wider."
+      : "Scope: Shows the person's words, when they said them, and to whom — not approval for money, limits, credentials, or wider permissions.",
+  );
   return `${lines.join("\n")}\n`;
 }
 

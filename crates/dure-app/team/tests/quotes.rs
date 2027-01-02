@@ -11,7 +11,7 @@ use dure_team::conversation::{
     ConversationKind, Delivery, DeliveryState, PersonOrigin, Sender, Visibility,
 };
 use dure_team::file::Received;
-use dure_team::host::feature::PERSONAL_FEATURES;
+use dure_team::host::feature::{EVERY, PERSONAL_FEATURES};
 use dure_team::host::{Acting, Answer, AskTo, Caller, Change, Command, Query, Refusal, Reply};
 use dure_team::id::{
     ClientId, DeliveryId, DeviceId, PrincipalId, PrincipalKind, QuoteId, ResourceId,
@@ -463,11 +463,39 @@ fn live_edits_and_deletions_are_reflected_when_resolving_a_quote() {
 }
 
 #[test]
-fn team_space_quote_identifies_which_person_spoke_and_hides_private_channel_name() {
+fn team_space_quote_is_disabled_by_default_and_hides_private_channel_when_enabled() {
     let mut team = Team::founded("mina");
     team.without_hurry();
     team.add("theo", "organization.member");
     team.add("sam", "organization.member");
+
+    // Team spaces do not offer messages.quote.v1 by default (#1286).
+    let missing_quote = Refusal::FeatureMissing {
+        feature: "messages.quote.v1".to_string(),
+    };
+    assert_eq!(
+        team.run(
+            "mina",
+            &Command::Quote {
+                conversation: conversation("any"),
+                seq: 1,
+            },
+        ),
+        Err(missing_quote.clone())
+    );
+    assert_eq!(
+        team.ask(
+            "mina",
+            &Query::Quote {
+                id: QuoteId::new("quo-00000000000000000000000000000000").expect("id"),
+            },
+        ),
+        Err(missing_quote)
+    );
+
+    // Keep the underlying team-space attribution and private-channel redaction
+    // behavior verified when a host explicitly enables EVERY feature.
+    team.host = team.host.with_features(EVERY);
 
     // Private channel for mina and theo (sam is NOT in it).
     let secret = conversation("secret-ops");

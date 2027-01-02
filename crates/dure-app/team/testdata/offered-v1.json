@@ -15,7 +15,6 @@
     "limits.v1",
     "moderation.v1",
     "conversations.members.v1",
-    "messages.read.v1",
-    "messages.quote.v1"
+    "messages.read.v1"
   ]
 }

@@ -27,16 +27,17 @@ Options:
   -h, --help     Show this help
 
 A quote reference (quo-...) resolves directly against the authoritative
-workspace store to verify that a person wrote the message, when they wrote it,
-and its exact live text—without granting access to the rest of that
-conversation. When the message directly answered a question (such as one asked
-with dure notify --permission), the resolved quote includes both the question
-and the person's answer. In a team space it also shows which person spoke.
+workspace store on that computer to show the person's exact words, when they
+said them, and to whom—without granting access to the rest of that
+conversation. Only messages proved to come from the Dure app or a paired phone
+can be quoted. An answered permission question counts for exactly what it asked
+at that time, also when another agent carries it out; any other quoted message
+is no approval for money, limits, credentials, or wider permissions.
 
 For create, <message-ref> is a message number from your Work conversation (e.g.
 12), <conversation>:<seq>, or an existing quote ID. You can also attach quotes
 directly when messaging another agent with:
-  dure send NAME --quote 12 "Owner approved deploying staging."`;
+  dure send NAME --quote 12 "Please handle what the owner asked."`;
 
 function usageError(code, message) {
   return Object.assign(new Error(message), { code, usage: true });
@@ -169,13 +170,13 @@ export async function runQuoteCommand(
       output(formatCreatedQuote(id, { json: command.json, backendId: command.backend }));
       return 0;
     }
-    const { quote } = await resolveQuote({
+    const { quote, recordOn } = await resolveQuote({
       id: command.target,
       backend,
       requestBackend,
       environment,
     });
-    output(formatResolvedQuote(quote, { json: command.json }));
+    output(formatResolvedQuote(quote, { json: command.json, recordOn }));
     return 0;
   } catch (error) {
     if (command.json) {

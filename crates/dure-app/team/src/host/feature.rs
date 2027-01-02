@@ -68,7 +68,6 @@ pub const FEATURES: &[&str] = &[
     MODERATION,
     CONVERSATIONS_MEMBERS,
     MESSAGES_READ,
-    MESSAGES_QUOTE,
 ];
 
 /// What a host of this build offers a personal workspace (#2651): its person
