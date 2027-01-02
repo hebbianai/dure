@@ -12,10 +12,9 @@ use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DISABLED_BY_POLICY, ERROR_BROKEN_PIPE,
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION,
-    GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-    STATUS_SYSTEM_INTEGRITY_POLICY_VIOLATION, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
+    ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -157,23 +156,30 @@ fn spawn_suspended(specification: &CommandSpec) -> Result<SpawnedProcess, Comman
     })
 }
 
+/// Smart App Control and App Control for Business (`ERROR_SYSTEM_INTEGRITY_…`:
+/// the rule itself and what Microsoft knows of the file), and the older rules
+/// of an organization (`ERROR_ACCESS_DISABLED_BY_POLICY`).
 fn not_started(error: u32) -> CommandFailure {
     match error {
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => CommandFailure::ProgramNotFound,
-        ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION | ERROR_ACCESS_DISABLED_BY_POLICY => {
-            CommandFailure::Blocked
-        }
+        1260 | 4551 | 4556..=4559 | 4580..=4582 => CommandFailure::Blocked,
         _ => CommandFailure::Spawn,
     }
 }
 
 /// A program that may start can need a file that may not be loaded, as Git's
-/// does. Windows then ends it with this status before it runs.
+/// does. Windows then ends it before it runs, with the same reasons as
+/// `STATUS_SYSTEM_INTEGRITY_…` or `STATUS_ACCESS_DISABLED_BY_POLICY_…`.
 fn ended(status: ExitStatus) -> Result<ExitStatus, CommandFailure> {
-    if status.code() == Some(STATUS_SYSTEM_INTEGRITY_POLICY_VIOLATION) {
-        return Err(CommandFailure::Blocked);
+    match status
+        .code()
+        .map(|code| u32::from_ne_bytes(code.to_ne_bytes()))
+    {
+        Some(0xC0E9_0002 | 0xC0E9_0007..=0xC0E9_000D | 0xC000_0361..=0xC000_0364) => {
+            Err(CommandFailure::Blocked)
+        }
+        _ => Ok(status),
     }
-    Ok(status)
 }
 
 fn inheritable_input(file: &File) -> Result<OwnedHandle, CommandFailure> {
@@ -658,9 +664,13 @@ mod tests {
 
     #[test]
     fn a_program_that_windows_blocks_is_told_from_one_that_fails() {
-        assert_eq!(not_started(4551), CommandFailure::Blocked);
-        assert_eq!(not_started(1260), CommandFailure::Blocked);
-        assert_eq!(not_started(5), CommandFailure::Spawn);
+        for error in [1260, 4551, 4556, 4581] {
+            assert_eq!(not_started(error), CommandFailure::Blocked);
+        }
+        // Access denied, and a policy that can't be read.
+        for error in [5, 4552] {
+            assert_eq!(not_started(error), CommandFailure::Spawn);
+        }
 
         let mut blocked = CommandSpec::new("cmd.exe");
         blocked.args(["/d", "/c", "exit -1058471934"]);

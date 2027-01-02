@@ -64,7 +64,7 @@ export const panels: Record<string, string> = {
 	"panels.mobile.copyScreen": "Copier le chemin de la capture",
 	"panels.mobile.screenCopied": "Chemin copié. Collez-le dans la conversation avec votre agent.",
 	"panels.git.availability.missing": "Git n’est pas installé",
-	"panels.git.availability.blocked": "Windows bloque Git sur cet ordinateur. Consultez Smart App Control dans Sécurité Windows.",
+	"panels.git.availability.blocked": "Windows bloque Git sur cet ordinateur. Consultez Smart App Control dans Sécurité Windows, ou demandez à la personne qui gère cet ordinateur.",
 	"panels.git.availability.checking": "Vérification de Git…",
 	"panels.git.availability.unknown": "La disponibilité de Git n’a pas pu être confirmée",
 	"panels.git.availability.local": "Git est nécessaire pour le contrôle de version et les worktrees dédiés. Vous pouvez toujours ouvrir des dossiers, modifier des fichiers et utiliser les terminaux.",

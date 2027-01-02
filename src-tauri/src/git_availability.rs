@@ -142,3 +142,15 @@ mod tests {
         assert!(matches!(result, GitAvailability::Unknown { .. }));
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn git_that_windows_blocks_is_not_just_unknown() {
+        let mut command = CommandSpec::new("cmd.exe");
+        command.args(["/d", "/c", "exit -1058471934"]);
+        assert_eq!(observe_local(&command, Duration::from_secs(30)), GitAvailability::Blocked);
+    }
+}

@@ -143,6 +143,18 @@ pub enum ReadFailure {
     Exited { code: Option<i32>, stderr: String },
 }
 
+impl From<CommandFailure> for ReadFailure {
+    fn from(failure: CommandFailure) -> Self {
+        match failure {
+            CommandFailure::ProgramNotFound => Self::ReaderMissing,
+            CommandFailure::Blocked => Self::ReaderBlocked,
+            CommandFailure::Timeout(_) => Self::TimedOut,
+            CommandFailure::OutputLimit => Self::OutputTooLarge,
+            _ => Self::ReaderFailed,
+        }
+    }
+}
+
 impl ReadFailure {
     /// A stable name for the reader's own refusals, which a caller says in its
     /// own words. `None` for git's refusal: those words are git's.
@@ -377,15 +389,7 @@ impl GitReader {
         }
 
         let output =
-            run(&command, remaining, self.budget.output_limit).map_err(
-                |failure| match failure {
-                    CommandFailure::ProgramNotFound => ReadFailure::ReaderMissing,
-                    CommandFailure::Blocked => ReadFailure::ReaderBlocked,
-                    CommandFailure::Timeout(_) => ReadFailure::TimedOut,
-                    CommandFailure::OutputLimit => ReadFailure::OutputTooLarge,
-                    _ => ReadFailure::ReaderFailed,
-                },
-            )?;
+            run(&command, remaining, self.budget.output_limit).map_err(ReadFailure::from)?;
         let code = output.status.code();
         if code == Some(0) || (exits == Exits::DifferencesAreAnswers && code == Some(1)) {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
@@ -399,7 +403,7 @@ impl GitReader {
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, GitReader, ReadFailure};
+    use super::{Budget, CommandFailure, GitReader, ReadFailure};
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -467,6 +471,10 @@ mod tests {
         .collect();
 
         assert_eq!(printed, expected);
+        assert_eq!(
+            ReadFailure::from(CommandFailure::Blocked),
+            ReadFailure::ReaderBlocked
+        );
         let git_refusal = ReadFailure::Exited {
             code: Some(128),
             stderr: "fatal: not a git repository\n".to_string(),

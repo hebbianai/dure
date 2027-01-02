@@ -110,6 +110,14 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn git_that_windows_blocks_is_not_just_unknown() {
+        let mut command = CommandSpec::new("cmd.exe");
+        command.args(["/d", "/c", "exit -1058471934"]);
+        assert_eq!(observe(&command, Duration::from_secs(30)), RepositoryStatus::Blocked);
+    }
+
     #[cfg(unix)]
     #[test]
     fn timeouts_remain_unknown() {

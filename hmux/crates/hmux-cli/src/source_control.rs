@@ -607,6 +607,8 @@ fn base_revision(git: &GitReader) -> Option<(String, String)> {
 /// a sentence on a phone.
 fn reason(failure: &ReadFailure) -> &'static str {
     match failure.code() {
+        // Released desktops and phones have no words for this one.
+        _ if *failure == ReadFailure::ReaderBlocked => "reader_failed",
         Some(code) => code,
         // 128 is what git answers for "not a repository", among other things;
         // the caller distinguishes by which command asked.
@@ -702,6 +704,13 @@ mod tests {
 
     /// A detached HEAD has no branch name. A name we invented would be worse
     /// than none — the phone draws nothing.
+    /// A reason a released client has no words for would show as its key.
+    #[test]
+    fn a_git_that_windows_blocks_is_told_in_a_word_that_clients_know() {
+        assert_eq!(reason(&ReadFailure::ReaderBlocked), "reader_failed");
+        assert_eq!(reason(&ReadFailure::ReaderMissing), "reader_missing");
+    }
+
     #[test]
     fn a_detached_head_has_no_branch_rather_than_a_made_up_one() {
         let snapshot = parse_status("# branch.oid abc123\0# branch.head (detached)\0");
