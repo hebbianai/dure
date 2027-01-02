@@ -8,11 +8,27 @@
 //                    trust state so no real provider or account is ever used.
 //   --phase before   Starts one terminal agent under the previous release's
 //                    running backend and records its session, live Host PID,
-//                    Host instance ID, and pre-update fallback baseline.
+//                    Host instance ID, and pre-update fallback baseline. If
+//                    the previous release itself cannot start an agent, records
+//                    `skipped: true` and exits 0 so a broken previous release
+//                    cannot block the release that fixes it; `--phase after`
+//                    then omits only the survival check and still enforces all
+//                    new-release launchd_starter and fallback checks.
 //   --phase after    After Dure.app is swapped and the new release's backend is
-//                    running, verifies pre-update agent survival, backend
-//                    starter status (and shared-executable UUID), new terminal
-//                    and Chat launchd_starter launches, and 0 new fallbacks.
+//                    running, verifies pre-update agent survival (unless
+//                    skipped), backend starter status (and shared-executable
+//                    UUID), new terminal and Chat launchd_starter launches,
+//                    and 0 new fallbacks.
+//
+// Failures inside this script end stderr with a single classified line:
+//   session check failed [old-agent-lost]: ...
+//   session check failed [without-starter]: ...
+//   session check failed [test-setup]: ...
+// Note: failures in macos-release-launch-check.sh or macos-package-smoke.sh
+// (downloads, app crash, backend reconcile failure) print their own error/app
+// log tail without this prefix, and `[test-setup]` can also reflect a real
+// defect (such as a release that cannot start a terminal or Chat at all), so
+// `[test-setup]` still needs inspection before re-running the check.
 //
 // usage:
 //   node scripts/qa/macos-release-session-check.mjs \
@@ -33,6 +49,7 @@ import {
 	readBundleInfo,
 } from "../lib/macos-session-starter.mjs";
 import {
+	classifySessionPollTimeout,
 	countBackendStarterFallbacks,
 	countStarterFallbackLines,
 	evaluateUpdateSessionCheck,
@@ -266,9 +283,11 @@ function listBackendSessions(paths, cli) {
 async function waitForAllHealthySessions(paths, cli, targets) {
 	const deadline = Date.now() + SESSION_POLL_TIMEOUT_MS;
 	let lastSnapshot = [];
+	let lastCapabilities = [];
 	while (Date.now() < deadline) {
 		const { capabilities, sessions } = listBackendSessions(paths, cli);
 		lastSnapshot = sessions;
+		lastCapabilities = capabilities;
 		const matched = targets.map(({ label, target }) => ({
 			label,
 			row: findSessionRow(sessions, target),
@@ -278,7 +297,7 @@ async function waitForAllHealthySessions(paths, cli, targets) {
 				({ row }) => row && row.health === "healthy" && positivePid(row?.host_process?.process_id),
 			)
 		) {
-			return { capabilities, sessions, matched };
+			return { capabilities, sessions, matched, timedOut: false };
 		}
 		await delay(SESSION_POLL_INTERVAL_MS);
 	}
@@ -286,9 +305,12 @@ async function waitForAllHealthySessions(paths, cli, targets) {
 		const row = findSessionRow(lastSnapshot, target);
 		return `${label}: ${row ? `health=${row.health} pid=${row.host_process?.process_id}` : "missing"}`;
 	});
-	throw new Error(
+	const error = new Error(
 		`sessions did not all reach healthy state within ${SESSION_POLL_TIMEOUT_MS}ms (${missing.join("; ")})`,
 	);
+	error.lastSnapshot = lastSnapshot;
+	error.lastCapabilities = lastCapabilities;
+	throw error;
 }
 
 /**
@@ -488,14 +510,36 @@ async function phaseBefore(rootDir, appDir, evidenceDir) {
 			`Started pre-update terminal agent (${record.sessionId}, Host PID ${record.hostPid}, hostLaunchMode=${record.hostLaunchMode ?? "none"}) on Dure ${previousVersion ?? "previous"}.`,
 		);
 	} catch (error) {
+		// If the already-shipped previous release cannot start an agent, do not
+		// block the new release that may be shipping the fix: skip only the
+		// survival check while still recording the fallback baseline and
+		// keeping all new-release launchd_starter and fallback checks strict.
+		const reasonText = error instanceof Error ? error.message : String(error);
+		const skipReason = (reasonText.split(/\r?\n/u)[0] ?? reasonText).trim().slice(0, 300);
+		const starterFallbacks = countStarterFallbackLines(paths.discovery);
+		const backendFallbacks = countBackendStarterFallbacks(paths.dureHome);
+		const skippedRecord = {
+			skipped: true,
+			skipReason,
+			previousVersion,
+			fallbacks: {
+				hmuxStarterFallbackCount: starterFallbacks.count,
+				backendRanWithoutStarterCount: backendFallbacks.count,
+			},
+		};
+		fs.writeFileSync(paths.beforeRecord, `${JSON.stringify(skippedRecord, null, 2)}\n`, {
+			mode: 0o600,
+		});
 		writeEvidence(evidenceDir, {
 			phase: "before",
-			previousVersion,
-			error: error instanceof Error ? error.message : String(error),
-			starterFallbacks: countStarterFallbackLines(paths.discovery),
-			backendFallbacks: countBackendStarterFallbacks(paths.dureHome),
+			...skippedRecord,
+			error: reasonText,
+			starterFallbacks,
+			backendFallbacks,
 		});
-		throw error;
+		console.warn(
+			`WARNING: pre-update agent could not start on previous release Dure ${previousVersion ?? "previous"} (${skipReason}); skipping survival check only — post-update launchd_starter and fallback checks will still run.`,
+		);
 	}
 }
 
@@ -514,7 +558,23 @@ async function phaseAfter(rootDir, appDir, evidenceDir) {
 	let evaluation = null;
 
 	try {
-		await runDurePastRecovering(paths, cli, ["projects", "list", "--json"]);
+		// Reconcile backend-profiles.json with the new release's running backend
+		// and register the disposable project if --phase before skipped before
+		// registration succeeded.
+		const listedProjects = await runDurePastRecovering(paths, cli, ["projects", "list", "--json"]);
+		const registeredProjects = Array.isArray(listedProjects.json?.projects)
+			? listedProjects.json.projects
+			: [];
+		if (!registeredProjects.some((project) => project?.id === PROJECT_ID)) {
+			await runDurePastRecovering(paths, cli, [
+				"projects",
+				"register",
+				PROJECT_ID,
+				"--path",
+				paths.project,
+				"--json",
+			]);
+		}
 		fakeRuntime = installFakeClaudeChatRuntime(paths, cli);
 
 		const terminalRun = await runDurePastRecovering(paths, cli, [
@@ -573,28 +633,35 @@ async function phaseAfter(rootDir, appDir, evidenceDir) {
 			workspaceId: chatSummary.workspaceId ?? null,
 		};
 
-		const observed = await waitForAllHealthySessions(paths, cli, [
-			{ label: "before-terminal", target: before },
+		const pollTargets = [
+			...(before.skipped ? [] : [{ label: "before-terminal", target: before }]),
 			{ label: "after-terminal", target: afterTerminal },
 			{ label: "after-chat", target: afterChat },
-		]).catch((error) => {
-			// If the pre-update agent is already dead or missing while polling,
-			// classify this as old-agent-lost rather than a test-setup timeout.
-			let alive = false;
-			try {
-				process.kill(before.hostPid, 0);
-				alive = true;
-			} catch (killErr) {
-				alive = killErr?.code === "EPERM";
-			}
-			if (!alive) {
+		];
+		let observed;
+		try {
+			observed = await waitForAllHealthySessions(paths, cli, pollTargets);
+		} catch (error) {
+			const lastSnapshot = Array.isArray(error?.lastSnapshot) ? error.lastSnapshot : [];
+			const lastCapabilities = Array.isArray(error?.lastCapabilities) ? error.lastCapabilities : [];
+			const classification = classifySessionPollTimeout({
+				before,
+				afterTerminal,
+				afterChat,
+				sessions: lastSnapshot,
+			});
+			if (classification.onlyBeforeUnhealthy) {
+				// Both new sessions are healthy; continue into full evaluation so
+				// old-agent-lost (and any without-starter defect) are reported
+				// cleanly with diagnostics and fallback counts.
+				observed = { capabilities: lastCapabilities, sessions: lastSnapshot };
+			} else {
 				throw new ClassifiedFailure(
-					["old-agent-lost"],
-					`pre-update agent Host PID ${before.hostPid} exited during update (${error instanceof Error ? error.message : String(error)})`,
+					classification.categories,
+					error instanceof Error ? error.message : String(error),
 				);
 			}
-			throw error;
-		});
+		}
 		sessions = observed.sessions;
 
 		if (observed.capabilities.includes("macos_local_network.v1")) {
@@ -653,9 +720,12 @@ async function phaseAfter(rootDir, appDir, evidenceDir) {
 		}
 
 		const s = evaluation.summary;
+		const survivalNote = s.beforeAgent.skipped
+			? `pre-update survival skipped (${s.beforeAgent.skipReason ?? "previous release could not start an agent"})`
+			: `pre-update agent survived (PID ${s.beforeAgent.survivedPid}, health=${s.beforeAgent.health})`;
 		console.log(
 			`Post-update session check passed on Dure ${info.CFBundleShortVersionString ?? "current"}: ` +
-				`pre-update agent survived (PID ${s.beforeAgent.survivedPid}, health=${s.beforeAgent.health}), ` +
+				`${survivalNote}, ` +
 				`backend=${s.backend.launchMode}${s.backend.starterBuild ? ` (${s.backend.starterBuild})` : ""}, ` +
 				`terminal=${s.afterTerminal.hostLaunchMode} (PID ${s.afterTerminal.hostPid}), ` +
 				`chat=${s.afterChat.hostLaunchMode} (PID ${s.afterChat.hostPid}), ` +

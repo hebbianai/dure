@@ -37,7 +37,12 @@ evidence=${DURE_MACOS_SMOKE_EVIDENCE:-}
 # the processes that name it never reaches this script or its caller. Anchor it
 # under /tmp so macOS Unix sockets (104-byte sun_path) under HOME and TMPDIR
 # stay short even when the caller's TMPDIR is a long /var/folders/... path.
-work=$(cd "$(mktemp -d /tmp/dlc.XXXXXX)" && pwd -P)
+work_dir=$(mktemp -d /tmp/dlc.XXXXXX)
+if [ -z "$work_dir" ] || [ ! -d "$work_dir" ]; then
+  echo "failed to create launch check work directory" >&2
+  exit 1
+fi
+work=$(cd "$work_dir" && pwd -P)
 mount="$work/mount"
 
 cleanup() {
@@ -100,4 +105,8 @@ PATH="$work/update/roots/fakebin:$PATH" DURE_MACOS_SMOKE_ROOT="$work/update/root
   sh "$smoke" "$work/update/installed/Dure.app"
 run_session_check after "$work/update/installed/Dure.app" update-after
 
-echo "Dure $expected started from a fresh DMG install and as an update on macOS $(sw_vers -productVersion); a pre-update agent survived the update, and new terminal and Chat sessions started via launchd_starter with 0 fallbacks."
+if [ -f "$work/update/roots/before-session.json" ] && grep -q '"skipped":[[:space:]]*true' "$work/update/roots/before-session.json"; then
+  echo "Dure $expected started from a fresh DMG install and as an update on macOS $(sw_vers -productVersion); survival check skipped (previous release could not start an agent), and new terminal and Chat sessions started via launchd_starter with 0 fallbacks."
+else
+  echo "Dure $expected started from a fresh DMG install and as an update on macOS $(sw_vers -productVersion); a pre-update agent survived the update, and new terminal and Chat sessions started via launchd_starter with 0 fallbacks."
+fi

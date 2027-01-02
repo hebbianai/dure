@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import {
+	classifySessionPollTimeout,
 	countBackendStarterFallbacks,
 	countStarterFallbackLines,
 	evaluateUpdateSessionCheck,
@@ -166,6 +167,62 @@ describe("evaluateUpdateSessionCheck", () => {
 		expect(formatSessionCheckFailureLine(["test-setup"], "line1\nline2")).toBe(
 			"session check failed [test-setup]: line1 line2",
 		);
+	});
+
+	test("classifies a living but missing or unhealthy pre-update agent as old-agent-lost during session polling", () => {
+		const missingOld = passingInput();
+		missingOld.sessions = missingOld.sessions.slice(1);
+		expect(
+			classifySessionPollTimeout({
+				...missingOld,
+				isProcessAlive: () => true,
+			}),
+		).toEqual({ categories: ["old-agent-lost"], onlyBeforeUnhealthy: true });
+		const missingEval = evaluateUpdateSessionCheck({ ...missingOld, isProcessAlive: () => true });
+		expect(missingEval.ok).toBe(false);
+		expect(missingEval.categories).toEqual(["old-agent-lost"]);
+		expect(missingEval.failureLine).toMatch(/^session check failed \[old-agent-lost\]: /);
+
+		const degradedOld = passingInput();
+		degradedOld.sessions[0].health = "degraded";
+		expect(
+			classifySessionPollTimeout({
+				...degradedOld,
+				isProcessAlive: () => true,
+			}),
+		).toEqual({ categories: ["old-agent-lost"], onlyBeforeUnhealthy: true });
+
+		const missingNew = passingInput();
+		missingNew.sessions = missingNew.sessions.slice(0, 2);
+		expect(
+			classifySessionPollTimeout({
+				...missingNew,
+				isProcessAlive: () => true,
+			}),
+		).toEqual({ categories: ["test-setup"], onlyBeforeUnhealthy: false });
+	});
+
+	test("when previous_tag could not start an agent, skips only survival while keeping starter and fallback checks strict", () => {
+		const skippedBefore = {
+			skipped: true,
+			skipReason: "previous release failed to start agent",
+			previousVersion: "0.3.179",
+			fallbacks: { hmuxStarterFallbackCount: 0, backendRanWithoutStarterCount: 0 },
+		};
+		const skippedPass = passingInput();
+		skippedPass.before = skippedBefore;
+		skippedPass.sessions = skippedPass.sessions.slice(1);
+		const passed = evaluateUpdateSessionCheck(skippedPass);
+		expect(passed.ok).toBe(true);
+		expect(passed.summary.beforeAgent.skipped).toBe(true);
+
+		const skippedFail = passingInput();
+		skippedFail.before = skippedBefore;
+		skippedFail.sessions = skippedFail.sessions.slice(1);
+		skippedFail.sessions[1].hostLaunchMode = "direct";
+		const failed = evaluateUpdateSessionCheck(skippedFail);
+		expect(failed.ok).toBe(false);
+		expect(failed.categories).toEqual(["without-starter"]);
 	});
 
 	test("fails if backend is not under starter, shared-executable UUID mismatches, or macos_local_network.v1 is missing on shared layout", () => {

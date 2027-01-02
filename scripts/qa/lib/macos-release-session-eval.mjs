@@ -132,6 +132,57 @@ export function formatSessionCheckFailureLine(categories, detail) {
 	return `session check failed [${tag}]: ${singleLine || "see session-check.json"}`;
 }
 
+/**
+ * Classifies a `waitForAllHealthySessions` timeout so a pre-update agent that
+ * is still alive as a process (or already dead) but missing/unhealthy in the
+ * updated backend's `sessions.list` is labelled `[old-agent-lost]` rather than
+ * `[test-setup]`.
+ */
+export function classifySessionPollTimeout({
+	before,
+	afterTerminal,
+	afterChat,
+	sessions,
+	isProcessAlive = defaultIsProcessAlive,
+}) {
+	const hasBefore = Boolean(before && !before.skipped);
+	const termRow = findSessionRow(sessions, afterTerminal);
+	const chatRow = findSessionRow(sessions, afterChat);
+	const newSessionsHealthy =
+		Boolean(termRow && termRow.health === "healthy" && positivePid(termRow?.host_process?.process_id)) &&
+		Boolean(chatRow && chatRow.health === "healthy" && positivePid(chatRow?.host_process?.process_id));
+	if (!hasBefore) {
+		return {
+			categories: ["test-setup"],
+			onlyBeforeUnhealthy: false,
+		};
+	}
+	const beforeAlive = before.hostPid ? isProcessAlive(before.hostPid) : false;
+	const beforeRow = findSessionRow(sessions, before);
+	const beforeHealthy = Boolean(
+		beforeRow &&
+			beforeRow.health === "healthy" &&
+			positivePid(beforeRow?.host_process?.process_id) === before.hostPid &&
+			(!before.hostInstanceId || beforeRow.host_instance_id === before.hostInstanceId),
+	);
+	if (newSessionsHealthy && !beforeHealthy) {
+		return {
+			categories: ["old-agent-lost"],
+			onlyBeforeUnhealthy: true,
+		};
+	}
+	if (!beforeAlive) {
+		return {
+			categories: newSessionsHealthy ? ["old-agent-lost"] : ["old-agent-lost", "test-setup"],
+			onlyBeforeUnhealthy: newSessionsHealthy,
+		};
+	}
+	return {
+		categories: ["test-setup"],
+		onlyBeforeUnhealthy: false,
+	};
+}
+
 /** Pure evaluation of all post-update session-starter and survival checks. */
 export function evaluateUpdateSessionCheck({
 	before,
@@ -148,39 +199,43 @@ export function evaluateUpdateSessionCheck({
 }) {
 	const entries = [];
 	const recordFailure = (category, message) => entries.push({ category, message });
-	const beforeRow = findSessionRow(sessions, before);
+	const survivalSkipped = Boolean(before?.skipped);
+	const beforeRow = survivalSkipped ? null : findSessionRow(sessions, before);
 	const afterTerminalRow = findSessionRow(sessions, afterTerminal);
 	const afterChatRow = findSessionRow(sessions, afterChat);
 
 	// 1. Agent started before the update survives with the exact same live Host
-	//    PID and Host instance ID.
+	//    PID and Host instance ID (skipped only when previous_tag itself could
+	//    not start an agent in --phase before).
 	const beforeCurrentPid = positivePid(beforeRow?.host_process?.process_id);
 	const beforeCurrentInstanceId = beforeRow?.host_instance_id ?? null;
-	const beforeAlive = before?.hostPid ? isProcessAlive(before.hostPid) : false;
-	if (!beforeRow) {
-		recordFailure(
-			"old-agent-lost",
-			`pre-update agent ${before?.sessionId ?? before?.agentId ?? "unknown"} is missing from sessions.list after update`,
-		);
-	} else {
-		if (beforeRow.health !== "healthy") {
-			recordFailure("old-agent-lost", `pre-update agent health is ${beforeRow.health}, expected healthy`);
-		}
-		if (beforeCurrentPid !== before.hostPid) {
+	const beforeAlive = !survivalSkipped && before?.hostPid ? isProcessAlive(before.hostPid) : null;
+	if (!survivalSkipped) {
+		if (!beforeRow) {
 			recordFailure(
 				"old-agent-lost",
-				`pre-update agent Host PID changed from ${before.hostPid} to ${beforeCurrentPid}`,
+				`pre-update agent ${before?.sessionId ?? before?.agentId ?? "unknown"} is missing from sessions.list after update`,
 			);
+		} else {
+			if (beforeRow.health !== "healthy") {
+				recordFailure("old-agent-lost", `pre-update agent health is ${beforeRow.health}, expected healthy`);
+			}
+			if (beforeCurrentPid !== before.hostPid) {
+				recordFailure(
+					"old-agent-lost",
+					`pre-update agent Host PID changed from ${before.hostPid} to ${beforeCurrentPid}`,
+				);
+			}
+			if (before.hostInstanceId && beforeCurrentInstanceId !== before.hostInstanceId) {
+				recordFailure(
+					"old-agent-lost",
+					`pre-update agent host_instance_id changed from ${before.hostInstanceId} to ${beforeCurrentInstanceId}`,
+				);
+			}
 		}
-		if (before.hostInstanceId && beforeCurrentInstanceId !== before.hostInstanceId) {
-			recordFailure(
-				"old-agent-lost",
-				`pre-update agent host_instance_id changed from ${before.hostInstanceId} to ${beforeCurrentInstanceId}`,
-			);
+		if (!beforeAlive) {
+			recordFailure("old-agent-lost", `pre-update agent Host PID ${before?.hostPid} is no longer alive after update`);
 		}
-	}
-	if (!beforeAlive) {
-		recordFailure("old-agent-lost", `pre-update agent Host PID ${before?.hostPid} is no longer alive after update`);
 	}
 
 	// 2. Backend runs under the verified session starter (and matches shared-executable UUID).
@@ -303,6 +358,8 @@ export function evaluateUpdateSessionCheck({
 		failures,
 		summary: {
 			beforeAgent: {
+				skipped: survivalSkipped,
+				...(survivalSkipped ? { skipReason: before?.skipReason ?? null } : {}),
 				agentId: before?.agentId ?? null,
 				sessionId: before?.sessionId ?? null,
 				previousVersion: before?.previousVersion ?? null,
