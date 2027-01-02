@@ -834,9 +834,8 @@ fn publish_hmux_session(
                         .to_string_lossy()
                         .into_owned(),
                 },
+                capability_token: "fixture-capability-token".into(),
                 ready_unix_ms: 3,
-                last_heartbeat_unix_ms: 3,
-                provider_conversation_identity: None,
             },
         )
         .unwrap();
