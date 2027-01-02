@@ -6,6 +6,7 @@
 // decides from what its watch brings.
 import type { TeamWatched } from "@/lib/team/client/contract";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
+import { agentChannel } from "@/lib/team/agentChannels";
 import { t } from "@/lib/i18n";
 import { messagePreview } from "@/lib/team/messageContent";
 import type {
@@ -67,6 +68,19 @@ export function alertsByChoice(
 	if (choice.mutedUntilMs !== undefined && nowMs < choice.mutedUntilMs)
 		return false;
 	return LEVEL_ALERTS[choice.level].includes(reason);
+}
+
+/** In a private channel the owner made for an agent, the teammate's
+ * messages are addressed to the owner even without an explicit mention.
+ * A renamed or repurposed channel goes back to ordinary channel alerts. */
+export function linkedQuestionChannel({ workspace, listed, people }: WorkspaceState) {
+	if (workspace.personal || !workspace.founded || !workspace.manages) return;
+	const reader = people.get(workspace.principal);
+	if (reader && (reader.kind !== "person" || reader.role !== "owner")) return;
+	const link = agentChannel(workspace.id);
+	const conversation = link && listed.get(link.conversation)?.conversation;
+	if (link && conversation?.kind === "channel" && conversation.visibility === "private" &&
+		conversation.name === link.agentName) return link;
 }
 
 const messageKey = (message: Pick<TeamMessage, "conversation" | "seq">) =>
@@ -168,9 +182,12 @@ function alertOf(
 		return undefined;
 	const listed = after.listed.get(message.conversation);
 	const conversation = listed?.conversation;
+	const direct = conversation?.kind === "dm"
+		? conversation.parties?.includes(viewer)
+		: linkedQuestionChannel(after)?.conversation === message.conversation;
 	const reason: ChatAlertReason | undefined = message.mentions.includes(viewer)
 		? "mention"
-		: conversation?.kind === "dm" && conversation.parties?.includes(viewer)
+		: direct
 			? "direct"
 			: undefined;
 	if (!reason || !alertsByChoice(reason, listed?.notifications, nowMs))

@@ -697,7 +697,7 @@ function DirectTimeline({
 	return (
 		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
 			{messages && row.direct && liveRecipient && profile === LOCAL_BACKEND_PROFILE && (
-				<WorkTeammateQuestions key={String(key)} agentId={liveRecipient} conversation={key} />
+				<WorkTeammateQuestions key={String(key)} agentId={liveRecipient} conversation={key} asking={row.direct.asking} />
 			)}
 			{messages && row.direct?.asking ? (
 				<WorkOpenQuestions key={String(key)} conversation={key} messages={messages} count={row.direct.asking} />

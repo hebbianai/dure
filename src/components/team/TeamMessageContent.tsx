@@ -187,6 +187,7 @@ export const TeamMessageContent = memo(function TeamMessageContent({
 	viewer,
 	files,
 	className,
+	literalQuote,
 }: {
 	body: string;
 	/** The principals the message mentions. */
@@ -196,8 +197,23 @@ export const TeamMessageContent = memo(function TeamMessageContent({
 	 * read. */
 	files?: FileLinkOpener;
 	className?: string;
+	/** Keep the full destination of a link and other quoted syntax visible
+	 * when the person reviews a forwarding request and after they send it. */
+	literalQuote?: boolean;
 }) {
-	const tree = useMemo(() => parseMessageContent(body), [body]);
+	const tree = useMemo(() => {
+		if (literalQuote) {
+			const at = body.startsWith("> ") ? 0 : body.indexOf("\n\n> ") + 2;
+			const quote = body.slice(at);
+			if (quote.split("\n").every((line) => line.startsWith("> "))) return (
+				<>
+					{at > 0 && <p>{body.slice(0, at - 2)}</p>}
+					<blockquote className="whitespace-pre-wrap">{quote.replace(/^> /gm, "")}</blockquote>
+				</>
+			);
+		}
+		return parseMessageContent(body);
+	}, [body, literalQuote]);
 	const context = useMemo<RenderContext>(() => {
 		const byHandle = new Map(mentions.map((each) => [each.handle, each]));
 		return { mention: (handle) => byHandle.get(handle), viewer, files };
@@ -212,7 +228,7 @@ export const TeamMessageContent = memo(function TeamMessageContent({
 			)}
 			style={INHERIT_TYPE}
 		>
-			{blocks(tree, context)}
+			{Array.isArray(tree) ? blocks(tree, context) : tree}
 		</div>
 	);
 });

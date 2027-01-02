@@ -724,7 +724,8 @@ export interface TeamChannelsActions {
 	post(
 		conversation: ConversationKey,
 		draft: TeamDraft,
-		threadRoot?: number,
+		/** A visible root, or the signed root read separately for an older thread. */
+		threadRoot?: number | TeamMessage,
 	): Promise<TeamOutcome>;
 	/** Sends one's own message `seq`, which `agent` never got or may not
 	 * have, again to that agent alone as a message of its own, files

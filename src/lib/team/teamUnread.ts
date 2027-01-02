@@ -9,7 +9,7 @@
 // message (#4301) waits in Work's list unless it is stopped, and counts once
 // with those. The Channels list shows each row's own unread and mentions,
 // whatever was chosen there.
-import { alertsByChoice } from "@/lib/team/chatAlerts";
+import { alertsByChoice, linkedQuestionChannel } from "@/lib/team/chatAlerts";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
 import { conversationKey, type ConversationKey, type TeamListedConversation } from "@/lib/team/teamModel";
 
@@ -19,10 +19,10 @@ type Counted = Pick<
 >;
 
 /** What one conversation holds for the person: every unread message of a
- * direct conversation, else the unread ones that name them. */
-export function unreadForPerson(listed: Counted, nowMs: number): number {
+ * direct conversation or question channel, else the unread ones that name them. */
+export function unreadForPerson(listed: Counted, nowMs: number, questionChannel = false): number {
 	const { kind } = listed.conversation;
-	if (kind === "dm" && alertsByChoice("direct", listed.notifications, nowMs))
+	if ((kind === "dm" || questionChannel) && alertsByChoice("direct", listed.notifications, nowMs))
 		return listed.unread;
 	return alertsByChoice("mention", listed.notifications, nowMs)
 		? listed.mentions
@@ -35,8 +35,10 @@ type PersonalUnread = { unread: number; lastSeq: number; agentId?: string };
 export interface TeamUnread {
 	/** In Channels: its channels and the person's conversations with people. */
 	channels: number;
-	/** In Work: what their agents told them in their personal workspace. */
+	/** In Work: personal messages and questions for the person's agents. */
 	agents: number;
+	/** Of those, unread questions from teammates by local agent id. */
+	teammateQuestions?: ReadonlyMap<string, number>;
 	/** Agent ids for the needs-person count. The team store names local
 	 * agents only. Work matches senders to app agents by backend first. */
 	unreadFrom: readonly string[];
@@ -57,16 +59,26 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 	let agents = 0;
 	const unreadFrom = new Set<string>();
 	const personal = new Map<ConversationKey, PersonalUnread>();
-	for (const { workspace, listed: conversations, people } of state.workspaces.values()) {
+	const teammateQuestions = new Map<string, number>();
+	for (const held of state.workspaces.values()) {
+		const { workspace, listed: conversations, people } = held;
+		const link = linkedQuestionChannel(held);
 		for (const listed of conversations.values()) {
 			if (workspace.personal === true && listed.conversation.kind !== "dm") continue;
-			const unread = unreadForPerson(listed, nowMs);
+			const forAgent = link?.conversation === listed.conversation.id ? link.agentId : undefined;
+			const unread = unreadForPerson(listed, nowMs, forAgent !== undefined);
+			if (unread === 0) continue;
+			if (forAgent !== undefined) {
+				agents += unread;
+				unreadFrom.add(forAgent);
+				teammateQuestions.set(forAgent, (teammateQuestions.get(forAgent) ?? 0) + unread);
+				continue;
+			}
 			if (workspace.personal !== true) {
 				channels += unread;
 				continue;
 			}
 			agents += unread;
-			if (unread === 0) continue;
 			let agentId: string | undefined;
 			for (const party of listed.conversation.parties ?? []) {
 				const principal = people.get(party);
@@ -80,11 +92,19 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 			});
 		}
 	}
-	return { channels, agents, unreadFrom: [...unreadFrom].sort(), ...(personal.size && { personal }) };
+	return {
+		channels, agents, unreadFrom: [...unreadFrom].sort(),
+		...(personal.size && { personal }),
+		...(teammateQuestions.size && { teammateQuestions }),
+	};
 }
 
 /** Whether two counts say the same, for whoever keeps the older object. */
 export function sameTeamUnread(one: TeamUnread, other: TeamUnread): boolean {
+	if (one.teammateQuestions?.size !== other.teammateQuestions?.size) return false;
+	for (const [id, count] of one.teammateQuestions ?? []) {
+		if (count !== other.teammateQuestions?.get(id)) return false;
+	}
 	if (one.personal?.size !== other.personal?.size) return false;
 	for (const [key, entry] of one.personal ?? []) {
 		const next = other.personal?.get(key);

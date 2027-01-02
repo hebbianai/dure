@@ -498,7 +498,8 @@ describe("inviting someone to ask a local agent", () => {
 		const confirm = (label: string) => within(dialog()).getByRole("button", { name: t(label) });
 		await act(async () => fireEvent.click(confirm("team.flows.create.confirm")));
 		expect(actions.create).toHaveBeenCalledWith({
-			name: "Ask Nova through Mina", displayName: "Mina", clientId: expect.any(String),
+			name: t("team.flows.inviteAgent.workspace", { agent: "Nova", owner: "Mina" }),
+			displayName: "Mina", clientId: expect.any(String),
 		});
 		expect(team.createChannel).not.toHaveBeenCalled();
 		await act(async () => view.rerender(seen([])));

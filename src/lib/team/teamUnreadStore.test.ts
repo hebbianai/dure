@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { forgetAgentChannel, rememberAgentChannel } from "@/lib/team/agentChannels";
 import type {
 	TeamClientState,
 	TeamClientStore,
@@ -66,6 +67,29 @@ afterEach(() => {
 });
 
 describe("publishTeamUnread", () => {
+	it("moves mentions between Channels and Work as the owner links or unlinks an agent", async () => {
+		const held = withAnswer(
+			emptyWorkspace({ id: "studio", principal: "mina", manages: true, founded: true }),
+			{ answer: "conversations", items: [{
+				conversation: { id: "room", kind: "channel", name: "design", visibility: "private", lastSeq: 2 },
+				unread: 2, mentions: 1, lastReadSeq: 0,
+			}] },
+			{ read: "conversations", replace: true },
+		);
+		const { store } = storeHolding({ workspaces: new Map([["studio", held]]), read: true });
+		const stop = publishTeamUnread(store);
+		try {
+			expect(useTeamUnread.getState()).toMatchObject({ channels: 1, agents: 0 });
+			await rememberAgentChannel({ organization: "studio", conversation: "room", agentName: "design", agentId: "a" });
+			expect(useTeamUnread.getState()).toMatchObject({ channels: 0, agents: 2, unreadFrom: ["a"] });
+			forgetAgentChannel("studio");
+			expect(useTeamUnread.getState()).toEqual({ channels: 1, agents: 0, unreadFrom: [] });
+		} finally {
+			stop();
+			forgetAgentChannel("studio");
+		}
+	});
+
 	it("publishes a move between local conversations even when the total stays the same", () => {
 		const personal = (id: string, unread: number, lastSeq = 2): TeamClientState => ({
 			workspaces: new Map([["here", withAnswer(

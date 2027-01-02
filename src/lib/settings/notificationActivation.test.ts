@@ -32,6 +32,10 @@ vi.mock("@/lib/ipc/notifications", () => ({
 vi.mock("@/lib/platform/tauriBridge", () => ({ listenWhenReady }));
 const openTeamConversation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/team/openTeamConversation", () => ({ openTeamConversation }));
+const openWorkRow = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/work/openWorkRow", () => ({ openWorkRow }));
+const agentChannel = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/team/agentChannels", () => ({ agentChannel }));
 const openWorkConversation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/work/openWorkConversation", () => ({ openWorkConversation }));
 const openWaitingAgent = vi.hoisted(() => vi.fn((_agentId: string) => false));
@@ -181,6 +185,18 @@ describe("focusNotificationActivation", () => {
 		expect(setFocus).toHaveBeenCalledTimes(1);
 		expect(openTeamConversation).toHaveBeenCalledWith(target);
 		expect(navigateToPanel).not.toHaveBeenCalled();
+	});
+
+	it("opens a linked thread in the local Work row, then falls back to Channels once unlinked", async () => {
+		const target = { kind: "conversation" as const, organization: "studio", conversation: "design", seq: 5, thread: 2 };
+		openTeamConversation.mockReset();
+		agentChannel.mockReturnValueOnce({ agentId: "helper", organization: "studio", conversation: "design" });
+		await focusNotificationActivation({ activationId: "team:2", target });
+		expect(agentChannel).toHaveBeenCalledWith("studio");
+		expect(openWorkRow).toHaveBeenCalledExactlyOnceWith({ key: "local\nhelper" });
+		expect(openTeamConversation).not.toHaveBeenCalled();
+		await focusNotificationActivation({ activationId: "team:3", target });
+		expect(openTeamConversation).toHaveBeenCalledExactlyOnceWith(target);
 	});
 
 	describe("an agent's message kept in its Work conversation (#3105)", () => {

@@ -18,11 +18,15 @@ export function teammateName(name: string): string {
 	return visibleTeammateText(name).replace(/\n/g, " ");
 }
 
-/** Every line belongs to the quote, including blank lines and anything that
- * looks like a new instruction or a command. */
+/** All words from the guest, including their name, stay inside the quote. */
+export function teammateQuote(teammate: string, question: string): string {
+	const name = Array.from(teammateName(teammate)).slice(0, 40).join("");
+	const from = t("work.teammate.from", { name });
+	return `${from}\n${visibleTeammateText(question)}`.replace(/^/gm, "> ");
+}
+
 export function teammateQuestion(teammate: string, question: string): string {
-	const quote = visibleTeammateText(question).replace(/^/gm, "> ");
-	return `${t("work.teammate.prompt", { name: teammateName(teammate) })}\n\n${quote}`;
+	return `${t("work.teammate.prompt")}\n\n${teammateQuote(teammate, question)}`;
 }
 
 /** A hint for the person reading the answer, never a claim that it is safe.

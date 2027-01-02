@@ -172,7 +172,7 @@ function visibleLocalUnread(
 	}
 	if (!marks.size) return team;
 	let agents = team.agents;
-	const senders = new Set<string>();
+	const senders = new Set(team.teammateQuestions?.keys());
 	for (const [key, { unread, lastSeq, agentId }] of team.personal) {
 		const needsPerson = agentId !== undefined && attention.has(agentKey(LOCAL_BACKEND_PROFILE, agentId));
 		if (hiddenAt(marks, needsPerson, [conversationOf(key).conversation, lastSeq])) agents -= unread;

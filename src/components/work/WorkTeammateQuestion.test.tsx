@@ -21,8 +21,8 @@ const question = () => ({
 it("relays only the full plain preview, once the owner has seen and pressed Ask", async () => {
 	const props = question();
 	const { container } = render(<WorkTeammateQuestion {...props} />);
-	const preview = container.querySelector("p")?.textContent;
-	expect(preview).toBe(`${t("work.teammate.prompt", { name: "Kai" })}\n\n> Which **file**?\n> \\u202e[link](https://example.org)`);
+	const preview = `${container.querySelector("p")?.textContent}\n\n${container.querySelector("blockquote")?.textContent?.replace(/^/gm, "> ")}`;
+	expect(preview).toBe(`${t("work.teammate.prompt")}\n\n> ${t("work.teammate.from", { name: "Kai" })}\n> Which **file**?\n> \\u202e[link](https://example.org)`);
 	expect(screen.queryByRole("link")).toBeNull();
 	fireEvent.click(ask());
 	await letItStand();
@@ -78,4 +78,24 @@ it("dismisses without contacting either party", async () => {
 	expect(props.onDismiss).toHaveBeenCalledOnce();
 	expect(props.onAsk).not.toHaveBeenCalled();
 	expect(props.onSend).not.toHaveBeenCalled();
+});
+
+it("requires the owner to choose an agent post explicitly and never sends on selection", () => {
+	const props = { ...question(), asked: true };
+	const post = { id: "p", clientId: "note", author: "agent", conversation: "dm", seq: 2,
+		body: "A note", mentions: [], createdAtMs: 1, replies: 0 };
+	render(<WorkTeammateQuestion {...props} posts={[post]} />);
+	expect(screen.queryByRole("textbox")).toBeNull();
+	fireEvent.click(button(t("work.teammate.choose", { agent: "Pine" })));
+	expect(screen.getByRole("textbox")).toHaveProperty("value", "A note");
+	expect(props.onSend).not.toHaveBeenCalled();
+});
+
+it("reserves a pending decision for the owner and flags a turn covering other messages", () => {
+	const props = question();
+	const { rerender } = render(<WorkTeammateQuestion {...props} blocked />);
+	expect(ask()).toHaveProperty("disabled", true);
+	expect(button(t("work.teammate.myself"))).toHaveProperty("disabled", false);
+	rerender(<WorkTeammateQuestion {...props} asked answer="Together" combined />);
+	expect(screen.getByText(t("work.teammate.combined"))).toBeTruthy();
 });

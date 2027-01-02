@@ -84,7 +84,7 @@ function CreateForm({
 	onCreated,
 }: {
 	agentName?: string;
-	onCreated(organization: OrganizationId, name: string): void;
+	onCreated(organization: OrganizationId, name: string, clientId: string): void;
 }) {
 	const { snapshot, actions } = useTeamFlows();
 	const close = useTeamFlowsView((view) => view.close);
@@ -125,7 +125,7 @@ function CreateForm({
 		sent.current = draft;
 		void run(
 			() => actions.create(draft),
-			({ organization }) => onCreated(organization, name.trim()),
+			({ organization }) => onCreated(organization, name.trim(), draft.clientId),
 		);
 	};
 	const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -189,7 +189,7 @@ function CreateForm({
 			))}
 			<DialogActionFooter
 				onCancel={close}
-				confirmLabel={t("team.flows.create.confirm")}
+				confirmLabel={forAgent ? t("team.flows.invite.make") : t("team.flows.create.confirm")}
 				busyLabel={t("team.flows.confirming")}
 				busy={busy}
 				disabled={!ready || blocked !== undefined}
@@ -231,12 +231,11 @@ function Created({
 
 /** Create a team workspace that this computer's backend hosts. */
 export function TeamCreateDialog({ agent }: { agent?: { agentId: string; agentName: string } }) {
-	const [created, setCreated] = useState<{
-		organization: OrganizationId;
-		name: string;
-	}>();
+	const [created, setCreated] = useState<{ organization: OrganizationId; name: string; clientId: string }>();
 	if (created && agent) return (
-		<TeamInviteDialog organization={created.organization} agent={{ agentId: agent.agentId, agentName: created.name }} />
+		<TeamInviteDialog organization={created.organization} agent={{
+			agentId: agent.agentId, agentName: created.name, organization: created.organization, clientId: created.clientId,
+		}} />
 	);
 	return (
 		<TeamFlowDialog>
@@ -245,7 +244,7 @@ export function TeamCreateDialog({ agent }: { agent?: { agentId: string; agentNa
 			) : (
 				<CreateForm
 					agentName={agent?.agentName}
-					onCreated={(organization, name) => setCreated({ organization, name })}
+					onCreated={(organization, name, clientId) => setCreated({ organization, name, clientId })}
 				/>
 			)}
 		</TeamFlowDialog>

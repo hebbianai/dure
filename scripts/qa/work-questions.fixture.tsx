@@ -183,12 +183,12 @@ const host = createFakeTeamHost([
 				members: ["prn-me", AGENT_PRINCIPAL],
 				messages: [
 					message(1, "prn-me", lang === "ko" ? "노트 앱에 검색 기능을 추가해 주세요." : "Add search to the notes app."),
-					teammate ? message(2, AGENT_PRINCIPAL, "Search now works offline. I checked it with the network turned off.") : suggested
+					teammate ? { ...message(2, AGENT_PRINCIPAL, "Search now works offline. I checked it with the network turned off."), clientId: `reply-${"1".repeat(64)}-1` } : suggested
 						? { ...message(2, AGENT_PRINCIPAL, body), choices }
 						: message(2, AGENT_PRINCIPAL, "I read how notes are stored. Before I start, I need to know a few things."),
 					...(answering ? [
 						{ ...message(3, "prn-me", teammateQuestion("Teammate", guestQuestion)), clientId: "question-org-questions-1-0" },
-						message(4, AGENT_PRINCIPAL, draft),
+						{ ...message(4, AGENT_PRINCIPAL, draft), clientId: `reply-${"2".repeat(64)}-3` },
 					] : []),
 					...(sent ? [{ ...message(3, "prn-me", choices[1]), answers: { seq: 2 }, receipt: "sent" as const }] : []),
 				],

@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openWaitingAgent } from "@/lib/agents/nextUpNavigation";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	NOTIFICATION_ACTIVATION_AVAILABLE_EVENT,
 	type NotificationActivation,
@@ -11,9 +12,12 @@ import {
 } from "@/lib/ipc/notifications";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { resolveNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
+import { agentChannel } from "@/lib/team/agentChannels";
 import { openTeamConversation } from "@/lib/team/openTeamConversation";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { agentKey } from "@/lib/work/conversationList";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
+import { openWorkRow } from "@/lib/work/openWorkRow";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
@@ -55,11 +59,17 @@ async function openPane(
 	return true;
 }
 
-/** A team message: this window shows its conversation. */
+/** A linked question is answered in the local agent's Work conversation.
+ * Re-read the link at the click so a removed link opens Channels as usual. */
 async function openConversation(
 	target: NotificationConversationTarget,
 	window: CurrentWindow,
 ): Promise<boolean> {
+	const link = agentChannel(target.organization);
+	if (link?.conversation === target.conversation) {
+		await openWorkRow({ key: agentKey(LOCAL_BACKEND_PROFILE, link.agentId) });
+		return true;
+	}
 	await bringWindowForward(window);
 	openTeamConversation(target);
 	return true;

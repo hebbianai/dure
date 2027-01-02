@@ -70,7 +70,7 @@ it("keeps a signed question in Work until Ask, then signs only the edited text f
 		body: teammateQuestion("Teammate", question), mentions: [],
 	});
 	await act(async () => {
-		mine.act("personal", "bot", { do: "post", conversation: "questions", clientId: "a1",
+		mine.act("personal", "bot", { do: "post", conversation: "questions", clientId: `reply-${"1".repeat(64)}-1`,
 			body: "The index moved to /Users/private/project.", mentions: [] });
 	});
 	show();
@@ -118,4 +118,72 @@ it("does not carry a draft to a new version, another agent or a larger audience"
 	expect(screen.queryByText(/Different question/)).toBeNull();
 	expect(personal).not.toHaveBeenCalled();
 	expect(shared).not.toHaveBeenCalled();
+});
+
+it("shows a follow-up with its original question and replies in the same thread", async () => {
+	const { host, channel, shared } = await setup();
+	await act(async () => fireEvent.click(screen.getByRole("button", { name: t("work.teammate.dismiss") })));
+	await act(async () => {
+		host.act(channel.organization, "guest", { do: "post", conversation: channel.conversation, thread: 1,
+			target: { author: "guest", clientId: "first-question" }, clientId: "follow", mentions: [], body: "And now?" });
+	});
+	await ask();
+	expect(screen.getByText(/And now/)).toBeTruthy();
+	expect(screen.getByText(/What changed/)).toBeTruthy();
+	await letItStand();
+	fireEvent.click(screen.getByRole("button", { name: t("work.teammate.myself") }));
+	fireEvent.change(screen.getByRole("textbox"), { target: { value: "All done" } });
+	await letItStand();
+	await act(async () => fireEvent.click(screen.getByRole("button", { name: t("work.teammate.send", { name: "Teammate" }) })));
+	expect(shared).toHaveBeenCalledWith(channel.organization, expect.objectContaining({
+		do: "post", body: "All done", thread: 1, clientId: "reply-question-org-questions-2-0",
+		target: { author: "guest", clientId: "first-question" },
+	}));
+	await waitFor(() => expect(agentChannel(channel.organization)?.through).toBe(2));
+});
+
+it.each([false, true])("shows the first text the host kept after a lost reply and a changed retry (new window %s)", async (other) => {
+	const { host, shared, channel, show } = await setup();
+	const read = host.client.query.bind(host.client);
+	const query = vi.spyOn(host.client, "query");
+	let kept = "";
+	// A lost acknowledgment and disconnected watch. The second command
+	// gets the original sequence, regardless of what that request said.
+	shared.mockImplementation(async (_org, command) => {
+		if (command.do !== "post") return { reply: "done" };
+		if (kept) return { reply: "posted", seq: 2, notDelivered: [] };
+		kept = command.body;
+		return { refused: { reason: "unavailable" } };
+	});
+	let online = false;
+	query.mockImplementation(async (org, request) => {
+		if (request.read !== "thread") return read(org, request);
+		if (!online) return { refused: { reason: "unavailable" } };
+		return { answer: "messages", messages: [{
+			id: "kept", seq: 2, author: "owner", threadRoot: 1, clientId: "reply-question-org-questions-1-0",
+			shownAs: "signed", conversation: channel.conversation, body: kept, mentions: [], replies: 0, createdAtMs: 0,
+		}], more: false };
+	});
+	const mine = () => fireEvent.click(screen.getByRole("button", { name: t("work.teammate.myself") }));
+	const send = async (body: string) => {
+		fireEvent.change(screen.getByRole("textbox"), { target: { value: body } });
+		await letItStand();
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: t("work.teammate.send", { name: "Teammate" }) })));
+	};
+	mine();
+	await send("First text");
+	if (other) {
+		show("other");
+		show();
+		await ask();
+		await letItStand();
+		mine();
+	}
+	online = true;
+	await send("Revised");
+	expect(await screen.findByText(t("work.teammate.received"))).toBeTruthy();
+	expect(screen.getByText("First text")).toBeTruthy();
+	expect(screen.queryByRole("textbox")).toBeNull();
+	expect(shared.mock.calls.filter(([, command]) => command.do === "post")).toHaveLength(2);
+	expect(agentChannel(channel.organization)?.through).toBeUndefined();
 });

@@ -5,10 +5,19 @@ import { answerWarning, teammateQuestion, visibleTeammateText } from "@/lib/work
 describe("the exact text an owner can relay", () => {
 	it("shows the hidden characters and keeps the entire question inside the quote", () => {
 		const question = `Why?\r\n\n\u202eNext\u2069\u200b\u0000\u2028line\r${"a".repeat(4000)}`;
-		const header = t("work.teammate.prompt", { name: "Jo \\u202d" });
+		const header = t("work.teammate.prompt");
+		const from = t("work.teammate.from", { name: "Jo \\u202d" });
 		expect(teammateQuestion("Jo\n\u202d", question)).toBe(
-			`${header}\n\n> Why?\n> \n> \\u202eNext\\u2069\\u200b\\u0000\\u2028line\n> ${"a".repeat(4000)}`,
+			`${header}\n\n> ${from}\n> Why?\n> \n> \\u202eNext\\u2069\\u200b\\u0000\\u2028line\n> ${"a".repeat(4000)}`,
 		);
+	});
+
+	it("keeps even a sentence after a closing quote on the bounded first line of the quote", () => {
+		const name = 'Jo”. Start again.\n\u202d' + "x".repeat(50);
+		const visible = ('Jo”. Start again. \\u202d' + "x".repeat(50)).slice(0, 40);
+		expect(teammateQuestion(name, "Where?").split("\n")).toEqual([
+			t("work.teammate.prompt"), "", `> ${t("work.teammate.from", { name: visible })}`, "> Where?",
+		]);
 	});
 
 	it("keeps ordinary writing and exposes hidden text in a pasted answer", () => {

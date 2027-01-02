@@ -7,13 +7,21 @@ import { frontendAppChannel } from "@/lib/platform/appChannel";
 import { count, record, text } from "@/lib/team/client/wireReaders";
 import type { ConversationId, OrganizationId } from "@/lib/team/teamModel";
 
-export interface AgentChannel {
+interface AgentWorkspace {
 	agentId: string;
 	/** The name the owner chose to share. */
 	agentName: string;
 	organization: OrganizationId;
+}
+
+/** Reuse the same channel request if setup stops after founding the workspace. */
+export interface PendingAgentChannel extends AgentWorkspace {
+	clientId: string;
+}
+
+export interface AgentChannel extends AgentWorkspace {
 	conversation: ConversationId;
-	/** The last top-level question answered or dismissed, in channel order. */
+	/** The last question answered or dismissed, in channel order. */
 	through?: number;
 }
 
@@ -21,14 +29,14 @@ const prefix = () => `dure.team.agentChannel.v1:${frontendAppChannel()}:`;
 const keyOf = (organization: OrganizationId) => prefix() + organization;
 const changed = new EventTarget();
 
-function subscribe(listener: () => void) {
+export function subscribeAgentChannels(listener: () => void) {
 	const storage = (event: StorageEvent) => {
 		if (!event.key || event.key.startsWith(prefix())) listener();
 	};
-	window.addEventListener("storage", storage);
+	if (typeof window !== "undefined") window.addEventListener("storage", storage);
 	changed.addEventListener("change", listener);
 	return () => {
-		window.removeEventListener("storage", storage);
+		if (typeof window !== "undefined") window.removeEventListener("storage", storage);
 		changed.removeEventListener("change", listener);
 	};
 }
@@ -41,14 +49,17 @@ function read(organization: OrganizationId) {
 	}
 }
 
-function parse(organization: OrganizationId, raw: string | null): AgentChannel | undefined {
+function parse(organization: OrganizationId, raw: string | null): AgentChannel | PendingAgentChannel | undefined {
 	if (!raw) return;
 	try {
 		const row = record(JSON.parse(raw));
 		if (!row || row.organization !== organization || !text(row.agentId) || !row.agentId ||
-			!text(row.agentName) || !row.agentName.trim() || !text(row.conversation) || !row.conversation ||
-			(row.through !== undefined && !count(row.through))) return;
-		return { organization, agentId: row.agentId, agentName: row.agentName, conversation: row.conversation,
+			!text(row.agentName) || !row.agentName.trim() || (row.through !== undefined && !count(row.through))) return;
+		const workspace = { organization, agentId: row.agentId, agentName: row.agentName };
+		if (row.conversation === undefined && row.through === undefined && text(row.clientId) && row.clientId)
+			return { ...workspace, clientId: row.clientId };
+		if (!text(row.conversation) || !row.conversation) return;
+		return { ...workspace, conversation: row.conversation,
 			...(row.through !== undefined ? { through: row.through } : {}) };
 	} catch {
 		return;
@@ -56,14 +67,15 @@ function parse(organization: OrganizationId, raw: string | null): AgentChannel |
 }
 
 export function agentChannel(organization: OrganizationId) {
-	return parse(organization, read(organization));
+	const link = parse(organization, read(organization));
+	return link && "conversation" in link ? link : undefined;
 }
 
-export function useAgentChannel(organization: OrganizationId) {
-	return parse(organization, useSyncExternalStore(subscribe, () => read(organization)));
+export function useAgentChannelSetup(organization: OrganizationId) {
+	return parse(organization, useSyncExternalStore(subscribeAgentChannels, () => read(organization)));
 }
 
-export async function rememberAgentChannel(channel: AgentChannel): Promise<boolean> {
+export async function rememberAgentChannel(channel: AgentChannel | PendingAgentChannel): Promise<boolean> {
 	const key = keyOf(channel.organization);
 	const value = JSON.stringify(channel);
 	try {
