@@ -17,7 +17,7 @@ fn refused(why: &'static str) -> Refusal {
 enum AnswerContext {
     None,
     PlainReply,
-    Question(QuotedQuestion),
+    Question(Box<QuotedQuestion>),
 }
 
 impl Draft<'_> {
@@ -213,7 +213,7 @@ impl Host<'_> {
         if ask.state != AskState::Answered || ask.settled_by != Some(message.seq) {
             return Err(refused("question_changed"));
         }
-        Ok(AnswerContext::Question(QuotedQuestion {
+        Ok(AnswerContext::Question(Box::new(QuotedQuestion {
             body: asked.body,
             permission: ask.question.permission,
             asked_by_agent: self.facts.agent_home(&asked.author).map(|(_, agent)| agent),
@@ -223,7 +223,7 @@ impl Host<'_> {
             settled_at_ms: ask.settled_at_ms,
             response: ask.question.response.clone(),
             answer: answers.value.clone(),
-        }))
+        })))
     }
 
     /// Resolves a quote reference to the live person-authored message it names
@@ -263,7 +263,7 @@ impl Host<'_> {
         let answer_context = self.inspect_answer_context(&quote.conversation, &message)?;
         let is_reply = matches!(answer_context, AnswerContext::PlainReply);
         let question = match answer_context {
-            AnswerContext::Question(question) => Some(question),
+            AnswerContext::Question(question) => Some(*question),
             AnswerContext::None | AnswerContext::PlainReply => None,
         };
 
