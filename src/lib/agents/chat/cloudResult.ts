@@ -7,6 +7,7 @@ import type {
 	AgentTimelineItemBodyV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationTypes";
+import { sentences, t } from "@/lib/i18n";
 
 /** dure_app::AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1 */
 const CLOUD_RESULT_EVIDENCE_KIND = "cloud_result";
@@ -117,6 +118,33 @@ export interface CloudResult {
 	/** Whether the project's branch holds the changes. */
 	readonly here: boolean;
 	readonly copy: (typeof COPY)[CloudResultState];
+	readonly warning?: string;
+}
+
+const ADDRESS_AUDIENCE = {
+	public: "agents.chat.cloudAddress.public",
+	internal: "agents.chat.cloudAddress.internal",
+	unknown: "agents.chat.cloudAddress.unknown",
+} as const;
+
+function addressWarning(value: unknown): string | undefined {
+	if (!value || typeof value !== "object") return;
+	const { repository, count, commits } = value as Record<string, unknown>;
+	const audience = repositoryOf(repository);
+	if (
+		audience === "private" ||
+		typeof count !== "number" || !Number.isSafeInteger(count) ||
+		!Array.isArray(commits) || !commits.length || commits.length > Math.min(count, 20) ||
+		!commits.every((id) => typeof id === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id))
+	) return;
+	// Three show which commits it is about. The agent that started the task has them all.
+	const named = commits.slice(0, 3);
+	const ids = named.map((id) => id.slice(0, 8)).join(", ") + (count > named.length ? ", …" : "");
+	return sentences([
+		t(count === 1 ? "agents.chat.cloudAddress.one" : "agents.chat.cloudAddress.many", { count, ids }),
+		t(ADDRESS_AUDIENCE[audience]),
+		t("agents.chat.cloudAddress.recovery"),
+	]);
 }
 
 /** The result `body` holds; undefined for any other body, and for a state
@@ -124,7 +152,12 @@ export interface CloudResult {
 export function readCloudResult(body: AgentTimelineItemBodyV1): CloudResult | undefined {
 	const value = branchEvidence(body, CLOUD_RESULT_EVIDENCE_KIND);
 	if (!value || !isState(value.state)) return undefined;
-	return { branch: value.branch, here: value.state === "here", copy: COPY[value.state] };
+	return {
+		branch: value.branch,
+		here: value.state === "here",
+		copy: COPY[value.state],
+		warning: addressWarning(value.addressWarning),
+	};
 }
 
 /** Whether `body` says where a turn's changes are, which stands below it. */

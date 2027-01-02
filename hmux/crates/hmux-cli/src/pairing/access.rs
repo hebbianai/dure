@@ -84,6 +84,17 @@ fn access<'a>(
 pub(super) fn list(args: ListArgs) -> CommandResult {
     let hosts = inventory::load_configured_hosts(&args.path()?)?;
     let registry = DeviceRegistry::load(DeviceRegistry::default_path()?)?;
+    // A first code has no device row yet. Only Hmux knows which fields make
+    // up a destination, and the desktop needs no SSH credential or key path.
+    let inventory = hosts
+        .iter()
+        .map(|host| {
+            serde_json::json!({
+                "id": host.id, "name": host.name, "host": host.host, "port": host.port,
+                "user": host.user, "destinationSha256": host.destination_sha256(),
+            })
+        })
+        .collect::<Vec<_>>();
     let devices = registry
         .devices()
         .iter()
@@ -98,7 +109,7 @@ pub(super) fn list(args: ListArgs) -> CommandResult {
         .collect::<Vec<_>>();
     cli_println!(
         "{}",
-        serde_json::json!({"schemaVersion": 1, "devices": devices})
+        serde_json::json!({"schemaVersion": 1, "devices": devices, "inventory": inventory})
     )?;
     Ok(())
 }
@@ -127,10 +138,11 @@ pub(super) fn change(args: ChangeArgs) -> CommandResult {
 }
 
 fn change_access(args: ChangeArgs) -> Result<Outcome, CliError> {
-    let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
-    let hosts = inventory::load_configured_hosts(&args.list.path()?)?;
+    let registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
+    let path = args.list.path()?;
+    let hosts = inventory::load_configured_hosts(&path)?;
     let host = inventory::selected_host(&hosts, &args.host_id);
-    if let Some(expected) = args.destination_sha256
+    if let Some(expected) = args.destination_sha256.as_deref()
         && !host
             .as_ref()
             .is_ok_and(|host| host.destination_sha256() == expected)
@@ -148,16 +160,23 @@ fn change_access(args: ChangeArgs) -> Result<Outcome, CliError> {
     let home =
         dirs::home_dir().ok_or_else(|| CliError("Could not locate the home directory".into()))?;
     let installer = SshExecInstaller::new(home, args.remote_hmux, None);
-    set(&mut registry, host, &hosts, &entry, args.set, &installer)
+    let checked = args
+        .destination_sha256
+        .filter(|_| matches!(args.set, Switch::On))
+        .map(|digest| (path, digest));
+    set(
+        registry, host, &hosts, &entry, args.set, &installer, checked,
+    )
 }
 
 fn set(
-    registry: &mut DeviceRegistryLease,
+    registry: DeviceRegistryLease,
     host: &InventoryHost,
     inventory: &[InventoryHost],
     entry: &str,
     switch: Switch,
     installer: &SshExecInstaller,
+    checked: Option<(PathBuf, String)>,
 ) -> Result<Outcome, CliError> {
     let (_, key) = authorized_keys::fields(entry.as_bytes())
         .ok_or_else(|| CliError("Missing paired public key".into()))?;
@@ -203,8 +222,36 @@ fn set(
         replace_only: false,
         recorded_options: registry.recorded_options(entry),
     };
+    // An offline destination must not hold up the rest of a code's grants.
+    // Connect without a lease, then revalidate under the lease while SSH
+    // still withholds stdin. Keep it through the receipt as usual.
+    let (mut lease, check) = match checked {
+        Some((path, digest)) => (None, Some((registry.release(), path, digest))),
+        None => (Some(registry), None),
+    };
+    let mut moved = false;
     let mut may_have_sent = false;
     let receipt = installer.remote(host, mutation, &request, None, &mut |observed| {
+        if let Some((before, path, digest)) = &check
+            && lease.is_none()
+        {
+            let current = DeviceRegistry::default_path()
+                .and_then(|path| DeviceRegistry::acquire(path, None))
+                .map_err(|e| e.0)?;
+            let hosts = inventory::load_configured_hosts(path).map_err(|e| e.0)?;
+            if !inventory::selected_host(&hosts, &host.id)
+                .is_ok_and(|h| h.destination_sha256() == *digest)
+            {
+                moved = true;
+                return Err("The destination changed".into());
+            }
+            if !pairings(before, key).eq(pairings(&current, key))
+                || before.phone_host(key, host, inventory) != current.phone_host(key, host, &hosts)
+            {
+                return Err("The pairing changed while connecting".into());
+            }
+            lease = Some(current);
+        }
         if matches!(switch, Switch::On) {
             if pin.as_deref().is_some_and(|expected| expected != observed) {
                 return Err("The server's host key changed".into());
@@ -213,17 +260,26 @@ fn set(
             // Losing the receipt cannot create an unrecorded installation.
             record.host_key_fingerprint = Some(observed.to_owned());
             record.failure = Some("Installation has not been confirmed".into());
-            registry.set_access(key, host, &record).map_err(|e| e.0)?;
+            lease
+                .as_mut()
+                .ok_or("Missing pairing lease")?
+                .set_access(key, host, &record)
+                .map_err(|e| e.0)?;
         }
         may_have_sent = true;
         Ok(())
     });
+    if moved {
+        return Ok(Outcome::DestinationChanged);
+    }
     let receipt = match receipt {
         Ok(Some(receipt)) => receipt,
         Ok(None) => return Ok(Outcome::UpdateRequired),
         Err(RemoteError::IdentityChanged(_)) => return Ok(Outcome::IdentityChanged),
         Err(RemoteError::Other(error)) => {
-            eprintln!("{error}");
+            if check.is_none() {
+                eprintln!("{error}");
+            }
             return Ok(if matches!(switch, Switch::On) && !may_have_sent {
                 Outcome::NotSent
             } else {
@@ -231,6 +287,7 @@ fn set(
             });
         }
     };
+    let mut registry = lease.ok_or_else(|| CliError("Missing pairing lease".into()))?;
     if matches!(switch, Switch::On) || receipt.unmanaged == Some(true) {
         record.installed = true;
         record.failure = (receipt.unmanaged == Some(true)).then(|| UNMANAGED.to_owned());
@@ -257,4 +314,23 @@ fn set(
     } else {
         Outcome::Removed
     })
+}
+
+// Pairing order selects the rights to grant. Another server's receipt may
+// have arrived during the handshake without changing any of these facts.
+fn pairings<'a>(
+    registry: &'a DeviceRegistry,
+    key: authorized_keys::Key<'_>,
+) -> impl Iterator<Item = (&'a str, u64, &'a str)> {
+    registry
+        .devices()
+        .iter()
+        .filter(move |d| d.key() == Some(key))
+        .map(|d| {
+            (
+                d.device_id.as_str(),
+                d.paired_at_unix_ms,
+                d.authorized_keys_entry.as_str(),
+            )
+        })
 }

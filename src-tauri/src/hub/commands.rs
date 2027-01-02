@@ -86,6 +86,7 @@ pub struct HubState {
     pub(super) host_turns: super::host_hub::HostTurns,
     /// The removed phones this run could not write down.
     unwritten: removed_phones::Unwritten,
+    pub(super) servers: super::phone_servers::Work,
     started: removed_phones::Started,
 }
 
@@ -103,6 +104,7 @@ pub(super) fn hub_root<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<P
 #[tauri::command]
 pub fn hub_resume(app: tauri::AppHandle) -> Result<(), String> {
     host::task(&app)?.decide();
+    super::phone_servers::changed(&app);
     Ok(())
 }
 
@@ -180,9 +182,15 @@ async fn team_space_of<F: std::future::Future<Output = usize>>(
 #[tauri::command]
 pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<ListedPhone>, String> {
     let drawn = DrawnPhones::new(&hub_root(&app)?);
-    let devices = host::task(&app)?
-        .inside(move |route| async move { phones::devices(&phones::AppHubs(&app), route).await })
+    let asked = app.clone();
+    let mut devices = host::task(&app)?
+        .inside(move |route| async move { phones::devices(&phones::AppHubs(&asked), route).await })
         .await?;
+    let state = app.state::<HubState>();
+    state.servers.look_again();
+    for device in &mut devices {
+        device.servers.refused |= state.servers.conflict(&device.device_id);
+    }
     Ok(drawn.listed(devices))
 }
 
@@ -202,6 +210,7 @@ pub async fn hub_device_revoke(
     let phone = RemovedPhone::new(&device_id, label, servers);
     let cut = cut_off(&app, &device_id);
     let state = app.state::<HubState>();
+    state.servers.cancel(Some(&device_id));
     let answer = removed_phones::remove(&removed_phones(&app, &state), phone, cut).await;
     tell_removals(&app);
     if invited && answer.is_ok() {
@@ -243,6 +252,7 @@ pub async fn hub_removal_stop(app: tauri::AppHandle, device_id: String) -> Resul
     let removed = removed_phones(&app, &state);
     let invites = phones::AppInvites(app.clone());
     let answer = removed_phones::stop(&invites, &removed, &device_id).await;
+    super::phone_servers::changed(&app);
     tell_removals(&app);
     // An acknowledged warning leaves the last look to do.
     if answer.is_ok() {
@@ -263,7 +273,7 @@ fn tell_removals(app: &tauri::AppHandle) {
     }
 }
 
-fn removed_phones<'a>(app: &tauri::AppHandle, state: &'a HubState) -> RemovedPhones<'a> {
+pub(super) fn removed_phones<'a>(app: &tauri::AppHandle, state: &'a HubState) -> RemovedPhones<'a> {
     RemovedPhones::new(hub_root(app), &state.unwritten).in_run_of(state.started.age())
 }
 
@@ -284,12 +294,13 @@ async fn try_to_remove(app: &tauri::AppHandle, device_id: &str, asks: Asks) -> T
     let cut = cut_off(app, device_id);
     let computer = super::host_commands::own_certificate(app);
     let tried = removed_phones::attempt(&hubs, &removed, device_id, asks, cut, computer).await;
+    super::phone_servers::changed(app);
     tell_removals(app);
     tried
 }
 
 /// Ask for `device_id` until nothing is left to do.
-async fn go_on_removing(app: tauri::AppHandle, device_id: String) {
+pub(super) async fn go_on_removing(app: tauri::AppHandle, device_id: String) {
     let tried = try_to_remove(&app, &device_id, Asks::TheApp).await;
     removed_phones::until_done(
         tried,
@@ -343,6 +354,7 @@ pub async fn hub_pairing_offer(
     ssh_host_ids: Vec<String>,
     invite_ssh: Option<bool>,
 ) -> Result<PairingOffer, String> {
+    app.state::<HubState>().servers.cancel(None);
     let request = phones::PairingRequest {
         device_label,
         advertised_address,
@@ -399,6 +411,7 @@ fn take_back_later(app: tauri::AppHandle, device_id: String, wait: std::time::Du
 pub fn stop_open_invites(app: &tauri::AppHandle) {
     let invite = app.state::<crate::mobile_pairing::PairingProcess>();
     let state = app.state::<HubState>();
+    state.servers.cancel(None);
     let codes = phones::open_codes(app).and_then(|codes| codes.all());
     let codes = codes.unwrap_or_default().into_iter();
     for device_id in codes.chain(removed_phones(app, &state).ids()) {
@@ -413,12 +426,22 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
     match phones::open_codes(app).and_then(|codes| codes.left_open(super::open_codes::now_ms())) {
         Ok(left) => {
             for (device_id, wait) in left {
+                let state = app.state::<HubState>();
+                if state.servers.enabled()
+                    && phones::open_codes(app)
+                        .and_then(|c| c.has_invite(&device_id))
+                        .ok()
+                        != Some(Some(false))
+                {
+                    state.servers.recovering(&device_id, true);
+                }
                 take_back_later(app.clone(), device_id, wait);
             }
         }
         Err(error) => eprintln!("[hub] {error}"),
     }
     let state = app.state::<HubState>();
+    tauri::async_runtime::spawn(super::phone_servers::watch(app.clone()));
     for device_id in removed_phones(app, &state).ids() {
         tauri::async_runtime::spawn(go_on_removing(app.clone(), device_id));
     }
@@ -447,6 +470,7 @@ fn stop_invite_after_withdrawal(outcome: &Result<Withdrawal, String>) -> bool {
 }
 
 async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdrawal, String> {
+    app.state::<HubState>().servers.cancel(Some(device_id));
     // The timer and the closing window can overlap. Read before asking the
     // hub, while the other withdrawal cannot yet have settled this answer.
     let invited = phones::open_codes(app)
@@ -460,6 +484,18 @@ async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdr
         .await?;
     let left = {
         let state = app.state::<HubState>();
+        state.servers.recovering(device_id, false);
+        super::phone_servers::changed(app);
+        // If this process dies while the invitation is installing, its
+        // successor must still wait INVITED_FOR before asking for a key.
+        if state.servers.enabled()
+            && outcome == Withdrawal::Redeemed
+            && app
+                .state::<crate::mobile_pairing::PairingProcess>()
+                .runs_for(device_id)
+        {
+            return Ok(outcome);
+        }
         let invites = phones::AppInvites(app.clone());
         removed_phones::settle_code(
             &invites,

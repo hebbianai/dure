@@ -289,13 +289,20 @@ impl CodexCloud {
         let branch = cloud::result_branch(binding);
         // The thread remembers what its first message says for every later one.
         let (input, added) = if binding.provider_conversation_ref.is_none() {
-            let repository = cloud::repository::read(&self.cwd, &self.forge).await;
+            let repository =
+                cloud::repository::read(&self.cwd, &self.forge, cloud::repository::Purpose::Launch)
+                    .await;
             let home = self.profiles.dure_home();
             let allowed = repository.name.as_ref().is_some_and(|name| {
                 repository.seen_by != AgentCloudRepositoryV1::Private
                     && dure_provider_profile::cloud_push_allowed(home, name, repository.seen_by)
             });
-            let asked = cloud::push_request::push_request(&branch, &repository, allowed);
+            let asked = cloud::push_request::push_request(
+                &branch,
+                &repository,
+                allowed,
+                &binding.provider_id,
+            );
             let request = result::request(&branch, &asked);
             (
                 format!("{}\n\n{request}", inputs.join("\n\n")),
@@ -632,6 +639,7 @@ pub(super) async fn close_interrupted(
             branch: branch.clone(),
             commit: commit.to_owned(),
             state: AgentCloudResultStateV1::NotFetched,
+            address_warning: None,
         }
         .into_body()
     });
@@ -856,12 +864,14 @@ impl Turn {
 
     /// Whoever hears that the turn ended finds its branch in the project.
     async fn bring_result(&self, commit: String) -> Result<(), CommandError> {
-        let brought = cloud::bring_result(&self.cwd, &self.branch, &commit);
+        let brought =
+            cloud::bring_result(&self.cwd, &self.branch, &commit, &self.forge, &self.journal);
         let result = self.unless_hurried(brought).await;
         let result = result.unwrap_or_else(|| AgentCloudResultV1 {
             branch: self.branch.clone(),
             commit: commit.clone(),
             state: AgentCloudResultStateV1::NotFetched,
+            address_warning: None,
         });
         self.append([result.into_body()]).await
     }
@@ -869,7 +879,11 @@ impl Turn {
     /// Who sees the repository is read again: it may have changed since the
     /// first message.
     async fn say_waiting(&self) -> Result<(), CommandError> {
-        let read = cloud::repository::read(&self.cwd, &self.forge);
+        let read = cloud::repository::read(
+            &self.cwd,
+            &self.forge,
+            cloud::repository::Purpose::Visibility,
+        );
         let (repository, name) = match self.unless_hurried(read).await {
             Some(found) => (found.seen_by, found.name),
             None => (AgentCloudRepositoryV1::Unknown, None),

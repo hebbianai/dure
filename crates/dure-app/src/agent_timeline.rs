@@ -427,8 +427,8 @@ pub use queued_batch_message::{
 mod cloud_result;
 pub use cloud_result::{
     AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1, AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1,
-    AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1, AgentCloudChangesWaitingV1, AgentCloudPushRequestV1,
-    AgentCloudRepositoryV1, AgentCloudResultStateV1, AgentCloudResultV1,
+    AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1, AgentCloudAddressWarningV1, AgentCloudChangesWaitingV1,
+    AgentCloudPushRequestV1, AgentCloudRepositoryV1, AgentCloudResultStateV1, AgentCloudResultV1,
 };
 
 mod conversation_summary;

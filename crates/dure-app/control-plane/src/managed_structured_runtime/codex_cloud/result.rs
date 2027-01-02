@@ -51,6 +51,7 @@ fn an_answer_names_one_full_commit_on_its_own_branch() {
     let repository = Repository {
         name: None,
         seen_by: dure_app::AgentCloudRepositoryV1::Unknown,
+        account: None,
     };
     let (branch, commit) = ("codex/dure-1", "0123456789".repeat(4));
     let said = line(branch, &commit);
@@ -60,13 +61,9 @@ fn an_answer_names_one_full_commit_on_its_own_branch() {
     );
     assert_eq!(named_commit(&said, "codex/dure-2"), None);
     assert_eq!(named_commit(&line(branch, "0123456"), branch), None);
-    assert_eq!(
-        named_commit(
-            &request(branch, &push_request(branch, &repository, false)),
-            branch
-        ),
-        None
-    );
+    let codex = dure_app::ProviderIdV1::new("codex").unwrap();
+    let prompt = request(branch, &push_request(branch, &repository, false, &codex));
+    assert_eq!(named_commit(&prompt, branch), None);
     assert_eq!(named_commit("Nothing to change.", branch), None);
     assert!(says_unpushed("Fixed it.\n\n**Changes not pushed.**\n"));
     assert!(!says_unpushed("Changes not pushed.\n\nThen I pushed them."));

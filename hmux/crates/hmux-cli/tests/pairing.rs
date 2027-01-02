@@ -1206,6 +1206,9 @@ fn a_recorded_key_known_hosts_no_longer_holds_is_listed_and_left_to_remove_by_ha
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     let hosts = listed["devices"][0]["hosts"].as_array().unwrap();
     let by_id = |id: &str| hosts.iter().find(|host| host["id"] == id).unwrap();
+    assert_eq!(by_id("build")["pending"], false);
+    assert_eq!(by_id("build")["failed"], false);
+    assert_eq!(by_id("archive")["failed"], true);
     assert_eq!(
         by_id("build")["key_unchecked"],
         unchecked.as_str(),

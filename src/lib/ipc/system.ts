@@ -398,7 +398,7 @@ export interface PhoneAccess {
 
 export type AccessOutcome =
 	| "added" | "removed" | "connectionsPending" | "unmanaged" | "updateRequired" | "unreachable"
-	| "identityChanged" | "notSent";
+	| "identityChanged" | "destinationChanged" | "notSent";
 
 export const mobilePairingAccess = () => invoke<PhoneAccess[]>("mobile_pairing_access");
 export const mobilePairingSetAccess = (deviceId: string, hostId: string, enabled: boolean) =>

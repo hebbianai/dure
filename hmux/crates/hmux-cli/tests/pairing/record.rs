@@ -383,11 +383,20 @@ fn concurrent_keys_for_one_id_leave_the_winner_on_record() {
 #[test]
 fn set_access_checks_only_the_selected_destination_before_contacting_ssh() {
     let f = Fixture::remote_only();
+    let inventory_before_pairing = f.access();
     f.pair_phone("phone", &[]);
     let before = read(&f.devices());
     let digest = format!(
         "{:x}",
         Sha256::digest(br#"["build.example",22,"kattpish",null,null]"#)
+    );
+    assert_eq!(
+        inventory_before_pairing["inventory"][0]["destinationSha256"],
+        digest
+    );
+    assert_eq!(
+        f.access()["inventory"],
+        inventory_before_pairing["inventory"]
     );
     let grant = |digest: &str| {
         f.command()
@@ -447,4 +456,49 @@ fn set_access_checks_only_the_selected_destination_before_contacting_ssh() {
     std::fs::write(f.inventory(), changed.to_string()).unwrap();
     assert_eq!(report(grant(&digest))["outcome"], "added");
     assert_eq!(f.switch("build", "off", "FAKE_OK"), "removed");
+}
+
+// Called by the SSH stand-in while it is still connecting. It must be
+// possible for another process to take the lease and remove this pairing.
+#[test]
+fn a_checked_grant_does_not_lock_other_servers_out_while_connecting() {
+    if let Some(path) = std::env::var_os("PAIRING_TEST_RETIRE") {
+        let path = PathBuf::from(path);
+        let lock = std::fs::File::open(path.with_extension("json.lock")).unwrap();
+        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+        let mut list: Value = serde_json::from_slice(&read(&path)).unwrap();
+        list["devices"] = json!([]);
+        std::fs::write(path, list.to_string()).unwrap();
+        return;
+    }
+
+    let f = Fixture::remote_only();
+    f.pair_phone("phone", &[]);
+    let digest = f.access()["inventory"][0]["destinationSha256"].clone();
+    let ssh = f.path("ssh-stub.sh");
+    let script = std::fs::read_to_string(&ssh).unwrap().replace(
+        "if [ \"$1\" = \"-G\" ]; then",
+        r#"if [ "$1" = "-G" ]; then
+  "$PAIRING_TEST_BINARY" --exact record::a_checked_grant_does_not_lock_other_servers_out_while_connecting >/dev/null || exit 1"#,
+    );
+    write_fixture_executable(&ssh, &script);
+    let grant = f
+        .command()
+        .env("PAIRING_TEST_BINARY", std::env::current_exe().unwrap())
+        .env("PAIRING_TEST_RETIRE", f.devices())
+        .args([
+            "pair",
+            "set-access",
+            "--json",
+            "--device-id=phone",
+            "--host-id=build",
+            "--set=on",
+            "--destination-sha256",
+            digest.as_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(report(grant)["outcome"], "notSent");
+    assert_eq!(f.access()["devices"], json!([]));
+    assert!(!f.remote_authorized_keys().exists());
 }

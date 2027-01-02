@@ -644,7 +644,7 @@ mod tests {
     /// relay link in `relay`.
     fn host_at(home: &str, host_hub: bool, relay: Value) -> Value {
         let mut answer = host_status(Some(host_hub));
-        answer["features"] = json!(["host.v1", HOST_HUB, HELD_MUTES]);
+        answer["features"] = json!(["host.v1", HOST_HUB, HELD_MUTES, "server_key.v1"]);
         answer["home"] = json!(home);
         answer["relay"] = relay;
         answer
@@ -793,6 +793,7 @@ mod tests {
             (Some("relay.kept:8787"), Some("server-9")),
             "the relay the Host registered with"
         );
+        assert!(!read.server_key_v1);
         assert_eq!(read.direct_pairing_payload, None);
         assert_eq!(read.host.machine, Some(account().machine));
         assert_eq!(read.host.drawn_by, pairing().drawn_by);

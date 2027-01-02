@@ -413,11 +413,20 @@ impl ClaudeCloud {
                     .await
                     .map_err(CommandError::never_sent)?;
                 let watch = Watch::start(repository.clone());
-                let repository =
-                    destination::repository::named(&monitor.cwd, &monitor.forge, repository).await;
+                let repository = destination::repository::named(
+                    &monitor.cwd,
+                    &monitor.forge,
+                    repository,
+                    destination::repository::Purpose::Launch,
+                )
+                .await;
                 // The person's lasting yes was given for Codex Cloud alone.
-                let asked =
-                    destination::push_request::push_request(&monitor.branch, &repository, false);
+                let asked = destination::push_request::push_request(
+                    &monitor.branch,
+                    &repository,
+                    false,
+                    &binding.provider_id,
+                );
                 let prompt = format!("{} {PUSH_ONCE}\n\n{}", asked.text, intent.input);
                 let id = match cli::launch(command, &prompt).await {
                     Err(error) if error.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE => {

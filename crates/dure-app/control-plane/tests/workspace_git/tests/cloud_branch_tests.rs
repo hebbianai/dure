@@ -3,6 +3,20 @@ use dure_app::AgentCloudResultStateV1 as State;
 
 const BRANCH: &str = "codex/dure-sample";
 
+mod addresses;
+
+async fn bring_branch(root: &Path, branch: &str, commit: &str) -> State {
+    super::bring_branch(
+        root,
+        branch,
+        commit,
+        dure_app::AgentCloudRepositoryV1::Private,
+        Default::default(),
+    )
+    .await
+    .state
+}
+
 async fn git(root: &Path, arguments: &[&str]) -> String {
     let output = git_output(root, arguments, None).await.unwrap();
     assert!(output.status.success(), "{arguments:?}");
