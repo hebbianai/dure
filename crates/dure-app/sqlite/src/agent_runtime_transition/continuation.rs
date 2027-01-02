@@ -225,11 +225,19 @@ async fn end_wake(
         None,
     )
     .await?;
+    retire_wake(connection, &parked, &receipt.operation_id).await?;
+    Ok(true)
+}
+
+pub(super) async fn retire_wake(
+    connection: &mut SqliteConnection,
+    parked: &AgentRuntimeTransitionRecordV1,
+    successor: &OperationIdV1,
+) -> Result<(), DomainStoreErrorV1> {
     let mut retired = parked.clone();
     retired.state = AgentRuntimeTransitionStateV1::Superseded;
-    retired.superseded_by_operation_id = Some(receipt.operation_id.clone());
+    retired.superseded_by_operation_id = Some(successor.clone());
     retired.journal_revision += 1;
     retired.validate()?;
-    update_transition(connection, &parked, &retired).await?;
-    Ok(true)
+    update_transition(connection, parked, &retired).await
 }

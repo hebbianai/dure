@@ -144,6 +144,7 @@ async fn managed_create_pending_is_not_collapsed_into_a_terminal_rejection() {
         root.path(),
         &files,
         &journal,
+        false,
     )
     .await
     .unwrap();
@@ -174,6 +175,7 @@ async fn managed_create_pending_is_not_collapsed_into_a_terminal_rejection() {
             root.path(),
             &files,
             &effective,
+            false,
         )
         .await
         .unwrap(),

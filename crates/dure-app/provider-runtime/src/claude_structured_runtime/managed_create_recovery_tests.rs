@@ -1,6 +1,5 @@
 #[cfg(unix)]
 use crate::fixture_executable::write_fixture_executable;
-use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::fs;
 use std::path::Path;
@@ -30,19 +29,18 @@ use hmux_host::local_discovery::DiscoveryRoot;
 use serde::Serialize;
 
 use super::*;
-use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
 #[cfg(unix)]
 use crate::claude_sdk_host_client::{
     ClaudeDch1HostIdentity, ClaudeDch1ProviderRetirementAuthority,
     ClaudeDch1ProviderRetirementPhase,
 };
-use crate::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
 #[cfg(unix)]
 use crate::managed_create_recovery_test_support::{
     publish_completed_successor, publish_managed_create_successor_edge,
     successor_session_in_source_shard,
 };
 
+#[cfg(unix)]
 fn owner_directory(path: &Path) {
     dure_private_files::create_private_directory(path).unwrap();
 }
@@ -68,61 +66,19 @@ fn fake_runtime(root: &Path) -> PathBuf {
 }
 
 async fn manager(root: &Path, runtime: &Path) -> ClaudeStructuredRuntimeManager<SqliteDomainStore> {
-    let discovery_root = root.join("discovery");
-    let host_state_root = root.join("host-state");
-    let host_runtime_root = root.join("host-runtime");
-    let runtime_state_root = root.join("runtime-state");
-    let credential_root = root.join("credentials");
-    for directory in [
-        &discovery_root,
-        &host_state_root,
-        &host_runtime_root,
-        &runtime_state_root,
-        &credential_root,
-    ] {
-        owner_directory(directory);
-    }
     let store = Arc::new(
         SqliteDomainStore::open(root.join("domain.sqlite3"))
             .await
             .unwrap(),
     );
     let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
-    let executable = crate::fixture_programs::never_started(root);
-    let host = Arc::new(
-        ClaudeConversationHost::new(
-            ClaudeSdkHostSupervisorConfiguration::new(
-                &executable,
-                &executable,
-                host_state_root,
-                host_runtime_root,
-                "host-managed-create-recovery-test",
-                Vec::new(),
-            )
-            .unwrap(),
-            "client-managed-create-recovery-test",
-            Arc::clone(&service),
-            Arc::new(AgentConversationRuntimeRegistry::default()),
-        )
-        .unwrap(),
-    );
-    ClaudeStructuredRuntimeManager::new(
-        ClaudeStructuredRuntimeConfiguration {
-            backend_generation: "backend-managed-create-recovery-test".into(),
-            hmux_runtime: runtime.to_path_buf(),
-            discovery_root,
-            relay_executable: executable,
-            address_root: runtime_state_root.clone(),
-            state_root: runtime_state_root,
-            environment: BTreeMap::new(),
-        },
-        Arc::new(ProviderCredentialProfileRegistry::new(
-            credential_root,
-            Arc::clone(&store),
-        )),
-        service,
-        host,
+    super::managed_create_fixture::manager(
+        root,
+        runtime,
         store,
+        service,
+        Arc::default(),
+        "backend-managed-create-recovery-test",
     )
 }
 
@@ -521,7 +477,7 @@ async fn retired_direct_stop_crash_resumes_exact_cleanup_without_create_or_retar
     write_journal(&prepared.files.runtime_directory, &prepared.journal).unwrap();
 
     let error = match manager
-        .prepare_launch(binding, "workspace-create-test", &workspace)
+        .prepare_launch(binding, "workspace-create-test", &workspace, false)
         .await
     {
         Ok(_) => panic!("an interrupted direct stop cannot become launchable"),
