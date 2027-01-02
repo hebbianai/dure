@@ -137,6 +137,26 @@ fn non_latin_computer_names_and_known_homes() {
     }
 }
 
+#[test]
+fn this_computers_home_is_found_in_every_way_to_write_its_drive() {
+    let facts = Facts {
+        home: Some("C:\\Users\\user".into()),
+        ..facts()
+    };
+    for text in [
+        "C:\\Users\\user\\src",
+        "c:/Users/user/src",
+        "/c/Users/user/src",
+        "/cygdrive/c/Users/user/src",
+        "/mnt/c/users/user",
+        "-IC:\\Users\\user\\include",
+    ] {
+        let found = findings(text, &facts, &HashSet::new());
+        assert_eq!(found.len(), 1, "{text}");
+    }
+    assert!(findings("/d/Users/user/src", &facts, &HashSet::new()).is_empty());
+}
+
 async fn named_files() -> tempfile::TempDir {
     let repo = crate::workspace_git::tests::repository().await;
     let root = repo.path();
@@ -247,7 +267,7 @@ async fn older_git_supports_cloud_task_and_release_checks() {
 for arg do
     case "$arg" in --no-lazy-fetch|*orchid.lan*|*moonlight*) exit 129;; esac
 done
-test "$GIT_NO_LAZY_FETCH" = 1 || exit 1
+test "$GIT_NO_LAZY_FETCH $GIT_ALLOW_PROTOCOL" = "1 none" || exit 1
 PATH="${PATH#*:}" exec git "$@"
 "#,
     );

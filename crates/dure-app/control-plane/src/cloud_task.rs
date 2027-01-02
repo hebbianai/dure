@@ -168,13 +168,21 @@ fn path_end(c: char) -> bool {
 }
 
 // A home folder begins a path. Inside one, `home` and `Users` are ordinary folder names.
+// What isn't plainly such a folder leaves the home folder found.
 fn inside_path(before: &str) -> bool {
-    let parent = before
-        .rsplit(|c| path_end(c) || c == '=')
+    let token = before
+        .rsplit(|c| (c != ':' && path_end(c)) || c == '=')
         .next()
         .unwrap_or_default();
-    let named = parent.ends_with(|c| word(c) || matches!(c, '.' | '-' | '~' | '+'))
-        && !parent.ends_with("...");
+    let parent = token.rsplit(':').next().unwrap_or_default();
+    let folder = parent.rsplit('/').next().unwrap_or_default();
+    // Chinese or Japanese text can stand directly before a path, and so can a written-out line end.
+    let named = matches!(folder, "." | ".." | "~")
+        || folder.ends_with(|c| word(c) && c < '\u{250}')
+            && folder.contains(char::is_alphanumeric)
+            && !["\\n", "\\r", "\\t"]
+                .iter()
+                .any(|end| folder.ends_with(end));
     if !named && !(parent.ends_with('*') && parent.contains('/')) {
         return false;
     }
@@ -182,16 +190,60 @@ fn inside_path(before: &str) -> bool {
     if parent.starts_with(['-', '$']) && !parent.contains('/') {
         return false;
     }
-    if parent.starts_with("//") {
-        let scheme = &before[..before.len() - parent.len()];
-        return scheme.ends_with("http:") || scheme.ends_with("https:");
+    if let Some((scheme, _)) = token.rsplit_once("://") {
+        return scheme.ends_with("http") || scheme.ends_with("https");
     }
+    let root = parent.strip_prefix('/').unwrap_or(parent).split('/').next();
+    let port = parent != token
+        && root.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    // A drive in Git Bash and Cygwin: /c/Users/…, /cygdrive/c/Users/…
+    let drive = parent
+        .strip_prefix("/cygdrive/")
+        .or(parent.strip_prefix('/'))
+        .is_some_and(|d| d.len() == 1 && d.bytes().all(|b| b.is_ascii_alphabetic()));
     // Where systems, mounts and containers keep home folders.
-    !matches!(parent, "/var" | "/usr" | "/export" | "/System/Volumes/Data")
-        && !matches!(
-            parent.strip_prefix('/').and_then(|p| p.split('/').next()),
+    let mounted = parent.starts_with('/')
+        && matches!(
+            root,
             Some("mnt" | "Volumes" | "host" | "rootfs" | "media" | "net" | "nfs" | "srv" | "data")
-        )
+        );
+    !port
+        && !drive
+        && !mounted
+        && !matches!(parent, "/var" | "/usr" | "/export" | "/System/Volumes/Data")
+}
+
+// How much of `rest` is this computer's own home. Git Bash, Cygwin and WSL write its drive in their own way.
+fn own_home(rest: &str, home: &str) -> Option<usize> {
+    let whole = |len: usize| {
+        let tail = rest.get(len..)?;
+        (tail.is_empty()
+            || tail.starts_with(['/', '\\', '.'])
+            || tail.starts_with(path_end)
+            || tail.starts_with(hangul))
+        .then_some(len)
+    };
+    if home.len() < 2 {
+        return None;
+    }
+    if rest.starts_with(home) {
+        return whole(home.len());
+    }
+    let (drive, path) = home.split_once(':').filter(|(drive, _)| drive.len() == 1)?;
+    [("", ":"), ("/", ""), ("/cygdrive/", ""), ("/mnt/", "")]
+        .iter()
+        .find_map(|(before, after)| {
+            let tail = rest.strip_prefix(before)?;
+            if !tail.get(..1)?.eq_ignore_ascii_case(drive) {
+                return None;
+            }
+            let said = tail[1..].strip_prefix(after)?.get(..path.len())?;
+            let same = said.bytes().zip(path.bytes()).all(|(a, b)| {
+                a.eq_ignore_ascii_case(&b) || matches!((a, b), (b'/' | b'\\', b'/' | b'\\'))
+            });
+            same.then(|| whole(before.len() + 1 + after.len() + path.len()))
+                .flatten()
+        })
 }
 
 // Only known settings pages or an explicitly named settings route can stand for an unknown home.
@@ -217,28 +269,21 @@ fn home_route(before: &str, value: &str, after: &str) -> bool {
 
 fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) {
     let mut drive_slash = None;
+    let mut end = 0;
     for (at, c) in line.char_indices() {
-        let rest = &line[at..];
-        let before = &line[..at];
-        let drive = c.is_ascii_alphabetic()
-            && rest.as_bytes().get(1) == Some(&b':')
-            && !before.ends_with(word);
-        if !drive
-            && !rest.starts_with("/Users/")
-            && !rest.starts_with("/home/")
-            && !home.is_some_and(|h| h.starts_with(c))
-        {
+        if at < end {
             continue;
         }
-        let own = home.filter(|h| {
-            h.len() > 1
-                && rest.strip_prefix(*h).is_some_and(|tail| {
-                    tail.is_empty()
-                        || tail.starts_with(['/', '\\', '.'])
-                        || tail.starts_with(path_end)
-                        || tail.starts_with(hangul)
-                })
-        });
+        let rest = &line[at..];
+        let before = &line[..at];
+        // "path:/Users/…" names no drive.
+        let drive = c.is_ascii_alphabetic()
+            && rest.as_bytes().get(1) == Some(&b':')
+            && (rest.as_bytes().get(2) == Some(&b'\\') || !before.ends_with(word));
+        let own = home.and_then(|h| own_home(rest, h));
+        if !drive && !rest.starts_with("/Users/") && !rest.starts_with("/home/") && own.is_none() {
+            continue;
+        }
         let prefix = if drive
             && rest.get(2..9).is_some_and(|s| {
                 s.eq_ignore_ascii_case("\\Users\\") || s.eq_ignore_ascii_case("/Users/")
@@ -249,8 +294,8 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
             7
         } else if rest.starts_with("/home/") {
             6
-        } else if let Some(h) = own {
-            h.len()
+        } else if let Some(len) = own {
+            len
         } else {
             continue;
         };
@@ -260,8 +305,8 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
         }
         let tail = &rest[prefix..];
         // A known home can contain spaces. So can an account folder on Windows.
-        let from = if let Some(h) = own {
-            h.len()
+        let from = if let Some(len) = own {
+            len
         } else if drive
             && let Some(slash) = tail.find(['\\', '/'])
             && tail[..slash].chars().all(|c| c == ' ' || !path_end(c))
@@ -296,6 +341,7 @@ fn homes<'a>(line: &'a str, home: Option<&str>, mut found: impl FnMut(&'a str)) 
         {
             continue;
         }
+        end = at + value.len();
         found(value);
     }
 }
@@ -407,7 +453,9 @@ fn hosts<'a>(line: &'a str, host: Option<&str>, mut found: impl FnMut(&'a str)) 
             found(addr);
             continue;
         }
-        if field.starts_with('.') {
+        // A file name such as .env.local, but not the domain *.garden.internal.
+        let before = &line[..field.as_ptr() as usize - line.as_ptr() as usize];
+        if field.starts_with('.') && !before.ends_with('*') {
             continue;
         }
         let lower = addr.to_ascii_lowercase();
@@ -476,7 +524,10 @@ fn searches<'a>(text: &'a str, kind: Kind, value: &'a str) -> impl Iterator<Item
             .trim_end_matches('.');
         &text[at - before.len()..end + after.len()]
     });
-    std::iter::once(Search::Contents(value)).chain(path.map(Search::Path))
+    // One tree entry is read at once. Searching all contents can take the time that is left.
+    path.map(Search::Path)
+        .into_iter()
+        .chain(std::iter::once(Search::Contents(value)))
 }
 
 fn is_known(text: &str, kind: Kind, value: &str, known: &HashSet<Search<'_>>) -> bool {
@@ -519,6 +570,8 @@ fn git(root: &Path) -> tokio::process::Command {
                 .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_")),
         )
         .env("GIT_NO_LAZY_FETCH", "1")
+        // Git before 2.45 doesn't know that variable: no way to a server is left to it.
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
