@@ -2335,6 +2335,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::resource_reservations::CREATE_ALL[4],
     crate::agent_scopes::CREATE_AGENT_SCOPE_REVISIONS,
     crate::agent_scopes::CREATE_AGENT_SCOPE_MUTATIONS,
+    crate::commitments::CREATE_COMMITMENTS,
+    crate::commitments::CREATE_COMMITMENTS_OPEN_DUE_INDEX,
+    crate::commitments::CREATE_COMMITMENTS_OWNER_AGENT_OPEN_INDEX,
+    crate::commitments::CREATE_COMMITMENTS_COUNTERPART_AGENT_OPEN_INDEX,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4741,8 +4745,25 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     metadata.migration,
                     135,
                     136,
-                    &[crate::agent_person_inputs::CREATE_CLOUD_INPUTS],
+                    &[
+                        crate::commitments::CREATE_COMMITMENTS,
+                        crate::commitments::CREATE_COMMITMENTS_OPEN_DUE_INDEX,
+                        crate::commitments::CREATE_COMMITMENTS_OWNER_AGENT_OPEN_INDEX,
+                        crate::commitments::CREATE_COMMITMENTS_COUNTERPART_AGENT_OPEN_INDEX,
+                    ],
                     "migrate_v135_to_v136",
+                )
+                .await?;
+            }
+            136 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    136,
+                    137,
+                    &[crate::agent_person_inputs::CREATE_CLOUD_INPUTS],
+                    "migrate_v136_to_v137",
                 )
                 .await?;
             }

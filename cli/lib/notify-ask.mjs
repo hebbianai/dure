@@ -7,6 +7,7 @@
  * answered.
  */
 
+import { parseNotifyDeadline } from "./due-time.mjs";
 import { decided, personsConversation, sendPersonalWorkspace } from "./personal-workspace.mjs";
 
 export const ASK_HELP = `  Only an agent can ask. This host's backend keeps up to 20 pending
@@ -27,40 +28,6 @@ export const ASK_HELP = `  Only an agent can ask. This host's backend keeps up t
 const MOST_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;
 /** The most characters `--otherwise` takes (`MAX_EXPLANATION` there). */
 const MOST_OTHERWISE = 280;
-const UNIT_MS = Object.freeze({ s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 });
-
-/** When `--by TIME` or `--in DURATION` says, `{ byMs }`, or `{ usage }`. */
-function byFrom({ by, in: within }, now) {
-  if (by !== undefined && within !== undefined) return { usage: "Give --by or --in, not both." };
-  let at;
-  if (within !== undefined) {
-    const parts = /^([1-9][0-9]*)([smhd])$/u.exec(within.trim());
-    if (!parts) return { usage: "--in takes a duration such as 30m, 2h or 1d." };
-    at = now + Number(parts[1]) * UNIT_MS[parts[2]];
-  } else {
-    const clock = /^([01]?[0-9]|2[0-3]):([0-5][0-9])$/u.exec(by.trim());
-    if (clock) {
-      // Step through elapsed minutes because the local clock can repeat or skip an hour.
-      const hour = Number(clock[1]);
-      const minute = Number(clock[2]);
-      const next = now - (now % UNIT_MS.m) + UNIT_MS.m;
-      for (let ms = next; ms <= now + MOST_AHEAD_MS; ms += UNIT_MS.m) {
-        const local = new Date(ms);
-        if (local.getHours() === hour && local.getMinutes() === minute) {
-          at = ms;
-          break;
-        }
-      }
-    } else if (/(?:[zZ]|[+-][0-9]{2}:?[0-9]{2})$/u.test(by.trim())) {
-      at = Date.parse(by.trim());
-    }
-    if (!Number.isFinite(at)) {
-      return { usage: "--by takes a time of day such as 18:00, or a date and time with its zone such as 2026-12-24T18:00+09:00." };
-    }
-  }
-  if (!(at > now) || at - now > MOST_AHEAD_MS) return { usage: "The time --by or --in gives is ahead, within the next 7 days." };
-  return { byMs: at };
-}
 
 /** What the agent goes on with when no answer comes, and by when: `{ later }`, or `{ usage }`. */
 function laterFrom(values, now) {
@@ -74,7 +41,7 @@ function laterFrom(values, now) {
   if (!otherwise) return { usage: "--otherwise says what you go on with: give it words." };
   if (/[\r\n\t]/u.test(otherwise)) return { usage: "--otherwise is one line, without tabs." };
   if ([...otherwise].length > MOST_OTHERWISE) return { usage: `--otherwise is at most ${MOST_OTHERWISE} characters.` };
-  const when = byFrom(values, now);
+  const when = parseNotifyDeadline(values, now, MOST_AHEAD_MS);
   return when.usage ? when : { later: { otherwise, byMs: when.byMs } };
 }
 

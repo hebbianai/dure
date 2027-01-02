@@ -32,10 +32,9 @@ Before editing shared files, `dure claim --issue 245 --paths 'src/lib/**'`
 records your claim and lists overlaps (`dure claims` lists all;
 `dure claim --release [--issue N]` ends them). → who, claim
 
-For exclusive windows on shared resources (hosts, test slots, deploys), run
-`dure reserve NAME --for 15m` (or `--check`): exits 0 when free, 3 when blocked
-(naming holder, blackout, and next clear time). `dure reservations` lists
-windows, blackouts, and precedence. → reserve
+For exclusive resource windows, `dure reserve NAME --for 15m` (or `--check`;
+exits 0 free, 3 blocked). `dure reservations` lists windows, blackouts, and
+precedence. → reserve
 
 ## Start another agent
 
@@ -163,6 +162,8 @@ dure schedule runs
 The backend keeps it and starts its runs, with the app closed too unless they
 run in a terminal. The first form starts a new agent each time, the second
 writes to one that exists. → schedules
+
+`dure owe add --to WHO --due 09:00 "text"` (or `--in 2h`) keeps promises and wakes you. → owe
 
 ## Other computers
 

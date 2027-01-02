@@ -294,6 +294,7 @@ pub(crate) fn start_all(state: &Arc<ServiceState>) -> JoinSet<()> {
     start!(PullRequestFollow, crate::pull_requests::follow::run_loop);
     start!(PullRequestReview, crate::pull_requests::review::run_loop);
     start!(AgentLifecycle, crate::agent_lifecycle::run_loop);
+    start!(Commitments, crate::commitments::run_loop);
     start!(Schedules, schedule_runtime::run_loop);
     start!(AgentStartQueue, crate::agent_start_queue::run_loop);
     start!(ScheduleLifecycle, schedule_runtime::lifecycle::run_loop);

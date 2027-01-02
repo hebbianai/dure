@@ -791,6 +791,8 @@ fn open_service(
         rehost_watches: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
+        commitments_wakeup: Notify::new(),
+        commitments_compaction_backoff: Default::default(),
         runtime_idle: Default::default(),
         project_catalog_lock: Mutex::new(()),
         workflow_lock: Mutex::new(()),
