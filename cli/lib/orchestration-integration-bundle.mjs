@@ -102,7 +102,6 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "contracts/account-preparation-check.mjs",
   "contracts/move-background-details.mjs",
   "contracts/start-place.mjs",
-  "contracts/caller-agent-environment.mjs",
   "workspace-features.mjs",
   "personal-workspace.mjs",
   "quote-resolve.mjs",
