@@ -488,12 +488,21 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
         rows[0]["chatRuntime"],
         chat_runtime_row(&binding, "working")
     );
+    // A slow reconnect can finish its first sync before the connection
+    // is registered. No new timeline event follows for a silent turn.
+    let (mut feed, snapshot) = ActivityFeed::open(&state).await.unwrap();
+    assert_eq!(snapshot[0].quiet_since_ms, None);
     let commands = Arc::new(super::child_result_delivery_tests::RecordingCommands::default());
     *commands.quiet_since.lock().unwrap() = Some(123);
     state
         .agent_conversation_runtimes
-        .register(binding.clone(), commands)
+        .register_attached(state.agent_conversations.service(), &binding, commands)
+        .await
         .unwrap();
+    assert_eq!(
+        next_change(&mut feed, &state).await.quiet_since_ms,
+        Some(123)
+    );
     let mut quiet = chat_runtime_row(&binding, "working");
     quiet["quietSinceMs"] = json!(123);
     assert_eq!(listed_chat_runtime(&state, &relay).await, quiet);

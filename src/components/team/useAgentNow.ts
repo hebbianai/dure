@@ -114,7 +114,8 @@ export function useAppAgentNow(
 	profile?: string,
 ): AgentNow | undefined | null {
 	const agent = useStore((state) => agentOnProfile(state.agents, id, profile));
-	const sessionId = agent?.sessionId;
+	// A Chat may still carry the session ID of its former terminal.
+	const sessionId = agent?.interactionProfile?.kind === "structured_protocol" ? undefined : agent?.sessionId;
 	const chat = useStore((state) => agent && structuredAgentActivity(agent, state.structuredAgentRuntimeTiers));
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
 	const resolved = useAgentShownState(id);
@@ -144,7 +145,7 @@ export function useAppAgentNow(
 	const cutOff = error ?? (agent?.interactionProfile && recovery.fault ? {} : undefined);
 	const restsAfterFailure = useAgentAttention((facts) => (id === undefined ? undefined : facts.restingAfterFailure[id]));
 	const heavyTurnWait = useAgentAttention((facts) => (id === undefined ? undefined : facts.heavyTurnWaits[id]));
-	if (sessionId === undefined) return null;
+	if (!agent) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
 		observed,

@@ -258,7 +258,7 @@ export function useHubSidebarLayoutForSpaces(
 				return { displayState, now: agentNow(displayState, { error: failures.get(agent.id) }) };
 			}
 			if (displayState !== "working" && displayState !== "waiting") return { displayState };
-			const runtime = runtimeStates[agent.sessionId];
+			const runtime = agent.interactionProfile?.kind === "structured_protocol" ? undefined : runtimeStates[agent.sessionId];
 			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);
 			const now = agentNow(displayState, {
 				runtime,
