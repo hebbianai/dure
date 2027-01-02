@@ -215,10 +215,19 @@ jobs:
               "VisualStudioCredential", "VisualStudioCodeCredential", "AzurePowerShellCredential", "AzureDeveloperCliCredential", "InteractiveBrowserCredential")
           } | ConvertTo-Json | Set-Content $account
           # The certificates are valid for three days, the timestamp keeps the signature valid after that.
-          $sign = @("sign", "/v", "/fd", "SHA256", "/tr", "http://timestamp.acs.microsoft.com", "/td", "SHA256",
-            "/dlib", "$env:RUNNER_TEMP\signing-client\bin\x64\Azure.CodeSigning.Dlib.dll", "/dmdf", $account, "%1")
+          $sign = @($signtool, "sign", "/v", "/fd", "SHA256", "/tr", "http://timestamp.acs.microsoft.com", "/td", "SHA256",
+            "/dlib", "$env:RUNNER_TEMP\signing-client\bin\x64\Azure.CodeSigning.Dlib.dll", "/dmdf", $account)
+          $signer = "$PWD\scripts\sign-windows-program.ps1"
+          # Dure's own package lists its programs, so they are signed before Tauri packs it.
+          foreach ($file in (Get-ChildItem src-tauri\resources\dure-cli -Recurse -Include *.exe, *.dll).FullName) {
+            if ((Get-AuthenticodeSignature -LiteralPath $file).Status -eq "Valid") { continue }
+            pwsh -NoProfile -File $signer $file @sign
+            if ($LASTEXITCODE) { throw "Signing failed: $file" }
+          }
+          node scripts/reseal-dure-cli.mjs src-tauri/resources/dure-cli
+          if ($LASTEXITCODE) { throw "The list of the signed programs can't be written" }
           $config = Join-Path $env:RUNNER_TEMP "signing.json"
-          @{ bundle = @{ windows = @{ signCommand = @{ cmd = $signtool; args = $sign } } } } | ConvertTo-Json -Depth 9 | Set-Content $config
+          @{ bundle = @{ windows = @{ signCommand = @{ cmd = "pwsh"; args = @("-NoProfile", "-File", $signer, "%1") + $sign } } } } | ConvertTo-Json -Depth 9 | Set-Content $config
           node node_modules/@tauri-apps/cli/tauri.js bundle --bundles nsis --ci --config $config
           if ($LASTEXITCODE) { throw "Signing failed" }
       - name: Check every signature
@@ -234,28 +243,38 @@ jobs:
             $stream = [IO.File]::OpenRead($path)
             try {
               $bytes = [byte[]]::new(262)
-              $null = $stream.ReadAtLeast($bytes, 262, $false)
+              $null = $stream.Read($bytes, 0, $bytes.Length)
             } finally { $stream.Dispose() }
             $start = [Convert]::ToHexString($bytes)
             if ($start.StartsWith("4D5A")) { return "program" }
-            # zip, gzip, zstd, xz, bzip2, 7z and tar
-            if ($start -match "^(504B0304|1F8B|28B52FFD|FD377A58|425A68|377ABCAF|.{514}7573746172)") { return "archive" }
+            # zip, gzip, zstd, xz, bzip2, 7z, cab, rar, msi and tar
+            if ($start -match "^(504B0304|1F8B|28B52FFD|FD377A58|425A68|377ABCAF|4D534346|52617221|D0CF11E0|.{514}7573746172)") { return "archive" }
           }
+          $tested = Join-Path $env:RUNNER_TEMP "programs"
+          foreach ($root in $tested, $packed) {
+            # The uninstaller unpacks programs of its own.
+            7z x "$root\uninstall.exe" "-o$root\uninstall" -y | Out-Null
+            if ($LASTEXITCODE) { throw "The uninstaller can't be unpacked" }
+          }
+          # Signing gave Dure's own package another name (reseal-dure-cli.mjs).
+          $old, $new = foreach ($root in $tested, $packed) { (Get-Item "$root\resources\dure-cli\versions\*").Name }
+          if ($old -ne $new) { Rename-Item "$tested\resources\dure-cli\versions\$old" $new }
           $programs = foreach ($file in (Get-ChildItem $packed -Recurse -File -Force).FullName) {
             $kind = Get-Kind $file
             if ($kind -eq "archive") { throw "Nobody checks the programs in an archive: $file" }
             if ($kind -eq "program") { $file }
           }
           foreach ($name in "dure.exe", "hmux.exe", "hmux-runtime.exe", "uninstall.exe") {
-            if (-not (Test-Path "$packed\$name")) { throw "The signed installer lacks $name" }
+            if ("$packed\$name" -notin $programs) { throw "The signed installer lacks $name" }
           }
           # The resources are the tested ones, the lists of programs for SSH hosts too.
-          # Signing changes only programs.
-          $tested = Join-Path $env:RUNNER_TEMP "programs"
+          # Signing changes only programs and the two lists of Dure's own package.
+          $lists = "install.json", "artifact-manifest.json" | ForEach-Object { "\resources\dure-cli\versions\$new\$_" }
           $kept = foreach ($root in $tested, $packed) {
             , @(Get-ChildItem "$root\resources" -Recurse -File | ForEach-Object {
-              $hash = if ((Get-Kind $_.FullName) -eq "program") { "" } else { (Get-FileHash -LiteralPath $_.FullName).Hash }
-              "$($_.FullName.Substring($root.Length)) $hash"
+              $name = $_.FullName.Substring($root.Length)
+              $hash = if ($name -in $lists -or (Get-Kind $_.FullName) -eq "program") { "" } else { (Get-FileHash -LiteralPath $_.FullName).Hash }
+              "$name $hash"
             } | Sort-Object)
           }
           $differs = Compare-Object $kept[0] $kept[1]
@@ -263,9 +282,9 @@ jobs:
           $signer = (Get-AuthenticodeSignature $setup).SignerCertificate.Subject
           foreach ($file in @($setup) + $programs) {
             # Tauri keeps the signature of a program's maker, such as Node's. That program is the tested one, unchanged.
-            $before = if ($file -ne $setup) { $file.Replace($packed, $tested) }
-            if ($before -and (Get-AuthenticodeSignature -LiteralPath $before).Status -eq "Valid") {
-              if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $before).Hash) { throw "Not the program that was tested: $file" }
+            $before = if ($file -ne $setup) { Get-AuthenticodeSignature -LiteralPath $file.Replace($packed, $tested) }
+            if ($before.Status -eq "Valid" -and $before.SignatureType -eq "Authenticode" -and $before.TimeStamperCertificate) {
+              if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $before.Path).Hash) { throw "Not the program that was tested: $file" }
               Write-Output "Kept its maker's signature: $file"
               continue
             }
@@ -281,10 +300,21 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  signed:
+    name: Signed installer
+    needs: [installer, sign]
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/windows-desktop-checks.yml
+    with:
+      installer: windows-x64-signed-installer-${{ github.run_id }}
+      published-host-tools: ${{ needs.installer.outputs.host-tools }}
+
   # Nobody waits for this run, so a failed one opens an issue.
   report:
     name: Report a failed build
-    needs: [inputs, installer, sign]
+    needs: [inputs, installer, sign, signed]
     if: >-
       ${{ always() && github.event_name == 'workflow_run' &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}

@@ -294,7 +294,8 @@ Microsoft's Azure Artifact Signing sign every program in it and the installer
 itself, and checks each signature. A program that its maker has signed, such as
 Node.js, keeps that signature. The check finds programs by their content, and
 refuses an archive, because Windows judges what is unpacked from it too. The job
-uploads the result for 3 days and publishes nothing. Before the repository
+uploads the result for 3 days and publishes nothing. The signed installer is then
+installed, used, uninstalled and updated to like the unsigned one. Before the repository
 variable `WINDOWS_SIGNING` is set to `on`, a maintainer creates, in this order:
 
 1. in this repository, the environment `windows-release`, as `macos-release` is set

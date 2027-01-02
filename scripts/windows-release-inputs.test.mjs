@@ -156,6 +156,7 @@ describe("the inputs of a release's Windows build", () => {
 describe("the Windows build of a release", () => {
   const release = workflow("windows-release.yml");
   const build = workflow("windows-desktop-build.yml");
+  const checks = workflow("windows-desktop-checks.yml");
   const evaluate = (source, context) =>
     runInNewContext(
       source
@@ -209,7 +210,7 @@ describe("the Windows build of a release", () => {
   it("stays out of the release: its own group, no Mac, and nothing there waits for it", () => {
     expect(release.concurrency).toEqual({ group: "windows-release", queue: "max", "cancel-in-progress": false });
     expect(readFileSync(new URL(".github/workflows/release.yml", root), "utf8")).not.toContain("windows-");
-    const runners = [...Object.values(release.jobs), ...Object.values(build.jobs)].map((job) => job["runs-on"]).filter(Boolean);
+    const runners = [release, build, checks].flatMap(({ jobs }) => Object.values(jobs)).map((job) => job["runs-on"]).filter(Boolean);
     expect(new Set(runners)).toEqual(new Set(["ubuntu-24.04", "windows-2025"]));
   });
 
@@ -226,12 +227,13 @@ describe("the Windows build of a release", () => {
     // An older release has no lists, and its build says so; the check doesn't decide by itself.
     expect(packs.run).toContain('"host-tools=true" >> $env:GITHUB_OUTPUT');
     expect(build.jobs.build.outputs["host-tools"]).toBe("${{ steps.build.outputs.host-tools }}");
-    expect(build.jobs.smoke.steps.at(-1).env.PUBLISHED_HOST_TOOLS).toBe("${{ needs.build.outputs.host-tools }}");
+    expect(build.jobs.checks.with["published-host-tools"]).toBe("${{ needs.build.outputs.host-tools }}");
+    expect(checks.jobs.smoke.steps.at(-1).env.PUBLISHED_HOST_TOOLS).toBe("${{ inputs.published-host-tools }}");
     expect(existsSync(new URL("src-tauri/tauri.host-tools.conf.json", root))).toBe(true);
   });
 
   it("publishes nothing: it can read, holds no secret, and keeps its files for 3 days", () => {
-    for (const { permissions, jobs } of [release, build]) {
+    for (const { permissions, jobs } of [release, build, checks]) {
       expect(permissions).toEqual({ contents: "read" });
       for (const [name, job] of Object.entries(jobs)) {
         const writes = Object.entries(job.permissions ?? {}).filter(([, level]) => level === "write");
@@ -269,6 +271,12 @@ describe("the Windows build of a release", () => {
     expect(commands).not.toMatch(/tauri\.js build|app:windows:build|cargo /);
     const upload = sign.steps.at(-1);
     expect(upload.with["retention-days"]).toBe(3);
+    // Signing changes the programs, so a person's first use is tried once more.
+    expect(release.jobs.signed).toMatchObject({
+      needs: ["installer", "sign"],
+      uses: build.jobs.checks.uses,
+      with: { installer: upload.with.name },
+    });
   });
 
   it("opens an issue when a finished release's build fails, not for a skipped run or a test start", () => {
