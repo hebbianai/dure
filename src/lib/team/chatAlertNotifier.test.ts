@@ -927,4 +927,49 @@ describe("createChatAlertNotifier", () => {
 		});
 		expect(ports.withdraw).not.toHaveBeenCalled();
 	});
+
+	it("withdraws delivered alerts whose read mark passes them, keeping newer unread ones", async () => {
+		const { notifier, ports, states } = harness();
+		states.set("studio", listing(2, { read: 0 }));
+		const first = applied(workspace(), posted(message(1), message(2)));
+		notifier.observe(first);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(ports.withdraw).not.toHaveBeenCalled();
+
+		// Reading through message 1 withdraws alert 1 and keeps unread alert 2.
+		states.set("studio", listing(2, { read: 1 }));
+		notifier.recheck();
+		expect(ports.withdraw).toHaveBeenCalledTimes(1);
+		expect(ports.withdraw).toHaveBeenLastCalledWith([
+			'team:["studio","dm-ray",1]',
+		]);
+
+		// Reading through message 2 withdraws alert 2.
+		states.set("studio", listing(2, { read: 2 }));
+		notifier.recheck();
+		expect(ports.withdraw).toHaveBeenCalledTimes(2);
+		expect(ports.withdraw).toHaveBeenLastCalledWith([
+			'team:["studio","dm-ray",2]',
+		]);
+	});
+
+	it("drops a waiting alert if it is read before its burst sends and clears stale catch-up rests", async () => {
+		const { notifier, sent, states } = harness();
+		states.set("studio", listing(5, { read: 0 }));
+		notifier.catchUp(
+			"studio",
+			[candidate(1)],
+			{ messages: 4, conversations: 2 },
+			new Map(),
+		);
+		states.set("studio", listing(5, { read: 1 }));
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent).toEqual([]);
+
+		// A later catch-up must not inherit the dropped catch-up's uncounted rest.
+		notifier.catchUp("studio", [candidate(2)], none, new Map());
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
+	});
 });

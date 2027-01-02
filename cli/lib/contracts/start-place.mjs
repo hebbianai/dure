@@ -8,6 +8,9 @@ const DETAILS = {
   private_host: "a private host", key: "a key or token",
 };
 
+/** Every kind a client needs words for. */
+export const PRIVATE_KINDS = Object.keys(DETAILS);
+
 export function privateFinding({ kind, line }, index) {
   if (typeof kind === "string" && Object.hasOwn(DETAILS, kind) && Number.isSafeInteger(line) && line > 0) {
     const start = index === 0 ? "Line" : "line";

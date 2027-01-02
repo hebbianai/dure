@@ -1,0 +1,29 @@
+{
+  "boundaries": {
+    "app": "main",
+    "backend-loop": "main",
+    "diff-window": "diff-window",
+    "entry": "main",
+    "popout-window": "popout-window",
+    "presentation-window": "presentation-window",
+    "quick-message-window": "quick-message-window",
+    "session-window": "session-window",
+    "source-control-window": "source-control-window"
+  },
+  "surfaces": {
+    "diff-window": "diff window",
+    "main": "main window",
+    "popout-window": "popout window",
+    "presentation-window": "presentation window",
+    "quick-message-window": "quick message window",
+    "session-window": "session window",
+    "source-control-window": "source control window"
+  },
+  "diagnosticKinds": {
+    "backend_loop": "a background loop, with its place in the code",
+    "backend_receipt": "a receipt of the backend",
+    "backend_version": "the version of the backend",
+    "hmux_connection": "the connection to Hmux",
+    "render": "a render failure"
+  }
+}

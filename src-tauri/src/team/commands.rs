@@ -674,6 +674,12 @@ impl TeamError {
         Self::code(HOST_ERROR)
     }
 
+    /// A post has a private detail, and a cloud agent would have got it. The
+    /// backend kept nothing of it.
+    pub(crate) fn private_details() -> Self {
+        Self::code("cloud_task_private")
+    }
+
     /// What the window asked for is not one this app takes.
     pub(crate) fn not_allowed() -> Self {
         Self::code(NOT_ALLOWED)
@@ -1059,7 +1065,7 @@ impl TeamState {
             #[cfg(test)]
             Root::At(root) => root.clone(),
         };
-        let keystore = Keystore::for_app_root(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
+        let keystore = Keystore::for_teams(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
         let organizations = Organizations::new(&root, keystore);
         let made = Arc::new(Device {
             client: DeviceClient::switched(organizations.clone(), self.switch.clone())

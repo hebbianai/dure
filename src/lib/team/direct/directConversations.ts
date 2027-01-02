@@ -172,6 +172,8 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 	let asks: { client: TeamClient; relist?(): void } | undefined;
 	let rows: readonly TeamRecentConversation[] = [];
 	let next: TeamRecentPlace | undefined;
+	let readStarted = 0;
+	let freshRead = 0;
 	/** The conversations that changed in place since the list was last read. */
 	const changedRows = new Set<ConversationId>();
 	let failures = 0;
@@ -421,6 +423,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		const mine = run;
 		if (!mine) return;
 		mine.turn = mine.turn.then(async () => {
+			const started = ++readStarted;
 			// What is told from here on is for the next read, and what this one
 			// fails to check is for the one after it.
 			const told = new Set(changedRows);
@@ -449,6 +452,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			if (!retained || mine !== run) return missedThem();
 			if (retained.length === 0 || (gap && workspace?.directWith)) next = end;
 			rows = [...items, ...retained].slice(0, MOST).map(asHeard);
+			freshRead = started;
 			since ??= performance.now();
 			if (rows.length > 0) options.shown(profile);
 			become("ready");
@@ -545,6 +549,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			return absent;
 		},
 		read: () => ({ state, rows, next: hasMore() || workspace?.directWith ? next : undefined, more: hasMore() }),
+		readProgress: () => ({ started: readStarted, completed: freshRead }),
 		workspace: () => workspace,
 		/** Asks the backend now rather than after the pause it is in, when it
 		 * was not read. */
@@ -582,11 +587,26 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 	const told = new Set<string>();
 	const seenConversations = new Set<string>();
 	const visibility = options.visibility ?? documentVisibility;
-	/** How many lists show, and what runs for them while the window is seen. */
+	const visibilityListeners = new Set<() => void>();
+	/** How many lists show, how many background watchers (e.g. pending kept
+	 *  desktop alerts) hold it open while hidden, and whether it runs now. */
 	let showing = 0;
+	let background = 0;
 	let running = false;
 	let stopHearing = () => {};
 	let state: DirectConversationsState = { rows: [], unread: 0, asking: 0, sources: [], more: false };
+	const listVisibility: PageVisibility = {
+		visible: () => background > 0 || visibility.visible(),
+		onChange(listener) {
+			visibilityListeners.add(listener);
+			return () => {
+				visibilityListeners.delete(listener);
+			};
+		},
+	};
+	const notifyVisibility = () => {
+		for (const listener of [...visibilityListeners]) listener();
+	};
 
 	const changed = () => {
 		const held = [...lists.values()].map(({ source, list }) => {
@@ -646,6 +666,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 	};
 	const own: DirectConversationsOptions = {
 		...options,
+		visibility: listVisibility,
 		shown(profile) {
 			if (profile === LOCAL_BACKEND_PROFILE || told.has(profile)) return;
 			told.add(profile);
@@ -654,7 +675,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 	};
 
 	const follow = () => {
-		const run = showing > 0 && visibility.visible();
+		const run = background > 0 || (showing > 0 && visibility.visible());
 		if (run === running) return;
 		running = run;
 		for (const { list } of lists.values()) {
@@ -693,12 +714,24 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			}
 			changed();
 		},
-		/** Keeps the list current until the returned function is called. */
-		watch() {
+		/** Keeps the list current until the returned function is called.
+		 *  With `background`, keeps watching even while the window is hidden
+		 *  (e.g. to withdraw pending desktop alerts read on another device). */
+		watch(watchOptions?: { background?: boolean }) {
 			let over = false;
-			showing += 1;
-			if (showing === 1) {
-				const stops = [visibility.onChange(follow), options.onKept(changed)];
+			const isBackground = watchOptions?.background === true;
+			const totalBefore = showing + background;
+			const visibleBefore = listVisibility.visible();
+			if (isBackground) background += 1;
+			else showing += 1;
+			if (totalBefore === 0) {
+				const stops = [
+					visibility.onChange(() => {
+						follow();
+						notifyVisibility();
+					}),
+					options.onKept(changed),
+				];
 				if (options.followSources) stops.push(options.followSources());
 				stopHearing = () => {
 					for (const stop of stops) stop();
@@ -706,12 +739,16 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 				changed();
 			}
 			follow();
+			if (listVisibility.visible() !== visibleBefore) notifyVisibility();
 			return () => {
 				if (over) return;
 				over = true;
-				showing -= 1;
-				if (showing === 0) stopHearing();
+				const wasVisible = listVisibility.visible();
+				if (isBackground) background -= 1;
+				else showing -= 1;
+				if (showing + background === 0) stopHearing();
 				follow();
+				if (listVisibility.visible() !== wasVisible) notifyVisibility();
 			};
 		},
 		/** True only for a confirmed empty lookup on this backend. */
@@ -728,6 +765,10 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			lists.get(profile)?.list.search(text) ?? Promise.resolve("unreachable"),
 		/** The workspace a backend's conversations are in, once it was reached. */
 		workspaceOf: (profile: string): DirectWorkspace | undefined => lists.get(profile)?.list.workspace(),
+		/** Monotonic backend `recent` read counters for `profile` (`started` at
+		 *  the start of each `ask()`, `completed` once its rows landed). */
+		readProgress: (profile: string): { readonly started: number; readonly completed: number } =>
+			lists.get(profile)?.list.readProgress() ?? { started: 0, completed: 0 },
 		/** The person asked to try again: `profile`'s backend, or without one
 		 * every backend that was not read, is asked now. */
 		again(profile?: string) {

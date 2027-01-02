@@ -34,6 +34,19 @@ pub async fn hub_team_create(
     .map_err(|_| TeamError::unreachable())?
 }
 
+/// Names of trial workspaces for the first visit to Settings.
+#[tauri::command]
+pub async fn hub_team_trial_workspaces(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+) -> Result<Vec<super::backend_hub::TrialWorkspace>, TeamError> {
+    caller(&webview)?;
+    let hub = BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
+    hub.trial_workspaces()
+        .await
+        .map_err(|error| hosting_failed(error.wire_code()))
+}
+
 /// A team organization this computer's backend hosts, as Settings shows it.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

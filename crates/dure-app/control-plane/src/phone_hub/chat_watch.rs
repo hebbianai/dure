@@ -274,7 +274,7 @@ async fn activity_at(store: &SqliteDomainStore, activity: &AgentActivityV1) -> O
 #[derive(Clone, Debug)]
 pub(super) struct Conversation {
     pub(super) interaction_session_id: AgentInteractionSessionIdV1,
-    timeline_epoch: AgentTimelineEpochV1,
+    pub(super) timeline_epoch: AgentTimelineEpochV1,
 }
 
 /// A chat agent's state as the attention rule reads it, with its conversation.
