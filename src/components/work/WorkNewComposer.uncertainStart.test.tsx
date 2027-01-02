@@ -198,7 +198,10 @@ async function refusedCloud(place: unknown, confirmed = false) {
 	backend.discard.mockResolvedValue(true);
 	if (confirmed) backend.check.mockRejectedValueOnce(privateTask(findings));
 	await send("Review this");
-	if (confirmed) await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Send anyway" })));
+	if (confirmed) {
+		await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Send anyway" })));
+		await vi.waitFor(() => expect(button()).toBeTruthy());
+	}
 	expectKept("Review this");
 	expect(document.body.textContent).toContain("Codex Cloud didn't start this task. Codex said: “<b>Try later</b>”");
 	expect(document.querySelector("b")).toBeNull();
@@ -236,6 +239,7 @@ it.each([false, true])("restores a refusal, ends its agent and starts once on th
 			recovery: { kind: "none" }, plan: { ...failed.plan, request: { ...failed.plan.request, ...body } } } } };
 	});
 	await act(async () => { fireEvent.click(action); fireEvent.click(action); });
+	await vi.waitFor(() => expect(readNewAgentAttempt()).toBeNull());
 	expect(backend.start).toHaveBeenCalledTimes(2);
 	expect(backend.discard).toHaveBeenCalledOnce();
 	expect(backend.choose).toHaveBeenCalledWith(
