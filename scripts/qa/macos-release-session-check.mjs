@@ -515,12 +515,15 @@ process.stdout.write(JSON.stringify({ capabilities, response }) + "\\n");
 		JSON.stringify(body),
 		String(deadlineMs),
 	]);
-	if (response?.kind !== "dure.backend.response") {
+	if (response?.kind !== "dure.backend.result") {
 		throw new Error(
 			`backend ${operation} returned ${response?.kind ?? "unknown"}: ${JSON.stringify(response?.error ?? response).slice(0, 500)}`,
 		);
 	}
-	return { capabilities, result: response.result };
+	const liveCapabilities = Array.isArray(response.backend?.capabilities)
+		? response.backend.capabilities
+		: capabilities;
+	return { capabilities: liveCapabilities, result: response.result };
 }
 
 function listBackendSessions(paths, cli) {
