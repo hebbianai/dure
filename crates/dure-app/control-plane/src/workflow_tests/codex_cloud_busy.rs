@@ -67,6 +67,7 @@ if [ "$4" != resume ]; then
   exit 1
 fi
 if [ -f "$0.reply" ]; then cat "$0.reply"; exit; fi
+if [ -f "$0.note" ]; then cat "$0.note"; fi
 if [ -f "$0.answer" ]; then
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"The answer"}}'
 fi
@@ -682,22 +683,67 @@ async fn a_restart_while_the_question_waits_keeps_one_question() {
     assert!(chat.waiting().await.is_empty());
 }
 
+async fn child_with_parent() -> (Cloud, Value, Value) {
+    use crate::workflow_tests::child_result_delivery_tests::{PARENT_SESSION, PARENT_WORKSPACE};
+    use crate::workflow_tests::inbox_digest_tests::worker_read;
+
+    let (root, state, _, _) = backend().await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let initial = worker_read(&state, &context, "initial", &json!(0), 128, None).await;
+    let parent = json!({"sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE});
+    let chat = Cloud::launch(root, state, parent).await;
+    (chat, context, initial["nextCursor"].clone())
+}
+
+async fn one_child_result(chat: &Cloud, context: &Value, cursor: &Value) -> String {
+    use crate::child_result_delivery::{self, ChildResultDeliveries};
+    use crate::workflow_tests::child_result_delivery_tests::parent_message;
+    use crate::workflow_tests::inbox_digest_tests::worker_read;
+
+    let state = &chat.state;
+    for _ in 0..2 {
+        child_result_delivery::tick(state, &mut ChildResultDeliveries::new(state))
+            .await
+            .unwrap();
+    }
+    let read = worker_read(state, context, "result", cursor, 128, None).await;
+    let events = read["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    let id = events[0]["kind"]["interactionId"].as_str().unwrap();
+    let message = parent_message(state, context, id).await;
+    assert_eq!(message["common"]["title"], "fix-12 finished a turn");
+    message["common"]["descriptionMarkdown"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+async fn wait_for_assistant_message(chat: &Cloud, text: &str) {
+    eventually(async || chat.page().await.rows.iter().any(|row| {
+        matches!(&row.item.body, Body::Message { role: Role::Assistant, markdown } if markdown == text)
+    })).await.unwrap();
+}
+
 #[tokio::test]
-async fn a_restart_during_the_question_after_its_answer_was_stored_finishes_it_once() {
-    let mut chat = Cloud::new().await;
+async fn a_restart_after_an_answer_without_a_commit_asks_again_and_reports_one_result() {
+    let (mut chat, context, cursor) = child_with_parent().await;
     chat.lose().await;
     chat.flag("free");
     chat.flag("running");
     chat.flag("answer");
     chat.step().await;
-    eventually(async || chat.page().await.rows.iter().any(|row| {
-        matches!(&row.item.body, Body::Message { role: Role::Assistant, markdown } if markdown == "The answer")
-    })).await.unwrap();
+    wait_for_assistant_message(&chat, "The answer").await;
     chat.restart().await;
+    assert_eq!(lost_reading(&chat).await, (false, true));
+    assert_eq!(chat.response().await, Value::Null);
+    fs::remove_file(chat.root.path().join("codex.running")).unwrap();
     chat.step().await;
-    assert_eq!(heard(&chat), ["First", "?"]);
+    chat.idle().await;
+    assert_eq!(heard(&chat), ["First", "?", "?"]);
     assert_eq!(chat.response().await, "The answer");
     assert_eq!(lost_reading(&chat).await, (false, false));
+    let text = one_child_result(&chat, &context, &cursor).await;
+    assert_eq!(text.matches("The answer").count(), 1);
 }
 
 #[tokio::test]
@@ -731,24 +777,26 @@ async fn a_restart_during_the_question_a_day_after_the_first_loss_reports_it() {
 #[tokio::test]
 async fn restarts_during_the_question_bring_one_answer_and_one_child_result_with_the_branch() {
     use crate::child_result_delivery::{self, ChildResultDeliveries};
-    use crate::workflow_tests::child_result_delivery_tests::{
-        PARENT_SESSION, PARENT_WORKSPACE, parent_message,
-    };
     use crate::workflow_tests::inbox_digest_tests::worker_read;
     use crate::workspace_git::{git_output, resolve_branch_base};
     use dure_app::{AgentCloudResultStateV1, AgentCloudResultV1};
 
-    for restarts in [1, 2] {
-        let (root, state, _, _) = backend().await;
-        let (context, _) = prepare_exact_session_run(&state).await;
-        let initial = worker_read(&state, &context, "initial", &json!(0), 128, None).await;
-        let cursor = &initial["nextCursor"];
-        let parent = json!({"sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE});
-        let mut chat = Cloud::launch(root, state, parent).await;
+    let progress = "I'm checking the branch first.";
+    for (restarts, note) in [(1, None), (2, None), (1, Some(progress))] {
+        let (mut chat, context, cursor) = child_with_parent().await;
         chat.lose().await;
         chat.flag("free");
         chat.flag("running");
+        if let Some(text) = note {
+            // An agent_message without a phase is stored as an assistant message.
+            let event =
+                json!({"type":"item.completed","item":{"type":"agent_message","text":text}});
+            fs::write(chat.root.path().join("codex.note"), format!("{event}\n")).unwrap();
+        }
         let deadline = chat.step().await.unwrap();
+        if let Some(text) = note {
+            wait_for_assistant_message(&chat, text).await;
+        }
         for attempt in 1..=restarts {
             assert!(chat.page().await.active_turn.is_some());
             chat.restart().await;
@@ -765,7 +813,7 @@ async fn restarts_during_the_question_bring_one_answer_and_one_child_result_with
                 .await
                 .unwrap();
             let request = format!("waiting-{attempt}");
-            let before = worker_read(state, &context, &request, cursor, 128, None).await;
+            let before = worker_read(state, &context, &request, &cursor, 128, None).await;
             assert_eq!(before["events"], json!([]));
             chat.flag("free");
             elapse(31).await;
@@ -801,10 +849,14 @@ async fn restarts_during_the_question_bring_one_answer_and_one_child_result_with
             Body::Message {
                 role: Role::Assistant,
                 markdown,
-            } => Some(markdown),
+            } => Some(markdown.as_str()),
             _ => None,
         });
-        assert_eq!(answers.collect::<Vec<_>>(), [&answer]);
+        let expected = note
+            .into_iter()
+            .chain([answer.as_str()])
+            .collect::<Vec<_>>();
+        assert_eq!(answers.collect::<Vec<_>>(), expected);
         assert_eq!(chat.response().await, answer);
         let results: Vec<_> = page
             .rows
@@ -814,19 +866,9 @@ async fn restarts_during_the_question_bring_one_answer_and_one_child_result_with
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].state, AgentCloudResultStateV1::Here);
         assert_eq!(resolve_branch_base(repo, &branch).await.unwrap(), commit);
-        let state = &chat.state;
-        for _ in 0..2 {
-            child_result_delivery::tick(state, &mut ChildResultDeliveries::new(state))
-                .await
-                .unwrap();
-        }
-        let read = worker_read(state, &context, "result", cursor, 128, None).await;
-        let events = read["events"].as_array().unwrap();
-        assert_eq!(events.len(), 1);
-        let id = events[0]["kind"]["interactionId"].as_str().unwrap();
-        let message = parent_message(state, &context, id).await;
-        assert_eq!(message["common"]["title"], "fix-12 finished a turn");
-        let text = message["common"]["descriptionMarkdown"].as_str().unwrap();
+        let text = one_child_result(&chat, &context, &cursor).await;
+        assert_eq!(text.matches("Done.").count(), 1);
+        assert!(!text.contains(progress));
         assert!(text.contains(&results[0].summary()));
     }
 }

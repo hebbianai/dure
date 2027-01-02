@@ -611,7 +611,7 @@ pub(super) async fn close_interrupted(
 ) -> Result<(), CommandError> {
     let branch = cloud::result_branch(binding);
     let snapshot = journal.existing_rows().await?;
-    let mut answers = snapshot
+    let pushed = snapshot
         .rows
         .iter()
         .filter(|row| row.item.turn_id.as_ref() == Some(&turn.turn_id))
@@ -619,22 +619,18 @@ pub(super) async fn close_interrupted(
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::Assistant,
                 markdown,
-            } => Some((row.cursor.sequence, markdown)),
+            } => Some((
+                row.cursor.sequence,
+                result::named_commit(markdown, &branch)?,
+            )),
             _ => None,
-        });
-    let pushed = answers
-        .clone()
-        .filter_map(|(sequence, text)| Some((sequence, result::named_commit(text, &branch)?)))
+        })
         .max_by_key(|(sequence, _)| *sequence);
     let Some((_, commit)) = pushed else {
         let resumable = binding.provider_conversation_ref.is_some();
         let follow = if follow && input.is_none() && asks_for_lost_answer(turn) {
-            // A question only asks for the answer. Once it is recorded, a
-            // restart before turn.completed must not ask for a second copy.
-            // The provider's links are also stored as assistant messages.
-            if answers.any(|(_, text)| !(text.starts_with("<https://") && text.ends_with('>'))) {
-                return append(journal, turn, [TurnBoundary::Completed.body()]).await;
-            }
+            // The timeline keeps no message phase. Without the commit above,
+            // an assistant message could still be a progress note.
             let now = now_ms()?;
             CodexCloudContactLostV1::answer_deadline(
                 &binding.provider_id,
