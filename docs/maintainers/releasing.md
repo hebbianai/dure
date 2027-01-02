@@ -188,9 +188,11 @@ project secrets and the mail index keep their existing storage throughout.
 
 On the first switch to protected hosting the backend closes the trial link,
 including current member connections. It keeps trial workspaces on disk and
-lists their names once in Settings → Workspaces so the owner can create them
-again. The new hosting directory keeps the backend from serving the old
-workspaces after a restart. Turning off the entitlement doesn't undo this
+lists their names once in Settings → Workspaces so the owner can create new
+workspaces and invite the members again. The new hosting directory keeps the
+backend from serving old workspaces after a restart. An enabled link uses a
+version of the saved choice that earlier backends read as off.
+Turning off the entitlement doesn't undo this
 switch. An unentitled app cannot found a workspace on a host that has
 switched. If a rollback leaves owners unable to manage membership, turn off
 team chat on that computer until the entitlement is restored.

@@ -170,14 +170,13 @@ pub(super) fn names(prefix: &str) -> Result<Vec<String>, KeystoreError> {
 /// profile granting it, so a running app that claims it holds it. A
 /// release signed without the profile, or with the switch off, doesn't
 /// claim it, and keeps today's login keychain.
-pub(super) fn holds_access_group() -> bool {
-    entitlement::access_groups()
-        .iter()
-        .any(|group| group == ACCESS_GROUP)
+pub(super) fn holds_access_group() -> Result<bool, KeystoreError> {
+    entitlement::access_groups().map(|groups| groups.iter().any(|group| group == ACCESS_GROUP))
 }
 
 /// The running process's own entitlements, as the system checked them.
 mod entitlement {
+    use super::KeystoreError;
     use std::ffi::c_void;
     use std::ptr;
 
@@ -192,41 +191,54 @@ mod entitlement {
         fn SecTaskCopyValueForEntitlement(
             task: CFTypeRef,
             entitlement: CFStringRef,
-            error: *mut *const c_void,
+            error: *mut CFTypeRef,
         ) -> CFTypeRef;
     }
 
-    /// The groups the `keychain-access-groups` entitlement names: none
-    /// when the process has none, or it isn't a list.
-    pub(super) fn access_groups() -> Vec<String> {
+    pub(super) fn access_groups() -> Result<Vec<String>, KeystoreError> {
         // Both calls hand over what they return.
         let task = unsafe { SecTaskCreateFromSelf(ptr::null()) };
         if task.is_null() {
-            return Vec::new();
+            return Err(KeystoreError::Unavailable);
         }
         let task = unsafe { CFType::wrap_under_create_rule(task) };
         let entitlement = CFString::new("keychain-access-groups");
+        let mut error: CFTypeRef = ptr::null();
         let value = unsafe {
             SecTaskCopyValueForEntitlement(
                 task.as_CFTypeRef(),
                 entitlement.as_concrete_TypeRef(),
-                ptr::null_mut(),
+                &mut error,
             )
         };
-        if value.is_null() {
-            return Vec::new();
+        // Missing entitlements return null without a CFError. An error
+        // means the store is unknown, even on a bound release.
+        if !error.is_null() {
+            drop(unsafe { CFType::wrap_under_create_rule(error) });
+            return Err(KeystoreError::Unavailable);
         }
-        let value = unsafe { CFType::wrap_under_create_rule(value) };
+        let value = (!value.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(value) });
+        groups(value)
+    }
+
+    pub(super) fn groups(value: Option<CFType>) -> Result<Vec<String>, KeystoreError> {
+        let Some(value) = value else {
+            return Ok(Vec::new());
+        };
         if !value.instance_of::<CFArray>() {
-            return Vec::new();
+            return Err(KeystoreError::Unavailable);
         }
         // An array, checked above.
         let groups: CFArray<CFType> =
             unsafe { CFArray::wrap_under_get_rule(value.as_CFTypeRef() as CFArrayRef) };
         groups
             .iter()
-            .filter_map(|group| group.downcast::<CFString>())
-            .map(|group| group.to_string())
+            .map(|group| {
+                group
+                    .downcast::<CFString>()
+                    .map(|group| group.to_string())
+                    .ok_or(KeystoreError::Unavailable)
+            })
             .collect()
     }
 }
@@ -241,7 +253,7 @@ mod tests {
     /// finds nothing there. Nothing is written: the add is refused too.
     #[test]
     fn a_build_without_the_access_group_keeps_nothing() {
-        assert!(!holds_access_group());
+        assert_eq!(holds_access_group(), Ok(false));
         let name = format!("test.{}.{}", std::process::id(), line!());
         // Verify the destination before attempting an operation that must be refused.
         let sent = CFDictionary::from_CFType_pairs(&add_attributes(&name, b"x"));
@@ -251,6 +263,16 @@ mod tests {
         assert_eq!(read(&name), Err(KeystoreError::Unavailable));
         assert_eq!(delete(&name), Err(KeystoreError::Unavailable));
         assert_eq!(names("test."), Err(KeystoreError::Unavailable));
+    }
+
+    #[test]
+    fn an_unreadable_entitlement_is_not_a_missing_group() {
+        assert_eq!(entitlement::groups(None), Ok(Vec::new()));
+        let invalid = CFString::new(ACCESS_GROUP).into_CFType();
+        assert_eq!(
+            entitlement::groups(Some(invalid)),
+            Err(KeystoreError::Unavailable)
+        );
     }
 
     /// What an add names, read back from the dictionary it sends: the

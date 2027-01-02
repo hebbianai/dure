@@ -22,7 +22,7 @@ import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 import { record, text } from "@/lib/team/client/wireReaders";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
 import type { OrganizationId, TeamOutcome } from "@/lib/team/teamModel";
-import type { TeamSpaceStatus, TrialWorkspace } from "@/lib/team/teamSpaceSource";
+import type { TeamSpaceStatus } from "@/lib/team/teamSpaceSource";
 
 /** The least time between a watch that ended and the next (the device
  * client keeps the same floor), doubling up to the longest while one does
@@ -182,8 +182,21 @@ export function createTauriTeamClient(): TeamClient {
  * could not answer. */
 export const HUB_TEAM_SPACE_ANSWER_MS = 30_000;
 
-/** One notice per trial workspace, preferring a known name. */
-function readTrialWorkspaces(entries: readonly unknown[]): TrialWorkspace[] {
+export interface TrialWorkspace {
+	organizationId: OrganizationId;
+	name: string | null;
+}
+
+/** Only Settings → Workspaces asks for these names. An older app or a
+ * refusal leaves nothing to show. Prefer a known name for each workspace. */
+export async function hubTeamTrialWorkspaces(): Promise<TrialWorkspace[]> {
+	let entries: unknown;
+	try {
+		entries = await invoke<unknown>("hub_team_trial_workspaces");
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(entries)) return [];
 	const byId = new Map<OrganizationId, TrialWorkspace>();
 	for (const entry of entries) {
 		const { organizationId, name } = record(entry) ?? {};
@@ -213,9 +226,6 @@ export async function hubTeamSpace(): Promise<TeamSpaceStatus | undefined> {
 					offered: doc.offered === true,
 					link: doc.link,
 					hosted: doc.hosted,
-					...(Array.isArray(doc.trialWorkspaces)
-						? { trialWorkspaces: readTrialWorkspaces(doc.trialWorkspaces) }
-						: {}),
 					...(typeof doc.hosting === "string" && doc.hosting ? { hosting: doc.hosting } : {}),
 				}
 			: undefined;

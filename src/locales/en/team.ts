@@ -494,7 +494,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.flows.hosting.startOver": "Teammates in {names} lose their way to this computer, and can't come back until they're invited again.",
 	"team.notice.lastOwner": "A workspace needs an owner. Invite another owner before this one goes.",
 	"team.flows.settings.soleOwner": "You're the only owner. To leave, invite another owner first.",
-	"team.flows.settings.trialWorkspace": "This version can't open “{name}”, created during the trial. Create it again.",
+	"team.flows.settings.trialWorkspace": "“{name}” was made during the trial, and this version can't open it. To go on, create a new workspace and invite its members again.",
 	"team.alert.inChannel": "{name} in #{channel}",
 	"team.alert.mentioned": "Mentioned you",
 	"team.alert.messaged": "Sent you a message",

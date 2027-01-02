@@ -1,12 +1,7 @@
 // What this computer's backend says of the team space, for the whole
 // window: one answer, read again when it could not be given and whenever
 // the switch was turned, here, in another window or from the CLI.
-import type { OrganizationId, TeamOutcome } from "@/lib/team/teamModel";
-
-export interface TrialWorkspace {
-	organizationId: OrganizationId;
-	name: string | null;
-}
+import type { TeamOutcome } from "@/lib/team/teamModel";
 
 /** What the phone hub says of the team space on this computer. */
 export interface TeamSpaceStatus {
@@ -17,8 +12,6 @@ export interface TeamSpaceStatus {
 	link: boolean;
 	/** How many team organizations this computer's backend hosts. */
 	hosted: number;
-	/** For a notice in Settings only. These don't count toward hosted. */
-	trialWorkspaces?: readonly TrialWorkspace[];
 	/** Why this computer can't found a workspace now, when the hub says so
 	 * before it is asked (`route`: phones can't reach it yet). */
 	hosting?: string;

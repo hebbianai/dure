@@ -501,7 +501,7 @@ export const team: Record<string, string> = {
 	"team.flows.hosting.startOver": "{names}의 팀원들은 이 컴퓨터로 연결할 수 없게 되고, 다시 초대받기 전까지 돌아올 수 없습니다.",
 	"team.notice.lastOwner": "워크스페이스에는 소유자가 필요합니다. 이 소유자가 나가기 전에 다른 소유자를 초대하세요.",
 	"team.flows.settings.soleOwner": "유일한 소유자입니다. 나가려면 먼저 다른 소유자를 초대하세요.",
-	"team.flows.settings.trialWorkspace": "시험 운영 중에 만든 “{name}”은 이 버전에서 열 수 없습니다. 다시 만들어 주세요.",
+	"team.flows.settings.trialWorkspace": "“{name}” 워크스페이스는 시험 운영 중에 만들어져 이 버전에서 열 수 없습니다. 계속하려면 새 워크스페이스를 만들고 멤버를 다시 초대하세요.",
 	"team.alert.inChannel": "#{channel}에서 {name}",
 	"team.alert.mentioned": "나를 멘션했습니다",
 	"team.alert.messaged": "메시지를 보냈습니다",

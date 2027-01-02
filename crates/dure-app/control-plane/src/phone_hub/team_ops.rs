@@ -17,9 +17,12 @@ use dure_team::identity::{Attestation, PublicKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{HomeState, Hosting, Versioned, hosted, parse, storage_failure};
+use super::{
+    Choice, HomeState, Hosting, PhoneHubService, Versioned, hosted, parse, storage_failure,
+    switch_not_kept,
+};
 use crate::BackendDispatchError;
-use crate::team::{self, Listed, SignedCommand, State, TeamHome, TeamHost, TeamHostError};
+use crate::team::{self, Listed, SignedCommand, State, TeamHost, TeamHostError};
 
 pub(super) const CREATE: &str = "phone_hub.team_create";
 pub(super) const SEAL: &str = "phone_hub.team_seal";
@@ -47,12 +50,12 @@ pub(super) fn route(state: &HomeState) -> Option<Route> {
 
 pub(super) async fn dispatch(
     hosting: &mut Hosting,
-    trial: &TeamHome,
+    service: &PhoneHubService,
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     if operation == PROTECT {
-        return protect(hosting, trial, parse(body)?).await;
+        return protect(hosting, service, parse(body)?).await;
     }
     // What gives waits for the switch; what takes away never does (D0 6).
     if [CREATE, SEAL, UNFREEZE].contains(&operation) && !hosting.switch.on() {
@@ -116,21 +119,31 @@ pub(super) async fn dispatch(
 /// the new host's members connected.
 async fn protect(
     hosting: &mut Hosting,
-    trial: &TeamHome,
+    service: &PhoneHubService,
     request: ProtectRequest,
 ) -> Result<Value, BackendDispatchError> {
     if hosting.switch.offered.is_none() {
         return Err(BackendDispatchError::from("team_link_not_offered"));
     }
-    if hosting.team.needs_protection() {
+    if hosting.team.needs_protection() || hosting.switch.choice == Choice::Trial {
         hosting.stop_team_link().await;
         hosting.team.close().await;
-        let home = trial.protect().map_err(storage_failure)?;
+        // Persist the protected choice first. A stop before the directory
+        // is made must leave an older host off and a current one unable
+        // to serve the trial stores.
+        if hosting.switch.choice == Choice::Trial {
+            service
+                .switch
+                .choose(&hosting.lock, Choice::Protected)
+                .map_err(switch_not_kept)?;
+            hosting.switch.choice = Choice::Protected;
+        }
+        let home = service.team.protect().map_err(storage_failure)?;
         let host = TeamHost::open(home, &hosting.lock, team::system_clock());
         hosting.team = std::sync::Arc::new(host);
     }
     let names = if request.list_trial {
-        let trial = trial.clone();
+        let trial = service.team.clone();
         tokio::task::spawn_blocking(move || trial.trial_names())
             .await
             .unwrap_or_default()

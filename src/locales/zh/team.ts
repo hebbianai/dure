@@ -501,7 +501,7 @@ export const team: Record<string, string> = {
 	"team.flows.hosting.startOver": "{names} 中的队友将无法再连接到这台电脑，在被重新邀请之前无法回来。",
 	"team.notice.lastOwner": "工作区需要一位所有者。请在此所有者离开前邀请另一位所有者。",
 	"team.flows.settings.soleOwner": "你是唯一的所有者。要离开，请先邀请另一位所有者。",
-	"team.flows.settings.trialWorkspace": "此版本无法打开试用期间创建的“{name}”。请重新创建。",
+	"team.flows.settings.trialWorkspace": "“{name}”创建于试用期间，此版本无法打开它。要继续，请创建新的工作区并重新邀请成员。",
 	"team.alert.inChannel": "{name}（#{channel}）",
 	"team.alert.mentioned": "提及了你",
 	"team.alert.messaged": "给你发了消息",

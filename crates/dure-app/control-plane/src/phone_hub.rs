@@ -159,7 +159,7 @@ use sha2::Digest as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::{Duration, Instant};
-use team_switch::{Offers, SwitchHome, TeamSwitch, Unsaved};
+use team_switch::{Choice, Offers, SwitchHome, TeamSwitch, Unsaved};
 use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinSet;
 pub(crate) use watch::{AlertWatch, LimitMoves, owns_limit};
@@ -1012,7 +1012,7 @@ impl PhoneHubService {
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         let answer = if team_ops::OPERATIONS.contains(&operation) {
-            team_ops::dispatch(hosting, &self.team, operation, body).await
+            team_ops::dispatch(hosting, self, operation, body).await
         } else {
             self.hub_operation(hosting, operation, body).await
         };
@@ -1206,6 +1206,11 @@ impl PhoneHubService {
             }
             TEAM_LINK_SET => {
                 let request: TeamLinkRequest = parse(body)?;
+                if request.on
+                    && (hosting.team.closed() || request.protected && !hosting.team.protected())
+                {
+                    return Err(BackendDispatchError::from("phone_hub_request_invalid"));
+                }
                 // Off is never refused, and stops the link also where it can't
                 // be kept: the caller is told, since a backend that starts
                 // before it could be reads what was kept before. On is what
@@ -1215,8 +1220,19 @@ impl PhoneHubService {
                 }
                 // Kept before the link follows it (`dispatch`), so that a
                 // stop in between comes back as it was chosen.
-                let kept = self.switch.choose(&hosting.lock, request.on);
-                hosting.switch.chosen = request.on && self.switch.read(&hosting.lock).chosen;
+                let choice = if !request.on {
+                    Choice::Off
+                } else if hosting.team.protected() {
+                    Choice::Protected
+                } else {
+                    Choice::Trial
+                };
+                let kept = self.switch.choose(&hosting.lock, choice);
+                hosting.switch.choice = if request.on {
+                    self.switch.read(&hosting.lock).choice
+                } else {
+                    Choice::Off
+                };
                 hosting.unsaved.choice = !request.on && kept.is_err();
                 kept.map_err(switch_not_kept)?;
                 Ok(status(hosting, &self.push))
@@ -1240,7 +1256,7 @@ impl PhoneHubService {
                 Ok(json!({
                     "schemaVersion": 1,
                     "offeredBy": hosting.switch.offered,
-                    "chosen": hosting.switch.chosen,
+                    "chosen": hosting.switch.choice != Choice::Off,
                     "on": hosting.switch.on(),
                     // Until it is saved, what was stopped comes back with the
                     // next backend.
@@ -1525,8 +1541,9 @@ impl PhoneHubService {
         let boxes = Arc::new(KeptBoxes::new(&directory, Box::new(|_| {})));
         let kept = Arc::new(KeptLayout::new(&directory));
         let alerts = AlertOwner::new(&directory);
+        let switch = self.switch.read(&lock);
         let team = Arc::new(TeamHost::open(
-            self.team.selected(),
+            self.team.selected(switch.choice == Choice::Protected),
             &lock,
             team::system_clock(),
         ));
@@ -1577,7 +1594,7 @@ impl PhoneHubService {
             personal,
             personal_tasks,
             stop_sweep,
-            switch: self.switch.read(&lock),
+            switch,
             unsaved: Unsaved::default(),
             team_link: Arc::new(RelayLink::default()),
             team_route: None,
@@ -2160,6 +2177,8 @@ struct EnableRequest {
 struct TeamLinkRequest {
     schema_version: u16,
     on: bool,
+    #[serde(default)]
+    protected: bool,
 }
 
 #[derive(Deserialize)]

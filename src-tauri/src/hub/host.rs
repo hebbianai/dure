@@ -102,7 +102,7 @@ impl AppEffects for Desktop {
         if self.backend.wait_for_first_start_attempt().await.is_err() {
             return app_host::BackendHub::NoAnswer;
         }
-        heard(super::team_switch::status(&self.app, &self.hub, false).await)
+        heard(super::team_switch::status(&self.app, &self.hub).await)
     }
 
     async fn hand_over(&self) -> Result<(), HandOverError> {

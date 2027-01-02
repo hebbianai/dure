@@ -134,16 +134,19 @@ pub(crate) enum Item<'a> {
 
 /// The active team store also selects the record directory and the hub's
 /// hosting mode. A keychain error never changes this process-wide choice.
-pub(crate) fn protects_teams() -> bool {
+pub(crate) fn protects_teams() -> Result<bool, KeystoreError> {
     #[cfg(target_os = "macos")]
     {
-        static PROTECTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-            platform::class() == Class::OsBound && protected::holds_access_group()
-        });
-        *PROTECTED
+        static PROTECTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if let Some(&choice) = PROTECTED.get() {
+            return Ok(choice);
+        }
+        // Only cache a known answer. A later request may try the system again.
+        let choice = platform::class() == Class::OsBound && protected::holds_access_group()?;
+        Ok(*PROTECTED.get_or_init(|| choice))
     }
     #[cfg(not(target_os = "macos"))]
-    false
+    Ok(false)
 }
 
 /// What the running build may use: decided when it was compiled, and by its
@@ -243,6 +246,14 @@ enum Place {
 }
 
 impl Keystore {
+    /// Only opening a team's records depends on knowing the access group.
+    /// A failed entitlement lookup must never reopen the trial directory.
+    pub(crate) fn for_teams(app_root: &Path) -> Result<Self, KeystoreError> {
+        let mut store = Self::for_app_root(app_root)?;
+        store.protected_teams = protects_teams()?;
+        Ok(store)
+    }
+
     /// The keystore of the app home at `app_root`, as this process was
     /// started: in a development build, `DURE_TEAM_QA_KEYS=1` picks the file
     /// store, but only where the root is not the one this account has by
@@ -309,7 +320,7 @@ impl Keystore {
         Ok(Self {
             class: build.system,
             place: Place::System(platform::Store::new(build.system, build.bound_keychain)),
-            protected_teams: build.system == Class::OsBound && protects_teams(),
+            protected_teams: false,
             home,
         })
     }

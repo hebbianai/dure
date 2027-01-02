@@ -157,7 +157,7 @@ fn heard(app: &AppHandle, asked: &Asked, answer: &Result<BackendHubStatus, Backe
 /// One that gives no answer says nothing (`said`).
 async fn asked_again(app: &AppHandle) {
     if let Ok(hub) = BackendHub::local(app) {
-        let _ = status(app, &hub, false).await;
+        let _ = status(app, &hub).await;
     }
 }
 
@@ -165,11 +165,10 @@ async fn asked_again(app: &AppHandle) {
 pub(super) async fn status(
     app: &AppHandle,
     hub: &BackendHub,
-    list_trial: bool,
 ) -> Result<BackendHubStatus, BackendHubError> {
     let asked = app.state::<HubState>().team_switch.asks();
     let answer = hub
-        .team_status(crate::keystore::protects_teams(), list_trial)
+        .team_status(crate::keystore::protects_teams().ok())
         .await;
     heard(app, &asked, &answer);
     answer
@@ -182,14 +181,6 @@ pub(super) async fn status(
 pub async fn hub_team_link(app: AppHandle, webview: Webview, on: bool) -> Result<(), TeamError> {
     caller(&webview)?;
     let hub = BackendHub::local(&app).map_err(|_| not_turned(on, ""))?;
-    if on && crate::keystore::protects_teams() {
-        let status = status(&app, &hub, false)
-            .await
-            .map_err(|_| not_turned(on, ""))?;
-        if !TeamSwitch::of(&status.hub.features).offered {
-            return Err(not_turned(on, "team_link_not_offered"));
-        }
-    }
     let answer = hub.team_link(on).await;
     if answer.is_ok() {
         // It says how it is now, after every status asked for before it.
@@ -197,7 +188,7 @@ pub async fn hub_team_link(app: AppHandle, webview: Webview, on: bool) -> Result
         heard(&app, &asked, &answer);
     } else {
         // It may have been turned all the same.
-        let _ = status(&app, &hub, false).await;
+        let _ = status(&app, &hub).await;
     }
     answer.map(drop).map_err(|error| {
         // The window says it in a person's words, whatever it was.

@@ -134,14 +134,15 @@ impl TeamHome {
 
     /// Select under the hub lock, before the first route. Only a known
     /// absence of the new directory allows serving the trial stores.
-    pub(crate) fn selected(&self) -> Self {
+    pub(crate) fn selected(&self, protected_choice: bool) -> Self {
         let protected = Self {
             place: PROTECTED,
             ..self.clone()
         };
-        match protected.parent() {
-            Ok(None) => self.clone(),
-            Ok(Some(_)) | Err(_) => protected,
+        if !protected_choice && matches!(protected.parent(), Ok(None)) {
+            self.clone()
+        } else {
+            protected
         }
     }
 

@@ -1856,7 +1856,7 @@ async fn a_choice_that_is_no_plain_yes_is_off_and_can_be_made_again() {
     for said in [
         String::new(),
         "yes".to_string(),
-        yes_for(home, 2, ""),
+        yes_for(home, 3, ""),
         yes_for(home, 1, r#","until":5"#),
         r#"{"team_switch_version":1,"on":true}"#.to_string(),
         yes_for(elsewhere.path(), 1, ""),
@@ -1918,6 +1918,53 @@ async fn a_copied_folder_carries_neither_the_offer_nor_the_choice() {
 async fn team_link_runs(service: &PhoneHubService) -> bool {
     let hosting = service.hosting.lock().await;
     hosting.as_ref().unwrap().team_link.status().running
+}
+
+#[tokio::test]
+async fn team_protection_keeps_the_choice_only_for_the_protected_host() {
+    const CHOICE: &str = "phone-hub-team.json";
+    for interrupted in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let service = hosting_offering(home, TRIAL_ONLY).await;
+        let offer = json!({ "schemaVersion": 1, "offer": true });
+        operation(&service, TEAM_TRIAL, offer).await;
+        let on = json!({ "schemaVersion": 1, "protected": true, "on": true });
+        let refused = service.dispatch(TEAM_LINK_SET, &on).await.unwrap_err();
+        assert_eq!(refused.code, "phone_hub_request_invalid");
+
+        let version = |name| {
+            let bytes = std::fs::read(home.join(name)).unwrap();
+            let said: Value = serde_json::from_slice(&bytes).unwrap();
+            (said["team_switch_version"].clone(), said["on"].clone())
+        };
+        switch(&service, true).await;
+        assert_eq!(version(CHOICE), (json!(1), json!(true)));
+        turn_on(&service, &relay()).await;
+        operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+        let schema = json!({ "schemaVersion": 1 });
+        if interrupted {
+            service.shutdown().await;
+            // Stopped after saving the choice, before making the new directory.
+            say(home, CHOICE, &yes_for(home, 2, ""));
+            assert!(!home.join("team/hosted-protected").exists());
+        } else {
+            operation(&service, team_ops::PROTECT, schema.clone()).await;
+            service.shutdown().await;
+        }
+        // An older backend accepts only version 1. The trial offer stays.
+        assert_eq!(version(CHOICE), (json!(2), json!(true)));
+        assert_eq!(version("phone-hub-team-trial.json"), (json!(1), json!(true)));
+        let next = hosting_offering(home, TRIAL_ONLY).await;
+        assert!(team_link_runs(&next).await);
+        let listed = operation(&next, team_ops::LIST, schema).await;
+        assert_eq!(listed["organizations"], json!([]));
+        switch(&next, false).await;
+        assert_eq!(version(CHOICE), (json!(1), json!(false)));
+        operation(&next, TEAM_LINK_SET, on).await;
+        assert_eq!(version(CHOICE), (json!(2), json!(true)));
+        next.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -1998,6 +2045,9 @@ async fn team_protection_fails_closed_if_its_folder_is_refused() {
     std::fs::write(home.path().join("team/hosted-protected"), b"no folder").unwrap();
     let schema = json!({ "schemaVersion": 1 });
     assert!(service.dispatch(team_ops::PROTECT, &schema).await.is_err());
+    let on = json!({ "schemaVersion": 1, "protected": true, "on": true });
+    let refused = service.dispatch(TEAM_LINK_SET, &on).await.unwrap_err();
+    assert_eq!(refused.code, "phone_hub_request_invalid");
     assert!(!team_link_runs(&service).await);
     service.shutdown().await;
 
