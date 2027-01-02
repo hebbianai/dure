@@ -199,36 +199,42 @@ pub fn holds_known_key(text: &str) -> bool {
 /// by [`PATTERNS`] in `text`, skipping only existing `[redacted]` markers
 /// outside private key blocks.
 ///
-/// Scans key blocks on the complete unmodified text before splitting remaining
-/// segments on `[redacted]`, so a key block whose header contains `[redacted]`
-/// (for example `Comment: [redacted]`) is still redacted through its closing
-/// `-----END ...-----` line, and `[redacted:<label>]` markers cannot sever
-/// enclosing credentials.
+/// Locates key-block byte ranges on the complete unmodified text so splitting
+/// on `[redacted]` only happens outside key blocks. That keeps text immediately
+/// before a key block (such as `token=abc123-----BEGIN PRIVATE KEY-----`) in
+/// the same scan while preventing a `[redacted]` marker inside a key block
+/// header (such as `Comment: [redacted]`) from cutting the key block short.
 pub fn find_spans(text: &str) -> Vec<(usize, usize)> {
-    let mut spans = Vec::new();
-    let mut cursor = 0;
+    let mut key_blocks = Vec::new();
     let mut scan = 0;
     while let Some(rel) = text[scan..].find(BLOCK) {
         let at = scan + rel;
         if let Some((from, to)) = Find::KeyBlock.at(text, at) {
-            collect_non_keyblock_spans(&text[cursor..from], cursor, &mut spans);
-            spans.push((from, to));
-            cursor = to;
+            key_blocks.push((from, to));
             scan = to;
         } else {
             scan = at + BLOCK.len();
         }
     }
-    collect_non_keyblock_spans(&text[cursor..], cursor, &mut spans);
-    spans
-}
 
-fn collect_non_keyblock_spans(slice: &str, base: usize, spans: &mut Vec<(usize, usize)>) {
-    let mut offset = base;
-    for part in slice.split(REDACTED) {
-        collect_spans(part, offset, spans);
-        offset += part.len() + REDACTED.len();
+    let mut spans = Vec::new();
+    let mut start = 0;
+    let mut search = 0;
+    while let Some(rel) = text[search..].find(REDACTED) {
+        let at = search + rel;
+        let inside_key_block = key_blocks
+            .iter()
+            .any(|&(kb_start, kb_end)| at >= kb_start && at < kb_end);
+        if inside_key_block {
+            search = at + REDACTED.len();
+            continue;
+        }
+        collect_spans(&text[start..at], start, &mut spans);
+        start = at + REDACTED.len();
+        search = start;
     }
+    collect_spans(&text[start..], start, &mut spans);
+    spans
 }
 
 fn collect_spans(part: &str, base: usize, spans: &mut Vec<(usize, usize)>) {
@@ -1057,5 +1063,23 @@ mod tests {
         assert!(covered.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
         assert!(covered.contains("lQOYBGSecretBodyLineOne"));
         assert!(covered.ends_with("-----END PGP PRIVATE KEY BLOCK-----"));
+
+        // Value prefix immediately before a key block stays in the same scan
+        // so `token=abc123-----BEGIN...` covers `abc123` too.
+        let prefixed = concat!(
+            "token=abc123-----BEGIN PGP PRIVATE KEY BLOCK-----\n",
+            "Comment: [redacted]\n",
+            "lQOYBGSecretBody\n",
+            "-----END PGP PRIVATE KEY BLOCK-----\n",
+        );
+        let prefixed_spans = find_spans(prefixed);
+        assert_eq!(prefixed_spans.len(), 1, "{prefixed_spans:?}");
+        let covered_prefixed = &prefixed[prefixed_spans[0].0..prefixed_spans[0].1];
+        assert!(
+            covered_prefixed.starts_with("abc123-----BEGIN PGP PRIVATE KEY BLOCK-----"),
+            "{covered_prefixed:?}"
+        );
+        assert!(covered_prefixed.contains("lQOYBGSecretBody"));
+        assert!(covered_prefixed.ends_with("-----END PGP PRIVATE KEY BLOCK-----"));
     }
 }

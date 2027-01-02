@@ -702,12 +702,14 @@ describe("dure redact and chunking", () => {
     expect(threeRes.text).toBe(`${"a".repeat(30)}\nmid [redacted]\n${"b".repeat(30)}\n`);
   });
 
-  it("redactRunsShowOutput redacts failed runs show reports as well as successful ones", async () => {
+  it("redactRunsShowOutput redacts failed runs show reports and notes built-in-only on stderr", async () => {
+    const io = capture();
     const failedText = "Error: agent /Users/alice/repo leaked sk-test12345678901234567890";
     const redactedFail = await redactRunsShowOutput(failedText, {
       report: { ok: false, error: { code: "run_not_found" } },
       backend: { profile: BACKEND_PROFILE },
       opts: { redact: true },
+      stderr: io.stderr,
       requestBackend: async (_profile, request) => {
         expect(request.operation).toBe("project_redaction.apply");
         expect(request.body.projectId).toBeUndefined();
@@ -725,6 +727,7 @@ describe("dure redact and chunking", () => {
       fail: (msg) => { throw new Error(msg); },
     });
     expect(redactedFail).toBe("Error: agent [redacted:home-path]/repo leaked [redacted]");
+    expect(io.err).toContain("applied built-in redaction rules only");
 
     const followHeader = await formatFollowHeaderLabel(
       { name: "worker-acme-corp", project: "secret-project" },
@@ -811,6 +814,33 @@ describe("dure redact and chunking", () => {
     expect(applied.text).toBe("before\n[redacted]\nafter [redacted:corp]\n");
     expect(applied.text).not.toContain("KKKKK");
     expect(applied.text).not.toContain("END PGP");
+
+    // Two keys joined with no newline (`cat a.pem b.pem` without trailing LF):
+    // filler pushes the chunk cut into the second key; neither key body may leak.
+    const joinedKeys =
+      `${"pad line\n".repeat(4)}` +
+      "-----BEGIN PRIVATE KEY-----\nKEY_ONE_SECRET\n-----END PRIVATE KEY-----" +
+      "-----BEGIN PRIVATE KEY-----\nKEY_TWO_LINE_A\nKEY_TWO_LINE_B\nKEY_TWO_LINE_C\n-----END PRIVATE KEY-----\n";
+    const joinedRes = await applyRedaction({
+      text: joinedKeys,
+      projectId: "proj-a",
+      backend: { profile: BACKEND_PROFILE },
+      maxChunkJsonBytes: 120,
+      requestBackend: async (_profile, request) => ({
+        backend: BACKEND_INFO,
+        result: {
+          schemaVersion: 1,
+          projectId: "proj-a",
+          ...backendKeyBlockRedact(request.body.text),
+        },
+      }),
+    });
+    expect(joinedRes.ok).toBe(true);
+    expect(joinedRes.text).not.toContain("KEY_ONE_SECRET");
+    expect(joinedRes.text).not.toContain("KEY_TWO_LINE_A");
+    expect(joinedRes.text).not.toContain("KEY_TWO_LINE_B");
+    expect(joinedRes.text).not.toContain("KEY_TWO_LINE_C");
+    expect(joinedRes.text).toBe(`${"pad line\n".repeat(4)}[redacted][redacted]\n`);
   });
 
   it("fails closed on projects.resolve backend errors and invalid UTF-8 files", async () => {

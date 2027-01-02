@@ -599,14 +599,22 @@ fn is_boundary_sep(c: char) -> bool {
     matches!(c, ':' | '/' | '\\')
 }
 
+fn is_path_subspan_boundary(c: char, has_path_sep: bool) -> bool {
+    is_boundary_sep(c) || (has_path_sep && matches!(c, '%' | '+' | '@' | '~'))
+}
+
+fn is_hangul_edge(left: char, right: char) -> bool {
+    is_hangul(left) != is_hangul(right)
+}
+
 /// Finds bounded wildcard matches inside `segment`.
 ///
 /// Each token is collected into `Vec<char>` once (never re-allocated per
-/// separator). When a pattern carries separators (`:`, `/`, `\`) that lengthen
-/// the scanned token, leading and trailing literal anchors locate valid
-/// separator-delimited starts (e.g. `file:C:\corp\a`, `role:arn:aws:...`,
-/// `http://host/srv/tenant/a`) and ends (e.g. `https://db.corp.example/login`,
-/// `/srv/secret-project/file`) within a strictly linear per-token step budget.
+/// separator). Bare patterns (without `/` or `\`) scan identifier/host tokens;
+/// path/URL patterns (containing `/` or `\`) also include `%`, `+`, `@`, `~`,
+/// and Hangul inside tokens while treating those characters, separators, and
+/// Hangul/non-Hangul transitions as valid sub-span start and end boundaries
+/// within a strictly linear per-token step budget.
 fn find_wildcard_in_segment(
     segment: &str,
     pattern: &str,
@@ -628,8 +636,8 @@ fn find_wildcard_in_segment(
     let allow_hangul = has_path_sep || pat_chars.iter().copied().any(is_hangul);
     let is_token_char = |c: char| -> bool {
         (c.is_alphanumeric() && (allow_hangul || !is_hangul(c)))
-            || matches!(c, '-' | '_' | '.' | '%' | '+')
-            || (has_path_sep && matches!(c, '@' | '~'))
+            || matches!(c, '-' | '_' | '.')
+            || (has_path_sep && matches!(c, '%' | '+' | '@' | '~'))
             || extra_chars.contains(&c)
     };
     let trim_leading_dot = !pattern.starts_with('.');
@@ -708,9 +716,21 @@ fn find_wildcard_in_segment(
             continue;
         }
 
+        let is_start_boundary = |i: usize| -> bool {
+            i == 0
+                || (lead_starts_with_slash && token_chars[i] == '/')
+                || is_path_subspan_boundary(token_chars[i - 1], has_path_sep)
+                || (has_path_sep && is_hangul_edge(token_chars[i - 1], token_chars[i]))
+        };
+        let is_end_boundary = |j: usize| -> bool {
+            j == tlen
+                || is_path_subspan_boundary(token_chars[j], has_path_sep)
+                || (has_path_sep && j > 0 && is_hangul_edge(token_chars[j - 1], token_chars[j]))
+        };
+
         // Fixed-length `?`-only patterns (no `*`): every match has exact length
-        // `pat_chars.len()` bounded by token start/end or separators (e.g.
-        // `/srv/tenant?` inside `/srv/tenant1/file` or `http://host/srv/tenant1/file`).
+        // `pat_chars.len()` bounded by token start/end, separators, or Hangul
+        // transitions (e.g. `/srv/tenant?` in `/srv/tenant1/file` or `/srv/tenant1에`).
         if !has_star {
             let plen = pat_chars.len();
             if tlen < plen {
@@ -718,12 +738,8 @@ fn find_wildcard_in_segment(
             }
             let mut i = 0;
             while i + plen <= tlen {
-                let at_start = i == 0
-                    || (lead_starts_with_slash && token_chars[i] == '/')
-                    || is_boundary_sep(token_chars[i - 1]);
-                let at_end = i + plen == tlen || is_boundary_sep(token_chars[i + plen]);
-                if at_start
-                    && at_end
+                if is_start_boundary(i)
+                    && is_end_boundary(i + plen)
                     && (lead_lit.is_empty()
                         || slice_eq(
                             &token_chars[i..i + lead_lit.len()],
@@ -741,9 +757,9 @@ fn find_wildcard_in_segment(
             continue;
         }
 
-        // Locate candidate start(s) anchored by `lead_lit` at 0 or a separator
-        // boundary, and the rightmost candidate end anchored by `tail_lit` (+
-        // any trailing `?`s) at `tlen` or before a separator boundary.
+        // Locate candidate start(s) anchored by `lead_lit` at 0 or a boundary,
+        // and the rightmost candidate end anchored by `tail_lit` (+ any
+        // trailing `?`s) at `tlen` or before a boundary.
         let mut budget = tlen.saturating_mul(4).max(256);
 
         let end_idx = if ends_with_star {
@@ -753,7 +769,7 @@ fn find_wildcard_in_segment(
             let mut found_end = None;
             let mut j = tlen;
             while j >= trailing_q {
-                if j == tlen || is_boundary_sep(token_chars[j]) {
+                if is_end_boundary(j) {
                     found_end = Some(j);
                     break;
                 }
@@ -768,7 +784,7 @@ fn find_wildcard_in_segment(
             let mut found_end = None;
             let mut j = tlen;
             while j >= need {
-                if (j == tlen || is_boundary_sep(token_chars[j]))
+                if is_end_boundary(j)
                     && slice_eq(
                         &token_chars[j - need..j - trailing_q],
                         tail_lit,
@@ -798,10 +814,7 @@ fn find_wildcard_in_segment(
         }
         let max_start = end_idx - lead_lit.len();
         for i in 0..=max_start {
-            let at_boundary = i == 0
-                || (lead_starts_with_slash && token_chars[i] == '/')
-                || is_boundary_sep(token_chars[i - 1]);
-            if !at_boundary {
+            if !is_start_boundary(i) {
                 continue;
             }
             if !slice_eq(
@@ -1021,14 +1034,19 @@ mod tests {
             ]
         );
 
-        // URL wildcard without trailing `*` still matches URLs that have paths and userinfo.
+        // URL wildcard matches paths, userinfo, Korean particles, +, and @ boundaries.
         let url_host_pat = pattern(
             "corp-url",
             ProjectRedactionPatternKindV1::Wildcard,
             "https://*.corp.example",
             false,
         );
-        let url_text = "Open https://db.corp.example/login, https://bob@db.corp.example/x and https://api.corp.example";
+        let url_text = concat!(
+            "Open https://db.corp.example/login, https://bob@db.corp.example/x, ",
+            "https://db.corp.example에 접속, 주소는https://db.corp.example, ",
+            "git+https://db.corp.example/repo, pkg@https://db.corp.example/x ",
+            "and https://api.corp.example"
+        );
         let url_spans = find_pattern_spans(url_text, &url_host_pat);
         assert_eq!(
             url_spans
@@ -1038,8 +1056,42 @@ mod tests {
             vec![
                 "https://db.corp.example",
                 "https://bob@db.corp.example",
-                "https://api.corp.example"
+                "https://db.corp.example",
+                "https://db.corp.example",
+                "https://db.corp.example",
+                "https://db.corp.example",
+                "https://api.corp.example",
             ]
+        );
+
+        // Bare patterns without `/` or `\` still match inside %XX and `+`-joined query values.
+        let bare_host_pat = pattern(
+            "bare-host",
+            ProjectRedactionPatternKindV1::Wildcard,
+            "*.corp.example",
+            false,
+        );
+        let encoded_url = "next=https%3A%2F%2Fdb.corp.example%2Flogin";
+        let encoded_spans = find_pattern_spans(encoded_url, &bare_host_pat);
+        assert_eq!(encoded_spans.len(), 1);
+        assert!(
+            encoded_url[encoded_spans[0].start..encoded_spans[0].end].ends_with("db.corp.example")
+        );
+
+        let acme_pat = pattern(
+            "acme",
+            ProjectRedactionPatternKindV1::Wildcard,
+            "acme-*",
+            false,
+        );
+        let query_text = "q=foo+acme-corp";
+        let query_spans = find_pattern_spans(query_text, &acme_pat);
+        assert_eq!(
+            query_spans
+                .iter()
+                .map(|s| &query_text[s.start..s.end])
+                .collect::<Vec<_>>(),
+            vec!["acme-corp"]
         );
 
         // Path wildcards consume percent-encoded, +, @, and Hangul path segments completely.
@@ -1063,21 +1115,21 @@ mod tests {
             ]
         );
 
-        // Fixed-length `?` path wildcard matches parent segments of deeper paths.
+        // Fixed-length `?` path wildcard matches parent segments of deeper paths and before Korean particles.
         let q_pat = pattern(
             "tenant-q",
             ProjectRedactionPatternKindV1::Wildcard,
             "/srv/tenant?",
             true,
         );
-        let q_text = "Open /srv/tenant1/file and http://host/srv/tenant2/out";
+        let q_text = "Open /srv/tenant1/file, /srv/tenant1에, and http://host/srv/tenant2/out";
         let q_spans = find_pattern_spans(q_text, &q_pat);
         assert_eq!(
             q_spans
                 .iter()
                 .map(|s| &q_text[s.start..s.end])
                 .collect::<Vec<_>>(),
-            vec!["/srv/tenant1", "/srv/tenant2"]
+            vec!["/srv/tenant1", "/srv/tenant1", "/srv/tenant2"]
         );
 
         // Suffix-anchored path wildcard matches parent segments of deeper paths.

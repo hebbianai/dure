@@ -129,7 +129,9 @@ pub(crate) fn unreadable_error(
 }
 
 fn person_only_error(detail: &str) -> BackendDispatchError {
-    BackendDispatchError::terminal(PERSON_ONLY).with_message(detail)
+    BackendDispatchError::terminal(PERSON_ONLY).with_message(&format!(
+        "{detail} Run this from a plain terminal pane in Dure (not an agent session)."
+    ))
 }
 
 /// How the transport observed the process calling `project_redaction.update`.
@@ -833,20 +835,8 @@ mod tests {
         assert_eq!(bad_rep["kind"], "dure.backend.error", "{bad_rep}");
         assert_eq!(bad_rep["error"]["code"], INVALID);
 
-        // Simulate a peer descending from a live agent host (with NO env vars / caller claim).
-        let me = std::process::id();
-        let host_pid = me.saturating_add(90_000);
-        {
-            let mut secrets_test = state.phone_hub.secrets.test();
-            secrets_test.roots.insert(
-                "agent-0123456789abcdef0123456789abcdef".into(),
-                hmux_client::ProcessDescriptor {
-                    process_id: host_pid,
-                    start_marker: "start".into(),
-                },
-            );
-            secrets_test.parents = Some(std::collections::HashMap::from([(me, host_pid)]));
-        }
+        // Agent policy via explicit caller claim (applies on all platforms including Windows).
+        let caller = json!({ "agentId": "agent-0123456789abcdef0123456789abcdef" });
 
         // Agent CANNOT set a custom replacement (prevents unmasking a rule).
         let agent_custom_rep = rpc(
@@ -855,6 +845,7 @@ mod tests {
             json!({
                 "schemaVersion": 1,
                 "projectId": "proj-alpha",
+                "caller": caller,
                 "action": {
                     "kind": "add_pattern",
                     "name": "aa",
@@ -870,6 +861,13 @@ mod tests {
             "{agent_custom_rep}"
         );
         assert_eq!(agent_custom_rep["error"]["code"], PERSON_ONLY);
+        assert!(
+            agent_custom_rep["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("plain terminal pane in Dure"),
+            "{agent_custom_rep}"
+        );
 
         // Agent CANNOT choose a rule name that matches an existing profile pattern.
         let agent_name_leak = rpc(
@@ -878,6 +876,7 @@ mod tests {
             json!({
                 "schemaVersion": 1,
                 "projectId": "proj-alpha",
+                "caller": caller,
                 "action": {
                     "kind": "add_pattern",
                     "name": "acme-corp-alias",
@@ -900,6 +899,7 @@ mod tests {
             json!({
                 "schemaVersion": 1,
                 "projectId": "proj-alpha",
+                "caller": caller,
                 "action": {
                     "kind": "add_pattern",
                     "name": "tenant-host",
@@ -928,6 +928,7 @@ mod tests {
             json!({
                 "schemaVersion": 1,
                 "projectId": "proj-alpha",
+                "caller": caller,
                 "action": {
                     "kind": "add_pattern",
                     "name": "TENANT-HOST",
@@ -950,6 +951,7 @@ mod tests {
             json!({
                 "schemaVersion": 1,
                 "projectId": "proj-alpha",
+                "caller": caller,
                 "action": { "kind": "remove", "name": "tenant-host" }
             }),
         )
@@ -963,6 +965,7 @@ mod tests {
             json!({
                 "schemaVersion": 1,
                 "projectId": "proj-alpha",
+                "caller": caller,
                 "action": { "kind": "clear" }
             }),
         )
@@ -970,12 +973,41 @@ mod tests {
         assert_eq!(agent_clear["kind"], "dure.backend.error", "{agent_clear}");
         assert_eq!(agent_clear["error"]["code"], PERSON_ONLY);
 
-        // Removing the agent-descendant parent simulates a person (or plain Dure
-        // terminal): replacing, removing, and clearing now succeed.
+        // On macOS and Linux, kernel peer credentials still identify an agent
+        // descending from a live agent host even when it strips its caller claim.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
+            let me = std::process::id();
+            let host_pid = me.saturating_add(90_000);
+            {
+                let mut secrets_test = state.phone_hub.secrets.test();
+                secrets_test.roots.insert(
+                    "agent-0123456789abcdef0123456789abcdef".into(),
+                    hmux_client::ProcessDescriptor {
+                        process_id: host_pid,
+                        start_marker: "start".into(),
+                    },
+                );
+                secrets_test.parents = Some(std::collections::HashMap::from([(me, host_pid)]));
+            }
+            let stripped_rm = rpc(
+                &state,
+                UPDATE,
+                json!({
+                    "schemaVersion": 1,
+                    "projectId": "proj-alpha",
+                    "action": { "kind": "remove", "name": "tenant-host" }
+                }),
+            )
+            .await;
+            assert_eq!(stripped_rm["kind"], "dure.backend.error", "{stripped_rm}");
+            assert_eq!(stripped_rm["error"]["code"], PERSON_ONLY);
+
             let mut secrets_test = state.phone_hub.secrets.test();
             secrets_test.parents = Some(std::collections::HashMap::new());
         }
+
+        // Person (or plain Dure terminal): replacing now succeeds and sets addedBy = "person".
         let person_replace = rpc(
             &state,
             UPDATE,

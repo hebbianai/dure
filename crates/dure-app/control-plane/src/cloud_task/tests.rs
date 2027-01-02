@@ -215,6 +215,8 @@ fn project_redaction_profile_rules_always_block_cloud_and_never_leak_values() {
         ("tenants", "/srv/tenants/*"),
         ("corp-url", "https://*.corp.example"),
         ("tenant-q", "/srv/tenant?"),
+        ("bare-host", "*.corp.example"),
+        ("vendor-tok", "acme-*"),
     ] {
         extended
             .upsert_pattern(
@@ -235,7 +237,14 @@ fn project_redaction_profile_rules_always_block_cloud_and_never_leak_values() {
         "Inspect /srv/tenants/홍길동/plan.md",
         "Inspect /srv/tenants/team+a@b/doc",
         "Open https://bob@db.corp.example/x",
+        "https://db.corp.example에 접속",
+        "주소는https://db.corp.example",
+        "git+https://db.corp.example/repo",
+        "pkg@https://db.corp.example/x",
         "Read /srv/tenant1/file",
+        "Read /srv/tenant1에",
+        "next=https%3A%2F%2Fdb.corp.example%2Flogin",
+        "q=foo+acme-corp",
     ] {
         assert_eq!(
             findings(line, &Facts::default(), Some(&extended), &HashSet::new()),

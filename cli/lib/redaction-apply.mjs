@@ -229,14 +229,19 @@ function chunkPlanForRedaction(text, maxJsonBytes = MAX_CHUNK_JSON_BYTES) {
     const blockEnd = findKeyBlockEnd(text, found.end);
     const nextNewline = text.indexOf("\n", blockEnd);
     const closeLineEnd = nextNewline === -1 ? text.length : nextNewline + 1;
-    const blockWithTail = text.slice(lineStart, closeLineEnd);
-    const blockWithTailBytes = jsonEncodedContentBytes(blockWithTail);
-    if (2 + blockWithTailBytes <= maxJsonBytes) {
-      if (current.length > 0 && currentBytes + blockWithTailBytes > maxJsonBytes) flush();
-      current += blockWithTail;
-      currentBytes += blockWithTailBytes;
-      cursor = closeLineEnd;
-      continue;
+    // Only pull trailing text on the closing line along when it does not begin
+    // another key block (e.g. `-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----`).
+    const tailHasAnotherKey = findKeyBlockHeader(text.slice(blockEnd, closeLineEnd)) !== null;
+    if (!tailHasAnotherKey) {
+      const blockWithTail = text.slice(lineStart, closeLineEnd);
+      const blockWithTailBytes = jsonEncodedContentBytes(blockWithTail);
+      if (2 + blockWithTailBytes <= maxJsonBytes) {
+        if (current.length > 0 && currentBytes + blockWithTailBytes > maxJsonBytes) flush();
+        current += blockWithTail;
+        currentBytes += blockWithTailBytes;
+        cursor = closeLineEnd;
+        continue;
+      }
     }
     const wholeBlock = text.slice(lineStart, blockEnd);
     const wholeBytes = jsonEncodedContentBytes(wholeBlock);
@@ -578,7 +583,15 @@ export async function applyRedaction({
  * failed reports so an error report never leaks raw private details. */
 export async function redactRunsShowOutput(
   formatted,
-  { report, backend, opts, resolveBackend, requestBackend = performBackendProfileRequest, fail },
+  {
+    report,
+    backend,
+    opts,
+    resolveBackend,
+    requestBackend = performBackendProfileRequest,
+    fail,
+    stderr = process.stderr,
+  },
 ) {
   const projectId = report?.runtime?.projectionContext?.project?.projectId ?? report?.run?.projectId;
   const projectName = report?.agent?.project;
@@ -595,6 +608,9 @@ export async function redactRunsShowOutput(
       fail,
     });
   }
+  stderr.write(
+    "Note: could not identify a project for this failed output; applied built-in redaction rules only. Pass --project <id> to apply a project profile.\n",
+  );
   const applied = await applyRedaction({
     text: formatted,
     projectId: undefined,
