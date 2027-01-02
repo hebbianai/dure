@@ -155,7 +155,7 @@ core-foundation = "0.10"
 core-foundation-sys = "0.8"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSData", "NSString", "NSError", "NSBundle", "NSDictionary", "NSFileManager", "NSJSONSerialization", "NSURL", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSData", "NSDate", "NSString", "NSError", "NSBundle", "NSDictionary", "NSFileManager", "NSJSONSerialization", "NSURL", "NSValue"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIPasteboard", "UIImage", "UIApplication", "UIDocumentInteractionController", "UIResponder", "UIViewController"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 

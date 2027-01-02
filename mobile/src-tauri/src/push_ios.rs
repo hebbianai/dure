@@ -438,9 +438,13 @@ pub async fn delivered_remote_alerts() -> Vec<crate::alert_withdrawal::Delivered
                         }
                         let identifier = request.identifier().to_string();
                         let payload = payload(&request.content())?;
+                        let seconds = notification.date().timeIntervalSince1970();
+                        let delivered_at_ms = (seconds.is_finite() && seconds >= 0.0)
+                            .then(|| (seconds * 1000.0).ceil() as i64);
                         Some(crate::alert_withdrawal::DeliveredAlert {
                             identifier,
                             payload,
+                            delivered_at_ms,
                         })
                     })
                     .collect::<Vec<_>>();
@@ -461,18 +465,50 @@ pub async fn delivered_remote_alerts() -> Vec<crate::alert_withdrawal::Delivered
     .unwrap_or_default()
 }
 
-/// Removes previously delivered remote alerts by their Notification Center
-/// identifiers, never touching our local failure notices (`dure.notice.*`).
-pub fn remove_delivered_alerts(identifiers: &[String]) {
+fn remove_delivered_alerts_inner(identifiers: &[String]) -> bool {
     let ids: Vec<Retained<NSString>> = identifiers
         .iter()
         .filter(|id| !id.is_empty() && !id.starts_with(NOTICE_PREFIX))
         .map(|id| NSString::from_str(id))
         .collect();
     if ids.is_empty() {
-        return;
+        return false;
     }
     let array = NSArray::from_retained_slice(&ids);
     UNUserNotificationCenter::currentNotificationCenter()
         .removeDeliveredNotificationsWithIdentifiers(&array);
+    true
+}
+
+/// Removes previously delivered remote alerts by their Notification Center
+/// identifiers, never touching our local failure notices (`dure.notice.*`).
+pub fn remove_delivered_alerts(identifiers: &[String]) {
+    let _ = remove_delivered_alerts_inner(identifiers);
+}
+
+/// Like [`remove_delivered_alerts`], followed by one barrier
+/// `getDeliveredNotificationsWithCompletionHandler:` round-trip (up to 1 s) so
+/// Notification Center processes the removal before a lock-screen alert action
+/// invokes iOS's completion handler and lets iOS suspend the app.
+pub async fn remove_delivered_alerts_and_wait(identifiers: &[String]) {
+    if !remove_delivered_alerts_inner(identifiers) {
+        return;
+    }
+    let (sender, receiver) = mpsc::sync_channel(1);
+    {
+        let sender = Mutex::new(Some(sender));
+        let block = RcBlock::new(
+            move |_notifications: std::ptr::NonNull<NSArray<UNNotification>>| {
+                if let Some(sender) = sender.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = sender.send(());
+                }
+            },
+        );
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getDeliveredNotificationsWithCompletionHandler(&block);
+    }
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _ = receiver.recv_timeout(std::time::Duration::from_secs(1));
+    })
+    .await;
 }

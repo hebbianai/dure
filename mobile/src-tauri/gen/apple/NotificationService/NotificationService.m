@@ -63,10 +63,23 @@ extern void dure_alert_text_free(char *text);
                                                                          previews:previews
                                                                         delivered:existingJson
                                                                          withdraw:&withdraw];
+                UNNotificationContent *finalContent = rewritten ?: delivered;
                 if (withdraw.count > 0) {
                     [center removeDeliveredNotificationsWithIdentifiers:withdraw];
+                    // `removeDeliveredNotificationsWithIdentifiers:` runs asynchronously
+                    // with no completion handler. Round-trip one barrier query (capped
+                    // at 1 s) so the removal lands before iOS ends the extension.
+                    dispatch_after(
+                        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+                        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                        ^{ [self finish:finalContent]; }
+                    );
+                    [center getDeliveredNotificationsWithCompletionHandler:^(__unused NSArray<UNNotification *> *remaining) {
+                        [self finish:finalContent];
+                    }];
+                    return;
                 }
-                [self finish:rewritten ?: delivered];
+                [self finish:finalContent];
             });
         }];
     }];

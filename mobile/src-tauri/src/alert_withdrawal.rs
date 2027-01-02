@@ -86,6 +86,10 @@ pub enum WaitKind {
 pub struct DeliveredAlert {
     pub identifier: String,
     pub payload: Vec<u8>,
+    /// Notification delivery time (`UNNotification.date`, Unix ms), used to
+    /// prevent a delayed state snapshot from withdrawing an alert that arrived
+    /// after the snapshot was requested.
+    pub delivered_at_ms: Option<i64>,
 }
 
 /// Wire form of [`DeliveredAlert`] passed from `NotificationService.m`.
@@ -107,6 +111,7 @@ impl WireDeliveredAlert {
         Some(DeliveredAlert {
             identifier: self.identifier,
             payload,
+            delivered_at_ms: None,
         })
     }
 }
@@ -288,6 +293,11 @@ pub struct HubSettlementFacts<'a> {
     pub personal: Option<&'a PersonalSnapshot>,
     pub chat_pages: &'a HashMap<String, AgentChatTimeline>,
     pub local: &'a LocalSettlement,
+    /// When `probe` was requested (Unix ms), set when delivered alerts were
+    /// read *after* the request started (e.g., `hub_open`). State-based alerts
+    /// delivered later than this (or without a delivery timestamp) are left
+    /// alone so a suspended response never removes a newer alert.
+    pub state_asked_at_ms: Option<i64>,
 }
 
 /// Reads the optional `alertMatter` note stored by the notification service
@@ -339,10 +349,13 @@ pub fn chat_approval_sessions_for_hub(
     delivered: &[DeliveredAlert],
     hub_id: &str,
     probe: &ProbeSnapshot,
+    state_asked_at_ms: Option<i64>,
 ) -> Vec<(String, String)> {
     let mut needed = BTreeSet::new();
     for item in delivered {
-        if item.identifier.starts_with("dure.notice.") {
+        if item.identifier.starts_with("dure.notice.")
+            || is_newer_than_state_ask(item, state_asked_at_ms)
+        {
             continue;
         }
         let context = PushAlertContext::from_payload(&item.payload);
@@ -359,6 +372,14 @@ pub fn chat_approval_sessions_for_hub(
         }
     }
     needed.into_iter().collect()
+}
+
+fn is_newer_than_state_ask(item: &DeliveredAlert, state_asked_at_ms: Option<i64>) -> bool {
+    let Some(asked_at_ms) = state_asked_at_ms else {
+        return false;
+    };
+    item.delivered_at_ms
+        .is_none_or(|delivered_at| delivered_at > asked_at_ms)
 }
 
 /// Returns the identifiers of delivered alerts in `delivered` whose matter is
@@ -387,18 +408,27 @@ fn is_delivered_settled(item: &DeliveredAlert, facts: &HubSettlementFacts<'_>) -
         return false;
     }
     let session = context.session.as_ref().map(|id| id.as_str());
+    let newer_than_ask = is_newer_than_state_ask(item, facts.state_asked_at_ms);
 
     // Structured approvals carry their exact identity in the APNs payload itself
     // and work even if the notification service extension could not rewrite them.
     if let (Some(session_id), Some(approval)) = (session, context.approval.as_ref()) {
+        if newer_than_ask {
+            return false;
+        }
         return is_terminal_approval_settled(session_id, approval, facts);
     }
     if let (Some(session_id), Some(approval)) = (session, context.chat_approval.as_ref()) {
+        if newer_than_ask {
+            return false;
+        }
         return is_chat_approval_settled(session_id, approval, facts);
     }
 
     if let Some(matter) = read_alert_matter(&item.payload) {
         return match matter {
+            // Numbered turns and messages compare monotonic counts and are safe
+            // even against an earlier snapshot.
             AlertMatter::Answer {
                 terminal_epoch,
                 turns,
@@ -410,18 +440,23 @@ fn is_delivered_settled(item: &DeliveredAlert, facts: &HubSettlementFacts<'_>) -
             AlertMatter::Summary { conversation, seq } => {
                 is_summary_settled(&conversation, seq, facts.personal)
             }
-            AlertMatter::Limit { waiting } => is_limit_settled(session, waiting, facts.probe),
+            AlertMatter::Limit { waiting } => {
+                !newer_than_ask && is_limit_settled(session, waiting, facts.probe)
+            }
             AlertMatter::Wait {
                 wait,
                 terminal_epoch,
                 attention_id,
-            } => is_wait_settled(
-                session,
-                wait,
-                terminal_epoch.as_deref(),
-                attention_id.as_deref(),
-                facts,
-            ),
+            } => {
+                !newer_than_ask
+                    && is_wait_settled(
+                        session,
+                        wait,
+                        terminal_epoch.as_deref(),
+                        attention_id.as_deref(),
+                        facts,
+                    )
+            }
         };
     }
 
@@ -721,7 +756,9 @@ pub(crate) fn fetch_chat_page_within(
 
 /// Reconciles delivered alerts for `hub_id` against an already-fetched probe
 /// (spawning non-blocking I/O on iOS only; no-op on other targets).
-pub(crate) fn reconcile_from_probe(app: &tauri::AppHandle, probe: &HubProbe) {
+/// `asked_at_ms` is when the probe was requested so a delayed response never
+/// removes a state-based alert that arrived afterward.
+pub(crate) fn reconcile_from_probe(app: &tauri::AppHandle, probe: &HubProbe, asked_at_ms: i64) {
     #[cfg(target_os = "ios")]
     {
         let Some(snapshot) = ProbeSnapshot::from_probe(probe) else {
@@ -738,7 +775,12 @@ pub(crate) fn reconcile_from_probe(app: &tauri::AppHandle, probe: &HubProbe) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut chat_pages = HashMap::new();
             if let Some(entry) = entry.as_ref() {
-                let sessions = chat_approval_sessions_for_hub(&delivered, &hub_id, &snapshot);
+                let sessions = chat_approval_sessions_for_hub(
+                    &delivered,
+                    &hub_id,
+                    &snapshot,
+                    Some(asked_at_ms),
+                );
                 for (box_id, session_id) in sessions {
                     let entry = entry.clone();
                     let agent_id = session_id.clone();
@@ -760,6 +802,7 @@ pub(crate) fn reconcile_from_probe(app: &tauri::AppHandle, probe: &HubProbe) {
                 personal: None,
                 chat_pages: &chat_pages,
                 local: &local,
+                state_asked_at_ms: Some(asked_at_ms),
             };
             let settled = settled_identifiers(&delivered, &facts);
             if !settled.is_empty() {
@@ -768,7 +811,7 @@ pub(crate) fn reconcile_from_probe(app: &tauri::AppHandle, probe: &HubProbe) {
         });
     }
     #[cfg(not(target_os = "ios"))]
-    let _ = (app, probe);
+    let _ = (app, probe, asked_at_ms);
 }
 
 /// Reconciles delivered alerts for `hub_id` using an already-fetched personal
@@ -796,6 +839,7 @@ pub(crate) fn reconcile_from_personal(
                 personal: Some(&snapshot),
                 chat_pages: &chat_pages,
                 local: &local,
+                state_asked_at_ms: None,
             };
             let settled = settled_identifiers(&delivered, &facts);
             if !settled.is_empty() {
@@ -809,8 +853,8 @@ pub(crate) fn reconcile_from_personal(
 
 /// Fetches the computer's personal workspace `recent` list only if `hub_id`
 /// currently has delivered message alerts on this phone, then removes settled
-/// ones, awaiting completion within `deadline` (used by background alert
-/// replies before invoking iOS's completion handler).
+/// ones, awaiting completion (including the Notification Center removal
+/// barrier) within `deadline`.
 pub(crate) async fn reconcile_personal_hub_within(
     app: &tauri::AppHandle,
     hub_id: &str,
@@ -852,10 +896,11 @@ pub(crate) async fn reconcile_personal_hub_within(
             personal: Some(&personal),
             chat_pages: &chat_pages,
             local: &local,
+            state_asked_at_ms: None,
         };
         let settled = settled_identifiers(&delivered, &facts);
         if !settled.is_empty() {
-            crate::push_ios::remove_delivered_alerts(&settled);
+            crate::push_ios::remove_delivered_alerts_and_wait(&settled).await;
         }
     }
     #[cfg(not(target_os = "ios"))]
@@ -878,9 +923,9 @@ pub(crate) fn reconcile_personal_hub(app: &tauri::AppHandle, hub_id: String) {
 }
 
 /// Immediately withdraws delivered alerts for `hub_id` matched by one local
-/// read mark or answered request (zero network I/O), awaiting completion so
-/// background alert actions finish removing the alert before invoking iOS's
-/// completion handler.
+/// read mark or answered request (zero network I/O), awaiting the Notification
+/// Center removal barrier so background alert actions finish removing the alert
+/// before invoking iOS's completion handler.
 pub(crate) async fn withdraw_local_now(hub_id: &str, local: LocalSettlement) {
     #[cfg(target_os = "ios")]
     {
@@ -895,10 +940,11 @@ pub(crate) async fn withdraw_local_now(hub_id: &str, local: LocalSettlement) {
             personal: None,
             chat_pages: &chat_pages,
             local: &local,
+            state_asked_at_ms: None,
         };
         let settled = settled_identifiers(&delivered, &facts);
         if !settled.is_empty() {
-            crate::push_ios::remove_delivered_alerts(&settled);
+            crate::push_ios::remove_delivered_alerts_and_wait(&settled).await;
         }
     }
     #[cfg(not(target_os = "ios"))]
@@ -992,7 +1038,7 @@ pub(crate) fn reconcile_hub_with_probe(
     let personal = (probe.personal && needs_personal_for_hub(delivered, hub_id))
         .then(|| fetch_personal_recent_within(entry, deadline))
         .flatten();
-    for (box_id, session_id) in chat_approval_sessions_for_hub(delivered, hub_id, probe) {
+    for (box_id, session_id) in chat_approval_sessions_for_hub(delivered, hub_id, probe, None) {
         if chat_pages.contains_key(&session_id) {
             continue;
         }
@@ -1007,6 +1053,7 @@ pub(crate) fn reconcile_hub_with_probe(
         personal: personal.as_ref(),
         chat_pages: &chat_pages,
         local: &local,
+        state_asked_at_ms: None,
     };
     settled_identifiers(delivered, &facts)
 }
@@ -1024,6 +1071,15 @@ mod tests {
         DeliveredAlert {
             identifier: id.into(),
             payload: serde_json::to_vec(&user_info).unwrap(),
+            delivered_at_ms: None,
+        }
+    }
+
+    fn delivered_at(id: &str, at_ms: i64, user_info: serde_json::Value) -> DeliveredAlert {
+        DeliveredAlert {
+            identifier: id.into(),
+            payload: serde_json::to_vec(&user_info).unwrap(),
+            delivered_at_ms: Some(at_ms),
         }
     }
 
@@ -1066,6 +1122,7 @@ mod tests {
                 personal,
                 chat_pages,
                 local,
+                state_asked_at_ms: None,
             },
         )
     }
@@ -1690,5 +1747,116 @@ mod tests {
             &LocalSettlement::default()
         )
         .is_empty());
+    }
+
+    #[test]
+    fn alert_newer_than_probe_question_stays_while_numbered_turns_and_messages_still_settle() {
+        let items = vec![
+            // Older approval (delivered before question) -> settles when state is "working".
+            delivered_at(
+                "older-appr",
+                900,
+                json!({
+                    "dure": {
+                        "hub": HUB_A, "session": "s-1", "kind": "approval",
+                        "approval": { "attentionId": "att-1", "terminalEpoch": "epoch-1" }
+                    }
+                }),
+            ),
+            // Newer approval (delivered after question while app was suspended) -> must stay.
+            delivered_at(
+                "newer-appr",
+                1_500,
+                json!({
+                    "dure": {
+                        "hub": HUB_A, "session": "s-1", "kind": "approval",
+                        "approval": { "attentionId": "att-2", "terminalEpoch": "epoch-1" }
+                    }
+                }),
+            ),
+            // Newer wait & limit alerts -> must stay against older "working" probe.
+            delivered_at(
+                "newer-input",
+                1_500,
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "input" },
+                    "alertMatter": { "kind": "wait", "wait": "input", "terminalEpoch": "epoch-1" }
+                }),
+            ),
+            delivered_at(
+                "newer-limit",
+                1_500,
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "message", "notice": "n.1" },
+                    "alertMatter": { "kind": "limit", "waiting": true }
+                }),
+            ),
+            // Missing delivery date on state-based alert -> fails closed.
+            delivered(
+                "undated-appr",
+                json!({
+                    "dure": {
+                        "hub": HUB_A, "session": "s-1", "kind": "approval",
+                        "approval": { "attentionId": "att-3", "terminalEpoch": "epoch-1" }
+                    }
+                }),
+            ),
+            // Numbered turn & kept message delivered after question -> safe because they compare numbers.
+            delivered_at(
+                "newer-turn-already-read",
+                1_500,
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "message", "notice": format!("t.{}", "a".repeat(32)) },
+                    "alertMatter": { "kind": "answer", "terminalEpoch": "epoch-1", "turns": 1 }
+                }),
+            ),
+            delivered_at(
+                "newer-kept-already-read",
+                1_500,
+                json!({
+                    "dure": { "hub": HUB_A, "session": "s-1", "kind": "message", "notice": "cnv-1:2" },
+                    "alertMatter": { "kind": "kept", "conversation": "cnv-1", "seq": 2 }
+                }),
+            ),
+        ];
+
+        let mut working = session("s-1", Some("working"));
+        working.read = Some(SessionRead {
+            terminal_epoch: "epoch-1".into(),
+            turns: 1,
+            read_through: Some(1),
+        });
+        let p = probe(HUB_A, vec![working]);
+        let personal = PersonalSnapshot {
+            rows: vec![PersonalRow {
+                conversation: "cnv-1".into(),
+                newest_seq: Some(2),
+                last_read_seq: 2,
+                unread: 0,
+                asking: 0,
+            }],
+            complete: true,
+        };
+        let pages = HashMap::new();
+        let local = LocalSettlement::default();
+        let settled = settled_identifiers(
+            &items,
+            &HubSettlementFacts {
+                hub_id: HUB_A,
+                probe: Some(&p),
+                personal: Some(&personal),
+                chat_pages: &pages,
+                local: &local,
+                state_asked_at_ms: Some(1_000),
+            },
+        );
+        assert_eq!(
+            settled,
+            vec![
+                "older-appr",
+                "newer-turn-already-read",
+                "newer-kept-already-read"
+            ]
+        );
     }
 }

@@ -1266,6 +1266,11 @@ async fn hub_probe(
 #[tauri::command]
 async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> {
     let asked = std::time::Instant::now();
+    let asked_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
     let opened = open_hub(&app, &id).await;
     // What this computer lists is what the census leaves to it; one that did
     // not answer leaves its servers to the census ([`census::HubCoverage`]).
@@ -1273,7 +1278,7 @@ async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> 
     match &opened {
         Ok(probe) => {
             coverage.answered(&id, asked, probe.covered.clone(), probe.account.as_ref());
-            alert_withdrawal::reconcile_from_probe(&app, probe);
+            alert_withdrawal::reconcile_from_probe(&app, probe, asked_at_ms);
         }
         Err(_) => coverage.failed(&id, asked),
     }

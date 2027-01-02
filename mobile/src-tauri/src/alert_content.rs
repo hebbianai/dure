@@ -87,6 +87,11 @@ const NO_ACTIONS: &str = "";
 /// still lands before the system gives up on the alert.
 const ANSWER_BUDGET: Duration = Duration::from_secs(12);
 
+/// At most this much extra time after the arriving alert's own text is ready
+/// may go to fetching personal inbox or Chat pages for older delivered alerts,
+/// and never past the alert's overall deadline (#5689).
+const WITHDRAWAL_BUDGET: Duration = Duration::from_secs(3);
+
 /// The code and words Dure writes before it closes a Chat turn whose start
 /// nobody confirmed (`AGENT_INPUT_UNCONFIRMED_ERROR_CODE` and
 /// `AGENT_INPUT_UNCONFIRMED_WORDS` in `crates/dure-app/src/agent_timeline.rs`).
@@ -247,12 +252,13 @@ fn read_with_delivered_before(
     };
     if !delivered.is_empty() {
         if let Some(snapshot) = ProbeSnapshot::from_probe(&probe) {
+            let withdraw_deadline = (Instant::now() + WITHDRAWAL_BUDGET).min(deadline);
             text.withdraw = crate::alert_withdrawal::reconcile_hub_with_probe(
                 entry,
                 &snapshot,
                 delivered,
                 fetched_chat_pages,
-                deadline,
+                withdraw_deadline,
             );
         }
     }
@@ -1005,25 +1011,10 @@ pub unsafe extern "C" fn dure_alert_content(
     .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
 }
 
-/// Compatibility entry point delegating to [`dure_alert_content`] with no
-/// previously delivered alerts.
+/// Releases a text [`dure_alert_content`] returned.
 ///
 /// # Safety
-/// `payload` is null or points to `length` readable bytes.
-#[cfg(target_os = "ios")]
-#[no_mangle]
-pub unsafe extern "C" fn dure_alert_text(
-    payload: *const u8,
-    length: usize,
-) -> *mut std::ffi::c_char {
-    unsafe { dure_alert_content(payload, length, std::ptr::null(), 0) }
-}
-
-/// Releases a text [`dure_alert_content`] or [`dure_alert_text`] returned.
-///
-/// # Safety
-/// `text` is null or a pointer [`dure_alert_content`] or [`dure_alert_text`]
-/// returned, released once.
+/// `text` is null or a pointer [`dure_alert_content`] returned, released once.
 #[cfg(target_os = "ios")]
 #[no_mangle]
 pub unsafe extern "C" fn dure_alert_text_free(text: *mut std::ffi::c_char) {
@@ -3755,6 +3746,7 @@ pub(super) mod tests {
                     "approval": { "attentionId": "att-1", "terminalEpoch": "7" } }
             }))
             .unwrap(),
+            delivered_at_ms: None,
         }];
         let incoming = serde_json::to_vec(&json!({
             "aps": { "alert": { "title": "Dure", "body": "An agent finished its turn." }, "mutable-content": 1 },
@@ -3772,11 +3764,94 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn withdrawal_uses_its_own_budget_when_computer_goes_silent_after_catalog() {
+        let mut catalog = HubCatalog {
+            boxes: Vec::new(),
+            held_hosts: false,
+            needs_server_key: false,
+            direct_hosts: None,
+            changes: None,
+            hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
+            sessions: vec![entry(
+                "managed_1",
+                Some("Fix the login"),
+                pending("attention-3", "Bash", Some("npm test")),
+            )],
+            unreachable: Vec::new(),
+            layout: None,
+            push_registration: None,
+            chat_sessions: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: Some(dure_hub_protocol::personal::HubPersonal::SERVED),
+            agent_spawn: None,
+        };
+        catalog.sessions[0].approval_answer = true;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_server = std::sync::Arc::clone(&stop);
+        let (relay, hub, served) = serve(serde_json::to_value(catalog).unwrap(), 2, move |_req| {
+            // Stay silent on the follow-up personal query well past WITHDRAWAL_BUDGET.
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until && !stop_server.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            ("silent".into(), Vec::new())
+        });
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay, &hub, true);
+
+        let delivered = vec![DeliveredAlert {
+            identifier: "old-msg".into(),
+            payload: serde_json::to_vec(&json!({
+                "dure": { "hub": hub, "session": "managed_1", "kind": "message", "notice": "cnv-1:4" },
+                "alertMatter": { "kind": "kept", "conversation": "cnv-1", "seq": 4 }
+            }))
+            .unwrap(),
+            delivered_at_ms: None,
+        }];
+        let incoming = serde_json::to_vec(&json!({
+            "aps": { "alert": { "title": "Dure", "body": "An agent is waiting for your approval." }, "mutable-content": 1 },
+            "dure": {
+                "session": "managed_1",
+                "kind": "approval",
+                "hub": hub,
+                "approval": { "attentionId": "attention-3", "terminalEpoch": "7" }
+            }
+        }))
+        .unwrap();
+
+        let started = Instant::now();
+        let text =
+            read_with_delivered_before(&incoming, &delivered, root.path(), started + ANSWER_BUDGET)
+                .expect("new approval alert still arrives on time");
+        let elapsed = started.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = served.join();
+
+        assert_eq!(text.title, "Fix the login · dure");
+        assert_eq!(text.body, "Bash: npm test");
+        assert!(
+            text.withdraw.is_empty(),
+            "silent computer withdraws nothing"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(2500) && elapsed < Duration::from_secs(6),
+            "expected withdrawal to time out around WITHDRAWAL_BUDGET (3s), took {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn extension_records_alert_matter_without_previews_and_withdraws_settled_ids() {
         let source = include_str!("../gen/apple/NotificationService/NotificationService.m");
         assert!(source.contains("dure_alert_content("));
         assert!(source.contains("getDeliveredNotificationsWithCompletionHandler:"));
         assert!(source.contains("removeDeliveredNotificationsWithIdentifiers:withdraw"));
+        assert!(source.contains("dispatch_after("));
         assert!(source.contains("info[@\"alertMatter\"] = text[@\"matter\"]"));
         assert!(source.contains("[identifier hasPrefix:@\"dure.notice.\"]"));
         assert!(source.contains("[identifier isEqualToString:incomingId]"));
