@@ -687,10 +687,7 @@ fn validate_agent_runtime_state_projection(
         return Err(inconsistent("agent_runtime_state.compacting_since_unix_ms"));
     }
     if projection.quiet_since_unix_ms.is_some()
-        && (projection.lifecycle != AgentRuntimeLifecycle::Running
-            || projection.activity != AgentRuntimeActivity::Working
-            || projection.background_work
-            || projection.compacting_since_unix_ms.is_some())
+        && projection.lifecycle != AgentRuntimeLifecycle::Running
     {
         return Err(inconsistent("agent_runtime_state.quiet_since_unix_ms"));
     }
@@ -2500,7 +2497,7 @@ mod tests {
         for (projection, field) in [
             (
                 AgentRuntimeStateProjection {
-                    background_work: true,
+                    lifecycle: AgentRuntimeLifecycle::Exited,
                     ..quiet
                 },
                 "agent_runtime_state.quiet_since_unix_ms",

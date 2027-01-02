@@ -182,6 +182,8 @@ describe("TeamAgentNow", () => {
 		} });
 		shows();
 		expect(line()).toBe(`${t("agents.progress.noOutput")} · ${compactDuration([[3, "hour"]])}`);
+		const warning = screen.getByTitle(t("agents.progress.noOutputDescription"));
+		expect(warning.classList.contains("text-status-warn")).toBe(true);
 	});
 
 	it("says its Host has had no sign of activity for long, in the pane's own words, and stops moving", () => {

@@ -279,9 +279,16 @@ impl TerminalReplay {
             self.compaction = None;
         }
         published.compacting_since_unix_ms = self.compacting_since();
-        if wait.is_none() {
-            published.quiet_since_unix_ms = self.quiet_since(now);
+        if wait.is_some()
+            || !self.quiet_turn(now)
+            || self
+                .published_agent_runtime_state
+                .as_ref()
+                .is_some_and(|old| old.turn_completed_count != published.turn_completed_count)
+        {
+            self.agent_progress.quiet = None;
         }
+        published.quiet_since_unix_ms = self.quiet_since(now);
         published.attention_since_unix_ms = self.attention_since(&published);
         published.limit_menu_since_unix_ms = self.published_limit_menu_since(&published);
         self.published_agent_runtime_state = Some(published.clone());

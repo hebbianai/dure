@@ -111,6 +111,7 @@ function useAgentWords(
 	mark?: "waiting" | "working" | "error" | "limit";
 	stopped?: true;
 	timedWait?: true;
+	warning?: string;
 	/** Row is quiet/ended/resting with no active work, failure, or wait, so an
 	 * unfinished-work summary can take the secondary line (#4859). */
 	quietForUnfinished?: true;
@@ -154,7 +155,7 @@ function useAgentWords(
 	})
 		? (true as const)
 		: undefined;
-	const { time, wait } = useResponseTiming(now?.kind === "responding" ? now : undefined);
+	const { time, wait, warning } = useResponseTiming(now?.kind === "responding" ? now : undefined);
 	const resting = useRestingText(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
 	);
@@ -219,7 +220,7 @@ function useAgentWords(
 		};
 	}
 	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
-	if (wait) return { words: wait, mark: "working", timedWait: true };
+	if (wait) return { words: wait, mark: "working", timedWait: true, warning };
 	const word = t(
 		now.compactingSinceMs !== undefined ? "common.compacting" : now.unconfirmed
 			? "agents.progress.unconfirmed"
@@ -357,6 +358,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	const files = row.direct?.newest.files ?? 0;
 	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
 	const waits = row.waits || markedUnread;
+	const warning = words === said.words ? said.warning : undefined;
 	const paddingLeft = indented
 		? under
 			? "pl-8"
@@ -460,10 +462,11 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							{!compact && (words || unread > 0) && (
 								<span className="flex min-w-0 items-start gap-2">
 									<span
+										title={warning}
 										className={cn(
 											"min-w-0 flex-1 text-meta",
 											unfinishedWords ? "break-words" : "[overflow-wrap:anywhere]",
-											waits ? "text-foreground/90" : "text-muted-foreground",
+											warning ? "text-status-warn" : waits ? "text-foreground/90" : "text-muted-foreground",
 											// An unfinished-work line is a state, so it wraps whole
 											// (even onto a third line) and is never cut (#4859).
 											// Why it stopped or didn't start, that delivery was not

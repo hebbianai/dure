@@ -407,6 +407,8 @@ describe("a Work row whose agent works (#2651)", () => {
 		listed.rows = [agentRow("busy", 0, "working")];
 		render(<WorkConversationList />);
 		expect(words("busy")).toBe(`${t("agents.progress.noOutput")} · ${compactDuration([[1, "hour"], [5, "minute"]])}`);
+		const warning = screen.getByTitle(t("agents.progress.noOutputDescription"));
+		expect(warning.classList.contains("text-status-warn")).toBe(true);
 	});
 
 	it("says its Host has had no sign of activity for long, in the pane's own words", () => {

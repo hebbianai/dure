@@ -253,7 +253,7 @@ export function TeamAgentNow({
 		departed,
 	);
 	// A move to another account began after the message its work counts from.
-	const { time: worked, wait } = useResponseTiming(now?.kind === "responding" ? now : undefined);
+	const { time: worked, wait, warning } = useResponseTiming(now?.kind === "responding" ? now : undefined);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
 	const liveActivityAtMs = useVerifiedAgentActivityAt(partner, profile);
@@ -357,7 +357,11 @@ export function TeamAgentNow({
 	if (wait) {
 		return (
 			<NowLine>
-				<span data-slot={now.heavyTurnWait ? "work-heavy-turn-wait" : "work-no-output"} className="min-w-0 truncate tabular-nums">
+				<span
+					data-slot={now.heavyTurnWait ? "work-heavy-turn-wait" : "work-no-output"}
+					title={warning}
+					className={cn("min-w-0 truncate tabular-nums", warning && "text-status-warn")}
+				>
 					{wait}
 				</span>
 			</NowLine>

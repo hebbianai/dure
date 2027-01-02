@@ -612,3 +612,35 @@ fn a_repaint_invalidates_rest_and_the_same_answer_never_counts_again() {
         1
     );
 }
+
+#[test]
+fn quiet_drawn_turn_ignores_the_clock_but_counts_command_output() {
+    let mut replay = session(Continue, "quiet");
+    submit(&mut replay);
+    let mut quiet = frames(Continue).filter(|f| f.case == "quiet").skip(1);
+    let first = screen(Continue, &quiet.next().unwrap());
+    let repaint = screen(Continue, &quiet.next().unwrap());
+    let result = screen(Continue, &quiet.next().unwrap());
+    let start = Instant::now();
+    for seconds in (0..=3608).step_by(4) {
+        let now = start + Duration::from_secs(seconds);
+        let paint = match seconds {
+            0 | 3604 => Some(&first),
+            1800 => Some(&repaint),
+            3608 => Some(&result),
+            _ => None,
+        };
+        if let Some(text) = paint {
+            replay.ingest_output_at(text.as_bytes(), now).unwrap();
+        }
+        super::agent_progress::sample(&mut replay, now, 0, 3);
+        replay.expire_agent_runtime_state(now).unwrap();
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(state.activity, Working);
+        assert_eq!(
+            state.quiet_since_unix_ms.is_some(),
+            matches!(seconds, 3600 | 3604),
+            "{seconds}"
+        );
+    }
+}

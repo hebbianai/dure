@@ -943,3 +943,23 @@ fn a_submit_after_identification_keeps_work_reported_before_the_next_tick() {
         1
     );
 }
+
+#[test]
+fn quiet_hour_needs_program_confirmation_after_submit() {
+    let mut replay = controller(AgentProvider::Goose);
+    submit(&mut replay);
+    let start = Instant::now();
+    report_at(&mut replay, "goose", "working", start);
+    for seconds in (0..=3600).step_by(4) {
+        let now = start + Duration::from_secs(seconds);
+        super::agent_progress::sample(&mut replay, now, 0, 3);
+        replay.expire_agent_runtime_state(now).unwrap();
+    }
+    assert!(
+        replay
+            .agent_runtime_state()
+            .unwrap()
+            .quiet_since_unix_ms
+            .is_some()
+    );
+}

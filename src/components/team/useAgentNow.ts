@@ -271,7 +271,7 @@ export function useResponseTiming(now: Extract<AgentNow, { kind: "responding" }>
 	}
 	if (now?.quietSinceMs !== undefined) {
 		const label = t("agents.progress.noOutput");
-		return { time, wait: time ? `${label} · ${time}` : label };
+		return { time, wait: time ? `${label} · ${time}` : label, warning: t("agents.progress.noOutputDescription") };
 	}
 	return { time };
 }

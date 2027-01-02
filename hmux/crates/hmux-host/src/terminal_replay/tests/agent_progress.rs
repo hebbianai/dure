@@ -116,7 +116,12 @@ fn agent_progress_invalid_report_does_not_mutate_projection() {
     assert_eq!(replay.agent_runtime_state.as_ref(), Some(&before));
 }
 
-fn sample(replay: &mut TerminalReplay, at: Instant, cpu_percent: u32, process_count: u32) {
+pub(super) fn sample(
+    replay: &mut TerminalReplay,
+    at: Instant,
+    cpu_percent: u32,
+    process_count: u32,
+) {
     replay.observe_process_load_at(
         ProcessLoadObservation {
             load: crate::local_protocol::ProcessLoadProjection {
@@ -244,6 +249,31 @@ fn tool_progress_and_process_activity_each_restart_the_quiet_interval() {
                 .quiet_since_unix_ms
                 .is_none()
         );
-        assert_eq!(replay.low_cpu_since, (cpu == 0).then_some(at(seconds)));
+        assert_eq!(
+            replay.agent_progress.quiet.map(|window| window.since),
+            (cpu == 0).then_some(at(seconds))
+        );
     }
+}
+
+#[test]
+fn quiet_hour_includes_the_automatic_progress_notice() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let start = Instant::now();
+    replay
+        .apply_agent_state_report_at(progress(1, AgentProgressPhase::Thinking), start)
+        .unwrap();
+    for seconds in (0..=3600).step_by(4) {
+        let now = start + Duration::from_secs(seconds);
+        sample(&mut replay, now, 0, 3);
+        replay.expire_agent_runtime_state(now).unwrap();
+    }
+    let state = replay.agent_runtime_state().unwrap();
+    assert!(state.progress.as_ref().unwrap().progress_unconfirmed);
+    assert!(state.quiet_since_unix_ms.is_some());
+    let expired = replay
+        .expire_agent_runtime_state(start + Duration::from_secs(3612))
+        .unwrap()
+        .unwrap();
+    assert_eq!(expired.quiet_since_unix_ms, None);
 }

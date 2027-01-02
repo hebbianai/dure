@@ -72,6 +72,7 @@ export const agents: Record<string, string> = {
 	"agents.compaction.waiting": "Começa quando o agente terminar o turno atual.",
 	"agents.clearName.backendOutdated": "Atualize o Dure no computador que executa este agente para limpar o nome dele.",
 	"agents.progress.noOutput": "Sem saída",
+	"agents.progress.noOutputDescription": "Durante esse tempo, o turno do agente não gerou nenhuma saída e quase não usou o processador. Um comando pode estar esperando indefinidamente por uma entrada, pela liberação de um bloqueio ou por uma resposta da rede. Abra o terminal do agente para verificar.",
 	"agents.progress.unconfirmed": "Progresso não confirmado",
 	"agents.progress.unconfirmedDescription": "Nenhum novo sinal de atividade foi recebido nos últimos 5 minutos. O agente pode continuar pensando ou gerando uma chamada longa de ferramenta. Isso não confirma um travamento. Confira a saída antes de decidir interrompê-lo.",
 	"agents.programStatus.permission": "Precisa de permissão",
