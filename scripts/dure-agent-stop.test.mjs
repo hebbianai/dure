@@ -6,6 +6,7 @@ import { AGENT_STOP_HELP, collectAgentStop, formatAgentStopReport, parseAgentSto
 import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { savedClientPresentation, savedPane } from "./lib/dure-session-test-fixture.mjs";
+import { binding, runtimeOf } from "./fixtures/send-backend.mjs";
 import { request, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
 const run = { agentId: "agent-lead", operationId: "spawn-lead", name: "lead", providerId: "claude", workspaceId: "workspace-1",
@@ -29,6 +30,9 @@ function fixture({ capabilities = [], stop = { schemaVersion: 1, stopped: true }
     }
     if (request.operation === "agent_spawn.status") return { result: { schemaVersion: 1, receipt } };
     const answer = { "agent_runtime.stop": stop,
+      "agent_conversation.inspect": { schemaVersion: 1, binding: { ...binding, agentId: request.body.agentId } },
+      "agent_conversation.read_queue": { schemaVersion: 1, page: { interactionSessionId: request.body.interactionSessionId,
+        inputs: [{ sequence: 1, preview: "private" }], nextAfter: null } },
       "agent_runtime.projection.inspect": { schemaVersion: 1, agentId: request.body.agentId, ...observation } }[request.operation];
     if (answer instanceof Error) throw answer;
     if (!answer) throw new Error(`Unexpected operation: ${request.operation}`);
@@ -46,6 +50,16 @@ function fixture({ capabilities = [], stop = { schemaVersion: 1, stopped: true }
 }
 
 describe("dure stop", () => {
+  it("reports the message still waiting after stopping a requested Chat wake", async () => {
+    const f = fixture({ observation: runtimeOf("agent-lead", { state: "restarting", interactionProfile: "structured_protocol" }),
+      capabilities: ["agent_runtime.projection.inspect", "agent_conversation.inspect", "agent_conversation.read_queue"] });
+    const report = await f.collect("lead");
+    expect(report).toMatchObject({ ok: true, kept: true, unsent: { queued: 1, draft: false } });
+    expect(formatAgentStopReport(report, "lead")).toContain("1 message is waiting");
+    expect(JSON.stringify(report)).not.toContain("private");
+    expect(f.operations().slice(-3)).toEqual(["agent_runtime.stop", "agent_conversation.inspect", "agent_conversation.read_queue"]);
+  });
+
   it("ends the session and keeps the Agent, with no notice or removal", async () => {
     const f = fixture();
     const report = await f.collect("lead");

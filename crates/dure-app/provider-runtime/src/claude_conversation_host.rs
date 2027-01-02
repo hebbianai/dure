@@ -2227,10 +2227,118 @@ fn safe_token(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, all(unix, feature = "test-support")))]
+mod peer {
     use super::*;
     use crate::agent_conversation::AgentProviderCommands;
+
+    /// A route of `binding`'s Query, the commands it would register and
+    /// the host end of the connection. Drop the latter for a host gone.
+    pub(super) async fn route_with_peer(
+        service: &Arc<crate::timeline_bridge_test_support::ConversationService>,
+        binding: &AgentInteractionBindingV1,
+        identity: &ClaudeDch1QueryIdentity,
+    ) -> (
+        Arc<ConversationRoute<crate::SqliteDomainStore>>,
+        Arc<dyn AgentProviderCommands>,
+        dure_backend_client::local_stream::LocalStream,
+    ) {
+        let (stream, peer) = crate::fixture_stream::pair().await;
+        let (client, _events, _terminal) = ClaudeDch1Client::from_stream(stream, "host-1");
+        let bridge = Arc::new(
+            ClaudeTimelineBridge::new(
+                Arc::clone(service),
+                client.clone(),
+                binding.interaction_session_id.clone(),
+                identity.clone(),
+            )
+            .unwrap(),
+        );
+        let route = Arc::new(ConversationRoute {
+            host: ConnectedClaudeSdkHost {
+                client,
+                host_identity: ClaudeDch1HostIdentity {
+                    host_generation: "host-1".into(),
+                    host_instance_id: "instance-1".into(),
+                },
+                process_id: 1,
+            },
+            bridge: Arc::clone(&bridge),
+            interaction_session_id: binding.interaction_session_id.clone(),
+            permission_mode: ProviderPermissionModeV1::Default,
+            turn_settings: Mutex::new((None, None)),
+            reconcile_lock: AsyncMutex::new(()),
+        });
+        let commands: Arc<dyn AgentProviderCommands> = bridge;
+        (route, commands, peer)
+    }
+
+    /// Replay either an empty history or the Query's exit during attachment.
+    pub(super) async fn answer_reattach(
+        peer: &mut dure_backend_client::local_stream::LocalStream,
+        events: &[Value],
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for sequence in 1_u64.. {
+            let mut header = [0; 8];
+            peer.read_exact(&mut header).await.unwrap();
+            let mut body = vec![0; u32::from_be_bytes(header[4..].try_into().unwrap()) as usize];
+            peer.read_exact(&mut body).await.unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let action = request["action"].as_str().unwrap();
+            let result = match action {
+                "snapshot" => json!({"hostGeneration": "host-1", "hostInstanceId": "instance-1"}),
+                "history_page" => json!({
+                    "status": "complete", "offset": 0, "nextOffset": 0, "hasMore": false, "items": []
+                }),
+                "ack_history" | "ack" => json!({}),
+                "replay" => {
+                    json!({"events": events, "latestSequence": events.len(), "hasMore": false})
+                }
+                "pending_snapshot" => {
+                    json!({"observedThroughSequence": events.len(), "requests": []})
+                }
+                action => panic!("unexpected request: {action}"),
+            };
+            let response = serde_json::to_vec(&json!({
+                "hostGeneration": "host-1", "kind": "response", "ok": true,
+                "requestSequence": request["requestSequence"], "serverSequence": sequence,
+                "result": result,
+            }))
+            .unwrap();
+            peer.write_all(b"DCH1").await.unwrap();
+            peer.write_u32(response.len() as u32).await.unwrap();
+            peer.write_all(&response).await.unwrap();
+            if action == "ack" || (events.is_empty() && action == "pending_snapshot") {
+                break;
+            }
+        }
+    }
+
+    #[cfg(all(unix, feature = "test-support"))]
+    impl ClaudeConversationHost<crate::SqliteDomainStore> {
+        pub(crate) async fn serve_query(
+            &self,
+            binding: &AgentInteractionBindingV1,
+            identity: ClaudeDch1QueryIdentity,
+        ) {
+            let (route, _, mut peer) = route_with_peer(&self.service, binding, &identity).await;
+            self.routes.write().await.insert(identity, route);
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                answer_reattach(&mut peer, &[]).await;
+                // Keep the attached query connected for the rest of the test.
+                let _ = peer.read_u8().await;
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::peer::{answer_reattach, route_with_peer};
+    use super::*;
 
     #[test]
     fn query_environment_names_the_agent_for_its_tool_shells() {
@@ -2357,47 +2465,6 @@ mod tests {
         assert!(query_activity_from_snapshot(json!({}), &identity).is_err());
     }
 
-    /// A route of `binding`'s Query, the commands it would register and
-    /// the host end of the connection. Drop the latter for a host gone.
-    async fn route_with_peer(
-        service: &Arc<crate::timeline_bridge_test_support::ConversationService>,
-        binding: &AgentInteractionBindingV1,
-        identity: &ClaudeDch1QueryIdentity,
-    ) -> (
-        Arc<ConversationRoute<crate::SqliteDomainStore>>,
-        Arc<dyn AgentProviderCommands>,
-        dure_backend_client::local_stream::LocalStream,
-    ) {
-        let (stream, peer) = crate::fixture_stream::pair().await;
-        let (client, _events, _terminal) = ClaudeDch1Client::from_stream(stream, "host-1");
-        let bridge = Arc::new(
-            ClaudeTimelineBridge::new(
-                Arc::clone(service),
-                client.clone(),
-                binding.interaction_session_id.clone(),
-                identity.clone(),
-            )
-            .unwrap(),
-        );
-        let route = Arc::new(ConversationRoute {
-            host: ConnectedClaudeSdkHost {
-                client,
-                host_identity: ClaudeDch1HostIdentity {
-                    host_generation: "host-1".into(),
-                    host_instance_id: "instance-1".into(),
-                },
-                process_id: 1,
-            },
-            bridge: Arc::clone(&bridge),
-            interaction_session_id: binding.interaction_session_id.clone(),
-            permission_mode: ProviderPermissionModeV1::Default,
-            turn_settings: Mutex::new((None, None)),
-            reconcile_lock: AsyncMutex::new(()),
-        });
-        let commands: Arc<dyn AgentProviderCommands> = bridge;
-        (route, commands, peer)
-    }
-
     fn query_of(binding: &AgentInteractionBindingV1) -> ClaudeDch1QueryIdentity {
         ClaudeDch1QueryIdentity {
             runtime_generation: binding.runtime.runtime_generation.clone(),
@@ -2408,46 +2475,6 @@ mod tests {
 
     tokio::task_local! {
         pub(super) static BINDING_READ: Arc<tokio::sync::Barrier>;
-    }
-
-    /// Replay either an empty history or the Query's exit during attachment.
-    async fn answer_reattach(
-        peer: &mut dure_backend_client::local_stream::LocalStream,
-        events: &[Value],
-    ) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        for sequence in 1_u64.. {
-            let mut header = [0; 8];
-            peer.read_exact(&mut header).await.unwrap();
-            let mut body = vec![0; u32::from_be_bytes(header[4..].try_into().unwrap()) as usize];
-            peer.read_exact(&mut body).await.unwrap();
-            let request: Value = serde_json::from_slice(&body).unwrap();
-            let action = request["action"].as_str().unwrap();
-            let result = match action {
-                "snapshot" => json!({"hostGeneration": "host-1", "hostInstanceId": "instance-1"}),
-                "ack_history" | "ack" => json!({}),
-                "replay" => {
-                    json!({"events": events, "latestSequence": events.len(), "hasMore": false})
-                }
-                "pending_snapshot" => {
-                    json!({"observedThroughSequence": events.len(), "requests": []})
-                }
-                action => panic!("unexpected request: {action}"),
-            };
-            let response = serde_json::to_vec(&json!({
-                "hostGeneration": "host-1", "kind": "response", "ok": true,
-                "requestSequence": request["requestSequence"], "serverSequence": sequence,
-                "result": result,
-            }))
-            .unwrap();
-            peer.write_all(b"DCH1").await.unwrap();
-            peer.write_u32(response.len() as u32).await.unwrap();
-            peer.write_all(&response).await.unwrap();
-            if action == "ack" || (events.is_empty() && action == "pending_snapshot") {
-                break;
-            }
-        }
     }
 
     async fn reattachment(
