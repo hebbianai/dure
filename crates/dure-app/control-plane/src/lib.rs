@@ -77,6 +77,7 @@ mod agent_goal;
 mod agent_inbox;
 mod agent_lifecycle;
 mod agent_recovery;
+mod agent_scope;
 mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
@@ -4707,6 +4708,26 @@ pub(crate) async fn dispatch_authorized(
         agent_lifecycle::PUT_OPERATION => {
             boxed_operation(|| agent_lifecycle::put(state, &request.body)).await
         }
+        agent_scope::GET_OPERATION
+        | agent_scope::HISTORY_OPERATION
+        | agent_scope::PUT_OPERATION => {
+            let via_gateway = request
+                .expected
+                .required_capabilities
+                .iter()
+                .any(|cap| cap == "backend.transport.ssh_gateway");
+            boxed_operation(|| {
+                agent_scope::invoke(
+                    state,
+                    &request.operation,
+                    &request.body,
+                    dure_app::AgentScopeWriterV1::Person,
+                    peer,
+                    via_gateway,
+                )
+            })
+            .await
+        }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await
         }
@@ -5189,7 +5210,7 @@ pub(crate) async fn dispatch_authorized(
         "orchestration.invoke" => {
             let body: OrchestrationInvokeBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "orchestration_request_invalid".to_string())?;
-            boxed_operation(|| invoke_orchestration(state, body)).await
+            boxed_operation(|| invoke_orchestration(state, body, peer)).await
         }
         "workflow.delegate_once" => {
             let body: DelegateOnceRequestV1 = serde_json::from_value(request.body.clone())
@@ -5674,9 +5695,26 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                                 reader.get_ref(),
                                             ))
                                         || request.operation == inbox_wake_policy::PUT
+                                        || (request.operation == agent_scope::PUT_OPERATION
+                                            && agent_process::is_still(
+                                                opened.as_ref(),
+                                                reader.get_ref(),
+                                            ))
+                                        || request.operation == agent_scope::GET_OPERATION
+                                        || request.operation == agent_scope::HISTORY_OPERATION
+                                        || request.operation == "orchestration.invoke"
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        let scope_via_gateway = request.operation == agent_scope::PUT_OPERATION
+                            && (opened
+                                .as_ref()
+                                .is_some_and(|program| program.is_gateway_peer())
+                                || request
+                                    .expected
+                                    .required_capabilities
+                                    .iter()
+                                    .any(|cap| cap == "backend.transport.ssh_gateway"));
                         let reservation_via_gateway = reservation_peer_op
                             && opened
                                 .as_ref()
@@ -5736,6 +5774,19 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         &request.request_id,
                                         &request.expected.required_capabilities,
                                     )
+                                    .await;
+                                }
+                                if request.operation == agent_scope::PUT_OPERATION {
+                                    return boxed_operation(|| {
+                                        agent_scope::invoke(
+                                            &dispatch_state,
+                                            &request.operation,
+                                            &request.body,
+                                            dure_app::AgentScopeWriterV1::Person,
+                                            peer.as_ref(),
+                                            scope_via_gateway,
+                                        )
+                                    })
                                     .await;
                                 }
                                 if reservation_peer_op {

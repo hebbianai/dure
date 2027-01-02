@@ -48,6 +48,8 @@ import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./contracts/permission-resolution.mjs";
 import { approvalRefusal, permissionNotice, permissionRefusal } from "./permission-override.mjs";
+import { formatRunScopeSummary, readRunScope } from "./agent-scope.mjs";
+import { collectRunScopeCommand, extractScopeArgs, formatRunScopeCommand, parseRunScopeOptions } from "./run-scope-command.mjs";
 import { collectRunsQueueCommand, formatRunsQueueCommand } from "./run-queue.mjs";
 import { PARENT_OPTIONS, QUEUE_OPTIONS, RUNS_ACTIONS, runsUsage, SELECTOR, validWaitSeconds, WHEN_IDLE_MAX_SECONDS } from "./runs-usage.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
@@ -70,8 +72,17 @@ export const RUNS_OPTIONS = Object.freeze({
 });
 
 export function parseRunsOptions(args) {
+  const extracted = extractScopeArgs(args, RUNS_OPTIONS);
+  if (extracted?.scopeArgs) return parseRunScopeOptions(extracted.scopeArgs);
+  if (extracted?.stray) {
+    throw Object.assign(
+      new Error(runsUsage({ [extracted.stray]: true }, ["scope"], SWITCH_VALUES)),
+      { code: "runs_request_invalid" },
+    );
+  }
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options: RUNS_OPTIONS });
   const unreadable = () => Object.assign(new Error(runsUsage(values, positionals, SWITCH_VALUES)), { code: "runs_request_invalid" });
+  if (positionals[0] === "scope") throw unreadable();
   if (invalidReviewOptions(positionals[0], values) || values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) throw unreadable();
   if (values.batch !== undefined) {
     if (positionals[0] !== "notify" || positionals.length !== 2) throw unreadable();
@@ -159,6 +170,11 @@ export async function collectRunsCommand({
   if (opts.conversation !== undefined) {
     return collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
       requestBackend, register, currentDirectory, loadRegistry, callerBackend, environment, native: { command, run, settle }, wait: { now, pause, signal } });
+  }
+  if (action === "scope") {
+    return withTypedRunsError(await collectRunScopeCommand({
+      opts, base, chosenBackend, failure, resolveBackend, requestBackend, loadRegistry, callerBackend, environment,
+    }));
   }
   if (action === "queue") {
     return withTypedRunsError(await collectRunsQueueCommand({ opts, resolveBackend, requestBackend, usage: RUNS_HELP }));
@@ -378,8 +394,9 @@ export async function collectRunsCommand({
       const supersededBy = runtime.result.state === "stable" && namedAgent(runtime.result.supersededBy);
       const { continuedIn } = runtime;
       const [turnModel] = supersededBy || continuedIn ? [] : await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
+      const scopeSummary = await readRunScope({ backend, requestBackend, agentId: selected.agentId });
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, ...(selected.followChecks && { reviewsSupported: supportsReviews(backend) }),
+        ...launch, ...manager, ...scopeSummary, ...(selected.followChecks && { reviewsSupported: supportsReviews(backend) }),
         ...await readWaitingMessages(backend, selected.agentId, { requestBackend }),
         ...(supersededBy && { supersededBy }), ...(continuedIn && { continuedIn }), ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
         ...(!ended && runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
@@ -571,6 +588,7 @@ function runsReportText(report, nowMs) {
   if (report.supersededBy && !report.ok) return formatSupersededRefusal(report, reference);
   if (report.projectMove) return formatAgentProjectMove(report.projectMove, reference);
   if (report.accountSwitch) return formatRunAccountSwitch(report.accountSwitch, reference);
+  if (report.action === "scope") return formatRunScopeCommand(report);
   if (report.action === "queue") return formatRunsQueueCommand(report);
   if (!report.ok) return withAgentId([
     `${report.error.remoteCode ?? report.error.code}: ${namedMessage(report.error, reference, "Run request failed")}`,
@@ -638,6 +656,7 @@ function formatRun(report, reference, nowMs) {
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report, reference),
+    ...formatRunScopeSummary(report.scope, reference),
     ...formatLastStart(runtime, nowMs), ...formatWaitingMessages(report.waitingMessages),
     ...formatTurnModel(report.turnModel, nowMs),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
