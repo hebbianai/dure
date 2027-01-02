@@ -534,10 +534,7 @@ async fn automatic_turns_omit_repeated_details_but_keep_the_local_words() {
     assert!(wire.contains(words));
 
     // Rules that can't be read let nothing past them.
-    let file = state
-        .home
-        .join("project-redaction")
-        .join(format!("{}.json", project.as_str()));
+    let file = dure_provider_profile::project_redaction_path(&state.home, project);
     fs::write(&file, "{").unwrap();
     assert_eq!(
         send("unread", "Go on").await.unwrap_err().code(),
