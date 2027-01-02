@@ -693,10 +693,21 @@ jobs:
           package=src-tauri/tauri.macos-package.conf.json
           if [ -f "$package" ]; then set -- --config "$package"; fi
           set -- "$@" --config '{"build":{"beforeBuildCommand":""}}'
-          (
-            export APPLE_SIGNING_IDENTITY='Developer ID Application: release'
-            node ../scripts/run-with-foreground-priority.mjs --label "release app build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json "$@" --no-bundle --no-sign
-          )
+          if node ../scripts/assemble-macos-shared-app.mjs is-shared-source; then
+            node ../scripts/assemble-macos-shared-app.mjs extract-starter src-tauri/resources/session-starter/session-starter.tar "$RUNNER_TEMP/macos-shared/starter"
+            mkdir -p src-tauri/target/release
+            cp "$RUNNER_TEMP/macos-shared/starter" src-tauri/target/release/dure
+            chmod 755 src-tauri/target/release/dure
+            (
+              export APPLE_SIGNING_IDENTITY='Developer ID Application: release'
+              node ../scripts/run-with-foreground-priority.mjs --label "release app build" -- node scripts/run-with-build-storage.mjs full -- node ../scripts/assemble-macos-shared-app.mjs build-library --config src-tauri/tauri.beta.conf.json "$@" "$RUNNER_TEMP/macos-shared/libdure_app.dylib"
+            )
+          else
+            (
+              export APPLE_SIGNING_IDENTITY='Developer ID Application: release'
+              node ../scripts/run-with-foreground-priority.mjs --label "release app build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json "$@" --no-bundle --no-sign
+            )
+          fi
       # A disposable hosted runner has no signing identity: import it into a
       # keychain owned by this job, from the protected workflow checkout. Only
       # this step sees the certificate.
@@ -764,14 +775,15 @@ jobs:
           unset GH_TOKEN
           # Only the app and the updater archive: the DMG comes from the next
           # step, so a Finder failure never discards this signed, notarized app.
-          # Bundling reuses the already-compiled `src-tauri/target/release/dure`
+          # Bundling reuses the already-staged `src-tauri/target/release/dure`
           # with zero Cargo invocation (#5257). The protected guard lifts an
           # external background-QoS demotion from the build's process tree every
-          # 30 s and records a nice/QoS timeline in the step summary (#836). An
-          # entitled app is signed once more below, so Tauri only signs it and
-          # keeps no notarization credentials.
+          # 30 s and records a nice/QoS timeline in the step summary (#836). A
+          # shared-executable or entitled app is finalized and notarized once
+          # below, so Tauri only bundles and keeps no notarization credentials.
+          shared_library="$RUNNER_TEMP/macos-shared/libdure_app.dylib"
           (
-            if [ "$ENTITLED" = true ]; then
+            if [ "$ENTITLED" = true ] || [ -f "$shared_library" ]; then
               unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
             fi
             # Links in place of a second copy of the Hmux programs (#4117). A
@@ -784,12 +796,23 @@ jobs:
             fi
             node ../scripts/run-with-foreground-priority.mjs --label "release build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri bundle --config src-tauri/tauri.beta.conf.json "$@" --bundles app
           )
-          # Tauri signs every target with one entitlements file, and the Hmux
-          # sidecars it would reach are copied out of the bundle, where no
-          # profile vouches for them. So only the main executable is given the
-          # keychain entitlement, here, after Tauri; the app is then notarized
-          # and its updater archive packed again from the final app (#1441).
-          if [ "$ENTITLED" = true ]; then
+          # In the shared-executable layout (#4060), finalize installs the
+          # signed starter binary and `Contents/Frameworks/libdure_app.dylib`
+          # (zero entitlements), signs the outer bundle (with the keychain
+          # entitlement and profile when enabled, #1441), notarizes/staples
+          # once, and repacks the signed updater archive. Older monolithic
+          # sources fall back to `entitle-macos-release.mjs` when entitled.
+          if [ -f "$shared_library" ]; then
+            set -- \
+              --app src-tauri/target/release/bundle/macos/Dure.app \
+              --starter "$RUNNER_TEMP/macos-shared/starter" \
+              --library "$shared_library" \
+              --sign "$APPLE_SIGNING_IDENTITY"
+            if [ "$ENTITLED" = true ]; then
+              set -- "$@" --entitlements "$ENTITLEMENTS" --profile "$PROFILE"
+            fi
+            node ../scripts/assemble-macos-shared-app.mjs finalize "$@"
+          elif [ "$ENTITLED" = true ]; then
             node ../scripts/entitle-macos-release.mjs src-tauri/target/release/bundle/macos/Dure.app "$PROFILE" "$ENTITLEMENTS"
           fi
       - name: Check the app's Linux SSH host programs against the Linux supply
@@ -829,8 +852,9 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
+          import { compiledTelemetryBinary } from '../scripts/assemble-macos-shared-app.mjs';
           const key = process.env.DURE_TELEMETRY_KEY;
-          const binary = fs.readFileSync('src-tauri/target/release/bundle/macos/Dure.app/Contents/MacOS/dure');
+          const binary = fs.readFileSync(compiledTelemetryBinary('src-tauri/target/release/bundle/macos/Dure.app'));
           if (!key || !binary.includes(Buffer.from(key))) throw new Error('Compiled telemetry configuration is missing');
           NODE
       - name: Validate Apple distribution and bundle identity

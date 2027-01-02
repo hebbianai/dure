@@ -3,8 +3,7 @@ name: macOS shared executable check
 # Builds Dure.app with the shared main executable (`hmux-session-starter`) and
 # `Contents/Frameworks/libdure_app.dylib`, opens it in a disposable home,
 # measures startup time against the monolithic bundle, and verifies the
-# damaged-app path (#4060). Releases stay on the monolithic layout until the
-# shared executable is signed and switched on in a follow-up change.
+# damaged-app path (#4060).
 on:
   workflow_dispatch:
   pull_request:
@@ -22,6 +21,7 @@ on:
       - scripts/lib/macos-session-starter.mjs
       - scripts/qa/macos-shared-app-smoke.mjs
       - scripts/sign-session-starter.mjs
+      - src-tauri/Info.plist
       - src-tauri/tauri.macos.conf.json
 
 permissions:
@@ -100,6 +100,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/monolithic" "$RUNNER_TEMP/shared"
           ditto src-tauri/target/release/bundle/macos/Dure.app "$RUNNER_TEMP/monolithic/Dure.app"
           ditto src-tauri/target/release/bundle/macos/Dure.app "$RUNNER_TEMP/shared/Dure.app"
+      - name: Rehearse session starter build and app-role verification
+        run: node scripts/sign-session-starter.mjs --rehearse
       - name: Build shared executable and app library, then assemble
         run: |
           node scripts/assemble-macos-shared-app.mjs build-starter "$RUNNER_TEMP/shared-starter"

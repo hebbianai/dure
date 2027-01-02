@@ -85,7 +85,11 @@ beforeEach(() => {
 	});
 });
 
+const BUILD_A = "11111111-2222-3333-4444-5555555555AA";
+const BUILD_B = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+
 afterEach(() => {
+	vi.useRealTimers();
 	cleanup();
 	setLang(previousLang);
 	setDesktopPlatform("linux");
@@ -104,7 +108,7 @@ afterEach(() => {
 
 describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 	it("shows once on macOS under starter with a local agent, says only the benefit, and uses Continue (not Allow)", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
 		render(<Harness />);
 
 		expect(
@@ -120,7 +124,7 @@ describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 	});
 
 	it("does not show on non-macOS, without local work, or when backend is not under the starter", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
 
 		setDesktopPlatform("linux");
 		render(<Harness />);
@@ -138,14 +142,14 @@ describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 		cleanup();
 
 		useStore.setState({ agents: [LOCAL_AGENT] });
-		statusMock.mockResolvedValue({ underStarter: false });
+		statusMock.mockResolvedValue({ underStarter: false, starterBuild: null });
 		render(<Harness />);
 		await waitFor(() => expect(statusMock).toHaveBeenCalledTimes(1));
 		expect(screen.queryByRole("heading")).toBeNull();
 	});
 
-	it("treats Not now as final and does not return on next launch", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
+	it("treats Not now as final for this starter build and re-shows once with updated copy when starter build changes", async () => {
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
 		render(<Harness />);
 
 		fireEvent.click(
@@ -154,42 +158,167 @@ describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 			}),
 		);
 		expect(useStore.getState().uiPrefs.localNetworkNoticeAnswered).toBe(true);
+		expect(useStore.getState().uiPrefs.localNetworkNoticeStarterBuild).toBe(
+			BUILD_A,
+		);
 		expect(screen.queryByRole("heading")).toBeNull();
 		cleanup();
 
+		// Same starter build stays hidden across launches.
 		statusMock.mockClear();
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
 		render(<Harness />);
-		await new Promise((r) => setTimeout(r, 10));
-		expect(statusMock).not.toHaveBeenCalled();
+		await waitFor(() => expect(statusMock).toHaveBeenCalledTimes(1));
+		expect(screen.queryByRole("heading")).toBeNull();
+		cleanup();
+
+		// New starter build shows the notice once more with the re-shown copy.
+		statusMock.mockClear();
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_B });
+		render(<Harness />);
+		expect(
+			await screen.findByText(
+				t("settings.macosPerms.localNetworkNotice.reshownBody"),
+			),
+		).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.macosPerms.localNetworkNotice.notNow"),
+			}),
+		);
+		expect(useStore.getState().uiPrefs.localNetworkNoticeStarterBuild).toBe(
+			BUILD_B,
+		);
 		expect(screen.queryByRole("heading")).toBeNull();
 	});
 
-	it("closes immediately after Continue when the packet went out (already allowed)", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
-		requestMock.mockResolvedValue({ underStarter: true, sent: true });
+	it("re-shows once with the updated copy for an older answer that recorded no starter build", async () => {
+		useStore.setState({
+			uiPrefs: {
+				...DEFAULT_UI_PREFS,
+				onboardingDismissed: true,
+				localNetworkNoticeAnswered: true,
+			},
+		});
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_B });
 		render(<Harness />);
 
-		fireEvent.click(
-			await screen.findByRole("button", {
-				name: t("settings.macosPerms.localNetworkNotice.continue"),
-			}),
-		);
-		await waitFor(() => expect(requestMock).toHaveBeenCalledTimes(1));
-		expect(useStore.getState().uiPrefs.localNetworkNoticeAnswered).toBe(true);
-		await waitFor(() => expect(screen.queryByRole("heading")).toBeNull());
+		expect(
+			await screen.findByText(
+				t("settings.macosPerms.localNetworkNotice.reshownBody"),
+			),
+		).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
 	});
 
-	it("stays with the recovery line (each Dure entry) and Open Settings after Continue when the packet did not go out", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
-		requestMock.mockResolvedValue({ underStarter: true, sent: false });
+	it("shows Checking… while polling every 3 s and closes once two consecutive packets pass", async () => {
+		vi.useFakeTimers();
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_B });
+		const outcomes = [false, true, true];
+		let idx = 0;
+		requestMock.mockImplementation(async () => ({
+			underStarter: true,
+			sent: outcomes[idx++] ?? true,
+			starterBuild: BUILD_B,
+		}));
 		render(<Harness />);
 
+		await act(async () => {
+			await Promise.resolve();
+		});
+		const continueButton = screen.getByRole("button", {
+			name: t("settings.macosPerms.localNetworkNotice.continue"),
+		});
+		fireEvent.click(continueButton);
+
+		// First attempt returns sent: false -> button reads Checking… and stays disabled; no System Settings note yet!
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(requestMock).toHaveBeenCalledTimes(1);
+		const checkingButton = screen.getByRole("button", {
+			name: t("settings.macosPerms.localNetworkNotice.checking"),
+		}) as HTMLButtonElement;
+		expect(checkingButton.disabled).toBe(true);
+		const notNowButton = screen.getByRole("button", {
+			name: t("settings.macosPerms.localNetworkNotice.notNow"),
+		}) as HTMLButtonElement;
+		expect(notNowButton.disabled).toBe(false);
+		expect(
+			screen.queryByText(
+				t("settings.macosPerms.localNetworkNotice.openSettingsNote"),
+			),
+		).toBeNull();
+
+		// 3 s: second attempt returns sent: true (1/2) -> still checking.
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(3_000);
+		});
+		expect(requestMock).toHaveBeenCalledTimes(2);
+		expect(
+			screen.getByRole("button", {
+				name: t("settings.macosPerms.localNetworkNotice.checking"),
+			}),
+		).toBeTruthy();
+
+		// 6 s: third attempt returns sent: true (2/2) -> marks answered with BUILD_B and closes.
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(3_000);
+		});
+		expect(requestMock).toHaveBeenCalledTimes(3);
+		expect(useStore.getState().uiPrefs.localNetworkNoticeAnswered).toBe(true);
+		expect(useStore.getState().uiPrefs.localNetworkNoticeStarterBuild).toBe(
+			BUILD_B,
+		);
+		expect(screen.queryByRole("heading")).toBeNull();
+	});
+
+	it("shows the System Settings recovery note only after 30 s without two consecutive passes", async () => {
+		vi.useFakeTimers();
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_B });
+		requestMock.mockResolvedValue({
+			underStarter: true,
+			sent: false,
+			starterBuild: BUILD_B,
+		});
+		render(<Harness />);
+
+		await act(async () => {
+			await Promise.resolve();
+		});
 		fireEvent.click(
-			await screen.findByRole("button", {
+			screen.getByRole("button", {
 				name: t("settings.macosPerms.localNetworkNotice.continue"),
 			}),
 		);
-		const note = await screen.findByText(
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(requestMock).toHaveBeenCalledTimes(1);
+
+		// At 27 s (10 attempts), still checking and System Settings note is NOT shown yet.
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(27_000);
+		});
+		expect(requestMock).toHaveBeenCalledTimes(10);
+		expect(
+			screen.queryByText(
+				t("settings.macosPerms.localNetworkNotice.openSettingsNote"),
+			),
+		).toBeNull();
+		expect(
+			screen.getByRole("button", {
+				name: t("settings.macosPerms.localNetworkNotice.checking"),
+			}),
+		).toBeTruthy();
+
+		// At 30 s (11th attempt), shows the recovery note and records the answer.
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(3_000);
+		});
+		expect(requestMock).toHaveBeenCalledTimes(11);
+		const note = screen.getByText(
 			t("settings.macosPerms.localNetworkNotice.openSettingsNote"),
 		);
 		expect(note.textContent).toContain("each Dure entry");
@@ -197,6 +326,9 @@ describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 			"System Settings → Privacy & Security → Local Network",
 		);
 		expect(useStore.getState().uiPrefs.localNetworkNoticeAnswered).toBe(true);
+		expect(useStore.getState().uiPrefs.localNetworkNoticeStarterBuild).toBe(
+			BUILD_B,
+		);
 
 		fireEvent.click(
 			screen.getByRole("button", { name: t("common.openSettings") }),
@@ -207,8 +339,48 @@ describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 		expect(screen.queryByRole("heading")).toBeNull();
 	});
 
+	it("lets the person dismiss with Not now while Checking… is in progress and stops further probes", async () => {
+		vi.useFakeTimers();
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_B });
+		requestMock.mockResolvedValue({
+			underStarter: true,
+			sent: false,
+			starterBuild: BUILD_B,
+		});
+		render(<Harness />);
+
+		await act(async () => {
+			await Promise.resolve();
+		});
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.macosPerms.localNetworkNotice.continue"),
+			}),
+		);
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(requestMock).toHaveBeenCalledTimes(1);
+		const notNowButton = screen.getByRole("button", {
+			name: t("settings.macosPerms.localNetworkNotice.notNow"),
+		}) as HTMLButtonElement;
+		expect(notNowButton.disabled).toBe(false);
+
+		fireEvent.click(notNowButton);
+		expect(screen.queryByRole("heading")).toBeNull();
+		expect(useStore.getState().uiPrefs.localNetworkNoticeAnswered).toBe(true);
+		expect(useStore.getState().uiPrefs.localNetworkNoticeStarterBuild).toBe(
+			BUILD_B,
+		);
+
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(30_000);
+		});
+		expect(requestMock).toHaveBeenCalledTimes(1);
+	});
+
 	it("keeps the notice retryable without marking answered if the backend request fails", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
 		requestMock.mockRejectedValueOnce(new Error("transport_failed"));
 		render(<Harness />);
 
@@ -226,7 +398,7 @@ describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 	});
 
 	it("hides TelemetryNotice in Toaster while LocalNetworkNotice is showing", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
 		render(<Toaster brief={false} />);
 
 		expect(
@@ -245,7 +417,7 @@ describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 	});
 
 	it("closes without marking answered if Continue finds the backend is no longer under the starter", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
 		requestMock.mockResolvedValue({ underStarter: false, sent: false });
 		render(<Harness />);
 
@@ -280,7 +452,7 @@ describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 				},
 			},
 		});
-		statusMock.mockResolvedValue({ underStarter: true });
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
 		render(<Harness />);
 
 		expect(
@@ -289,29 +461,50 @@ describe("LocalNetworkNotice (#4060 Slice 3)", () => {
 	});
 
 	it("fires only one backend request on rapid double-click of Continue", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
-		let resolveRequest!: (value: { underStarter: boolean; sent: boolean }) => void;
-		requestMock.mockImplementationOnce(
-			() =>
-				new Promise((resolve) => {
-					resolveRequest = resolve;
-				}),
-		);
+		vi.useFakeTimers();
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
+		let resolveRequest!: (value: {
+			underStarter: boolean;
+			sent: boolean;
+			starterBuild: string;
+		}) => void;
+		requestMock
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveRequest = resolve;
+					}),
+			)
+			.mockResolvedValueOnce({
+				underStarter: true,
+				sent: true,
+				starterBuild: BUILD_A,
+			});
 		render(<Harness />);
 
-		const continueButton = await screen.findByRole("button", {
+		await act(async () => {
+			await Promise.resolve();
+		});
+		const continueButton = screen.getByRole("button", {
 			name: t("settings.macosPerms.localNetworkNotice.continue"),
 		});
 		fireEvent.click(continueButton);
 		fireEvent.click(continueButton);
 		expect(requestMock).toHaveBeenCalledTimes(1);
 
-		await act(async () => resolveRequest({ underStarter: true, sent: true }));
-		await waitFor(() => expect(screen.queryByRole("heading")).toBeNull());
+		await act(async () => {
+			resolveRequest({ underStarter: true, sent: true, starterBuild: BUILD_A });
+			await Promise.resolve();
+		});
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(3_000);
+		});
+		expect(requestMock).toHaveBeenCalledTimes(2);
+		expect(screen.queryByRole("heading")).toBeNull();
 	});
 
 	it("waits behind onboarding and open modals in Toaster before showing", async () => {
-		statusMock.mockResolvedValue({ underStarter: true });
+		statusMock.mockResolvedValue({ underStarter: true, starterBuild: BUILD_A });
 		useStore.setState({
 			uiPrefs: { ...DEFAULT_UI_PREFS, onboardingDismissed: false },
 		});

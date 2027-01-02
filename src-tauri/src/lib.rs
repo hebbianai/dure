@@ -2356,8 +2356,6 @@ pub fn run() {
     let builder = window_visibility::configure(builder);
     let builder = client_storage::configure(builder);
     let builder = webview_recovery::configure(builder);
-    #[cfg(target_os = "macos")]
-    let builder = session_starter::configure(builder);
     webview_storage::apply_dev(&mut context).expect("invalid dev WebView data-store identity");
     let app = builder
         .setup(move |app| {
@@ -2380,7 +2378,6 @@ pub fn run() {
                 if let Err(error) = durable_window_exit::quit_request::observe(main) {
                     eprintln!("[quit-request] quit requests will not name their sender: {error}");
                 }
-                session_starter::probe_local_network_on_startup();
             }
             let notification_click_qa = notification_click_qa::bootstrap(app.handle())?;
             #[cfg(debug_assertions)]
@@ -2862,7 +2859,6 @@ pub fn run() {
         }
         #[cfg(target_os = "macos")]
         if matches!(event, tauri::RunEvent::Reopen { .. }) {
-            session_starter::probe_local_network_on_reopen();
             return full_window::main_rebuilt_by(app, || durable_exit.handle(app, event));
         }
         durable_exit.handle(app, event)

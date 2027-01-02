@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import {
 	APP_LIBRARY_RELATIVE_PATH,
 	carriesSessionStarter,
+	carriesSharedExecutable,
 	macosVersionAtMost,
 	readMachoArchs,
 	readMachoMinos,
@@ -241,6 +242,21 @@ test("detects session starter bundling with or without trailing slashes and skip
 		JSON.stringify({ bundle: { macOS: { files: { "Resources/resources/session-starter/": "resources/session-starter/" } } } }),
 	);
 	expect(carriesSessionStarter(sourceRoot)).toBe(true);
+	expect(carriesSharedExecutable(sourceRoot)).toBe(false);
+	fs.mkdirSync(path.join(sourceRoot, "src-tauri", "src"), { recursive: true });
+	fs.writeFileSync(
+		path.join(sourceRoot, "src-tauri", "src", "lib.rs"),
+		'#[no_mangle]\npub extern "C" fn dure_app_run() { run(); }\n',
+	);
+	// PR 1 shape (dure_app_run present, old starter without src-tauri/Info.plist): stays monolithic.
+	expect(carriesSharedExecutable(sourceRoot)).toBe(false);
+	fs.writeFileSync(
+		path.join(sourceRoot, "src-tauri", "Info.plist"),
+		"<plist version=\"1.0\"><dict><key>NSLocalNetworkUsageDescription</key><string>Local network</string></dict></plist>",
+	);
+	expect(carriesSharedExecutable(sourceRoot)).toBe(true);
+	seedCommittedAndBundled();
+	expect(() => verify({ sharedExecutable: true })).toThrow("macos_shared_executable_library_missing");
 });
 
 test("this repository commits a valid pre-signed session starter and receipt", () => {
@@ -311,7 +327,11 @@ test("verifies shared-executable UUID, minos, archs, dylib entitlements, and lib
 
 	const sharedInfo = (target) =>
 		target === app
-			? { CFBundleExecutable: "dure", LSMinimumSystemVersion: "11.0" }
+			? {
+					CFBundleExecutable: "dure",
+					LSMinimumSystemVersion: "11.0",
+					NSLocalNetworkUsageDescription: "Lets agents and terminals in Dure reach other devices on your local network.",
+				}
 			: { ...VALID_PLIST, LSMinimumSystemVersion: "11.0" };
 	const sharedVerify = (overrides = {}) =>
 		verify({
@@ -322,6 +342,16 @@ test("verifies shared-executable UUID, minos, archs, dylib entitlements, and lib
 		});
 
 	expect(() => sharedVerify()).not.toThrow();
+
+	// Missing NSLocalNetworkUsageDescription on Dure.app is refused.
+	expect(() =>
+		sharedVerify({
+			info: (target) =>
+				target === app
+					? { CFBundleExecutable: "dure", LSMinimumSystemVersion: "11.0" }
+					: { ...VALID_PLIST, LSMinimumSystemVersion: "11.0" },
+		}),
+	).toThrow("macos_shared_executable_app_usage_description_missing");
 
 	// Main executable UUID mismatch.
 	expect(() =>
@@ -343,7 +373,11 @@ test("verifies shared-executable UUID, minos, archs, dylib entitlements, and lib
 		sharedVerify({
 			info: (target) =>
 				target === app
-					? { CFBundleExecutable: "dure", LSMinimumSystemVersion: "11.0" }
+					? {
+							CFBundleExecutable: "dure",
+							LSMinimumSystemVersion: "11.0",
+							NSLocalNetworkUsageDescription: "Local network",
+						}
 					: { ...VALID_PLIST, LSMinimumSystemVersion: "15.0" },
 		}),
 	).toThrow("macos_shared_executable_plist_minos_too_new");

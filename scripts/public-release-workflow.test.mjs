@@ -531,20 +531,34 @@ test("the signed build runs under the protected guard that keeps it out of backg
   const compile = workflow.jobs.build.steps.find(
     (step) => step.name === "Compile frontend and desktop app",
   );
-  const compileLines = compile.run.split("\n").filter((line) => /tauri build/.test(line));
-  expect(compileLines).toHaveLength(1);
-  expect(compileLines[0].trim()).toMatch(/^node \.\.\/scripts\/run-with-foreground-priority\.mjs /);
-  const compileArgv = execFileSync(
-    "bash",
-    [
-      "--noprofile",
-      "--norc",
-      "-c",
-      `set -- --config package.json; set -- ${compileLines[0].trim().replace(/^node \S+ /, "")}; printf '%s\\n' "$@"`,
+  const compileLines = compile.run
+    .split("\n")
+    .filter((line) => /node \.\.\/scripts\/run-with-foreground-priority\.mjs/.test(line));
+  expect(compileLines).toHaveLength(2);
+  const parseCompileLine = (line) => {
+    const argv = execFileSync(
+      "bash",
+      [
+        "--noprofile",
+        "--norc",
+        "-c",
+        `RUNNER_TEMP=/runner-temp; set -- --config package.json; set -- ${line.trim().replace(/^node \S+ /, "")}; printf '%s\\n' "$@"`,
+      ],
+      { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" },
+    ).trim().split("\n");
+    return parseForegroundPriorityCommand(argv);
+  };
+  expect(parseCompileLine(compileLines[0])).toEqual({
+    label: "release app build",
+    command: "node",
+    args: [
+      "scripts/run-with-build-storage.mjs", "full", "--",
+      "node", "../scripts/assemble-macos-shared-app.mjs", "build-library",
+      "--config", "src-tauri/tauri.beta.conf.json", "--config", "package.json",
+      "/runner-temp/macos-shared/libdure_app.dylib",
     ],
-    { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" },
-  ).trim().split("\n");
-  expect(parseForegroundPriorityCommand(compileArgv)).toEqual({
+  });
+  expect(parseCompileLine(compileLines[1])).toEqual({
     label: "release app build",
     command: "node",
     args: [
@@ -666,7 +680,7 @@ test("separates protected workflow helpers from the immutable selected applicati
       ? "${{ needs.source.outputs.source_sha }}" : "${{ needs.version.outputs.release_sha }}");
     expect(workflow.jobs[name].defaults.run["working-directory"]).toBe("source");
     for (const step of workflow.jobs[name].steps) {
-      if (/node .*\/(?:release-public|prepare-release-candidate|validate-release-assets|build-latest-json|bundle-release-dmg|linux-release-packages|macos-release-assembly|verify-release-state|run-with-foreground-priority)\.mjs/.test(step.run ?? ""))
+      if (/node .*\/(?:assemble-macos-shared-app|release-public|prepare-release-candidate|validate-release-assets|build-latest-json|bundle-release-dmg|linux-release-packages|macos-release-assembly|verify-release-state|run-with-foreground-priority)\.mjs/.test(step.run ?? ""))
         expect(step.run).toMatch(/node \.\.\/scripts\//);
     }
   }
@@ -821,6 +835,9 @@ test("parallel macOS workspace jobs run alongside build without signing secrets 
   expect(compile.run).toContain("corepack pnpm typecheck");
   expect(compile.run).toContain("corepack pnpm build:frontend");
   expect(compile.run).toContain("export APPLE_SIGNING_IDENTITY='Developer ID Application: release'");
+  expect(compile.run).toContain("node ../scripts/assemble-macos-shared-app.mjs is-shared-source");
+  expect(compile.run).toContain("node ../scripts/assemble-macos-shared-app.mjs extract-starter");
+  expect(compile.run).toContain("node ../scripts/assemble-macos-shared-app.mjs build-library");
   expect(compile.run).toContain("--no-bundle --no-sign");
   expect(compile.run).toContain('"beforeBuildCommand":""');
   expect(compile.run).not.toContain('"bundle":{"active":false');
@@ -1201,12 +1218,17 @@ test("only the main executable gets the keychain entitlement, and only once the 
   expect(tauri).toBeGreaterThan(-1);
   const subshell = build.run.lastIndexOf("(\n", tauri);
   const withheld = build.run.slice(subshell, tauri);
-  expect(withheld).toContain('if [ "$ENTITLED" = true ]; then');
+  expect(withheld).toContain('if [ "$ENTITLED" = true ] || [ -f "$shared_library" ]; then');
   expect(withheld).toContain(`unset ${notarization.join(" ")}`);
   expect(build.run.indexOf(")\n", tauri)).toBeGreaterThan(tauri);
-  const entitle = build.run.indexOf("node ../scripts/entitle-macos-release.mjs src-tauri/target/release/bundle/macos/Dure.app \"$PROFILE\" \"$ENTITLEMENTS\"");
-  expect(entitle).toBeGreaterThan(build.run.indexOf(")\n", tauri));
-  expect(build.run.slice(build.run.lastIndexOf("if [", entitle), entitle)).toContain('"$ENTITLED" = true');
+  const finalize = build.run.indexOf('node ../scripts/assemble-macos-shared-app.mjs finalize "$@"');
+  expect(finalize).toBeGreaterThan(build.run.indexOf(")\n", tauri));
+  expect(build.run.slice(build.run.lastIndexOf("if [", finalize), finalize)).toContain('"$ENTITLED" = true');
+  const entitle = build.run.indexOf('node ../scripts/entitle-macos-release.mjs src-tauri/target/release/bundle/macos/Dure.app "$PROFILE" "$ENTITLEMENTS"');
+  expect(entitle).toBeGreaterThan(finalize);
+  expect(build.run.slice(build.run.lastIndexOf("elif [", entitle), entitle)).toContain('"$ENTITLED" = true');
+  const telemetry = steps.find((step) => step.name === "Verify compiled telemetry configuration");
+  expect(telemetry.run).toContain("compiledTelemetryBinary('src-tauri/target/release/bundle/macos/Dure.app')");
 
   // The bundle is held to the profile it was given, or to carrying none.
   expect(validate.env).toMatchObject({

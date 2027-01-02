@@ -322,8 +322,13 @@ describe("the keychain entitlement in the bundle (#1441)", () => {
 			),
 		).toThrow("macos_distribution_entitlement_leak");
 
-		// verifyMacosDistribution checks libdure_app.dylib's signature, hardened runtime, and timestamp.
-		const check = vi.fn(() => hardened);
+		// verifyMacosDistribution requires both runtime and library-validation on the app
+		// in the shared layout, and checks libdure_app.dylib's signature, hardened runtime, and timestamp.
+		expect(() => verifyMacosDistribution(assets, identity, vi.fn(() => hardened))).toThrow(
+			"macos_distribution_app_library_validation_required",
+		);
+		const hardenedWithLv = hardened.replace("flags=0x10000(runtime)", "flags=0x12000(library-validation,runtime)");
+		const check = vi.fn((stage) => (stage === "app_identity" ? hardenedWithLv : hardened));
 		expect(verifyMacosDistribution(assets, identity, check).appSignature).toBe(true);
 		expect(check.mock.calls.map(([stage]) => stage)).toEqual([
 			"app_signature",

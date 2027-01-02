@@ -53,20 +53,19 @@ fn validate_request(body: &Value) -> Result<(), BackendDispatchError> {
     Ok(())
 }
 
-/// Reports whether this local backend runs under Dure's verified session starter.
+/// Reports whether this local backend runs under Dure's verified session starter,
+/// along with the active starter build UUID when under the starter.
 pub(crate) async fn status(
     required_capabilities: &[String],
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     ensure_local_request(required_capabilities)?;
     validate_request(body)?;
-    let under_starter = tokio::task::spawn_blocking(current_process_under_starter)
-        .await
-        .unwrap_or(false);
-    Ok(json!({
-        "schemaVersion": 1,
-        "underStarter": under_starter,
-    }))
+    let (under_starter, starter_build) =
+        tokio::task::spawn_blocking(current_process_starter_status)
+            .await
+            .unwrap_or((false, None));
+    Ok(format_status_response(under_starter, starter_build))
 }
 
 /// Sends one local-network mDNS packet from this backend when it runs under
@@ -81,14 +80,45 @@ pub(crate) async fn request(
 ) -> Result<Value, BackendDispatchError> {
     ensure_local_request(required_capabilities)?;
     validate_request(body)?;
-    let (under_starter, sent) = tokio::task::spawn_blocking(request_if_under_starter)
-        .await
-        .unwrap_or((false, false));
-    Ok(json!({
-        "schemaVersion": 1,
-        "underStarter": under_starter,
-        "sent": sent,
-    }))
+    let (under_starter, sent, starter_build) =
+        tokio::task::spawn_blocking(request_if_under_starter)
+            .await
+            .unwrap_or((false, false, None));
+    Ok(format_request_response(under_starter, sent, starter_build))
+}
+
+fn format_status_response(under_starter: bool, starter_build: Option<String>) -> Value {
+    match starter_build {
+        Some(build) if under_starter => json!({
+            "schemaVersion": 1,
+            "underStarter": true,
+            "starterBuild": build,
+        }),
+        _ => json!({
+            "schemaVersion": 1,
+            "underStarter": under_starter,
+        }),
+    }
+}
+
+fn format_request_response(
+    under_starter: bool,
+    sent: bool,
+    starter_build: Option<String>,
+) -> Value {
+    match starter_build {
+        Some(build) if under_starter => json!({
+            "schemaVersion": 1,
+            "underStarter": true,
+            "sent": sent,
+            "starterBuild": build,
+        }),
+        _ => json!({
+            "schemaVersion": 1,
+            "underStarter": under_starter,
+            "sent": sent,
+        }),
+    }
 }
 
 /// Extracts `(row_index, host_pid)` pairs for healthy rows in `sessions.list`.
@@ -143,25 +173,25 @@ pub(crate) async fn attach_host_launch_mode(rows: &mut [Value]) {
     }
 }
 
-fn current_process_under_starter() -> bool {
+fn current_process_starter_status() -> (bool, Option<String>) {
     #[cfg(target_os = "macos")]
     {
-        macos::current_process_under_starter()
+        macos::current_process_starter_status()
     }
     #[cfg(not(target_os = "macos"))]
     {
-        false
+        (false, None)
     }
 }
 
-fn request_if_under_starter() -> (bool, bool) {
+fn request_if_under_starter() -> (bool, bool, Option<String>) {
     #[cfg(target_os = "macos")]
     {
         macos::request_if_under_starter()
     }
     #[cfg(not(target_os = "macos"))]
     {
-        (false, false)
+        (false, false, None)
     }
 }
 
@@ -198,17 +228,20 @@ mod macos {
         (code == KERN_SUCCESS && count == TASK_AUDIT_TOKEN_COUNT).then_some(token)
     }
 
-    pub(super) fn current_process_under_starter() -> bool {
+    pub(super) fn current_process_starter_status() -> (bool, Option<String>) {
         let LoadStarterOutcome::Ready(starter) = VerifiedStarter::load_installed() else {
-            return false;
+            return (false, None);
         };
         let Some(own) = own_audit_token() else {
-            return false;
+            return (false, None);
         };
         let Some(responsible) = caller::responsible_for(&own) else {
-            return false;
+            return (false, None);
         };
-        starter.trusts(&responsible)
+        if !starter.trusts(&responsible) {
+            return (false, None);
+        }
+        (true, starter.build_uuid())
     }
 
     fn send_local_network_probe_packet() -> bool {
@@ -219,11 +252,12 @@ mod macos {
         socket.send_to(&[0u8], "224.0.0.251:5353").is_ok()
     }
 
-    pub(super) fn request_if_under_starter() -> (bool, bool) {
-        if !current_process_under_starter() {
-            return (false, false);
+    pub(super) fn request_if_under_starter() -> (bool, bool, Option<String>) {
+        let (under_starter, starter_build) = current_process_starter_status();
+        if !under_starter {
+            return (false, false, None);
         }
-        (true, send_local_network_probe_packet())
+        (true, send_local_network_probe_packet(), starter_build)
     }
 
     pub(super) fn responsible_pid_lookup() -> Option<ResponsiblePidLookup> {
@@ -389,6 +423,44 @@ mod tests {
             .unwrap();
         assert_eq!(
             request_res,
+            json!({ "schemaVersion": 1, "underStarter": false, "sent": false })
+        );
+    }
+
+    #[test]
+    fn responses_include_starter_build_only_when_under_starter_with_uuid() {
+        let uuid = "11111111-2222-3333-4444-5555555555AA".to_string();
+        assert_eq!(
+            format_status_response(true, Some(uuid.clone())),
+            json!({ "schemaVersion": 1, "underStarter": true, "starterBuild": uuid })
+        );
+        assert_eq!(
+            format_status_response(true, None),
+            json!({ "schemaVersion": 1, "underStarter": true })
+        );
+        assert_eq!(
+            format_status_response(false, Some("11111111-2222-3333-4444-5555555555AA".into())),
+            json!({ "schemaVersion": 1, "underStarter": false })
+        );
+        assert_eq!(
+            format_request_response(
+                true,
+                true,
+                Some("11111111-2222-3333-4444-5555555555AA".into())
+            ),
+            json!({
+                "schemaVersion": 1,
+                "underStarter": true,
+                "sent": true,
+                "starterBuild": "11111111-2222-3333-4444-5555555555AA"
+            })
+        );
+        assert_eq!(
+            format_request_response(
+                false,
+                false,
+                Some("11111111-2222-3333-4444-5555555555AA".into())
+            ),
             json!({ "schemaVersion": 1, "underStarter": false, "sent": false })
         );
     }

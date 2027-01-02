@@ -118,6 +118,7 @@ export const RELEASE_TOOLING_WORKFLOW_FILES = Object.freeze([
   "cli/lib/older-readers.mjs",
   "cli/lib/owner-file.mjs",
   "cli/lib/package-version.mjs",
+  "scripts/assemble-macos-shared-app.mjs",
   "scripts/build-latest-json.mjs",
   "scripts/bundle-release-dmg.mjs",
   "scripts/check-macos-provisioning.mjs",

@@ -77,23 +77,31 @@ export function isMachODylib(file) {
 	return isMachOOfType(file, 6, { requireAllSlices: true });
 }
 
-function requireProtection(description, label) {
+function requireProtection(description, label, { requireLibraryValidation = false } = {}) {
 	const flags = /^CodeDirectory .*flags=0x[\da-f]+\(([^)]*)\)/im.exec(description)?.[1]?.split(",");
 	if (!flags?.includes("runtime")) throw new Error(`macos_distribution_${label}_hardened_runtime_required`);
+	if (requireLibraryValidation && !flags.includes("library-validation")) {
+		throw new Error(`macos_distribution_${label}_library_validation_required`);
+	}
 	if (!/^Timestamp=.+$/m.test(description)) throw new Error(`macos_distribution_${label}_secure_timestamp_required`);
 }
 
 /** Resource executables are sealed as data by the outer app signature.
  * When the app uses the shared executable layout (`Contents/Frameworks/libdure_app.dylib`),
  * that library must be a regular Mach-O dylib signed by the same Developer ID team
- * with hardened runtime and a secure timestamp. */
+ * with hardened runtime and a secure timestamp, and the app itself must carry
+ * both `runtime` and `library-validation` (`CS_REQUIRE_LV`) flags. */
 export function verifyMacosAppCode(app, identity, check) {
 	const team = developerIdTeam(identity);
 	if (!team) throw new Error("macos_distribution_developer_id_required");
 	const teamRequirement = `${developerId} and certificate leaf[subject.OU] = "${team}"`;
 	check("app_signature", "codesign", ["--verify", "--deep", "--strict", "--test-requirement", teamRequirement, app]);
-	requireProtection(check("app_identity", "codesign", ["--display", "--verbose=4", app]), "app");
-	verifyMacosAppLibrary(app, teamRequirement, check);
+	const appDescription = check("app_identity", "codesign", ["--display", "--verbose=4", app]);
+	requireProtection(appDescription, "app");
+	const hasSharedLibrary = verifyMacosAppLibrary(app, teamRequirement, check);
+	if (hasSharedLibrary) {
+		requireProtection(appDescription, "app", { requireLibraryValidation: true });
+	}
 	verifyMacosExecutables(machOExecutablesUnder(path.join(app, "Contents", "Resources")), check);
 }
 

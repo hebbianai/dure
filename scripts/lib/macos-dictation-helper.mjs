@@ -7,6 +7,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { signedEntitlements } from "./macos-distribution-verification.mjs";
 import { machOExecutablesUnder } from "./macos-executable-signing.mjs";
+import { APP_LIBRARY_RELATIVE_PATH } from "./macos-session-starter.mjs";
 
 export const HELPER_NAME = "Dure Dictation.app";
 export const HELPER_PROGRAM = "dure-dictation-microphone";
@@ -41,6 +42,14 @@ export function verifyDictationHelper(app, { expected = true, readEntitlements =
 		if (fs.readFileSync(path.join(programs, name)).includes(DEVELOPMENT_HELPER_IDENTIFIER)) {
 			throw new Error(`macos_dictation_helper_unexpected: ${name} opens the helper of a checkout`);
 		}
+	}
+	const appLibrary = path.join(app, APP_LIBRARY_RELATIVE_PATH);
+	let appLibraryStat = null;
+	try {
+		appLibraryStat = fs.lstatSync(appLibrary);
+	} catch {}
+	if (appLibraryStat?.isFile() && fs.readFileSync(appLibrary).includes(DEVELOPMENT_HELPER_IDENTIFIER)) {
+		throw new Error(`macos_dictation_helper_unexpected: ${APP_LIBRARY_RELATIVE_PATH} opens the helper of a checkout`);
 	}
 	for (const file of machOExecutablesUnder(contents)) {
 		if ((!expected || file !== program) && MICROPHONE in readEntitlements(file)) {

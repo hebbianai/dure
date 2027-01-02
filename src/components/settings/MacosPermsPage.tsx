@@ -15,7 +15,7 @@
  * 해서 TCC 프롬프트를 유도하는 것이 유일한 탈출구다.
  */
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Accessibility, Bluetooth, Camera, ExternalLink, HardDrive, Mic, MonitorUp, Network, RefreshCw, Usb, Workflow } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -61,12 +61,28 @@ export function MacosPermsPage() {
   const [perms, setPerms] = useState<MacosPermissions | null>(null);
   /** 프롬프트를 요청 중인 행 — osascript가 응답을 기다리는 동안 중복 클릭을 막는다. */
   const [prompting, setPrompting] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const promptingRef = useRef(false);
+  const localNetworkAbortRef = useRef<AbortController | null>(null);
   const load = () => {
     macosPermissions()
-      .then(setPerms)
-      .catch(() => setPerms(null));
+      .then((value) => {
+        if (mountedRef.current) setPerms(value);
+      })
+      .catch(() => {
+        if (mountedRef.current) setPerms(null);
+      });
   };
-  useEffect(load, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    load();
+    return () => {
+      mountedRef.current = false;
+      promptingRef.current = false;
+      localNetworkAbortRef.current?.abort();
+      localNetworkAbortRef.current = null;
+    };
+  }, []);
 
   const accessibility = macosAccessibilityPresentation(
     perms?.macos_version,
@@ -214,24 +230,44 @@ export function MacosPermsPage() {
                 className="h-8 shrink-0"
                 disabled={prompting !== null}
                 onClick={() => {
+                  if (promptingRef.current) return;
+                  promptingRef.current = true;
                   setPrompting(r.key);
+                  let controller: AbortController | null = null;
                   const run =
                     r.prompt === "local_network"
-                      ? requestSettingsLocalNetwork({
-                          requestViaBackend: () => requestMacosLocalNetwork(),
-                          requestViaApp: () => requestPrivacyPrompt("local_network"),
-                          onStarterRequested: markLocalNetworkNoticeAnswered,
-                        })
+                      ? (() => {
+                          controller = new AbortController();
+                          localNetworkAbortRef.current = controller;
+                          return requestSettingsLocalNetwork({
+                            requestViaBackend: () => requestMacosLocalNetwork(),
+                            requestViaApp: () => requestPrivacyPrompt("local_network"),
+                            onStarterRequested: (starterBuild) =>
+                              markLocalNetworkNoticeAnswered(starterBuild),
+                            signal: controller.signal,
+                          });
+                        })()
                       : requestPrivacyPrompt("automation");
                   run
                     .catch(() => {})
                     .finally(() => {
-                      setPrompting(null);
-                      load();
+                      if (controller) {
+                        if (localNetworkAbortRef.current !== controller) return;
+                        localNetworkAbortRef.current = null;
+                      }
+                      promptingRef.current = false;
+                      if (mountedRef.current) {
+                        setPrompting(null);
+                        load();
+                      }
                     });
                 }}
               >
-                {prompting === r.key ? t("settings.permissions.requesting") : t("settings.permissions.request")}
+                {prompting === r.key
+                  ? r.prompt === "local_network"
+                    ? t("settings.macosPerms.localNetworkNotice.checking")
+                    : t("settings.permissions.requesting")
+                  : t("settings.permissions.request")}
               </Button>
             )}
             <Button

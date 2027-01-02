@@ -22,7 +22,9 @@ function LocalNetworkNoticeCard({
 				{notice.step === "ask" ? (
 					<>
 						<p className="mt-3 text-sm text-muted-foreground">
-							{t("settings.macosPerms.localNetworkNotice.body")}
+							{notice.reshown
+								? t("settings.macosPerms.localNetworkNotice.reshownBody")
+								: t("settings.macosPerms.localNetworkNotice.body")}
 						</p>
 						{notice.failed ? (
 							<p role="alert" className="mt-2 text-xs text-destructive">
@@ -36,13 +38,14 @@ function LocalNetworkNoticeCard({
 								disabled={notice.busy}
 								onClick={notice.onContinue}
 							>
-								{t("settings.macosPerms.localNetworkNotice.continue")}
+								{notice.busy
+									? t("settings.macosPerms.localNetworkNotice.checking")
+									: t("settings.macosPerms.localNetworkNotice.continue")}
 							</Button>
 							<Button
 								type="button"
 								size="sm"
 								variant="outline"
-								disabled={notice.busy}
 								onClick={notice.onNotNow}
 							>
 								{t("settings.macosPerms.localNetworkNotice.notNow")}

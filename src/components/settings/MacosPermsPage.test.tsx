@@ -2,15 +2,22 @@
 // 시안 2525:72518 — 720px 카드와 목록을 담던 sunken 카드를 걷어내고, 행 사이
 // 구분선 없이 24px 간격만으로 나눈다. 상자로 남는 건 안내 배너 하나뿐이다.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { currentLang, ensureLangLoaded, setLang, type Lang } from "@/lib/i18n";
 
 const macosPermissions = vi.fn();
 const openPrivacyPane = vi.fn(async (_pane: string) => {});
 const requestPrivacyPrompt = vi.fn(async (_kind: string) => {});
-const requestMacosLocalNetwork = vi.fn(async () => ({
+const requestMacosLocalNetwork = vi.fn<
+	() => Promise<{
+		underStarter: boolean;
+		sent: boolean;
+		starterBuild?: string | null;
+	}>
+>(async () => ({
 	underStarter: false,
 	sent: false,
+	starterBuild: null,
 }));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
@@ -37,6 +44,7 @@ const PERMS = {
 };
 
 afterEach(() => {
+	vi.useRealTimers();
 	cleanup();
 	macosPermissions.mockReset();
 	openPrivacyPane.mockClear();
@@ -273,24 +281,89 @@ describe("MacosPermsPage", () => {
 		}
 	});
 
-	it("routes Local network Request access through the backend under starter, and falls back to the app otherwise (#4060)", async () => {
+	it("routes Local network Request access through the backend 3 s probe loop with Checking… label, and falls back to the app otherwise (#4060)", async () => {
+		const BUILD_UUID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
 		const previous = currentLang();
 		setLang("en");
+		vi.useFakeTimers();
 		try {
 			macosPermissions.mockResolvedValue(PERMS);
-			requestMacosLocalNetwork.mockResolvedValueOnce({ underStarter: true, sent: false });
+			requestMacosLocalNetwork
+				.mockResolvedValueOnce({ underStarter: true, sent: true, starterBuild: BUILD_UUID })
+				.mockResolvedValueOnce({ underStarter: true, sent: true, starterBuild: BUILD_UUID })
+				.mockResolvedValueOnce({ underStarter: false, sent: false });
 			render(<MacosPermsPage />);
-			const buttons = await screen.findAllByRole("button", { name: "Request access" });
+			await act(async () => {
+				await Promise.resolve();
+			});
+			const buttons = screen.getAllByRole("button", { name: "Request access" });
 			// Second Request access button belongs to Local network (first is Automation).
 			fireEvent.click(buttons[1]);
-			await waitFor(() => expect(requestMacosLocalNetwork).toHaveBeenCalledTimes(1));
+			await act(async () => {
+				await Promise.resolve();
+			});
+			expect(requestMacosLocalNetwork).toHaveBeenCalledTimes(1);
+			const checkingButton = screen.getByRole("button", {
+				name: "Checking…",
+			}) as HTMLButtonElement;
+			expect(checkingButton.disabled).toBe(true);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(3_000);
+			});
+			expect(requestMacosLocalNetwork).toHaveBeenCalledTimes(2);
 			expect(requestPrivacyPrompt).not.toHaveBeenCalled();
 			expect(useStore.getState().uiPrefs.localNetworkNoticeAnswered).toBe(true);
+			expect(useStore.getState().uiPrefs.localNetworkNoticeStarterBuild).toBe(
+				BUILD_UUID,
+			);
 
-			requestMacosLocalNetwork.mockResolvedValueOnce({ underStarter: false, sent: false });
-			fireEvent.click(buttons[1]);
-			await waitFor(() => expect(requestPrivacyPrompt).toHaveBeenCalledWith("local_network"));
+			const refreshedButtons = screen.getAllByRole("button", {
+				name: "Request access",
+			});
+			fireEvent.click(refreshedButtons[1]);
+			await act(async () => {
+				await Promise.resolve();
+			});
+			expect(requestPrivacyPrompt).toHaveBeenCalledWith("local_network");
 		} finally {
+			vi.useRealTimers();
+			setLang(previous);
+		}
+	});
+
+	it("ignores rapid double-clicks on Local network Request access and aborts polling on unmount (#4060)", async () => {
+		const BUILD_UUID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+		const previous = currentLang();
+		setLang("en");
+		vi.useFakeTimers();
+		try {
+			macosPermissions.mockResolvedValue(PERMS);
+			requestMacosLocalNetwork.mockResolvedValue({
+				underStarter: true,
+				sent: false,
+				starterBuild: BUILD_UUID,
+			});
+			const { unmount } = render(<MacosPermsPage />);
+			await act(async () => {
+				await Promise.resolve();
+			});
+			const buttons = screen.getAllByRole("button", { name: "Request access" });
+			fireEvent.click(buttons[1]);
+			fireEvent.click(buttons[1]);
+			await act(async () => {
+				await Promise.resolve();
+			});
+			expect(requestMacosLocalNetwork).toHaveBeenCalledTimes(1);
+
+			unmount();
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(30_000);
+			});
+			expect(requestMacosLocalNetwork).toHaveBeenCalledTimes(1);
+			expect(requestPrivacyPrompt).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
 			setLang(previous);
 		}
 	});

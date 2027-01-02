@@ -5,22 +5,31 @@
 // (#4060, Apple TN3178).
 //
 // Subcommands:
+//   is-shared-source
 //   build-starter <output-binary>
 //   extract-starter <session-starter.tar> <output-binary>
 //   build-library [--config <json-or-path>]... <output-dylib>
 //   assemble --app <Dure.app> --starter <binary> --library <dylib>
 //            --sign <identity-or--> [--entitlements <plist> --profile <file>]
+//   finalize --app <Dure.app> --starter <binary> --library <dylib>
+//            --sign <identity> [--entitlements <plist> --profile <file>]
 //   telemetry-target <Dure.app>
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { signedEntitlements } from "./lib/macos-distribution-verification.mjs";
+import {
+	signedEntitlements,
+	verifyReleaseEntitlements,
+} from "./lib/macos-distribution-verification.mjs";
 import { isMachODylib, isMachOExecutable } from "./lib/macos-executable-signing.mjs";
+import { notarizeAndStaple, withoutNotarization } from "./lib/macos-notarization.mjs";
+import { readEntitlements } from "./lib/macos-provisioning.mjs";
 import {
 	APP_LIBRARY_RELATIVE_PATH,
+	carriesSharedExecutable,
 	macosVersionAtMost,
 	readAppMinimumSystemVersion,
 	readBuildUuid,
@@ -29,19 +38,26 @@ import {
 	readMachoMinos,
 } from "./lib/macos-session-starter.mjs";
 import { developerIdTeam } from "./lib/macos-signing-readiness.mjs";
+import { packUpdaterArchive, signedVersion } from "./lib/macos-updater-archive.mjs";
 
 export const MACOS_SHARED_TARGET = "aarch64-apple-darwin";
 export const EXPECTED_ARCHS = Object.freeze(["arm64"]);
 export const APP_LIBRARY_INSTALL_NAME = "@executable_path/../Frameworks/libdure_app.dylib";
 export const APP_ENTRY_SYMBOL = "_dure_app_run";
 const DISABLE_LIBRARY_VALIDATION = "com.apple.security.cs.disable-library-validation";
+const UPDATER_KEY_ENV = ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"];
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+function withoutReleaseSecrets(environment) {
+	const cleaned = withoutNotarization(environment);
+	for (const key of UPDATER_KEY_ENV) delete cleaned[key];
+	return cleaned;
+}
 
 function defaultRun(command, args, options = {}) {
 	return execFileSync(command, args, {
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", "inherit"],
+		env: withoutReleaseSecrets(options.env ?? process.env),
 		...options,
 	});
 }
@@ -61,7 +77,7 @@ function deepMerge(base, overlay) {
 
 /** Parses `--config` inputs (JSON object strings or file paths) and merges them
  * in order into a single `TAURI_CONFIG` JSON string, or `null` when empty. */
-export function mergeTauriConfigOverlays(overlays = [], root = repoRoot) {
+export function mergeTauriConfigOverlays(overlays = [], root = process.cwd()) {
 	if (!overlays || overlays.length === 0) return null;
 	let merged = {};
 	for (const item of overlays) {
@@ -81,7 +97,9 @@ export function mergeTauriConfigOverlays(overlays = [], root = repoRoot) {
  * for a monolithic bundle. */
 export function compiledTelemetryBinary(appDir, { readInfo = readBundleInfo } = {}) {
 	const library = path.join(appDir, APP_LIBRARY_RELATIVE_PATH);
-	if (fs.existsSync(library)) return library;
+	try {
+		if (fs.lstatSync(library).isFile()) return library;
+	} catch {}
 	const info = readInfo(appDir);
 	const executable = info.CFBundleExecutable || "dure";
 	return path.join(appDir, "Contents", "MacOS", executable);
@@ -90,7 +108,7 @@ export function compiledTelemetryBinary(appDir, { readInfo = readBundleInfo } = 
 /** Builds `hmux-session-starter` for the app's oldest supported macOS version
  * and copies it to `outputPath`, verifying `minos` and architectures. */
 export function buildSharedStarterExecutable({
-	root = repoRoot,
+	root = process.cwd(),
 	outputPath,
 	env = process.env,
 	execute = defaultRun,
@@ -207,7 +225,7 @@ export function extractStarterExecutable({
  * name to `@executable_path/../Frameworks/libdure_app.dylib`, and copies it to
  * `outputPath`. */
 export function buildSharedAppLibrary({
-	root = repoRoot,
+	root = process.cwd(),
 	outputPath,
 	configOverlays = [],
 	env = process.env,
@@ -281,8 +299,10 @@ export function buildSharedAppLibrary({
  *
  * When `identity === "-"`, signs ad-hoc without Hardened Runtime (macOS Library
  * Validation requires a matching Developer ID Team ID when `CS_RUNTIME` is set).
- * For a Developer ID identity, signs both with `--options runtime --timestamp`,
- * never putting entitlements on `libdure_app.dylib`. */
+ * For a Developer ID identity, signs `libdure_app.dylib` with `--options runtime
+ * --timestamp` (never with entitlements) and signs `Dure.app` with `--options
+ * runtime,library --timestamp` so kernel Library Validation (`CS_REQUIRE_LV`)
+ * stays active even on Macs with SIP disabled. */
 export function assembleSharedAppBundle({
 	appDir,
 	starterExecutable,
@@ -373,17 +393,20 @@ export function assembleSharedAppBundle({
 		fs.copyFileSync(profilePath, path.join(appDir, "Contents", "embedded.provisionprofile"));
 	}
 
-	const baseSignArgs = isAdHoc
+	const librarySignArgs = isAdHoc
 		? ["--force", "--sign", "-"]
 		: ["--force", "--sign", identity, "--options", "runtime", "--timestamp"];
-	execute("codesign", [...baseSignArgs, destinationLibrary]);
-	const appSignArgs = [...baseSignArgs];
+	const appSignArgs = isAdHoc
+		? ["--force", "--sign", "-"]
+		: ["--force", "--sign", identity, "--options", "runtime,library", "--timestamp"];
+	const runSanitized = (command, args) => execute(command, args);
+	runSanitized("codesign", [...librarySignArgs, destinationLibrary]);
 	if (entitlementsPath) {
 		appSignArgs.push("--entitlements", entitlementsPath);
 	}
 	appSignArgs.push(appDir);
-	execute("codesign", appSignArgs);
-	execute("codesign", ["--verify", "--deep", "--strict", appDir]);
+	runSanitized("codesign", appSignArgs);
+	runSanitized("codesign", ["--verify", "--deep", "--strict", appDir]);
 
 	const installedUuid = readUuid(destinationExe);
 	if (installedUuid !== starterUuid) {
@@ -421,11 +444,69 @@ export function assembleSharedAppBundle({
 	};
 }
 
+/** Assembles, signs, verifies entitlements, notarizes/staples, and repacks the
+ * signed updater archive for a release `Dure.app` using the shared-executable
+ * layout (#4060). Works for both entitled and unentitled releases. */
+export function finalizeSharedAppRelease({
+	appDir,
+	starterExecutable,
+	appLibrary,
+	identity,
+	entitlementsPath = null,
+	profilePath = null,
+	cwd = process.cwd(),
+	env = process.env,
+	assemble = assembleSharedAppBundle,
+	verifyEntitlements = verifyReleaseEntitlements,
+	readEntitlementsFile = readEntitlements,
+	notarize = notarizeAndStaple,
+	packUpdater = packUpdaterArchive,
+	readSignedVersion = signedVersion,
+} = {}) {
+	if (!appDir?.endsWith(".app") || !starterExecutable || !appLibrary || !identity) {
+		throw new Error("macos_shared_app_finalize_args_required");
+	}
+	if (!developerIdTeam(identity)) {
+		throw new Error("macos_distribution_developer_id_required");
+	}
+	if (Boolean(entitlementsPath) !== Boolean(profilePath)) {
+		throw new Error("macos_shared_app_entitlements_and_profile_must_pair");
+	}
+	// Preserve the exact version Tauri bound into its updater signature.
+	const version = readSignedVersion(fs.readFileSync(`${appDir}.tar.gz.sig`, "utf8"));
+	const assembled = assemble({
+		appDir,
+		starterExecutable,
+		appLibrary,
+		identity,
+		entitlementsPath,
+		profilePath,
+	});
+	verifyEntitlements(
+		{ app: appDir, executable: assembled.executable },
+		profilePath ? { entitlements: readEntitlementsFile(entitlementsPath), profilePath } : null,
+	);
+	notarize(appDir, withoutUpdaterKey(env));
+	const { archive, signature } = packUpdater(appDir, version, { cwd, env });
+	return { ...assembled, version, archive, signature };
+}
+
+function withoutUpdaterKey(environment) {
+	const cleaned = { ...environment };
+	for (const key of UPDATER_KEY_ENV) delete cleaned[key];
+	return cleaned;
+}
+
 function cli(argv) {
 	const [command, ...rest] = argv;
+	const cwd = process.cwd();
+	if (command === "is-shared-source") {
+		process.exitCode = carriesSharedExecutable(cwd) ? 0 : 1;
+		return;
+	}
 	if (command === "build-starter") {
 		const [outputPath] = rest;
-		const built = buildSharedStarterExecutable({ outputPath });
+		const built = buildSharedStarterExecutable({ root: cwd, outputPath });
 		console.log(`Built shared executable ${built.uuid} (minos ${built.minos}, archs ${built.archs.join(",")}) -> ${built.executable}`);
 		return;
 	}
@@ -442,7 +523,7 @@ function cli(argv) {
 			options: { config: { type: "string", multiple: true } },
 		});
 		const [outputPath] = positionals;
-		const built = buildSharedAppLibrary({ outputPath, configOverlays: values.config ?? [] });
+		const built = buildSharedAppLibrary({ root: cwd, outputPath, configOverlays: values.config ?? [] });
 		console.log(`Built bundled app library (minos ${built.minos}, archs ${built.archs.join(",")}) -> ${built.library}`);
 		return;
 	}
@@ -472,6 +553,32 @@ function cli(argv) {
 		);
 		return;
 	}
+	if (command === "finalize") {
+		const { values } = parseArgs({
+			args: rest,
+			allowPositionals: false,
+			options: {
+				app: { type: "string" },
+				starter: { type: "string" },
+				library: { type: "string" },
+				sign: { type: "string" },
+				entitlements: { type: "string" },
+				profile: { type: "string" },
+			},
+		});
+		const finalized = finalizeSharedAppRelease({
+			appDir: values.app,
+			starterExecutable: values.starter,
+			appLibrary: values.library,
+			identity: values.sign,
+			entitlementsPath: values.entitlements || null,
+			profilePath: values.profile || null,
+		});
+		console.log(
+			`Finalized shared-executable ${path.basename(finalized.app)} ${finalized.version} (UUID ${finalized.uuid}, minos ${finalized.minos}/${finalized.libraryMinos}) as ${path.basename(finalized.archive)}.`,
+		);
+		return;
+	}
 	if (command === "telemetry-target") {
 		const [appDir] = rest;
 		if (!appDir) throw new Error("usage: assemble-macos-shared-app.mjs telemetry-target <Dure.app>");
@@ -479,7 +586,7 @@ function cli(argv) {
 		return;
 	}
 	throw new Error(
-		"usage: assemble-macos-shared-app.mjs <build-starter|extract-starter|build-library|assemble|telemetry-target> ...",
+		"usage: assemble-macos-shared-app.mjs <is-shared-source|build-starter|extract-starter|build-library|assemble|finalize|telemetry-target> ...",
 	);
 }
 
