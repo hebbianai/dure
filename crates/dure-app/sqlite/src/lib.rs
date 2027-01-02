@@ -109,6 +109,8 @@ mod pull_request_events;
 mod records;
 mod remote_message_notices;
 mod remote_servers;
+mod resource_reservations;
+pub use resource_reservations::{ReservationCaller, ResourceReleaseOutcome, ResourceReleaseTarget};
 mod schedule_occurrences;
 mod schedule_runs;
 mod schedule_schema;
@@ -151,7 +153,7 @@ pub use orchestration::{
     message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity,
     wake_messages::{WokenInteractionV1, owner_work_message},
-    wake_retries::{QueuedOrchestrationWakeV1, WakeDigest},
+    wake_retries::{QueuedOrchestrationWakeV1, UnreadAgentDeliveryV1, WakeDigest},
 };
 
 /// A bounded SQLite pool implementing the durable domain-store port.

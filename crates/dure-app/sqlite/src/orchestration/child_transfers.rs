@@ -171,6 +171,56 @@ impl crate::SqliteDomainStore {
         tx.commit().await.map_err(failed)
     }
 
+    /// A plain terminal has no inbox receipt. Keep its prompt key in the
+    /// same delivery slot, including when it takes over an unread Message.
+    /// Only the current Message can claim it, and only a definite refusal
+    /// restores that Message for another attempt.
+    pub async fn record_child_typing(
+        &self,
+        outcome: &str,
+        message: &str,
+        prompt: &str,
+        sending: bool,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let change = if sending {
+            sqlx::query(
+                "INSERT INTO child_result_terminal_deliveries (outcome_id, message_id)
+                 VALUES (?1, ?2) ON CONFLICT(outcome_id) DO UPDATE SET message_id=excluded.message_id
+                 WHERE message_id=?3",
+            )
+        } else {
+            sqlx::query(
+                "UPDATE child_result_terminal_deliveries SET message_id=?3
+                 WHERE outcome_id=?1 AND message_id=?2",
+            )
+        };
+        Ok(change
+            .bind(outcome)
+            .bind(prompt)
+            .bind(message)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?
+            .rows_affected()
+            == 1)
+    }
+
+    pub async fn child_typing_attempted(
+        &self,
+        outcome: &str,
+        prompt: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM child_result_terminal_deliveries
+             WHERE outcome_id=?1 AND message_id=?2)",
+        )
+        .bind(outcome)
+        .bind(prompt)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
     pub async fn child_transfer_waiting(&self, outcome: &str) -> Result<bool, DomainStoreErrorV1> {
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM child_result_terminal_deliveries WHERE outcome_id=?1 AND waiting=1)")
             .bind(outcome).fetch_one(&self.pool).await.map_err(failed)

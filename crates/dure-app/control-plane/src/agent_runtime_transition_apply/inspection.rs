@@ -136,11 +136,7 @@ pub(crate) async fn inspect(
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
         return Err("agent_runtime_inspect_request_invalid".into());
     }
-    let _agent_guard = during(
-        Step::AgentLock,
-        state.agent_operations.acquire(&body.agent_id),
-    )
-    .await;
+    let _agent_guard = state.agent_operations.for_inspection(&body.agent_id).await;
     inspect_locked(state, body.agent_id).await
 }
 
@@ -236,11 +232,7 @@ pub(crate) async fn inspect_projection(
         return Err("agent_runtime_projection_inspect_request_invalid".into());
     }
     let mut projection = {
-        let _agent_guard = during(
-            Step::AgentLock,
-            state.agent_operations.acquire(&body.agent_id),
-        )
-        .await;
+        let _agent_guard = state.agent_operations.for_inspection(&body.agent_id).await;
         inspect_projection_locked(state, body.agent_id).await?
     };
     // Never wait on other Hosts while holding the Agent's operation lock.

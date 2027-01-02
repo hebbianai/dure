@@ -38,7 +38,15 @@ pub(super) async fn resume(
         let Ok(Some(inbox)) = AgentInbox::waking(state, &recipient).await else {
             continue;
         };
-        if part.marker.starts_with(QUIET) && !durable_inbox(&inbox) {
+        if part.marker.starts_with(QUIET)
+            && matches!(
+                &inbox,
+                AgentInbox::Resting(Resting {
+                    has_inbox: false,
+                    ..
+                })
+            )
+        {
             continue;
         }
         let _delivery = state.agent_manager_lock.read().await;
@@ -118,11 +126,6 @@ async fn deliver(
             Some(_) => input_id,
             None => episode_ids(&part.run, original, &part.marker).input_id,
         };
-        // A crash can leave the transfer pending after Chat took it.
-        // The next attempt might already name a different parent.
-        if part.marker.starts_with(QUIET) && chat_received_quiet_notice(state, &input_id).await? {
-            return Ok(());
-        }
         let message = InboxMessage {
             ids: InboxMessageIds {
                 interaction_id: format!("{}.{generation}", part.outcome_id),
@@ -136,7 +139,21 @@ async fn deliver(
             hearing: Hearing::NextStep,
             chat_notice: None,
         };
-        inbox.deliver(state, message).await?;
+        // A crash can leave the transfer pending after its recipient took
+        // it. The next attempt might already name a different parent.
+        let quiet = part.marker.starts_with(QUIET);
+        if quiet && quiet_notice_taken(state, &part.outcome_id, &message.ids).await? {
+            return Ok(());
+        }
+        inbox
+            .deliver_with(
+                state,
+                message,
+                false,
+                quiet.then_some(Typing::QuietChild(&part.outcome_id)),
+                None,
+            )
+            .await?;
     }
     Ok(())
 }

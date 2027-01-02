@@ -190,6 +190,8 @@ mod real_hmux;
 mod refused_start_tests;
 #[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod reread_tests;
+#[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
+mod resource_reservation_tests;
 #[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
 mod run_conversation_observation_tests;
 #[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
@@ -252,6 +254,8 @@ mod team_personal_phone_tests;
 mod team_personal_route_tests;
 mod team_personal_tests;
 mod terminal_inbox_tests;
+#[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]
+mod unread_alert_tests;
 #[cfg(any(not(feature = "test-service"), feature = "test-workflow"))]
 mod work_claim_tests;
 #[cfg(any(not(feature = "test-workflow"), feature = "test-service"))]

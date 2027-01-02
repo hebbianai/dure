@@ -264,6 +264,99 @@ pub(crate) async fn is_live_agent_descendant_excluding_plain_shell(
         .map_err(|_| "processes_unreadable")?
 }
 
+/// Returns the verified `(workspace_id, session_id)` chain (innermost first) of
+/// live, standalone Hmux sessions whose host or provider process is `peer` or
+/// an exact ancestor of `peer`. Walks the full ancestor chain up to the root
+/// and fails closed (`Ok(Vec::new())`) if any ancestor belongs to a
+/// `StartedHosts` agent host or a non-standalone (`SessionClass::Managed`)
+/// Hmux session so a stale, rebound, nested, or post-restart managed agent
+/// never falls back to a standalone session identity.
+pub(crate) async fn calling_hmux_session(
+    state: &ServiceState,
+    peer: &Peer,
+) -> Result<Vec<(String, String)>, &'static str> {
+    let discovery_root = state.hmux_identity.discovery_root.clone();
+    let launcher = state.credential_aware_workflow_launcher.clone();
+    let process = peer.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let descriptors = hmux_client::LocalSessionCatalog::new(&discovery_root)
+            .list()
+            .map_err(|_| "hmux_unreadable")?;
+        let mut sessions: Vec<(ProcessDescriptor, Option<(String, String)>)> = Vec::new();
+        for descriptor in descriptors {
+            let started = launcher.agent_of_host(&descriptor.host_process).is_some()
+                || launcher
+                    .agent_of_host(&descriptor.provider_process)
+                    .is_some();
+            let is_standalone = descriptor.session_class == hmux_client::SessionClass::Standalone;
+            if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
+                && is_standalone
+                && !started
+            {
+                let key = Some((descriptor.workspace_id, descriptor.session_id));
+                sessions.push((descriptor.host_process, key.clone()));
+                sessions.push((descriptor.provider_process, key));
+            } else if !is_standalone || started {
+                sessions.push((descriptor.host_process, None));
+                sessions.push((descriptor.provider_process, None));
+            }
+        }
+        if sessions.is_empty() {
+            return Ok(Vec::new());
+        }
+        standalone_sessions_in_chain_with(
+            &process,
+            |at| launcher.agent_of_host(at).is_some(),
+            &sessions,
+            || hmux_client::exact_local_process_generation(process.process_id).ok(),
+            crate::held_process::parent_of,
+        )
+    })
+    .await
+    .map_err(|_| "processes_unreadable")?
+}
+
+fn standalone_sessions_in_chain_with<E>(
+    peer: &ProcessDescriptor,
+    is_started_host: impl Fn(&ProcessDescriptor) -> bool,
+    sessions: &[(ProcessDescriptor, Option<(String, String)>)],
+    connected: impl Fn() -> Option<ProcessDescriptor>,
+    mut parent_of: impl FnMut(&ProcessDescriptor) -> Result<Option<ProcessDescriptor>, E>,
+) -> Result<Vec<(String, String)>, &'static str> {
+    if connected().as_ref() != Some(peer) {
+        return Err("processes_unreadable");
+    }
+    let mut at = peer.clone();
+    let mut matched: Vec<(String, String)> = Vec::new();
+    for _ in 0..MOST_PARENTS {
+        if is_started_host(&at) {
+            return Ok(Vec::new());
+        }
+        for (root, key) in sessions {
+            if root != &at {
+                continue;
+            }
+            let Some(key) = key else {
+                return Ok(Vec::new());
+            };
+            if !matched.contains(key) {
+                matched.push(key.clone());
+            }
+        }
+        match parent_of(&at).map_err(|_| "processes_unreadable")? {
+            Some(parent) => at = parent,
+            None => {
+                return if connected().as_ref() == Some(peer) {
+                    Ok(matched)
+                } else {
+                    Err("processes_unreadable")
+                };
+            }
+        }
+    }
+    Err("processes_unreadable")
+}
+
 enum AncestorWalk<T> {
     Found(T),
     ReachedTop,
@@ -603,5 +696,82 @@ mod tests {
         assert!(is_plain_shell_session("local-shell", Some(&[])));
         assert!(is_plain_shell_session("shell", Some(&[])));
         assert!(!is_plain_shell_session("claude", Some(&[])));
+    }
+
+    #[test]
+    fn standalone_session_walk_rejects_managed_and_started_ancestors_and_nested_chains() {
+        // Chain: peer(10) -> inner_standalone(9) -> outer(8) -> root(1).
+        let peer = desc(10);
+        let parent_of = |node: &ProcessDescriptor| -> Result<Option<ProcessDescriptor>, ()> {
+            Ok(match node.process_id {
+                10 => Some(desc(9)),
+                9 => Some(desc(8)),
+                8 => Some(desc(1)),
+                _ => None,
+            })
+        };
+
+        // Pure nested standalone sessions return innermost first.
+        let nested_standalone = vec![
+            (desc(9), Some(("ws-in".into(), "sess-in".into()))),
+            (desc(8), Some(("ws-out".into(), "sess-out".into()))),
+        ];
+        assert_eq!(
+            standalone_sessions_in_chain_with(
+                &peer,
+                |_| false,
+                &nested_standalone,
+                || Some(peer.clone()),
+                parent_of,
+            ),
+            Ok(vec![
+                ("ws-in".into(), "sess-in".into()),
+                ("ws-out".into(), "sess-out".into()),
+            ])
+        );
+
+        // Nested standalone descending from a StartedHosts ancestor fails closed.
+        assert_eq!(
+            standalone_sessions_in_chain_with(
+                &peer,
+                |at| at == &desc(8),
+                &nested_standalone,
+                || Some(peer.clone()),
+                parent_of,
+            ),
+            Ok(Vec::new())
+        );
+
+        // Nested standalone descending from a Managed Hmux session (None) fails closed.
+        let under_managed = vec![
+            (desc(9), Some(("ws-in".into(), "sess-in".into()))),
+            (desc(8), None),
+        ];
+        assert_eq!(
+            standalone_sessions_in_chain_with(
+                &peer,
+                |_| false,
+                &under_managed,
+                || Some(peer.clone()),
+                parent_of,
+            ),
+            Ok(Vec::new())
+        );
+
+        // Deep chain exceeding MOST_PARENTS fails closed with processes_unreadable.
+        let deep_peer = desc(200);
+        let deep_parent = |node: &ProcessDescriptor| -> Result<Option<ProcessDescriptor>, ()> {
+            Ok((node.process_id > 1).then(|| desc(node.process_id - 1)))
+        };
+        assert_eq!(
+            standalone_sessions_in_chain_with(
+                &deep_peer,
+                |_| false,
+                &[(desc(200), Some(("ws".into(), "sess".into())))],
+                || Some(deep_peer.clone()),
+                deep_parent,
+            ),
+            Err("processes_unreadable")
+        );
     }
 }
