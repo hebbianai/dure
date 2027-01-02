@@ -115,6 +115,16 @@ impl AgentRuntimeTransitionRecordV1 {
                         .is_ok_and(|derived| derived == *operation_id))
     }
 
+    /// The provider may already have started, even before its launch is journaled.
+    #[must_use]
+    pub fn is_requested_chat_wake(&self) -> bool {
+        self.intent.target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol
+            && matches!(
+                self.deferred_target,
+                Some(AgentRuntimeDeferredTargetV1::Requested { .. })
+            )
+    }
+
     /// The source has stopped and no replacement effect has been authorized.
     #[must_use]
     pub fn is_dormant(&self) -> bool {

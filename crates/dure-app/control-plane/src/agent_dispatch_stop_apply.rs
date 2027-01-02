@@ -6,10 +6,9 @@ use dure_app::{
     AgentDispatchStopTerminalTransitionV1, AgentDispatchStopWorkspacePlanV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseIntentV1,
     AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentSpawnCommittedWorkspaceV1,
-    AgentSpawnJournalStore, AgentSpawnParentClientV1, DomainStore, DomainStoreErrorV1,
-    GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1, OperationIdV1,
-    preview_agent_dispatch_stop_v1,
+    AgentRuntimeTransitionRecordV1, AgentSpawnCommittedWorkspaceV1, AgentSpawnJournalStore,
+    AgentSpawnParentClientV1, DomainStore, DomainStoreErrorV1, GitCheckoutRemovalPolicyV1,
+    GitCheckoutRemovalRequestV1, OperationIdV1, preview_agent_dispatch_stop_v1,
 };
 use dure_git_checkout::GitCheckoutInstanceError;
 use serde::Deserialize;
@@ -349,29 +348,9 @@ impl DispatchStopRuntimeObservation {
                 fence: Some(AgentDispatchStopRuntimeFenceV1::Close { record: close }),
             }),
             Self::Transitioning(transition) => {
-                let (selection, authority) = match transition.state {
-                    AgentRuntimeTransitionStateV1::Admitted
-                    | AgentRuntimeTransitionStateV1::SourceStopped
-                    | AgentRuntimeTransitionStateV1::RepairRequired => (
-                        transition.intent.source.clone(),
-                        transition.intent.source_authority.clone(),
-                    ),
-                    AgentRuntimeTransitionStateV1::TargetStarted => (
-                        transition
-                            .intent
-                            .target_selection_at(planned_at_ms)
-                            .map_err(store_error)?,
-                        transition
-                            .target_authority
-                            .clone()
-                            .ok_or_else(|| conflict("agent_dispatch_stop_conflict"))?,
-                    ),
-                    AgentRuntimeTransitionStateV1::SourceRetained
-                    | AgentRuntimeTransitionStateV1::Committed
-                    | AgentRuntimeTransitionStateV1::Superseded => {
-                        unreachable!("terminal transitions are not active")
-                    }
-                };
+                let (selection, authority) = transition
+                    .runtime_for_removal(planned_at_ms)
+                    .map_err(store_error)?;
                 Ok(DispatchStopRuntimePlan {
                     selection,
                     authority,

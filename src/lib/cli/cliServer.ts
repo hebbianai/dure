@@ -264,10 +264,10 @@ export async function startCliServer(
         const result = await handleHmuxConvert(params, reqId);
         if (!result) return;
         await completeCliRequest(reqId, result, "hmux.convert");
-      } else if (action === "hmux.stop") {
-        const result = await handleCliHmuxStop(params, reqId);
+      } else if (action === "hmux.stop" || action === "hmux.stop.preview") {
+        const result = await handleCliHmuxStop(params, reqId, undefined, action);
         if (!result) return;
-        await completeCliRequest(reqId, result, "hmux.stop");
+        await completeCliRequest(reqId, result, action);
       } else if (action === "hmux.input") {
         const result = await handleExactHmuxInput(params, reqId);
         if (!result) return;

@@ -164,6 +164,7 @@ export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions, Lo
 export interface ChatController {
   restoreReply(): void;
   searching(): boolean;
+  hasDraft(): boolean;
   draft(): TerminalDraft | undefined;
   restore(draft: TerminalDraft): void;
   /** Put the chat into `container`. Its draft, messages and place are kept. */
@@ -261,7 +262,6 @@ export function createChatView(options: ChatViewOptions): ChatController {
   backgroundSummary.append(glyph(iconChevronRight, 12, "chat__background-chevron"), backgroundSummaryText);
   const backgroundRows = element("ul", "chat__background-rows");
   background.append(backgroundSummary, backgroundRows);
-  // The pictures in the composer, where pictures can go at all.
   const pictures = options.pictures
     ? createComposerPictures({
         offered: options.pictures === "offered",
@@ -281,10 +281,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
   });
   const { list, outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
   pictures?.listen(input);
-  /** What the composer holds besides its text. */
   const attached = (): readonly PromptPicture[] => pictures?.pictures ?? [];
+  const hasDraft = () => input.value.trim() !== "" || attached().length > 0 || !!pictures?.preparing;
   // The hub holds text only. Keep pictures in the composer for the new session.
-  const composerReady = () => (input.value.trim() !== "" || attached().length > 0) && !pictures?.preparing &&
+  const composerReady = () => hasDraft() && !pictures?.preparing &&
     (!load.moving() || (load.active() && !attached().length));
   // Opening the rows takes room from the conversation; one that follows its
   // end keeps its latest line in view.
@@ -796,7 +796,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   paint(true);
 
   return {
-    searching: load.blocksReconnect,
+    searching: load.blocksReconnect, hasDraft,
     restoreReply,
     draft() {
       const episode = load.following();

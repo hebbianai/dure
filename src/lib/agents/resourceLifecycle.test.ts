@@ -411,6 +411,7 @@ describe("resource lifecycle for managed Hmux agents", () => {
     });
     mocks.createRuntimeClient.mockReturnValue({
       inspect: mocks.inspectRuntime,
+      inspectExact: mocks.inspectRuntime,
       remove: mocks.stopStructured,
     });
 		mocks.inspectCanonicalStop.mockResolvedValue({
@@ -940,6 +941,29 @@ describe("resource lifecycle for managed Hmux agents", () => {
 		expect(mocks.inspectCanonicalStop).not.toHaveBeenCalled();
 		expect(mocks.captureGitCheckoutInstance).not.toHaveBeenCalled();
 		expect(mocks.removeGitCheckoutInstance).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ known: true, terminal: false },
+		{ known: false, terminal: false },
+		{ known: true, terminal: true },
+	])("rechecks a waiting Chat before stopping other worktree users (known holder: $known, stale terminal: $terminal)", async ({ known, terminal }) => {
+		const waiting = terminal ? colocatedManagedAgent("waiting", "waiting-session") : structuredAgent();
+		const holder = colocatedManagedAgent("holder", "other-session");
+		useStore.setState({ agents: [waiting, holder] });
+		const observation = { state: "stable", routeAuthority: runtimeRouteAuthority };
+		const inspectExact = vi.fn().mockResolvedValue(observation);
+		mocks.createRuntimeClient.mockReturnValue({ inspect: mocks.inspectRuntime, inspectExact, remove: mocks.stopStructured });
+		mocks.inspectRuntime.mockImplementation(async (id) =>
+			id === waiting.id ? observation : { state: "unmanaged" });
+		const operation = await prepareAgentRemoval(waiting.id, { deleteWorktree: true });
+		expect(operation.preview.agents.map(({ id }) => id)).toEqual([holder.id, waiting.id]);
+		inspectExact.mockResolvedValue({ ...observation, state: "transitioning", stage: "source_stopped", targetInteractionProfile: "structured_protocol", ...(known && { conversationHolderSessionId: holder.sessionId }) });
+		await expect(executeAgentRemoval(operation)).rejects.toThrow(AgentRemovalScopeChangedError);
+		expect(mocks.stopManaged).not.toHaveBeenCalled();
+		expect(mocks.stopStructured).not.toHaveBeenCalled();
+		expect(mocks.removeGitCheckoutInstance).not.toHaveBeenCalled();
+		expect(useStore.getState().agents).toEqual([waiting, holder]);
 	});
 
   it("stops an exact structured runtime before removing its Agent projection", async () => {

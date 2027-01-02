@@ -79,11 +79,7 @@ pub(super) async fn already_continued(
     step: &AgentRuntimeTransitionRecordV1,
 ) -> Result<bool, String> {
     let agent = &step.intent.source.agent_id;
-    if step.intent.target_interaction_profile != AgentInteractionProfileV1::StructuredProtocol
-        || !matches!(
-            step.deferred_target,
-            Some(dure_app::AgentRuntimeDeferredTargetV1::Requested { .. })
-        )
+    if !step.is_requested_chat_wake()
         || state
             .held_wakes
             .0
@@ -116,11 +112,7 @@ pub(super) async fn watch<T>(
     step: &AgentRuntimeTransitionRecordV1,
     start: impl Future<Output = Result<Option<T>, TargetStartFailure>>,
 ) -> Result<Option<T>, TargetStartFailure> {
-    if !matches!(
-        step.deferred_target,
-        Some(dure_app::AgentRuntimeDeferredTargetV1::Requested { .. })
-    ) || step.intent.target_interaction_profile != AgentInteractionProfileV1::StructuredProtocol
-    {
+    if !step.is_requested_chat_wake() {
         return start.await;
     }
     // A worker that never returns also excludes the Agent from future scans.

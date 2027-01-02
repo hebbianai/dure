@@ -38,6 +38,21 @@ export type DureAgentStopCallerV1 =
 			};
 	  };
 
+/** Only a backend that refused the caller capability may be retried without it. */
+export async function withAgentStopCaller(
+	caller: DureAgentStopCallerV1 | undefined,
+	send: (caller?: DureAgentStopCallerV1) => Promise<DureBackendResponse>,
+) {
+	try {
+		return await send(caller);
+	} catch (error) {
+		if (!caller || !dureBackendCapabilityMissing(error, STOP_CALLER_CAPABILITY)) {
+			throw error;
+		}
+		return send();
+	}
+}
+
 interface DureAgentStopObservationV1 {
 	readonly receipt: CanonicalAgentStopReceiptV1 | null;
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
@@ -151,24 +166,13 @@ export function createDureAgentStopClient(options: {
 				planToken: receipt.planToken,
 				expectedJournalRevision: expectedApplyRevision(receipt),
 			};
-			const send = (withCaller: boolean) =>
+			const response = await withAgentStopCaller(stopCaller, (caller) =>
 				backendRequest(
 					"dispatch.stop.apply",
-					withCaller && stopCaller ? { ...body, ...stopCaller } : body,
+					{ ...body, ...caller },
 					{ kind: "exact", authority: routeAuthority },
-				);
-			let response: DureBackendResponse;
-			try {
-				response = await send(Boolean(stopCaller));
-			} catch (error) {
-				if (
-					!stopCaller ||
-					!dureBackendCapabilityMissing(error, STOP_CALLER_CAPABILITY)
-				) {
-					throw error;
-				}
-				response = await send(false);
-			}
+				),
+			);
 			return appliedReceipt(response.result, receipt);
 		},
 	};
