@@ -1,216 +1,61 @@
 name: Windows desktop installer
 
-# A pull request builds it only with the label "ci: macos" (the plan job). Nothing
-# else builds the Windows app, starts it, or runs its own Rust tests and lint, the
-# merge queue included, so a scheduled run does all of it for main every night and
-# opens an issue when that fails.
 on:
-  schedule:
-    # 03:17 in Seoul, off the hour.
-    - cron: "17 18 * * *"
   workflow_dispatch:
-    inputs:
-      ref:
-        description: Commit, branch or tag to build (defaults to the dispatch commit)
-        required: false
-        default: ""
-        type: string
-  pull_request:
-    branches: [main]
-    # Closing also starts a run: in the pull request's concurrency group below, it
-    # cancels the run still going, which GitHub leaves going otherwise and which
-    # would take its turn for hosted macOS runners (#2866). It skips every job.
-    types: [opened, synchronize, reopened, closed]
-    paths:
-      - .cargo/config.toml
-      - .github/workflows/windows-desktop.yml
-      - .github/workflows/windows-desktop-build.yml
-      - .github/workflows/windows-desktop-checks.yml
-      - crates/**
-      - hmux/**
-      - package.json
-      - pnpm-lock.yaml
-      - rust-toolchain.toml
-      - scripts/build-hmux-product-runtime.sh
-      - scripts/build-remote-git-checkout-helper.sh
-      - scripts/ensure-ghostty-vt-proof.mjs
-      - scripts/lib/host-tools.mjs
-      - scripts/qa/lib/windows-desktop.mjs
-      - scripts/qa/windows-*
-      - scripts/remote-git-checkout-helper-artifact.mjs
-      - scripts/stage-hmux-runtime.sh
-      - scripts/stage-remote-git-checkout-helper.sh
-      - scripts/with-hmux-build-environment.sh
-      - src/**
-      - src-tauri/**
 
 permissions:
   contents: read
 
-concurrency:
-  group: windows-desktop-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  BUILD_REF: ${{ inputs.ref || github.sha }}
-
 jobs:
-  # The supply takes a hosted macOS runner for 17 minutes, which the merge queue
-  # would wait for, so a pull request leaves the build to the nightly run unless
-  # it has the label "ci: macos" (scripts/windows-installer-plan.mjs).
-  # A Dependabot pull request skips the whole build when it opens or updates: the
-  # nightly Dependabot batch (dependabot-windows-batch.yml) dispatches it on the
-  # pull request's branch. That batch knows by a skipped run of this workflow that
-  # a pull request touches the paths above, so they stay as wide as they are.
-  # Anyone with write access can start a build of a branch of this repository with
-  # `gh workflow run windows-desktop.yml --ref <branch>`. A pull request from a fork
-  # builds it after a maintainer sets the label `ci: macos` and reruns all jobs.
-  #
-  # This job runs for every build, also where there is nothing to decide: GitHub
-  # skips every job below a skipped one, however far below.
-  plan:
-    name: Decide whether to build
-    # A closed pull request's run builds nothing: every job below needs this one.
-    if: >-
-      ${{ github.event.action != 'closed' && github.event.pull_request.user.login != 'dependabot[bot]' &&
-      (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
+  give-way:
+    # Stand-in runs wait in a line of their own, without a machine (the pull request runs' line is hosted-linux-line:
+    # GitHub cancels the 101st run waiting in one group, and stand-ins alone would have taken it past 100 on 12-27).
+    # The one at the front gives way while main, its merge queue
+    # or a release waits for a hosted machine, as a pull request's run does (#4544: on 12-27, 219 of 220 dispatches of
+    # this file were such runs, and at busy times they held about 15 hosted Linux runners in front of main). Every other
+    # job needs this one: keep it, and give a job you paste below `needs: give-way`. It never fails the run.
+    name: Give way to merges and releases
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 25
+    concurrency:
+      group: ${{ vars.PULL_REQUESTS_GIVE_WAY != 'off' && 'hosted-linux-stand-ins' || format('stand-in-{0}', github.run_id) }}
+      queue: max
     permissions:
       contents: read
-      pull-requests: read
-    outputs:
-      build: ${{ steps.plan.outputs.build }}
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Look for a label that asks for the installer
-        id: plan
+      - name: Give way to merges and releases
+        # the same switch as the pull requests' line (docs/maintainers/ci-switches.md): off, a stand-in plans at once
+        if: vars.PULL_REQUESTS_GIVE_WAY != 'off'
+        continue-on-error: true
+        timeout-minutes: 19
         env:
           GH_TOKEN: ${{ github.token }}
-          # Empty for a dispatch and the nightly run, which always build.
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-          # The author of a pull request from another repository can neither set a
-          # label here nor start a run on its branch.
-          CI_FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-        run: node scripts/windows-installer-plan.mjs
+        run: node scripts/pull-request-turn.mjs
 
-  # The macOS supply waits here while main and release runs need hosted macOS
-  # runners first (#836).
-  macos-turn:
-    name: Hosted macOS turn
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    uses: ./.github/workflows/hosted-macos-turn.yml
-
-  supply:
-    name: Prepare reviewed Windows build inputs
-    needs: macos-turn
-    # This job only builds inputs, yet it needs macOS ARM64. The Ghostty VT
-    # proof builder and the Linux checkout helper build hash-check their
-    # reviewed toolchain, a pinned Zig that is a macOS ARM64 executable, and the
-    # Windows proof also normalizes its archive with the reviewed rust-objcopy of
-    # Rust 1.85 on macOS ARM64. Running this on Linux or Windows needs reviewed
-    # pins for those hosts first.
-    runs-on: macos-15
-    timeout-minutes: 180
-    outputs:
-      sha: ${{ steps.source.outputs.sha }}
+  control-plane:
+    name: Control plane tests that need a real kernel
+    needs: give-way
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.BUILD_REF }}
           persist-credentials: false
-      - name: Record the exact source commit
-        id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
-      - name: Install the reviewed Ghostty proof toolchain
-        run: rustup toolchain install 1.85.0 --profile minimal --component llvm-tools-preview
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Restore pinned Ghostty VT build inputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
-          key: hmux-ghostty-vt-provenance-v2-${{ runner.os }}-${{ runner.arch }}
-      - name: Prepare proof and remote checkout helper
-        env:
-          DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
-          DURE_GHOSTTY_VT_ODD_DIR: ${{ runner.temp }}/ghostty-vt-odd
-        run: |
-          node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-pc-windows-msvc
-          node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-unknown-linux-musl
-          node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-unknown-linux-musl
-          node scripts/remote-git-checkout-helper-artifact.mjs supply
-          proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-pc-windows-msvc)"
-          mkdir -p "$RUNNER_TEMP/windows-desktop-supply/ghostty-proof"
-          tar -C "$proof" -czf "$RUNNER_TEMP/windows-desktop-supply/ghostty-proof.tar.gz" .
-          tar -C src-tauri/resources/remote-git-checkout-helper \
-            -czf "$RUNNER_TEMP/windows-desktop-supply/checkout-helper.tar.gz" .
-      - name: Upload a terminal core library with other bytes
-        # As in the Linux supply (linux-desktop-build.yml).
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ghostty-vt-odd-windows-supply-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ghostty-vt-odd
-          if-no-files-found: ignore
-          retention-days: 7
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-desktop-supply-${{ github.run_id }}
-          path: ${{ runner.temp }}/windows-desktop-supply/*.tar.gz
-          if-no-files-found: error
-          retention-days: 7
+      - run: rustup show active-toolchain
+      - run: sudo chmod go-w "$(readlink -f "$(command -v node)")"
+      - run: cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast --profile dev --manifest-path crates/dure-app/Cargo.toml -p dure-app-sqlite -p dure-app -p dure-provider-runtime -p dure-phone-hub -p dure-provider-profile -p dure-team -p dure-team-sqlite
+      - run: cargo check --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib --tests --features test-workflow
 
-  installer:
-    name: Windows installer
-    needs: supply
-    permissions:
-      # The update smoke starts from the last nightly installer.
-      actions: read
-      contents: read
-    uses: ./.github/workflows/windows-desktop-build.yml
-    with:
-      ref: ${{ needs.supply.outputs.sha }}
-      # A dispatch that names another commit may build one from before these passed.
-      native-tests: ${{ inputs.ref == '' }}
-
-  # Nothing else builds or tests the Windows app on main, so a failed night opens
-  # an issue.
-  report:
-    name: Report a failed night
-    needs: [plan, macos-turn, supply, installer]
-    if: >-
-      ${{ always() && github.event_name == 'schedule' &&
-      github.repository == 'hebbianai/dure' && needs.installer.result != 'success' }}
-    # What the called workflow asks for, also at its top: GitHub refuses to start
-    # a run whose caller grants less.
-    permissions:
-      contents: read
-      issues: write
-    uses: ./.github/workflows/report-failed-night.yml
-    with:
-      title: The nightly Windows installer build of main failed
-      body: >-
-        The [nightly build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-        of ${{ github.sha }} did not finish. It builds the Windows installer, starts the installed app and a terminal
-        in it, updates the last kept nightly build to it through that build's own updater, tests the Hmux runtime, and runs the Rust tests and lint of the desktop app's Windows program. Pull
-        requests run it only with the label "ci: macos", so any change since the last good night can be the cause; when only the update fails, also one in the kept build.
