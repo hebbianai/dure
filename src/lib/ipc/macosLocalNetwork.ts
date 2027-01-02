@@ -10,13 +10,24 @@ import {
 } from "@/lib/ipc/dureBackend";
 import { asRecord } from "@/lib/payloadGuards";
 
-interface MacosLocalNetworkStatus {
+const STARTER_BUILD_UUID_RE =
+	/^[\dA-F]{8}-[\dA-F]{4}-[\dA-F]{4}-[\dA-F]{4}-[\dA-F]{12}$/;
+
+function parseOptionalStarterBuild(value: unknown): string | null {
+	return typeof value === "string" && STARTER_BUILD_UUID_RE.test(value)
+		? value
+		: null;
+}
+
+export interface MacosLocalNetworkStatus {
 	readonly underStarter: boolean;
+	readonly starterBuild: string | null;
 }
 
 export interface MacosLocalNetworkRequestResult {
 	readonly underStarter: boolean;
 	readonly sent: boolean;
+	readonly starterBuild?: string | null;
 }
 
 function localRequester(): DureBackendRequester {
@@ -54,12 +65,16 @@ export async function macosLocalNetworkStatus(
 	) {
 		throw invalidResponse();
 	}
-	return { underStarter: result.underStarter };
+	return {
+		underStarter: result.underStarter,
+		starterBuild: parseOptionalStarterBuild(result.starterBuild),
+	};
 }
 
 /** Asks this Mac's local backend to send one Local Network mDNS packet when it
  * runs under Dure's verified session starter. Returns whether the backend runs
- * under the starter and whether the packet went out. */
+ * under the starter, whether the packet went out, and the active starter build
+ * UUID when reported. */
 export async function requestMacosLocalNetwork(
 	request: DureBackendRequester = localRequester(),
 ): Promise<MacosLocalNetworkRequestResult> {
@@ -77,5 +92,6 @@ export async function requestMacosLocalNetwork(
 	return {
 		underStarter: result.underStarter,
 		sent: result.sent,
+		starterBuild: parseOptionalStarterBuild(result.starterBuild),
 	};
 }

@@ -11,6 +11,7 @@ import {
 	buildSharedStarterExecutable,
 	compiledTelemetryBinary,
 	extractStarterExecutable,
+	finalizeSharedAppRelease,
 	mergeTauriConfigOverlays,
 } from "./assemble-macos-shared-app.mjs";
 
@@ -239,11 +240,13 @@ test("assembleSharedAppBundle installs starter + dylib, signs in order, and veri
 	expect(fs.readFileSync(path.join(appDir, "Contents/Frameworks/libdure_app.dylib")).equals(fs.readFileSync(library))).toBe(true);
 	expect(fs.readFileSync(path.join(appDir, "Contents/embedded.provisionprofile"), "utf8")).toBe("profile-bytes");
 
-	// Order: install_name_tool -> codesign dylib (no entitlements) -> codesign app (with entitlements) -> codesign verify.
+	// Order: install_name_tool -> codesign dylib (runtime, no entitlements) -> codesign app (runtime,library + entitlements) -> codesign verify.
 	expect(calls.map(([cmd]) => cmd)).toEqual(["install_name_tool", "codesign", "codesign", "codesign"]);
 	expect(calls[1][1]).not.toContain("--entitlements");
 	expect(calls[1][1]).toContain("--options");
 	expect(calls[1][1]).toContain("runtime");
+	expect(calls[2][1]).toContain("--options");
+	expect(calls[2][1]).toContain("runtime,library");
 	expect(calls[2][1]).toContain("--entitlements");
 	expect(calls[3][1]).toEqual(["--verify", "--deep", "--strict", appDir]);
 });
@@ -312,4 +315,123 @@ test("assembleSharedAppBundle signs ad-hoc without runtime flag and rejects UUID
 				file.endsWith("/dure") ? { "com.apple.security.cs.disable-library-validation": true } : {},
 		}),
 	).toThrow("macos_distribution_library_validation_disabled");
+});
+
+test("finalizeSharedAppRelease assembles, checks entitlements, notarizes, and repacks updater archive for entitled and unentitled builds", () => {
+	const appDir = path.join(root, "Dure.app");
+	fs.mkdirSync(path.join(appDir, "Contents/MacOS"), { recursive: true });
+	const starter = path.join(root, "starter");
+	const library = path.join(root, "libdure_app.dylib");
+	const profile = path.join(root, "profile.provisionprofile");
+	const entitlements = path.join(root, "entitlements.plist");
+	writeMachO(starter, 2, "shared-main");
+	writeMachO(library, 6, "app-dylib");
+	fs.writeFileSync(profile, "profile-bytes");
+	fs.writeFileSync(entitlements, "<plist/>");
+	fs.writeFileSync(`${appDir}.tar.gz.sig`, "sig-payload");
+
+	for (const entitled of [true, false]) {
+		const order = [];
+		const result = finalizeSharedAppRelease({
+			appDir,
+			starterExecutable: starter,
+			appLibrary: library,
+			identity: DEV_ID,
+			entitlementsPath: entitled ? entitlements : null,
+			profilePath: entitled ? profile : null,
+			cwd: root,
+			env: { APPLE_ID: "test@example.com" },
+			readSignedVersion: (sig) => {
+				order.push(["signedVersion", sig]);
+				return "0.3.173";
+			},
+			assemble: (opts) => {
+				order.push(["assemble", Boolean(opts.entitlementsPath), Boolean(opts.profilePath)]);
+				return {
+					app: appDir,
+					executable: path.join(appDir, "Contents/MacOS/dure"),
+					library: path.join(appDir, "Contents/Frameworks/libdure_app.dylib"),
+					uuid: UUID_A,
+					minos: "11.0",
+					libraryMinos: "11.0",
+					archs: ["arm64"],
+				};
+			},
+			readEntitlementsFile: () => ({ "keychain-access-groups": ["8L5WFHS4F9.io.hebbian.ade"] }),
+			verifyEntitlements: (_assets, expected) => {
+				order.push(["verifyEntitlements", expected ? Object.keys(expected.entitlements) : null]);
+			},
+			notarize: (app) => {
+				order.push(["notarize", app]);
+			},
+			packUpdater: (app, version) => {
+				order.push(["packUpdater", app, version]);
+				return { archive: `${app}.tar.gz`, signature: `${app}.tar.gz.sig` };
+			},
+		});
+
+		expect(result.version).toBe("0.3.173");
+		expect(result.uuid).toBe(UUID_A);
+		expect(order).toEqual([
+			["signedVersion", "sig-payload"],
+			["assemble", entitled, entitled],
+			["verifyEntitlements", entitled ? ["keychain-access-groups"] : null],
+			["notarize", appDir],
+			["packUpdater", appDir, "0.3.173"],
+		]);
+	}
+
+	expect(() =>
+		finalizeSharedAppRelease({
+			appDir,
+			starterExecutable: starter,
+			appLibrary: library,
+			identity: "-",
+		}),
+	).toThrow("macos_distribution_developer_id_required");
+});
+
+test("CLI is-shared-source and default root operate on process.cwd() (release source/) rather than script directory", () => {
+	const separateSource = path.join(root, "source");
+	fs.mkdirSync(path.join(separateSource, "src-tauri/src"), { recursive: true });
+	fs.writeFileSync(
+		path.join(separateSource, "src-tauri/tauri.macos.conf.json"),
+		JSON.stringify({ bundle: { macOS: { files: { "Resources/resources/session-starter": "resources/session-starter" } } } }),
+	);
+	fs.writeFileSync(
+		path.join(separateSource, "src-tauri/src/lib.rs"),
+		'#[no_mangle]\npub extern "C" fn dure_app_run() {}\n',
+	);
+	const script = path.resolve(import.meta.dirname, "assemble-macos-shared-app.mjs");
+	// Without src-tauri/Info.plist (PR 1 shape), is-shared-source exits 1 even though workflow repo has it.
+	expect(() => execFileSync(process.execPath, [script, "is-shared-source"], { cwd: separateSource })).toThrow();
+	fs.writeFileSync(
+		path.join(separateSource, "src-tauri/Info.plist"),
+		"<plist version=\"1.0\"><dict><key>NSLocalNetworkUsageDescription</key><string>Local</string></dict></plist>",
+	);
+	expect(() => execFileSync(process.execPath, [script, "is-shared-source"], { cwd: separateSource })).not.toThrow();
+
+	// Default root in buildSharedAppLibrary follows process.cwd() (separate source checkout).
+	const prevCwd = process.cwd();
+	try {
+		process.chdir(separateSource);
+		const builtLib = path.join(separateSource, "src-tauri/target/release/libagent_ide_lib.dylib");
+		const outLib = path.join(root, "out/cwd-lib.dylib");
+		let observedCwd = null;
+		buildSharedAppLibrary({
+			outputPath: outLib,
+			env: {},
+			execute: (_cmd, _args, opts) => {
+				observedCwd = opts.cwd;
+				writeMachO(builtLib, 6, "cwd");
+				return "";
+			},
+			readMinos: () => "11.0",
+			readArchs: () => ["arm64"],
+			readSymbols: () => `0000000000001000 T ${APP_ENTRY_SYMBOL}\n`,
+		});
+		expect(fs.realpathSync(observedCwd)).toBe(fs.realpathSync(separateSource));
+	} finally {
+		process.chdir(prevCwd);
+	}
 });

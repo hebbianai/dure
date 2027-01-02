@@ -189,6 +189,22 @@ export function carriesSessionStarter(root) {
 	);
 }
 
+/** Whether the source in `root` builds `Dure.app` with the shared executable
+ * layout: carries the pre-signed starter, exports `dure_app_run`, and includes
+ * `src-tauri/Info.plist` (introduced with the shared-executable release switch,
+ * so PR 1's pre-cutover commit with the old macOS 15-only starter stays on the
+ * monolithic path). */
+export function carriesSharedExecutable(root) {
+	if (!carriesSessionStarter(root)) return false;
+	const libPath = path.join(root, "src-tauri", "src", "lib.rs");
+	const appInfoPlist = path.join(root, "src-tauri", "Info.plist");
+	return (
+		fs.existsSync(appInfoPlist) &&
+		fs.existsSync(libPath) &&
+		fs.readFileSync(libPath, "utf8").includes('pub extern "C" fn dure_app_run')
+	);
+}
+
 /** Reads and validates `session-starter.json`. */
 export function readSessionStarterReceipt(file) {
 	requireRegularFile(file, "macos_session_starter_receipt_missing");
@@ -351,6 +367,12 @@ export function verifySessionStarter(
 				);
 			}
 			const appPlist = info(app);
+			if (
+				typeof appPlist.NSLocalNetworkUsageDescription !== "string" ||
+				appPlist.NSLocalNetworkUsageDescription.trim() === ""
+			) {
+				throw new Error("macos_shared_executable_app_usage_description_missing");
+			}
 			const appExeName = appPlist.CFBundleExecutable || "dure";
 			const appProgram = path.join(app, "Contents", "MacOS", appExeName);
 			requireRegularFile(appProgram, "macos_shared_executable_app_program_missing");

@@ -8,7 +8,7 @@
 use std::env;
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -36,16 +36,12 @@ const STARTER_INSTALL_SUBPATH: &str = ".local/share/hebbian-ide-cli/session-star
 const STARTER_CURRENT_LINK: &str = "current";
 pub const STARTER_APP_NAME: &str = "Dure.app";
 pub const STARTER_EXECUTABLE_REL: &str = "Contents/MacOS/Dure";
-/// Opt-in environment variable that adds `AssociatedBundleIdentifiers`
-/// (`io.hebbian.ade`, per Apple TN3179) to the starter's transient `launchd`
-/// plist when set to `"1"`. Off by default.
-pub const ASSOCIATED_BUNDLE_ENV: &str = "DURE_MACOS_STARTER_ASSOCIATED_BUNDLE";
-const ASSOCIATED_BUNDLE_PLIST_ENTRY: &str = "\t<key>AssociatedBundleIdentifiers</key>\n\
-\t<array>\n\
-\t\t<string>io.hebbian.ade</string>\n\
-\t</array>\n";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Upper bound on Mach-O load-command bytes read when extracting `LC_UUID`.
+const MAX_MACHO_LOAD_COMMANDS_BYTES: usize = 512 * 1024;
+const LC_UUID: u32 = 0x1b;
+const CPU_TYPE_ARM64: u32 = 0x0100_000c;
 /// Matches `desk::MAX_ORDER_BYTES` (2 MiB) so oversized orders fail before
 /// creating any transient `launchd` job.
 const MAX_ORDER_BYTES: usize = 2 * 1024 * 1024;
@@ -224,6 +220,12 @@ impl VerifiedStarter {
         &self.executable
     }
 
+    /// Reads the uppercase hyphenated Mach-O `LC_UUID` of this starter's
+    /// executable (matching `session-starter.json`'s `build` field).
+    pub fn build_uuid(&self) -> Option<String> {
+        read_macho_uuid(&self.executable)
+    }
+
     /// Whether the Mach audit token `token` belongs to the exact verified
     /// session starter running under this user, with hardened runtime, zero
     /// entitlements, matching CodeDirectory hash, and itself as its own
@@ -302,12 +304,8 @@ pub fn launch_via_launchd_until(
         os_code: io_error_code(&error),
         detail: error.to_string(),
     })?;
-    let Some(plist_xml) = render_launchd_plist(
-        &order.label,
-        starter_executable,
-        desk.name(),
-        associated_bundle_enabled(),
-    ) else {
+    let Some(plist_xml) = render_launchd_plist(&order.label, starter_executable, desk.name())
+    else {
         return Err(LaunchFailure {
             step: LaunchStep::PlistRender,
             elapsed: started_at.elapsed(),
@@ -547,29 +545,140 @@ fn parse_darwin_major(release: &str) -> Option<u32> {
     release.split('.').next()?.parse::<u32>().ok()
 }
 
-fn associated_bundle_enabled() -> bool {
-    associated_bundle_enabled_from(env::var_os(ASSOCIATED_BUNDLE_ENV).as_deref())
+fn read_u32(bytes: &[u8], little_endian: bool) -> u32 {
+    let array: [u8; 4] = bytes.try_into().expect("4 bytes");
+    if little_endian {
+        u32::from_le_bytes(array)
+    } else {
+        u32::from_be_bytes(array)
+    }
 }
 
-fn associated_bundle_enabled_from(value: Option<&std::ffi::OsStr>) -> bool {
-    value == Some(std::ffi::OsStr::new("1"))
+/// Reads the uppercase hyphenated `LC_UUID` from a Mach-O executable (thin or
+/// fat/universal), matching `xcrun dwarfdump --uuid` and `session-starter.json`.
+pub fn read_macho_uuid(path: &Path) -> Option<String> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut magic_bytes = [0u8; 4];
+    file.read_exact(&mut magic_bytes).ok()?;
+    let magic = u32::from_be_bytes(magic_bytes);
+    let slice_offset = match magic {
+        0xfeed_face | 0xcefa_edfe | 0xfeed_facf | 0xcffa_edfe => 0u64,
+        0xcafe_babe | 0xcafe_babf => find_fat_slice_offset(&mut file, magic == 0xcafe_babf)?,
+        _ => return None,
+    };
+    read_thin_macho_uuid(&mut file, slice_offset)
+}
+
+fn find_fat_slice_offset(file: &mut File, wide: bool) -> Option<u64> {
+    let mut count_bytes = [0u8; 4];
+    file.read_exact(&mut count_bytes).ok()?;
+    let count = u32::from_be_bytes(count_bytes);
+    if count == 0 || count > 128 {
+        return None;
+    }
+    let entry_size = if wide { 32usize } else { 20usize };
+    let mut table = vec![0u8; entry_size.checked_mul(count as usize)?];
+    file.read_exact(&mut table).ok()?;
+    let mut first_offset = None;
+    for chunk in table.chunks_exact(entry_size) {
+        let cpu_type = u32::from_be_bytes(chunk[0..4].try_into().ok()?);
+        let offset = if wide {
+            u64::from_be_bytes(chunk[8..16].try_into().ok()?)
+        } else {
+            u64::from(u32::from_be_bytes(chunk[8..12].try_into().ok()?))
+        };
+        if first_offset.is_none() {
+            first_offset = Some(offset);
+        }
+        if cpu_type == CPU_TYPE_ARM64 {
+            return Some(offset);
+        }
+    }
+    first_offset
+}
+
+fn read_thin_macho_uuid(file: &mut File, slice_offset: u64) -> Option<String> {
+    file.seek(SeekFrom::Start(slice_offset)).ok()?;
+    let mut header = [0u8; 32];
+    file.read_exact(&mut header[..28]).ok()?;
+    let magic = u32::from_be_bytes(header[0..4].try_into().ok()?);
+    let (little_endian, is_64) = match magic {
+        0xfeed_face => (false, false),
+        0xcefa_edfe => (true, false),
+        0xfeed_facf => (false, true),
+        0xcffa_edfe => (true, true),
+        _ => return None,
+    };
+    if is_64 {
+        file.read_exact(&mut header[28..32]).ok()?;
+    }
+    let ncmds = read_u32(&header[16..20], little_endian);
+    let sizeofcmds = read_u32(&header[20..24], little_endian) as usize;
+    if sizeofcmds == 0 || sizeofcmds > MAX_MACHO_LOAD_COMMANDS_BYTES {
+        return None;
+    }
+    let mut cmds = vec![0u8; sizeofcmds];
+    file.read_exact(&mut cmds).ok()?;
+    let mut cursor = 0usize;
+    for _ in 0..ncmds {
+        if cursor.checked_add(8).is_none_or(|end| end > cmds.len()) {
+            return None;
+        }
+        let cmd = read_u32(&cmds[cursor..cursor + 4], little_endian);
+        let cmdsize = read_u32(&cmds[cursor + 4..cursor + 8], little_endian) as usize;
+        if cmdsize < 8
+            || cursor
+                .checked_add(cmdsize)
+                .is_none_or(|end| end > cmds.len())
+        {
+            return None;
+        }
+        if cmd == LC_UUID {
+            if cmdsize != 24 {
+                return None;
+            }
+            let u = &cmds[cursor + 8..cursor + 24];
+            return Some(format!(
+                "{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+                u[0],
+                u[1],
+                u[2],
+                u[3],
+                u[4],
+                u[5],
+                u[6],
+                u[7],
+                u[8],
+                u[9],
+                u[10],
+                u[11],
+                u[12],
+                u[13],
+                u[14],
+                u[15],
+            ));
+        }
+        cursor += cmdsize;
+    }
+    None
 }
 
 fn render_launchd_plist(
     label: &str,
     starter_executable: &Path,
     service_name: &str,
-    associate_bundle: bool,
 ) -> Option<String> {
     let exe = starter_executable.to_str()?;
     if exe.contains('\0') || label.contains('\0') || service_name.contains('\0') {
         return None;
     }
-    let associated_bundle = if associate_bundle {
-        ASSOCIATED_BUNDLE_PLIST_ENTRY
-    } else {
-        ""
-    };
     Some(format!(
         concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
@@ -583,7 +692,6 @@ fn render_launchd_plist(
             "\t\t<string>{exe}</string>\n",
             "\t\t<string>{service}</string>\n",
             "\t</array>\n",
-            "{associated_bundle}",
             "\t<key>RunAtLoad</key>\n",
             "\t<true/>\n",
             "\t<key>KeepAlive</key>\n",
@@ -598,7 +706,6 @@ fn render_launchd_plist(
         label = escape_xml(label),
         exe = escape_xml(exe),
         service = escape_xml(service_name),
-        associated_bundle = associated_bundle,
     ))
 }
 
@@ -807,7 +914,6 @@ mod tests {
             "io.hebbian.ade.session.abc123",
             Path::new("/Users/a&b/Library/Dure's <App>/Contents/MacOS/Dure"),
             "io.hebbian.ade.session-starter.0123456789abcdef0123456789abcdef",
-            false,
         )
         .unwrap();
         assert!(plist.contains("<string>io.hebbian.ade.session.abc123</string>"));
@@ -819,29 +925,6 @@ mod tests {
         assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
         assert!(plist.contains("<key>KeepAlive</key>\n\t<false/>"));
         assert!(!plist.contains("AssociatedBundleIdentifiers"));
-
-        let associated = render_launchd_plist(
-            "io.hebbian.ade.session.abc123",
-            Path::new("/Users/example/Dure.app/Contents/MacOS/Dure"),
-            "io.hebbian.ade.session-starter.0123456789abcdef0123456789abcdef",
-            true,
-        )
-        .unwrap();
-        assert!(associated.contains(
-            "<key>AssociatedBundleIdentifiers</key>\n\t<array>\n\t\t<string>io.hebbian.ade</string>\n\t</array>"
-        ));
-    }
-
-    #[test]
-    fn associated_bundle_opt_in_is_off_unless_set_to_one() {
-        use std::ffi::OsStr;
-
-        assert!(!associated_bundle_enabled_from(None));
-        assert!(!associated_bundle_enabled_from(Some(OsStr::new(""))));
-        assert!(!associated_bundle_enabled_from(Some(OsStr::new("0"))));
-        assert!(!associated_bundle_enabled_from(Some(OsStr::new("observe"))));
-        assert!(!associated_bundle_enabled_from(Some(OsStr::new("true"))));
-        assert!(associated_bundle_enabled_from(Some(OsStr::new("1"))));
     }
 
     #[test]
@@ -941,6 +1024,100 @@ mod tests {
         .expect("the committed signed session starter must pass production verification");
         assert_eq!(verified.code_hash.len(), 40);
         assert_eq!(verified.executable(), app.join(STARTER_EXECUTABLE_REL));
+        let receipt_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../src-tauri/resources/session-starter/session-starter.json");
+        let receipt_text = fs::read_to_string(&receipt_path).unwrap();
+        let expected_uuid = receipt_text
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("\"build\": \"")?;
+                rest.strip_suffix("\",").or_else(|| rest.strip_suffix('"'))
+            })
+            .expect("session-starter.json contains build UUID");
+        assert_eq!(verified.build_uuid().as_deref(), Some(expected_uuid));
+    }
+
+    #[test]
+    fn read_macho_uuid_parses_self_and_rejects_non_macho() {
+        let own = std::env::current_exe().unwrap();
+        let uuid = read_macho_uuid(&own).expect("test executable has a Mach-O LC_UUID");
+        assert_eq!(uuid.len(), 36);
+        assert!(
+            uuid.chars()
+                .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_lowercase() || ch == '-')
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let bad = root.path().join("not-macho");
+        fs::write(&bad, b"not a macho binary at all").unwrap();
+        assert_eq!(read_macho_uuid(&bad), None);
+
+        // Java class file shares 0xCAFEBABE magic but has invalid arch count (0x00000037).
+        let class_file = root.path().join("Fake.class");
+        fs::write(&class_file, b"\xCA\xFE\xBA\xBE\x00\x00\x00\x37").unwrap();
+        assert_eq!(read_macho_uuid(&class_file), None);
+
+        // Malformed thin Mach-O headers: cmdsize < 8, huge sizeofcmds, wrong LC_UUID size.
+        let mut bad_cmdsize = vec![0u8; 40];
+        bad_cmdsize[0..4].copy_from_slice(&0xfeed_facf_u32.to_le_bytes());
+        bad_cmdsize[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        bad_cmdsize[20..24].copy_from_slice(&8u32.to_le_bytes());
+        bad_cmdsize[32..36].copy_from_slice(&LC_UUID.to_le_bytes());
+        bad_cmdsize[36..40].copy_from_slice(&4u32.to_le_bytes());
+        let bad_cmd_path = root.path().join("bad-cmdsize");
+        fs::write(&bad_cmd_path, &bad_cmdsize).unwrap();
+        assert_eq!(read_macho_uuid(&bad_cmd_path), None);
+
+        let mut huge_cmds = vec![0u8; 32];
+        huge_cmds[0..4].copy_from_slice(&0xfeed_facf_u32.to_le_bytes());
+        huge_cmds[16..20].copy_from_slice(&1u32.to_le_bytes());
+        huge_cmds[20..24]
+            .copy_from_slice(&((MAX_MACHO_LOAD_COMMANDS_BYTES as u32) + 1).to_le_bytes());
+        let huge_path = root.path().join("huge-cmds");
+        fs::write(&huge_path, &huge_cmds).unwrap();
+        assert_eq!(read_macho_uuid(&huge_path), None);
+
+        // Universal fat binary with x86_64 + arm64 slices selects the arm64 LC_UUID.
+        let make_thin = |uuid: [u8; 16]| {
+            let mut buf = vec![0u8; 32 + 24];
+            buf[0..4].copy_from_slice(&0xfeed_facf_u32.to_le_bytes());
+            buf[16..20].copy_from_slice(&1u32.to_le_bytes());
+            buf[20..24].copy_from_slice(&24u32.to_le_bytes());
+            buf[32..36].copy_from_slice(&LC_UUID.to_le_bytes());
+            buf[36..40].copy_from_slice(&24u32.to_le_bytes());
+            buf[40..56].copy_from_slice(&uuid);
+            buf
+        };
+        let x86_slice = make_thin([0xAA; 16]);
+        let arm_slice = make_thin([
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
+            0xFF, 0x00,
+        ]);
+        let mut fat = Vec::new();
+        fat.extend_from_slice(&0xcafe_babe_u32.to_be_bytes());
+        fat.extend_from_slice(&2u32.to_be_bytes());
+        let x86_offset = 8u32 + 40;
+        let arm_offset = x86_offset + x86_slice.len() as u32;
+        // x86_64 fat_arch entry
+        fat.extend_from_slice(&0x0100_0007_u32.to_be_bytes());
+        fat.extend_from_slice(&3u32.to_be_bytes());
+        fat.extend_from_slice(&x86_offset.to_be_bytes());
+        fat.extend_from_slice(&(x86_slice.len() as u32).to_be_bytes());
+        fat.extend_from_slice(&0u32.to_be_bytes());
+        // arm64 fat_arch entry
+        fat.extend_from_slice(&CPU_TYPE_ARM64.to_be_bytes());
+        fat.extend_from_slice(&0u32.to_be_bytes());
+        fat.extend_from_slice(&arm_offset.to_be_bytes());
+        fat.extend_from_slice(&(arm_slice.len() as u32).to_be_bytes());
+        fat.extend_from_slice(&0u32.to_be_bytes());
+        fat.extend_from_slice(&x86_slice);
+        fat.extend_from_slice(&arm_slice);
+        let fat_path = root.path().join("universal");
+        fs::write(&fat_path, &fat).unwrap();
+        assert_eq!(
+            read_macho_uuid(&fat_path).as_deref(),
+            Some("11223344-5566-7788-99AA-BBCCDDEEFF00")
+        );
     }
 
     #[test]

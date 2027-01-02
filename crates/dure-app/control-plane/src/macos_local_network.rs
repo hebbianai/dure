@@ -53,20 +53,19 @@ fn validate_request(body: &Value) -> Result<(), BackendDispatchError> {
     Ok(())
 }
 
-/// Reports whether this local backend runs under Dure's verified session starter.
+/// Reports whether this local backend runs under Dure's verified session starter,
+/// along with the active starter build UUID when under the starter.
 pub(crate) async fn status(
     required_capabilities: &[String],
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     ensure_local_request(required_capabilities)?;
     validate_request(body)?;
-    let under_starter = tokio::task::spawn_blocking(current_process_under_starter)
-        .await
-        .unwrap_or(false);
-    Ok(json!({
-        "schemaVersion": 1,
-        "underStarter": under_starter,
-    }))
+    let (under_starter, starter_build) =
+        tokio::task::spawn_blocking(current_process_starter_status)
+            .await
+            .unwrap_or((false, None));
+    Ok(format_status_response(under_starter, starter_build))
 }
 
 /// Sends one local-network mDNS packet from this backend when it runs under
@@ -81,14 +80,45 @@ pub(crate) async fn request(
 ) -> Result<Value, BackendDispatchError> {
     ensure_local_request(required_capabilities)?;
     validate_request(body)?;
-    let (under_starter, sent) = tokio::task::spawn_blocking(request_if_under_starter)
-        .await
-        .unwrap_or((false, false));
-    Ok(json!({
-        "schemaVersion": 1,
-        "underStarter": under_starter,
-        "sent": sent,
-    }))
+    let (under_starter, sent, starter_build) =
+        tokio::task::spawn_blocking(request_if_under_starter)
+            .await
+            .unwrap_or((false, false, None));
+    Ok(format_request_response(under_starter, sent, starter_build))
+}
+
+fn format_status_response(under_starter: bool, starter_build: Option<String>) -> Value {
+    match starter_build {
+        Some(build) if under_starter => json!({
+            "schemaVersion": 1,
+            "underStarter": true,
+            "starterBuild": build,
+        }),
+        _ => json!({
+            "schemaVersion": 1,
+            "underStarter": under_starter,
+        }),
+    }
+}
+
+fn format_request_response(
+    under_starter: bool,
+    sent: bool,
+    starter_build: Option<String>,
+) -> Value {
+    match starter_build {
+        Some(build) if under_starter => json!({
+            "schemaVersion": 1,
+            "underStarter": true,
+            "sent": sent,
+            "starterBuild": build,
+        }),
+        _ => json!({
+            "schemaVersion": 1,
+            "underStarter": under_starter,
+            "sent": sent,
+        }),
+    }
 }
 
 /// Extracts `(row_index, host_pid)` pairs for healthy rows in `sessions.list`.
@@ -143,26 +173,66 @@ pub(crate) async fn attach_host_launch_mode(rows: &mut [Value]) {
     }
 }
 
-fn current_process_under_starter() -> bool {
+fn current_process_starter_status() -> (bool, Option<String>) {
     #[cfg(target_os = "macos")]
     {
-        macos::current_process_under_starter()
+        macos::current_process_starter_status()
     }
     #[cfg(not(target_os = "macos"))]
     {
-        false
+        (false, None)
     }
 }
 
-fn request_if_under_starter() -> (bool, bool) {
+fn request_if_under_starter() -> (bool, bool, Option<String>) {
     #[cfg(target_os = "macos")]
     {
         macos::request_if_under_starter()
     }
     #[cfg(not(target_os = "macos"))]
     {
-        (false, false)
+        (false, false, None)
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+/// Returns the starter install root when `executable` has the installed
+/// `<install_root>/<64-hex-sha256>/Dure.app/Contents/MacOS/Dure` layout.
+fn starter_install_root(executable: &std::path::Path) -> Option<&std::path::Path> {
+    let mut cursor = executable;
+    for expected in ["Dure", "MacOS", "Contents", "Dure.app"] {
+        if cursor.file_name().and_then(|name| name.to_str()) != Some(expected) {
+            return None;
+        }
+        cursor = cursor.parent()?;
+    }
+    let version = cursor.file_name()?.to_str()?;
+    let is_sha256 = version.len() == 64
+        && version
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !is_sha256 {
+        return None;
+    }
+    cursor.parent()
+}
+
+#[cfg(any(target_os = "macos", test))]
+/// Whether `canonical_candidate` matches the currently installed starter
+/// executable or an older `<sha256>/Dure.app/Contents/MacOS/Dure` copy in the
+/// same starter install folder (so agents started under a previous starter
+/// build still count as running under the starter).
+fn executable_matches_installed_starter(
+    canonical_candidate: &std::path::Path,
+    expected_canonical: &std::path::Path,
+) -> bool {
+    if canonical_candidate == expected_canonical {
+        return true;
+    }
+    let Some(expected_root) = starter_install_root(expected_canonical) else {
+        return false;
+    };
+    starter_install_root(canonical_candidate) == Some(expected_root)
 }
 
 #[cfg(target_os = "macos")]
@@ -198,17 +268,20 @@ mod macos {
         (code == KERN_SUCCESS && count == TASK_AUDIT_TOKEN_COUNT).then_some(token)
     }
 
-    pub(super) fn current_process_under_starter() -> bool {
+    pub(super) fn current_process_starter_status() -> (bool, Option<String>) {
         let LoadStarterOutcome::Ready(starter) = VerifiedStarter::load_installed() else {
-            return false;
+            return (false, None);
         };
         let Some(own) = own_audit_token() else {
-            return false;
+            return (false, None);
         };
         let Some(responsible) = caller::responsible_for(&own) else {
-            return false;
+            return (false, None);
         };
-        starter.trusts(&responsible)
+        if !starter.trusts(&responsible) {
+            return (false, None);
+        }
+        (true, starter.build_uuid())
     }
 
     fn send_local_network_probe_packet() -> bool {
@@ -219,11 +292,12 @@ mod macos {
         socket.send_to(&[0u8], "224.0.0.251:5353").is_ok()
     }
 
-    pub(super) fn request_if_under_starter() -> (bool, bool) {
-        if !current_process_under_starter() {
-            return (false, false);
+    pub(super) fn request_if_under_starter() -> (bool, bool, Option<String>) {
+        let (under_starter, starter_build) = current_process_starter_status();
+        if !under_starter {
+            return (false, false, None);
         }
-        (true, send_local_network_probe_packet())
+        (true, send_local_network_probe_packet(), starter_build)
     }
 
     pub(super) fn responsible_pid_lookup() -> Option<ResponsiblePidLookup> {
@@ -287,9 +361,9 @@ mod macos {
         if path == expected_canonical {
             return true;
         }
-        fs::canonicalize(path)
-            .ok()
-            .is_some_and(|canonical| canonical == expected_canonical)
+        fs::canonicalize(path).ok().is_some_and(|canonical| {
+            super::executable_matches_installed_starter(&canonical, expected_canonical)
+        })
     }
 
     pub(super) fn host_pid_under_starter(
@@ -393,6 +467,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn responses_include_starter_build_only_when_under_starter_with_uuid() {
+        let uuid = "11111111-2222-3333-4444-5555555555AA".to_string();
+        assert_eq!(
+            format_status_response(true, Some(uuid.clone())),
+            json!({ "schemaVersion": 1, "underStarter": true, "starterBuild": uuid })
+        );
+        assert_eq!(
+            format_status_response(true, None),
+            json!({ "schemaVersion": 1, "underStarter": true })
+        );
+        assert_eq!(
+            format_status_response(false, Some("11111111-2222-3333-4444-5555555555AA".into())),
+            json!({ "schemaVersion": 1, "underStarter": false })
+        );
+        assert_eq!(
+            format_request_response(
+                true,
+                true,
+                Some("11111111-2222-3333-4444-5555555555AA".into())
+            ),
+            json!({
+                "schemaVersion": 1,
+                "underStarter": true,
+                "sent": true,
+                "starterBuild": "11111111-2222-3333-4444-5555555555AA"
+            })
+        );
+        assert_eq!(
+            format_request_response(
+                false,
+                false,
+                Some("11111111-2222-3333-4444-5555555555AA".into())
+            ),
+            json!({ "schemaVersion": 1, "underStarter": false, "sent": false })
+        );
+    }
+
     #[tokio::test]
     async fn wire_connection_admits_status_before_authority_and_rejects_ssh_gateway() {
         use std::sync::Arc;
@@ -480,6 +592,53 @@ mod tests {
             rows[4].get(HOST_LAUNCH_MODE_FIELD),
             Some(&json!(LAUNCHD_STARTER_MODE))
         );
+    }
+
+    #[test]
+    fn installed_starter_match_counts_previous_sha256_versions_in_same_root() {
+        let root =
+            std::path::Path::new("/Users/tester/.local/share/hebbian-ide-cli/session-starter");
+        let old_sha = "a".repeat(64);
+        let current_sha = "b".repeat(64);
+        let current_exe = root.join(&current_sha).join("Dure.app/Contents/MacOS/Dure");
+        let old_exe = root.join(&old_sha).join("Dure.app/Contents/MacOS/Dure");
+
+        assert!(executable_matches_installed_starter(
+            &current_exe,
+            &current_exe
+        ));
+        assert!(executable_matches_installed_starter(&old_exe, &current_exe));
+
+        // Different install root, non-sha256 directory, uppercase hex, or wrong binary name are rejected.
+        let other_root_exe = std::path::Path::new("/tmp/session-starter")
+            .join(&old_sha)
+            .join("Dure.app/Contents/MacOS/Dure");
+        assert!(!executable_matches_installed_starter(
+            &other_root_exe,
+            &current_exe
+        ));
+        assert!(!executable_matches_installed_starter(
+            &root.join("current/Dure.app/Contents/MacOS/Dure"),
+            &current_exe
+        ));
+        assert!(!executable_matches_installed_starter(
+            &root
+                .join("A".repeat(64))
+                .join("Dure.app/Contents/MacOS/Dure"),
+            &current_exe
+        ));
+        assert!(!executable_matches_installed_starter(
+            &root.join(&old_sha).join("Dure.app/Contents/MacOS/Other"),
+            &current_exe
+        ));
+        assert!(!executable_matches_installed_starter(
+            &root.join(&old_sha).join("Other.app/Contents/MacOS/Dure"),
+            &current_exe
+        ));
+        // Arbitrary expected path outside the versioned layout matches only itself.
+        let plain = std::path::Path::new("/nonexistent/starter/Dure");
+        assert!(executable_matches_installed_starter(plain, plain));
+        assert!(!executable_matches_installed_starter(&old_exe, plain));
     }
 
     #[cfg(target_os = "macos")]

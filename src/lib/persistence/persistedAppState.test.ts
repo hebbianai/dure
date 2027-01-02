@@ -744,3 +744,24 @@ describe("Auto on upgrade", () => {
     expect(normalizePersistedState(persistedSlice(before)).defaultProviderUpgrade).toBeUndefined();
   });
 });
+
+describe("localNetworkNoticeStarterBuild normalization", () => {
+  it("preserves valid starter build UUIDs (normalized uppercase) and drops invalid values", () => {
+    const uuid = "11111111-2222-3333-4444-5555555555AA";
+    expect(
+      normalizePersistedState({
+        uiPrefs: {
+          localNetworkNoticeAnswered: true,
+          localNetworkNoticeStarterBuild: uuid.toLowerCase(),
+        },
+      }).uiPrefs.localNetworkNoticeStarterBuild,
+    ).toBe(uuid);
+    for (const invalid of ["", "not-a-uuid", 123, null, {}]) {
+      expect(
+        normalizePersistedState({
+          uiPrefs: { localNetworkNoticeStarterBuild: invalid },
+        }).uiPrefs.localNetworkNoticeStarterBuild,
+      ).toBeUndefined();
+    }
+  });
+});

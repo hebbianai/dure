@@ -56,6 +56,10 @@ export interface UiPrefs {
   /** Whether the one-time macOS Local Network notice has been answered
    *  ("Continue" or "Not now"), or triggered from Settings (#4060). */
   localNetworkNoticeAnswered?: boolean;
+  /** Build UUID of the session starter for which the person answered the macOS
+   *  Local Network notice (#4060). Absent for answers recorded before starter
+   *  build tracking, which count for the previous starter. */
+  localNetworkNoticeStarterBuild?: string;
   /** What the "agents still run an older Dure" card offered on each backend
    *  when the person answered "Not now". The card comes back once a backend
    *  offers a newer release. */
@@ -179,6 +183,7 @@ export const UI_PREFS_KEYS = [
   "onboardingDismissed",
   "firstStartHintsSeen",
   "localNetworkNoticeAnswered",
+  "localNetworkNoticeStarterBuild",
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
   "appUpdateBeta",

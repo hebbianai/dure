@@ -4,10 +4,13 @@
 // session-starter.yml runs this. A release never does.
 //
 //   sign-session-starter.mjs <output folder>
+//   sign-session-starter.mjs --rehearse [output folder]
 //
 // It leaves the signed app as session-starter.tar, and session-starter.json,
 // which says what the file is and which commit it was built from.
-// Environment: APPLE_SIGNING_IDENTITY and one notarization route.
+// `--rehearse` runs the same build, assembly, localization lint, Mach-O checks,
+// and app-role checks with an ad-hoc signature and no notarization or secrets.
+// Environment (signing mode): APPLE_SIGNING_IDENTITY and one notarization route.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -19,6 +22,7 @@ import { verifyMacosExecutables } from "./lib/macos-executable-signing.mjs";
 import {
 	macosVersionAtMost,
 	readAppMinimumSystemVersion,
+	readBuildUuid,
 	readMachoArchs,
 	readMachoMinos,
 	readMachoSdk,
@@ -42,7 +46,10 @@ function build() {
 		stdio: "inherit",
 		env: { ...env, MACOSX_DEPLOYMENT_TARGET: minSystemVersion, CARGO_PROFILE_RELEASE_STRIP: "symbols" },
 	});
-	return path.join(process.env.CARGO_TARGET_DIR || path.join(root, "hmux/target"), TARGET, "release/hmux-session-starter");
+	const targetRoot = process.env.CARGO_TARGET_DIR
+		? path.resolve(root, process.env.CARGO_TARGET_DIR)
+		: path.join(root, "hmux/target");
+	return path.join(targetRoot, TARGET, "release/hmux-session-starter");
 }
 
 /** Dure's icon without the pictures above 256 pixels, most of its 0.9 MB: a
@@ -56,14 +63,18 @@ function icon(target) {
 }
 
 function assemble(program, app) {
+	fs.rmSync(app, { recursive: true, force: true });
 	const contents = path.join(app, "Contents");
 	fs.mkdirSync(path.join(contents, "MacOS"), { recursive: true });
 	fs.copyFileSync(program, path.join(contents, "MacOS/Dure"));
-	fs.copyFileSync(path.join(source, "bundle/Info.plist"), path.join(contents, "Info.plist"));
+	const infoPlist = path.join(contents, "Info.plist");
+	fs.copyFileSync(path.join(source, "bundle/Info.plist"), infoPlist);
+	run("plutil", ["-lint", infoPlist]);
 	const resources = path.join(contents, "Resources");
-	fs.mkdirSync(resources);
+	fs.mkdirSync(resources, { recursive: true });
 	icon(path.join(resources, "icon.icns"));
 	const bundledResources = path.join(source, "bundle/Resources");
+	const locales = [];
 	if (fs.existsSync(bundledResources)) {
 		for (const entry of fs.readdirSync(bundledResources).sort()) {
 			if (!entry.endsWith(".lproj")) continue;
@@ -74,15 +85,21 @@ function assemble(program, app) {
 			const destStrings = path.join(destDir, "InfoPlist.strings");
 			fs.copyFileSync(srcStrings, destStrings);
 			run("plutil", ["-lint", destStrings]);
+			locales.push(entry);
 		}
 	}
+	if (locales.length !== 7) {
+		throw new Error(`session_starter_locales_unexpected: found ${locales.length} (${locales.join(", ")})`);
+	}
+	return locales;
 }
 
 /** Proves the signed executable's app role under Hardened Runtime with the real
- * Developer ID certificate: a stand-in `Dure.app` (normal release version, no
- * `LSUIElement`, hardened, zero entitlements) runs a same-identity library and
- * refuses an ad-hoc library via kernel Library Validation. */
-function verifyAppRole(program, identity) {
+ * Developer ID certificate (or in `--rehearse` mode with ad-hoc signing): a
+ * stand-in `Dure.app` (normal release version, no `LSUIElement`, zero
+ * entitlements) runs a trusted library and refuses an ad-hoc library under
+ * Hardened Runtime via kernel Library Validation. */
+function verifyAppRole(program, identity, { rehearse = false } = {}) {
 	const temp = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "dure-starter-app-role-"));
 	try {
 		const app = path.join(temp, "Dure.app");
@@ -142,10 +159,16 @@ void dure_app_run(void) {
 		// Library Validation is active even when SIP is disabled (as on
 		// GitHub-hosted macOS 15 runners, where `--options runtime` alone leaves
 		// CS_FORCED_LV unset).
-		// 1. Same Developer ID identity, hardened runtime + Library Validation,
-		// zero entitlements: must load and run.
-		run("codesign", ["--force", "--sign", identity, "--options", "runtime", "--timestamp", dylib]);
-		run("codesign", ["--force", "--sign", identity, "--options", "runtime,library", "--timestamp", app]);
+		// 1. Good case: same Developer ID identity under hardened runtime +
+		// Library Validation, or ad-hoc without hardened runtime in `--rehearse`
+		// (ad-hoc has no team).
+		if (rehearse) {
+			run("codesign", ["--force", "--sign", "-", dylib]);
+			run("codesign", ["--force", "--sign", "-", app]);
+		} else {
+			run("codesign", ["--force", "--sign", identity, "--options", "runtime", "--timestamp", dylib]);
+			run("codesign", ["--force", "--sign", identity, "--options", "runtime,library", "--timestamp", app]);
+		}
 		run("codesign", ["--verify", "--deep", "--strict", app]);
 		const okMarker = path.join(temp, "ok.txt");
 		const okRun = spawnSync(exe, [], {
@@ -159,9 +182,13 @@ void dure_app_run(void) {
 			);
 		}
 
-		// 2. Ad-hoc library inside the same Developer ID hardened app: must be refused by Library Validation.
+		// 2. Refusal case: ad-hoc library inside hardened app must be refused by Library Validation.
 		run("codesign", ["--force", "--sign", "-", dylib]);
-		run("codesign", ["--force", "--sign", identity, "--options", "runtime,library", "--timestamp", app]);
+		if (rehearse) {
+			run("codesign", ["--force", "--sign", "-", "--options", "runtime,library", app]);
+		} else {
+			run("codesign", ["--force", "--sign", identity, "--options", "runtime,library", "--timestamp", app]);
+		}
 		const dylibInfo = spawnSync("codesign", ["--display", "--verbose=2", dylib], { encoding: "utf8" });
 		if (!/Signature=adhoc/i.test(`${dylibInfo.stdout}\n${dylibInfo.stderr}`)) {
 			throw new Error("session_starter_app_role_adhoc_setup_failed: stub library is not ad-hoc signed");
@@ -226,9 +253,44 @@ function verify(app, identity) {
 	return { minos, sdk, archs };
 }
 
-function main(output) {
+function rehearse(outputArg) {
+	const ownsOutput = !outputArg;
+	const output = outputArg || fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "dure-starter-rehearse-"));
+	try {
+		fs.mkdirSync(output, { recursive: true });
+		const app = path.join(output, "Dure.app");
+		const locales = assemble(build(), app);
+		run("codesign", ["--force", "--sign", "-", "--options", "runtime", app]);
+		run("codesign", ["--verify", "--deep", "--strict", app]);
+		const program = path.join(app, "Contents/MacOS/Dure");
+		if (Object.keys(signedEntitlements(program)).length > 0) throw new Error("session_starter_claims_entitlements");
+		const minos = readMachoMinos(program);
+		const sdk = readMachoSdk(program);
+		if (!macosVersionAtMost(minos, minSystemVersion)) {
+			throw new Error(`session_starter_minos_too_new: built minos ${minos} exceeds app minimum ${minSystemVersion}`);
+		}
+		const archs = readMachoArchs(program);
+		if (archs.join(",") !== EXPECTED_ARCHS.join(",")) {
+			throw new Error(`session_starter_archs_unexpected: got [${archs.join(",")}], expected [${EXPECTED_ARCHS.join(",")}]`);
+		}
+		const uuid = readBuildUuid(program);
+		verifyAppRole(program, "-", { rehearse: true });
+		console.log(
+			`Rehearsed sign-session-starter.mjs (${uuid}): ${locales.length} InfoPlist.strings linted, minos ${minos}, sdk ${sdk}, archs ${archs.join(",")}, app role good-case ok and refusal confirmed (starter role requires Developer ID).`,
+		);
+	} finally {
+		if (ownsOutput) fs.rmSync(output, { recursive: true, force: true });
+	}
+}
+
+function main(args) {
+	if (args[0] === "--rehearse") {
+		rehearse(args[1]);
+		return;
+	}
+	const [output] = args;
 	const identity = process.env.APPLE_SIGNING_IDENTITY;
-	if (!output) throw new Error("usage: sign-session-starter.mjs <output folder>");
+	if (!output) throw new Error("usage: sign-session-starter.mjs [--rehearse] <output folder>");
 	if (!developerIdTeam(identity)) throw new Error("macos_distribution_developer_id_required");
 	fs.mkdirSync(output, { recursive: true });
 	const app = path.join(output, "Dure.app");
@@ -238,7 +300,7 @@ function main(output) {
 	const { minos, sdk } = verify(app, identity);
 	const archive = path.join(output, "session-starter.tar");
 	run("tar", ["--no-xattrs", "--no-mac-metadata", "-cf", archive, "-C", output, "Dure.app"]);
-	const uuid = /^UUID: ([\dA-F-]{36})/m.exec(run("dwarfdump", ["--uuid", path.join(app, "Contents/MacOS/Dure")]))?.[1];
+	const uuid = readBuildUuid(path.join(app, "Contents/MacOS/Dure"));
 	const receipt = {
 		sha256: createHash("sha256").update(fs.readFileSync(archive)).digest("hex"),
 		build: uuid,
@@ -249,7 +311,7 @@ function main(output) {
 }
 
 try {
-	main(process.argv[2]);
+	main(process.argv.slice(2));
 } catch (error) {
 	console.error(error instanceof Error ? error.message : String(error));
 	process.exitCode = 1;

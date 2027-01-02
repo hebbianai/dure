@@ -6,23 +6,22 @@
 //! with a `current` symlink pointing to the active one. Unchanged releases
 //! reuse the existing verified directory without unpacking again, while an
 //! intentional starter update installs beside older copies so running sessions
-//! keep theirs intact.
+//! keep theirs intact and removes older version folders once no live process
+//! runs from them.
 #![cfg(target_os = "macos")]
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Read};
-use std::net::UdpSocket;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use dure_code_signature::SecRequirement;
 use fs2::FileExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use tauri::{Runtime, WindowEvent};
 
 const RESOURCE_SUBPATH: &str = "resources/session-starter";
 const ARCHIVE_NAME: &str = "session-starter.tar";
@@ -35,46 +34,10 @@ const UNFINISHED_PREFIX: &str = ".next-";
 const CURRENT_STAGING_PREFIX: &str = ".current-";
 const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
-/// Opt-in environment variable matching `hmux-session-starter`'s TN3179
-/// `AssociatedBundleIdentifiers` trial (`"1"` enables both the plist key and
-/// app local-network outcome logging; `"observe"` logs the app outcome without
-/// setting the plist key). Off by default.
-const ASSOCIATED_BUNDLE_ENV: &str = "DURE_MACOS_STARTER_ASSOCIATED_BUNDLE";
-const LOCAL_NETWORK_PROBE_DEBOUNCE: Duration = Duration::from_millis(250);
-const LOCAL_NETWORK_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-
-struct ProbeGate {
-    in_flight: bool,
-    last: Option<Instant>,
-}
-
-impl ProbeGate {
-    const fn new() -> Self {
-        Self {
-            in_flight: false,
-            last: None,
-        }
-    }
-
-    fn try_begin(&mut self, now: Instant) -> bool {
-        if self.in_flight
-            || self.last.is_some_and(|previous| {
-                now.saturating_duration_since(previous) < LOCAL_NETWORK_PROBE_DEBOUNCE
-            })
-        {
-            return false;
-        }
-        self.in_flight = true;
-        self.last = Some(now);
-        true
-    }
-
-    fn finish(&mut self) {
-        self.in_flight = false;
-    }
-}
-
-static LOCAL_NETWORK_PROBE_GATE: Mutex<ProbeGate> = Mutex::new(ProbeGate::new());
+/// `PROC_UID_ONLY` from `<sys/proc_info.h>`.
+const PROC_UID_ONLY: u32 = 4;
+const PROCESS_CENSUS_SLACK: usize = 64;
+const PROCESS_CENSUS_ATTEMPTS: usize = 4;
 
 #[derive(Deserialize)]
 struct Receipt {
@@ -98,98 +61,6 @@ pub(crate) fn ensure_installed_for_channel(channel: &str, resource_dir: &Path) {
     }
 }
 
-/// Attaches the opt-in app local-network probe on window focus (`WindowEvent::Focused(true)`).
-/// Does nothing unless `DURE_MACOS_STARTER_ASSOCIATED_BUNDLE` is opted in.
-pub(crate) fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
-    if !local_network_probe_enabled() {
-        return builder;
-    }
-    builder.on_window_event(|_window, event| {
-        if matches!(event, WindowEvent::Focused(true)) {
-            schedule_local_network_probe("window_focus");
-        }
-    })
-}
-
-/// Runs the opt-in app local-network probe once at startup.
-pub(crate) fn probe_local_network_on_startup() {
-    if local_network_probe_enabled() {
-        schedule_local_network_probe("startup");
-    }
-}
-
-/// Runs the opt-in app local-network probe when the macOS app reopens.
-pub(crate) fn probe_local_network_on_reopen() {
-    if local_network_probe_enabled() {
-        schedule_local_network_probe("reopen");
-    }
-}
-
-fn local_network_probe_enabled() -> bool {
-    local_network_probe_enabled_from(std::env::var_os(ASSOCIATED_BUNDLE_ENV).as_deref())
-}
-
-fn local_network_probe_enabled_from(value: Option<&OsStr>) -> bool {
-    matches!(value.and_then(OsStr::to_str), Some("1" | "observe"))
-}
-
-fn schedule_local_network_probe(trigger: &'static str) {
-    struct ResetInFlight;
-    impl Drop for ResetInFlight {
-        fn drop(&mut self) {
-            LOCAL_NETWORK_PROBE_GATE
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .finish();
-        }
-    }
-    {
-        let mut gate = LOCAL_NETWORK_PROBE_GATE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if !gate.try_begin(Instant::now()) {
-            return;
-        }
-    }
-    let reset = ResetInFlight;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _reset = reset;
-        let outcome = send_local_network_probe_packet();
-        eprintln!("{}", format_local_network_probe_outcome(trigger, &outcome));
-    });
-}
-
-fn send_local_network_probe_packet() -> io::Result<()> {
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
-    let _ = socket.set_write_timeout(Some(LOCAL_NETWORK_PROBE_TIMEOUT));
-    socket.send_to(&[0u8], "224.0.0.251:5353")?;
-    Ok(())
-}
-
-fn format_local_network_probe_outcome(trigger: &str, result: &io::Result<()>) -> String {
-    match result {
-        Ok(()) => format!("[session-starter] app_local_network trigger={trigger} outcome=ok"),
-        Err(error) => {
-            let outcome = match error.raw_os_error() {
-                Some(libc::EHOSTUNREACH) => "host_unreachable",
-                Some(libc::ENETUNREACH) => "net_unreachable",
-                Some(libc::ENETDOWN) => "net_down",
-                Some(libc::EPERM | libc::EACCES) => "permission_denied",
-                Some(libc::EHOSTDOWN) => "host_down",
-                _ => "error",
-            };
-            match error.raw_os_error() {
-                Some(code) => format!(
-                    "[session-starter] app_local_network trigger={trigger} outcome={outcome} errno={code}"
-                ),
-                None => format!(
-                    "[session-starter] app_local_network trigger={trigger} outcome={outcome}"
-                ),
-            }
-        }
-    }
-}
-
 fn verify_released_starter(app_path: &Path) -> bool {
     let Ok(requirement) = dure_code_signature::released_starter!().parse::<SecRequirement>() else {
         return false;
@@ -201,6 +72,15 @@ fn ensure_installed(
     resource_dir: &Path,
     home: &Path,
     verify: &dyn Fn(&Path) -> bool,
+) -> io::Result<()> {
+    ensure_installed_with(resource_dir, home, verify, &live_starter_dirs)
+}
+
+fn ensure_installed_with(
+    resource_dir: &Path,
+    home: &Path,
+    verify: &dyn Fn(&Path) -> bool,
+    live_dirs: &dyn Fn(&Path) -> io::Result<HashSet<String>>,
 ) -> io::Result<()> {
     let source_dir = resource_dir.join(RESOURCE_SUBPATH);
     let archive_path = source_dir.join(ARCHIVE_NAME);
@@ -228,7 +108,9 @@ fn ensure_installed(
     let version_dir = install_root.join(&receipt.sha256);
     let installed_app = version_dir.join(STARTER_APP);
     if is_real_directory(&installed_app) && verify(&installed_app) {
-        return point_current_link(&install_root, &receipt.sha256);
+        point_current_link(&install_root, &receipt.sha256)?;
+        cleanup_unused_old_starters(&install_root, &receipt.sha256, live_dirs);
+        return Ok(());
     }
 
     cleanup_stale_staging(&install_root);
@@ -249,12 +131,141 @@ fn ensure_installed(
             remove_path(&version_dir)?;
         }
         fs::rename(&staging, &version_dir)?;
-        point_current_link(&install_root, &receipt.sha256)
+        point_current_link(&install_root, &receipt.sha256)?;
+        cleanup_unused_old_starters(&install_root, &receipt.sha256, live_dirs);
+        Ok(())
     })();
     if result.is_err() {
         let _ = remove_path(&staging);
     }
     result
+}
+
+/// Removes previous `<sha256>/` starter folders under `install_root` once no
+/// live process of this user is running from them. Must be called while holding
+/// `acquire_install_lock(install_root)`. Never touches `current` or
+/// `active_sha256`, and fails closed (keeps every old folder) if process
+/// enumeration fails.
+fn cleanup_unused_old_starters(
+    install_root: &Path,
+    active_sha256: &str,
+    live_dirs: &dyn Fn(&Path) -> io::Result<HashSet<String>>,
+) {
+    let current_target = fs::read_link(install_root.join(CURRENT_LINK)).ok();
+    let Ok(entries) = fs::read_dir(install_root) else {
+        return;
+    };
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let raw_name = entry.file_name();
+        let Some(name) = raw_name.to_str() else {
+            continue;
+        };
+        if name == CURRENT_LINK
+            || name == active_sha256
+            || current_target.as_deref() == Some(Path::new(name))
+            || !is_hex_len(name, 64, false)
+        {
+            continue;
+        }
+        let path = entry.path();
+        if is_real_directory(&path) {
+            candidates.push((name.to_string(), path));
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let Ok(in_use) = live_dirs(install_root) else {
+        return;
+    };
+    for (name, path) in candidates {
+        if !in_use.contains(&name) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Lists `<sha256>` directory names directly under `install_root` from which
+/// at least one live process owned by `geteuid()` is currently executing.
+/// Fails closed with `Err` if process enumeration cannot complete cleanly.
+fn live_starter_dirs(install_root: &Path) -> io::Result<HashSet<String>> {
+    let canonical_root = fs::canonicalize(install_root)?;
+    let pids = own_uid_pids()?;
+    let mut in_use = HashSet::new();
+    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    for pid in pids {
+        if pid <= 0 {
+            continue;
+        }
+        // SAFETY: `buf` is writable for `buf.len()` bytes; clearing errno
+        // before the call prevents reading stale state on failure.
+        let (written, err) = unsafe {
+            *libc::__error() = 0;
+            let written = libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32);
+            (written, *libc::__error())
+        };
+        if written <= 0 {
+            if matches!(err, libc::ESRCH | libc::ENOENT) {
+                continue;
+            }
+            return Err(io::Error::from_raw_os_error(err));
+        }
+        let Ok(len) = usize::try_from(written) else {
+            return Err(io::Error::other("proc_pidpath returned invalid length"));
+        };
+        if len > buf.len() {
+            return Err(io::Error::other("proc_pidpath exceeded buffer length"));
+        }
+        let exe_path = Path::new(OsStr::from_bytes(&buf[..len]));
+        let relative = exe_path
+            .strip_prefix(&canonical_root)
+            .or_else(|_| exe_path.strip_prefix(install_root));
+        if let Ok(rel) = relative {
+            if let Some(Component::Normal(first)) = rel.components().next() {
+                if let Some(name) = first.to_str() {
+                    if is_hex_len(name, 64, false) {
+                        in_use.insert(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(in_use)
+}
+
+fn own_uid_pids() -> io::Result<Vec<libc::pid_t>> {
+    // SAFETY: `geteuid` has no arguments and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    // SAFETY: null buffer queries the required byte size for `PROC_UID_ONLY`.
+    let estimate = unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, std::ptr::null_mut(), 0) };
+    let estimate = usize::try_from(estimate)
+        .ok()
+        .filter(|bytes| *bytes > 0)
+        .ok_or_else(io::Error::last_os_error)?;
+    let mut capacity =
+        (estimate / std::mem::size_of::<libc::pid_t>()).saturating_add(PROCESS_CENSUS_SLACK);
+    for _ in 0..PROCESS_CENSUS_ATTEMPTS {
+        let mut pids = vec![0 as libc::pid_t; capacity];
+        let byte_len = pids
+            .len()
+            .checked_mul(std::mem::size_of::<libc::pid_t>())
+            .and_then(|bytes| libc::c_int::try_from(bytes).ok())
+            .ok_or_else(|| io::Error::other("process census size overflow"))?;
+        // SAFETY: `pids` is writable for `byte_len` bytes.
+        let bytes =
+            unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, pids.as_mut_ptr().cast(), byte_len) };
+        let written = usize::try_from(bytes)
+            .ok()
+            .filter(|bytes| *bytes > 0)
+            .ok_or_else(io::Error::last_os_error)?;
+        if written < byte_len as usize {
+            pids.truncate(written / std::mem::size_of::<libc::pid_t>());
+            return Ok(pids);
+        }
+        capacity = capacity.saturating_mul(2);
+    }
+    Err(io::Error::other("process census did not stabilize"))
 }
 
 fn read_receipt(path: &Path) -> io::Result<Receipt> {
@@ -523,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn installs_once_reuses_valid_copy_and_keeps_older_version_on_update() {
+    fn installs_once_reuses_valid_copy_and_removes_unused_old_version_on_update() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let resources_v1 = root.path().join("res-v1");
@@ -539,7 +550,8 @@ mod tests {
 
         ensure_installed(&resources_v1, &home, &verify_ok).unwrap();
         let install_root = home.join(INSTALL_SUBPATH);
-        let v1_app = install_root.join(&sha_v1).join(STARTER_APP);
+        let v1_dir = install_root.join(&sha_v1);
+        let v1_app = v1_dir.join(STARTER_APP);
         assert_eq!(
             fs::read(v1_app.join("Contents/MacOS/Dure")).unwrap(),
             b"starter-v1"
@@ -562,7 +574,8 @@ mod tests {
         ensure_installed(&resources_v1, &home, &verify_ok).unwrap();
         assert!(v1_app.join("marker").exists());
 
-        // An updated starter installs beside v1 and switches `current`, leaving v1 intact.
+        // An updated starter installs beside v1, switches `current`, and removes
+        // v1 when nothing is running from it.
         let resources_v2 = root.path().join("res-v2");
         let tar_v2 = build_tar_bytes(
             &[
@@ -577,7 +590,7 @@ mod tests {
             fs::read_link(install_root.join(CURRENT_LINK)).unwrap(),
             Path::new(&sha_v2)
         );
-        assert!(v1_app.join("marker").exists());
+        assert!(!v1_dir.exists());
         assert_eq!(
             fs::read(
                 install_root
@@ -587,6 +600,113 @@ mod tests {
             .unwrap(),
             b"starter-v2"
         );
+    }
+
+    #[test]
+    fn keeps_old_starter_while_a_process_runs_from_it_and_cleans_up_once_ended() {
+        use std::process::{Child, Command, Stdio};
+
+        struct KillOnDrop(Option<Child>);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.0.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let resources_v1 = root.path().join("res-v1");
+        let sleep_bytes = fs::read("/bin/sleep").unwrap();
+        let tar_v1 = build_tar_bytes(
+            &[
+                ("Dure.app/Contents/MacOS/Dure", &sleep_bytes, 0o755),
+                ("Dure.app/Contents/Info.plist", b"<plist/>", 0o644),
+            ],
+            None,
+        );
+        let sha_v1 = seed_resources(&resources_v1, &tar_v1);
+        let verify_ok = |app: &Path| app.join("Contents/MacOS/Dure").is_file();
+
+        ensure_installed(&resources_v1, &home, &verify_ok).unwrap();
+        let install_root = home.join(INSTALL_SUBPATH);
+        let v1_dir = install_root.join(&sha_v1);
+        let v1_exe = v1_dir.join("Dure.app/Contents/MacOS/Dure");
+
+        // Start a real process from v1 so macOS proc_pidpath sees it active.
+        let mut child = KillOnDrop(Some(
+            Command::new(&v1_exe)
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ));
+
+        let resources_v2 = root.path().join("res-v2");
+        let tar_v2 = build_tar_bytes(
+            &[
+                ("Dure.app/Contents/MacOS/Dure", b"starter-v2", 0o755),
+                ("Dure.app/Contents/Info.plist", b"<plist/>", 0o644),
+            ],
+            None,
+        );
+        let sha_v2 = seed_resources(&resources_v2, &tar_v2);
+        ensure_installed(&resources_v2, &home, &verify_ok).unwrap();
+        assert_eq!(
+            fs::read_link(install_root.join(CURRENT_LINK)).unwrap(),
+            Path::new(&sha_v2)
+        );
+        assert!(
+            v1_dir.exists(),
+            "active old starter folder must stay intact"
+        );
+
+        // Fail-closed: if process enumeration fails, old folders are kept.
+        let stray_old_sha = "f".repeat(64);
+        let stray_dir = install_root.join(&stray_old_sha);
+        fs::create_dir_all(&stray_dir).unwrap();
+        ensure_installed_with(&resources_v2, &home, &verify_ok, &|_| {
+            Err(io::Error::other("census unavailable"))
+        })
+        .unwrap();
+        assert!(stray_dir.exists(), "old folder must stay when census fails");
+        assert!(install_root.join(CURRENT_LINK).exists());
+        assert!(install_root.join(&sha_v2).exists());
+
+        // End the process running from v1; on the next startup check (fast
+        // path), both v1 and the unused stray folder are removed while current,
+        // v2, non-hex folders (`.plists`), and symlinked entries stay untouched.
+        let outside = root.path().join("outside-target");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep"), b"safe").unwrap();
+        let symlink_hex = install_root.join("e".repeat(64));
+        symlink(&outside, &symlink_hex).unwrap();
+        let plists_dir = install_root.join(".plists");
+        fs::create_dir_all(&plists_dir).unwrap();
+        if let Some(mut c) = child.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        ensure_installed(&resources_v2, &home, &verify_ok).unwrap();
+        assert!(
+            !v1_dir.exists(),
+            "ended old starter folder should be removed"
+        );
+        assert!(!stray_dir.exists(), "unused old folder should be removed");
+        assert!(
+            symlink_hex.symlink_metadata().is_ok() && outside.join("keep").exists(),
+            "symlinked hex entry and its target must never be removed"
+        );
+        assert!(plists_dir.is_dir(), ".plists directory must stay intact");
+        assert_eq!(
+            fs::read_link(install_root.join(CURRENT_LINK)).unwrap(),
+            Path::new(&sha_v2)
+        );
+        assert!(install_root.join(&sha_v2).join(STARTER_APP).is_dir());
     }
 
     #[test]
@@ -636,54 +756,5 @@ mod tests {
             .join(STARTER_APP);
         assert!(installed.join("Contents/MacOS/Dure").is_file());
         assert!(verify_released_starter(&installed));
-    }
-
-    #[test]
-    fn app_local_network_probe_is_opt_in_and_formats_only_outcome() {
-        assert!(!local_network_probe_enabled_from(None));
-        assert!(!local_network_probe_enabled_from(Some(OsStr::new(""))));
-        assert!(!local_network_probe_enabled_from(Some(OsStr::new("0"))));
-        assert!(!local_network_probe_enabled_from(Some(OsStr::new("true"))));
-        assert!(local_network_probe_enabled_from(Some(OsStr::new("1"))));
-        assert!(local_network_probe_enabled_from(Some(OsStr::new(
-            "observe"
-        ))));
-
-        assert_eq!(
-            format_local_network_probe_outcome("startup", &Ok(())),
-            "[session-starter] app_local_network trigger=startup outcome=ok"
-        );
-        assert_eq!(
-            format_local_network_probe_outcome(
-                "window_focus",
-                &Err(io::Error::from_raw_os_error(libc::EHOSTUNREACH))
-            ),
-            format!(
-                "[session-starter] app_local_network trigger=window_focus outcome=host_unreachable errno={}",
-                libc::EHOSTUNREACH
-            )
-        );
-        assert_eq!(
-            format_local_network_probe_outcome(
-                "reopen",
-                &Err(io::Error::from_raw_os_error(libc::ENETUNREACH))
-            ),
-            format!(
-                "[session-starter] app_local_network trigger=reopen outcome=net_unreachable errno={}",
-                libc::ENETUNREACH
-            )
-        );
-        assert_eq!(
-            format_local_network_probe_outcome("startup", &Err(io::Error::other("secret detail"))),
-            "[session-starter] app_local_network trigger=startup outcome=error"
-        );
-
-        let mut gate = ProbeGate::new();
-        let start = Instant::now();
-        assert!(gate.try_begin(start));
-        assert!(!gate.try_begin(start + LOCAL_NETWORK_PROBE_DEBOUNCE));
-        gate.finish();
-        assert!(!gate.try_begin(start + Duration::from_millis(100)));
-        assert!(gate.try_begin(start + LOCAL_NETWORK_PROBE_DEBOUNCE));
     }
 }

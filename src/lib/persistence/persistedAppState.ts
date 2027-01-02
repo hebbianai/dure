@@ -36,6 +36,7 @@ import {
   type TerminalPrefs,
 } from "@/lib/terminal/terminalPrefs";
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
+import { normalizeStarterBuildUuid } from "@/lib/settings/localNetworkNotice";
 import { seenFirstStartHints } from "@/lib/onboarding/firstStartHistory";
 import {
   RAIL_VIEWS_EXPLICIT_VERSION,
@@ -282,6 +283,11 @@ function normalizeCanonicalPersistedState(
   if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
   else delete uiPrefs.agentUpdateNotNow;
   if (typeof uiPrefs.localNetworkNoticeAnswered !== "boolean") delete uiPrefs.localNetworkNoticeAnswered;
+  const starterBuild = normalizeStarterBuildUuid(
+    uiPrefs.localNetworkNoticeStarterBuild,
+  );
+  if (starterBuild) uiPrefs.localNetworkNoticeStarterBuild = starterBuild;
+  else delete uiPrefs.localNetworkNoticeStarterBuild;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
   if (typeof uiPrefs.appUpdateBeta !== "boolean") delete uiPrefs.appUpdateBeta;
   const reminder = normalizeAppUpdateReminder(uiPrefs.appUpdateReminder);

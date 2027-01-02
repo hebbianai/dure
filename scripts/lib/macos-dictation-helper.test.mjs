@@ -61,6 +61,16 @@ test("an app that opens a checkout's helper is refused", () => {
 	expect(() => verify()).toThrow("dure opens the helper of a checkout");
 });
 
+test("a shared-executable app library that opens a checkout's helper is refused", () => {
+	const lib = path.join(app, "Contents/Frameworks/libdure_app.dylib");
+	fs.mkdirSync(path.dirname(lib), { recursive: true });
+	const header = Buffer.alloc(32);
+	header.writeUInt32LE(0xfeedfacf, 0);
+	header.writeUInt32LE(6, 12); // MH_DYLIB
+	fs.writeFileSync(lib, Buffer.concat([header, Buffer.from('identifier "io.hebbian.ade.dev.dictation"')]));
+	expect(() => verify()).toThrow("Contents/Frameworks/libdure_app.dylib opens the helper of a checkout");
+});
+
 test("an app without the helper is refused", () => {
 	fs.rmSync(path.join(app, HELPER));
 	expect(() => verify()).toThrow("macos_dictation_helper_missing");

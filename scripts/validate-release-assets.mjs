@@ -8,7 +8,11 @@ import {
   verifyReleaseEntitlements,
 } from "./lib/macos-distribution-verification.mjs";
 import { buildsDictationHelper, verifyDictationHelper } from "./lib/macos-dictation-helper.mjs";
-import { carriesSessionStarter, verifySessionStarter } from "./lib/macos-session-starter.mjs";
+import {
+  carriesSessionStarter,
+  carriesSharedExecutable,
+  verifySessionStarter,
+} from "./lib/macos-session-starter.mjs";
 import { readEntitlements } from "./lib/macos-provisioning.mjs";
 
 const usage =
@@ -44,6 +48,7 @@ try {
   verifyDictationHelper(assets.app, { expected: buildsDictationHelper(process.cwd()) });
   verifySessionStarter(assets.app, {
     expected: carriesSessionStarter(process.cwd()),
+    sharedExecutable: carriesSharedExecutable(process.cwd()),
     sourceRoot: process.cwd(),
     identity: process.env.APPLE_SIGNING_IDENTITY,
   });
