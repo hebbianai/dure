@@ -966,11 +966,11 @@ fn word_answered_question_cannot_be_stripped_by_deleting_or_reopening_the_questi
     );
     assert_eq!(
         world.resolve(&world.as_agent(&world.worker), &quote_reopen),
-        Err(Refusal::InvalidQuote("question_changed".into()))
+        Err(Refusal::InvalidQuote("not_answered".into()))
     );
     assert_eq!(
         world.quote(&world.as_agent(&world.lead), a_reopen),
-        Err(Refusal::InvalidQuote("question_changed".into()))
+        Err(Refusal::InvalidQuote("not_answered".into()))
     );
 }
 

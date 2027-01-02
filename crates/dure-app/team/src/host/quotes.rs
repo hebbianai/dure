@@ -235,7 +235,7 @@ impl Host<'_> {
             return Err(Refusal::Unsupported);
         }
         if ask.state != AskState::Answered || ask.settled_by != Some(message.seq) {
-            return Err(refused("question_changed"));
+            return Err(refused("not_answered"));
         }
         Ok(AnswerContext::Question(Box::new(QuotedQuestion {
             body: asked.body,

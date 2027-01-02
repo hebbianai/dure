@@ -67,7 +67,7 @@ export async function callQuoteResolveMcpTool(
       (backendId !== undefined && (!backendId || backendId.length > 64))
     ) {
       throw Object.assign(new Error("Pass a valid quote ID beginning with quo- (and optional backend profile ID)."), {
-        code: "quote_id_invalid",
+        code: "invalid_request",
       });
     }
     const profile = dependencies.quoteProfile

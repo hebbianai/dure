@@ -538,7 +538,7 @@ describe("quote_resolve MCP tool", () => {
       { quoteProfile: async () => LOCAL_BACKEND.profile, quoteRequest },
     );
     expect(invalid.isError).toBe(true);
-    expect(invalid.structuredContent.error.code).toBe("quote_id_invalid");
+    expect(invalid.structuredContent.error.code).toBe("invalid_request");
 
     const extraKey = await handleMcpRequest(
       {
@@ -550,7 +550,7 @@ describe("quote_resolve MCP tool", () => {
       { quoteProfile: async () => LOCAL_BACKEND.profile, quoteRequest },
     );
     expect(extraKey.isError).toBe(true);
-    expect(extraKey.structuredContent.error.code).toBe("quote_id_invalid");
+    expect(extraKey.structuredContent.error.code).toBe("invalid_request");
 
     const remoteProfile = vi.fn(async (backendId) => {
       expect(backendId).toBe("build");
