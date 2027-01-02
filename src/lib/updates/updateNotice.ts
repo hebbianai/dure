@@ -13,6 +13,8 @@ interface UpdateNoticeAction {
 interface AppRelease {
 	version: string;
 	installed: boolean;
+	/** Nothing is left to download: the press restarts Dure, as the card says. */
+	restarts: boolean;
 }
 
 export function appReleaseMessageKey(release: AppRelease) {
