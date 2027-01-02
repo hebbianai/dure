@@ -8,9 +8,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FocusCtxSnapshot } from "@/lib/scm/focusCtxBroadcast";
 import { t } from "@/lib/i18n";
+import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
 
 const mocks = vi.hoisted(() => ({
   gitAvailability: vi.fn(),
+  gitPushWarning: vi.fn(),
   gitExec: vi.fn(),
   gitInfo: vi.fn(),
   gitLog: vi.fn(),
@@ -23,6 +25,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/ipc/git", async (original) => ({
   ...(await original<object>()),
   gitAvailability: mocks.gitAvailability,
+  gitPushWarning: mocks.gitPushWarning,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(), message: vi.fn() }));
 vi.mock("@/lib/scm/history/git", () => ({
@@ -109,6 +112,7 @@ async function openCommitMenu() {
 
 beforeEach(() => {
   mocks.gitAvailability.mockReset().mockResolvedValue({ status: "available" });
+  mocks.gitPushWarning.mockReset().mockResolvedValue(null);
   mocks.gitExec.mockReset();
   mocks.gitInfo.mockReset();
   mocks.gitLog.mockReset();
@@ -124,6 +128,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  dismissShownToasts();
   useStore.setState({ focusCtx: null, projects: [] });
 });
 
@@ -500,4 +505,122 @@ describe("Show Git Output (#1086, #1105)", () => {
 
     expect(await showGitOutputItems()).toEqual([null, null]);
   });
+});
+
+describe("before publishing a commit", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+    return { promise, resolve, reject };
+  }
+
+  async function openForcePush() {
+    openMenu(repoOverflow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.pullPush") }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.forcePush.menu") }));
+  }
+
+  it.each(["cancel", "warning", "clean", "failed"])("opens one force dialog before the check finishes (%s)", async (outcome) => {
+    const check = deferred<unknown>();
+    mocks.gitPushWarning.mockReturnValueOnce(check.promise);
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+    await openForcePush();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("--force-with-lease");
+    expect(dialog.textContent).toContain(t("scm.push.checking"));
+    const force = t("scm.actions.forcePush.title");
+    expect(screen.getByRole("button", { name: force })).toHaveProperty("disabled", true);
+    expect(mocks.gitPushWarning).toHaveBeenCalledTimes(1);
+    if (outcome === "cancel") {
+      fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    await act(async () => {
+      if (outcome === "failed") check.reject(new Error("unavailable"));
+      else check.resolve(outcome === "clean" ? null : { visibility: "public", count: 1, commits: ["c".repeat(40)] });
+    });
+    expect(mocks.gitPushWarning).toHaveBeenCalledTimes(1);
+    expect(mocks.gitExec.mock.calls.some(([, args]) => args.includes("push"))).toBe(false);
+    if (outcome === "cancel") {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      return;
+    }
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(dialog.textContent).not.toContain(t("scm.push.checking"));
+    if (outcome === "warning") expect(dialog.textContent).toContain("cccccccc");
+    const name = outcome === "warning" ? t("scm.push.forceAnyway") : force;
+    expect(screen.getByRole("button", { name })).toHaveProperty("disabled", false);
+    fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+  });
+
+  it("reports the menu push while it checks and while Git sends commits", async () => {
+    const check = deferred<null>();
+    const sent = deferred<Reply>();
+    mocks.gitPushWarning.mockReturnValueOnce(check.promise);
+    mocks.gitExec.mockImplementation(async (_, args) => args.includes("push")
+      ? sent.promise : { code: 0, stdout: "/repo", stderr: "" });
+    render(<SourceControlPane ctxOverride={focus} />);
+    await screen.findByText("변경 내용");
+    openMenu(repoOverflow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.push") }));
+    const messages = () => shownToasts().map((toast) => toast.text);
+    expect(messages()).toContain(t("scm.push.checking"));
+    await act(async () => check.resolve(null));
+    expect(messages()).not.toContain(t("scm.push.checking"));
+    expect(messages()).toContain(t("scm.push.sending"));
+    await act(async () => sent.resolve({ code: 0, stdout: "", stderr: "" }));
+    expect(messages()).not.toContain(t("scm.push.sending"));
+    expect(messages()).toContain(t("scm.actions.done", { action: t("scm.actions.push") }));
+  });
+
+  for (const source of ["card", "graph", "menu", "force"]) {
+    it.each(["cancel", "push"])(`checks again or cancels from ${source} on %s`, async (choice) => {
+      const first = "a".repeat(40);
+      const added = "b".repeat(40);
+      mocks.gitInfo.mockResolvedValue({ branch: "main", ahead: 1, behind: 0, files: [] });
+      mocks.gitPushWarning
+        .mockResolvedValueOnce({ visibility: "public", count: 1, commits: [first] })
+        .mockResolvedValue({ visibility: "public", count: 2, commits: [added, first] });
+      render(<SourceControlPane ctxOverride={focus} />);
+      const card = await cardSyncButton();
+      const calls = (verb: string) => mocks.gitExec.mock.calls.filter(([, args]) => args.includes(verb));
+      const sync = source === "card" || source === "graph";
+      if (sync) {
+        fireEvent.click(source === "card" ? card : screen.getByRole("button", { name: "변경 내용 동기화" }));
+      } else {
+        if (source === "force") {
+          await openForcePush();
+        } else {
+          openMenu(repoOverflow());
+          fireEvent.click(await screen.findByRole("menuitem", { name: t("scm.actions.push") }));
+        }
+      }
+      const dialog = await screen.findByRole("dialog");
+      expect(mocks.gitPushWarning).toHaveBeenCalledWith("/repo", sync ? "sync" : source === "force" ? "forcePush" : "push", null);
+      expect(shownToasts().map((toast) => toast.text)).not.toContain(t("scm.push.checking"));
+      expect(dialog.textContent).toContain("aaaaaaa");
+      expect(dialog.textContent).not.toContain(first);
+      if (source === "force") expect(dialog.textContent).toContain("--force-with-lease");
+      expect(calls("pull")).toHaveLength(sync ? 1 : 0);
+      expect(calls("push")).toHaveLength(0);
+      const accept = () => fireEvent.click(screen.getByRole("button", { name: t(source === "force" ? "scm.push.forceAnyway" : "scm.push.anyway") }));
+      if (choice === "push") {
+        accept();
+        await waitFor(() => expect(screen.getByRole("dialog").textContent).toContain("bbbbbbb"));
+        expect(calls("push")).toHaveLength(0);
+        accept();
+        await waitFor(() => expect(calls("push")).toHaveLength(1));
+        expect(calls("push")[0][1].includes("--force-with-lease")).toBe(source === "force");
+        expect(mocks.gitPushWarning).toHaveBeenCalledTimes(3);
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(calls("push")).toHaveLength(0);
+        expect(mocks.gitPushWarning).toHaveBeenCalledTimes(1);
+      }
+      expect(calls("pull")).toHaveLength(sync ? 1 : 0);
+    });
+  }
 });

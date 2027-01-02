@@ -115,7 +115,7 @@ impl Budget {
         self.deadline
     }
 
-    pub(crate) fn output_limit(self) -> usize {
+    pub fn output_limit(self) -> usize {
         self.output_limit
     }
 }
@@ -194,7 +194,7 @@ impl std::error::Error for ReadFailure {}
 
 /// What a non-zero exit means for one argv.
 ///
-/// Only `diff --no-index` needs the second value, and it is chosen by name
+/// `diff --no-index` and push porcelain need the second value, and it is chosen by name
 /// rather than inferred: relaxing the rule for every shape would turn a failed
 /// read into an empty patch, which draws as a file that did not change.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -238,6 +238,7 @@ impl GitReader {
             NO_FSMONITOR_HOOK,
             &["rev-parse", "--show-toplevel"],
             Exits::Strict,
+            None,
         ) {
             Ok(output) => output,
             Err(failure) if failure.is_fatal() => return Err(ReadFailure::NotVersioned),
@@ -293,7 +294,7 @@ impl GitReader {
         } else {
             NO_FSMONITOR_HOOK
         };
-        self.spawn(fsmonitor, arguments, exits)
+        self.spawn(fsmonitor, arguments, exits, None)
     }
 
     /// `core.fsmonitor` as a boolean `true` names git's own daemon; any other
@@ -307,10 +308,22 @@ impl GitReader {
                     &[],
                     &["config", "--type=bool", "--get", "core.fsmonitor"],
                     Exits::Strict,
+                    None,
                 ),
                 Ok(value) if value.trim() == "true"
             )
         })
+    }
+
+    /// The dry run reports every ref even if a different ref was refused.
+    /// All other commands must succeed. Never copy stderr into a push review.
+    pub(crate) fn push_read(&self, args: &[&str], input: Option<&str>) -> Option<String> {
+        let exits = if args.contains(&"--dry-run") {
+            Exits::DifferencesAreAnswers
+        } else {
+            Exits::Strict
+        };
+        self.spawn(NO_FSMONITOR_HOOK, args, exits, input).ok()
     }
 
     fn spawn(
@@ -318,6 +331,7 @@ impl GitReader {
         settings: &[&str],
         arguments: &[&str],
         exits: Exits,
+        input: Option<&str>,
     ) -> Result<String, ReadFailure> {
         let remaining = self
             .budget
@@ -343,6 +357,17 @@ impl GitReader {
         }
         for (name, value) in FORCED_ENVIRONMENT {
             command.env(name, value);
+        }
+        if let Some(input) = input {
+            command.input(input.as_bytes());
+        }
+        // A push review probes local tips before deciding whether to fetch.
+        // Otherwise a partial clone can fetch each missing tip in cat-file.
+        if arguments.first() == Some(&"cat-file") {
+            command.env("GIT_NO_LAZY_FETCH", "1");
+        }
+        if arguments.contains(&"--dry-run") || arguments == ["remote", "-v"] {
+            command.env("LC_ALL", "C");
         }
         if let Some(index_file) = &self.index_file {
             command.env("GIT_INDEX_FILE", index_file);

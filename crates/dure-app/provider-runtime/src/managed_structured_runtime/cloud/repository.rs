@@ -75,14 +75,7 @@ pub(crate) async fn named(
     // Share the deadline so looking up an account can't double the launch delay.
     let budget = budget();
     let path = format!("repos/{name}");
-    let arguments = [
-        "api",
-        "--hostname",
-        "github.com",
-        &path,
-        "--jq",
-        "[.visibility, .permissions.push] | @tsv",
-    ];
+    let arguments = dure_source_control::forge::repository_arguments(&path);
     let answer = forge
         .run_async(directory, &arguments, budget, tokio::time::sleep)
         .await

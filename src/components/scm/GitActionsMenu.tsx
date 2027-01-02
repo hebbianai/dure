@@ -7,9 +7,9 @@ import type { ReactNode } from "react";
 import { confirm as confirmDialog, message as messageDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
-import { gitFailure, runGitVerb, type GitVerb } from "@/lib/scm/desktopGit";
+import { gitFailure, runGitVerb, type GitVerb, type PushReview } from "@/lib/scm/desktopGit";
 import { sshFailureText } from "@/lib/ssh/sshHostRefusal";
-import { showToast } from "@/lib/toast";
+import { dismissToast, showToast } from "@/lib/toast";
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -27,12 +27,14 @@ import {
  *  호출 쪽이 항목을 만들어 넣고, 이 파일은 여전히 project만 안다. */
 export function GitActionsMenu({
   project,
+  review,
   onDone,
   onShowGitOutput,
   align = "end",
   children,
 }: {
   project: Project;
+  review: PushReview;
   onDone?: () => void;
   /** Opens this repository's Git panel. The item is offered only when the
    *  host surface can open one. */
@@ -41,12 +43,22 @@ export function GitActionsMenu({
   children?: ReactNode;
 }) {
   const run = async (verb: GitVerb, label: string) => {
+    let toast: number | undefined;
+    const progress: PushReview["progress"] = (phase) => {
+      if (toast !== undefined) dismissToast(toast);
+      toast = phase ? showToast(t(phase === "checking" ? "scm.push.checking" : "scm.push.sending"), 60_000) : undefined;
+    };
+    const feedback = verb === "push" ? { ...review, progress } : review;
     try {
       // git의 실패는 결과로 오지만, IPC 자체가 거부되면 reject다 — 둘 다
       // 다이얼로그로 모아 무음 실패 경로를 남기지 않는다.
-      const e = await runGitVerb(project, verb).then(gitFailure, sshFailureText);
-      if (e) {
-        await messageDialog(t("scm.actions.failed", { action: label, error: e }), {
+      const error = await runGitVerb(project, verb, feedback).finally(() => progress(null)).then(
+        (result) => result ? gitFailure(result) : undefined,
+        sshFailureText,
+      );
+      if (error === undefined) return;
+      if (error) {
+        await messageDialog(t("scm.actions.failed", { action: label, error }), {
           title: t("Git"),
           kind: "error",
         });
@@ -95,13 +107,7 @@ export function GitActionsMenu({
             <span className="text-xs">{t("scm.actions.pullRebase")}</span>
           </DropdownMenuItem>
           <DropdownMenuItem
-            onClick={() =>
-              void runGuarded(
-                "forcePush",
-                t("scm.actions.forcePush.title"),
-                t("scm.actions.forcePush.confirm"),
-              )
-            }
+            onClick={() => void run("forcePush", t("scm.actions.forcePush.title"))}
           >
             <span className="text-xs">{t("scm.actions.forcePush.menu")}</span>
           </DropdownMenuItem>

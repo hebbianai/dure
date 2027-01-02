@@ -12,7 +12,8 @@
 // and no reset, merge, rebase or force (see lib/ipc/diffReview.ts).
 
 import { t } from "@/lib/i18n";
-import type { ExecResult } from "@/lib/ipc";
+import { gitPushWarning, type ExecResult, type PushMode, type PushWarning } from "@/lib/ipc";
+import { useStore } from "@/store";
 import { errorMessage } from "@/lib/payloadGuards";
 import {
 	GitHostDisconnected,
@@ -45,10 +46,58 @@ const UNDO_TARGET = VERB_ARGS.undoLastCommit[2];
 
 export type GitVerb = keyof typeof VERB_ARGS;
 
+export interface PushReview {
+	ask(warning: PushWarning | null | Promise<PushWarning | null>, force: boolean, changed: boolean): Promise<boolean>;
+	progress?(phase: "checking" | "sending" | null): void;
+	published(warning: PushWarning): void;
+}
+
+/** The answer lives only for this invocation. Compare full IDs, including
+ * those beyond the three abbreviations the dialog has room for. */
+async function push(
+	project: Project,
+	mode: PushMode,
+	args: readonly string[],
+	review?: PushReview,
+): Promise<ExecResult | null> {
+	const host = project.kind === "ssh"
+		? useStore.getState().sshHosts.find((item) => item.id === project.sshHostId)
+		: null;
+	if (host === undefined) throw new Error(t("common.sshHostNotFound"));
+	const force = mode === "forcePush";
+	const inspect = () => {
+		review?.progress?.("checking");
+		return gitPushWarning(project.path, mode, host);
+	};
+	// Force push already needs confirmation. Open it while the first check
+	// runs, and use that same result when comparing what the person saw.
+	let warning = force ? inspect().catch(() => null) : await inspect();
+	let changed = false;
+	while (warning && (warning instanceof Promise || warning.visibility !== "internal")) {
+		review?.progress?.(null);
+		if (!review || !(await review.ask(warning, force, changed))) return null;
+		const shown = await warning;
+		const current = await inspect();
+		warning = current;
+		if (shown && current && shown.visibility === current.visibility &&
+			shown.commits.length === current.commits.length &&
+			shown.commits.every((id, index) => id === current.commits[index])) break;
+		changed = true;
+	}
+	review?.progress?.("sending");
+	const result = await gitExec(project, [...args]);
+	if (result.code === 0 && warning?.visibility === "internal") review?.published(warning);
+	return result;
+}
+
+export function runGitVerb(project: Project, verb: Exclude<GitVerb, PushMode>): Promise<ExecResult>;
+export function runGitVerb(project: Project, verb: GitVerb, review: PushReview): Promise<ExecResult | null>;
 export function runGitVerb(
 	project: Project,
 	verb: GitVerb,
-): Promise<ExecResult> {
+	review?: PushReview,
+): Promise<ExecResult | null> {
+	if (verb === "push" || verb === "forcePush") return push(project, verb, VERB_ARGS[verb], review);
 	return gitExec(project, [...VERB_ARGS[verb]]);
 }
 
@@ -153,6 +202,7 @@ export async function commitChanges(
 }
 
 interface SyncStep {
+	push?: boolean;
 	args: readonly string[];
 	/** The sentence for a failure this step can name, from git's exit status
 	 *  or machine-readable output, never from its wording. */
@@ -171,6 +221,7 @@ const SYNC_STEPS: readonly SyncStep[] = [
 	},
 	{
 		// --porcelain reports each ref's outcome in a fixed, untranslated form.
+		push: true,
 		args: ["-c", "advice.pushUpdateRejected=false", "push", "--porcelain"],
 		explain: async (_project, result) =>
 			refusedForMissingCommits(result.stdout) ? "scm.sync.remoteAhead" : null,
@@ -182,11 +233,15 @@ const SYNC_STEPS: readonly SyncStep[] = [
  *  follows from the pull); every failed step's words are the detail. */
 export async function syncBranch(
 	project: Project,
+	review?: PushReview,
 ): Promise<GitActionFailure | null> {
 	let message: string | null = null;
 	const said: string[] = [];
 	for (const step of SYNC_STEPS) {
-		const result = await gitExec(project, [...step.args]);
+		const result = step.push
+			? await push(project, "sync", step.args, review)
+			: await gitExec(project, [...step.args]);
+		if (!result) break;
 		const detail = gitFailure(result);
 		if (detail === null) continue;
 		message ??= (await step.explain(project, result)) ?? ACTION_FAILED.sync;
