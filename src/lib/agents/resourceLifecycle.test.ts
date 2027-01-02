@@ -943,8 +943,12 @@ describe("resource lifecycle for managed Hmux agents", () => {
 		expect(mocks.removeGitCheckoutInstance).not.toHaveBeenCalled();
 	});
 
-	it.each([true, false])("rechecks a waiting Chat before stopping other worktree users (known holder: %s)", async (known) => {
-		const waiting = structuredAgent();
+	it.each([
+		{ known: true, terminal: false },
+		{ known: false, terminal: false },
+		{ known: true, terminal: true },
+	])("rechecks a waiting Chat before stopping other worktree users (known holder: $known, stale terminal: $terminal)", async ({ known, terminal }) => {
+		const waiting = terminal ? colocatedManagedAgent("waiting", "waiting-session") : structuredAgent();
 		const holder = colocatedManagedAgent("holder", "other-session");
 		useStore.setState({ agents: [waiting, holder] });
 		const observation = { state: "stable", routeAuthority: runtimeRouteAuthority };

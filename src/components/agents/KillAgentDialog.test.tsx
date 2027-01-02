@@ -12,15 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/ipc", () => ({
   gitStatus: vi.fn(),
 }));
-const chat = vi.hoisted(() => ({ window: vi.fn(), focus: vi.fn(), lookup: vi.fn(), inspect: vi.fn(), readQueue: vi.fn(), open: vi.fn() }));
+const chat = vi.hoisted(() => ({ window: vi.fn(), showDraft: vi.fn(), inspect: vi.fn(), readQueue: vi.fn(), open: vi.fn() }));
 vi.mock("@/lib/workspace/window/mountedPaneWindow", async (original) => ({
 	...(await original<typeof import("@/lib/workspace/window/mountedPaneWindow")>()),
 	agentDraftWindow: chat.window,
-}));
-vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: chat.focus }));
-vi.mock("@tauri-apps/api/webviewWindow", async (original) => ({
-	...(await original<typeof import("@tauri-apps/api/webviewWindow")>()),
-	WebviewWindow: { getByLabel: chat.lookup },
+	showAgentDraft: chat.showDraft,
 }));
 vi.mock("@/lib/work/openWorkConversation", () => ({ openAgentInWork: chat.open }));
 vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
@@ -197,18 +193,17 @@ describe("KillAgentDialog", () => {
 			expect(prepareAgentRemoval).toHaveBeenCalledOnce();
 		});
 
-		it("returns to the window holding the Work draft on Cancel", async () => {
+		it.each([true, false])("selects the draft's Agent on Cancel, falling back locally if its window is gone (shown=%s)", async (shown) => {
 			vi.stubGlobal("isTauri", true);
 			try {
-				const owner = { label: "win-100-2" };
-				chat.window.mockResolvedValueOnce(owner.label);
-				chat.lookup.mockResolvedValueOnce(owner);
+				chat.window.mockResolvedValueOnce("win-100-2");
+				chat.showDraft.mockResolvedValueOnce(shown);
 				useStore.setState({ agents: [dedicatedAgent] });
 				render(<KillAgentDialog agent={dedicatedAgent} onClose={vi.fn()} />);
 				await screen.findByText(/lose your draft/);
 				fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-				await waitFor(() => expect(chat.focus).toHaveBeenCalledWith(owner));
-				expect(chat.open).not.toHaveBeenCalled();
+				expect(chat.showDraft).toHaveBeenCalledExactlyOnceWith("win-100-2", dedicatedAgent.id, dedicatedAgent.sessionId);
+				await waitFor(() => expect(chat.open).toHaveBeenCalledTimes(shown ? 0 : 1));
 			} finally {
 				vi.unstubAllGlobals();
 			}

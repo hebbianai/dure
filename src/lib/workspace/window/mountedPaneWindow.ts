@@ -6,6 +6,7 @@ import {
 import { chatDraftHasContent } from "@/lib/agents/chat/workMessageDraft";
 import { isRecord } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
+import { openAgentInWork } from "@/lib/work/openWorkConversation";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
 import { isDesktopWorkspaceWindowLabel } from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
@@ -29,6 +30,8 @@ import {
 	mountedWindowGeneration as windowGeneration,
 } from "./mountedWindowIdentity";
 import { observeMountedWorkspaceWindow } from "./mountedWorkspaceWindow";
+import { requestSpaceWindow } from "./spaceWindow";
+import { popoutWindowSpaceId } from "./windowLabel";
 
 export type { MountedPaneWindow } from "./mountedWindowIdentity";
 
@@ -36,7 +39,7 @@ type PaneWindowQuery =
 	| { paneId: string; agentId?: never }
 	| { paneId?: never; agentId: string };
 type PaneWindowTarget = string | { agentId: string };
-type PaneWindowRequest = WindowSampleRequest & PaneWindowQuery;
+type PaneWindowRequest = WindowSampleRequest & PaneWindowQuery & { showDraftForSession?: string };
 type PaneWindowObservation = PaneWindowQuery & {
 	windowLabel: string;
 	windowGeneration: string;
@@ -201,6 +204,7 @@ function samplePanes(
 	selectedWindowLabel: string | undefined,
 	transport: PaneWindowCollector,
 	timeoutMs: number,
+	showDraftForSession?: string,
 ) {
 	return collectWindowSamples(
 		{
@@ -232,6 +236,7 @@ function samplePanes(
 			requestId,
 			replyWindowLabel,
 			...query,
+			...(showDraftForSession && { showDraftForSession }),
 		}),
 	);
 }
@@ -247,6 +252,23 @@ export async function agentDraftWindow(
 		if (sample.hasDraft) return sample.windowLabel;
 	}
 	return expectedWindowLabels.every((label) => samples.get(label)?.hasDraft === false) ? undefined : null;
+}
+
+/** Cancel returns to the draft itself. A popout only shows panes. A full
+ * window can have a draft in Work without any pane to focus. */
+export async function showAgentDraft(
+	windowLabel: string,
+	agentId: string,
+	sessionId: string,
+): Promise<boolean> {
+	const spaceId = popoutWindowSpaceId(windowLabel);
+	if (spaceId) {
+		requestSpaceWindow(spaceId, { kind: "open-agent", agentId });
+		return true;
+	}
+	if (windowLabel === collector.currentWindowLabel()) return false;
+	const { samples } = await samplePanes({ agentId }, windowLabel, collector, 500, sessionId);
+	return samples.get(windowLabel)?.hasDraft === true;
 }
 
 /** Observe the mounted Dockviews afresh; this retains no pane/window registry.
@@ -343,6 +365,14 @@ export function installMountedPaneWindowReporter(): Promise<() => void> {
 				(!query && !identifier(value.desktopId))
 			)
 				return;
+			if (
+				query?.agentId && identifier(value.showDraftForSession)
+			) {
+				const agent = useStore.getState().agents.find(({ id, sessionId }) =>
+					id === query.agentId && sessionId === value.showDraftForSession);
+				if (!agent || !hasLocalAgentDraft(agent.id)) return;
+				void openAgentInWork(agent);
+			}
 			if (
 				value.prepareWorkspace === true &&
 				!query &&

@@ -42,7 +42,7 @@ describe("removing only on the selected backend", () => {
   const remote = { profile: { id: "remote", transport: { kind: "ssh" } } };
   const local = { name: run.name, id: "agent-here", sessionId: "session-here" };
 
-  it.each([{ state: "invalid" }, { state: "available", agents: [] }])(
+  it.each([{ state: "missing" }, { state: "available", agents: [] }])(
     "never sends a bare name with a $state list missing the local namesake", async (registry) => {
       const f = stopWith({ "dispatch.stop.status": stopResult({ status: "workspace_preserved", runtime: {} }, 3) });
       const requestApp = vi.fn(async () => Response.json(appReceipt, { status: 409 }));
@@ -56,6 +56,26 @@ describe("removing only on the selected backend", () => {
         exact, { ...exact, confirm: true, expected: preview.preview },
       ]);
     });
+
+  it.each([{ state: "invalid" }, { state: "partial", agents: [local] }])(
+    "refuses a name with a $state list, even if a Run matches", async (registry) => {
+      const f = stopWith({});
+      const requestApp = vi.fn();
+      const result = await collectAgentRemoval({ selector: run.name, backendId: "local", registry,
+        appServer, requestApp, resolveBackend: async () => backend, requestBackend: f.requestBackend });
+      expect(result).toMatchObject({ ok: false, error: { code: "agent_list_incomplete" } });
+      expect(requestApp).not.toHaveBeenCalled();
+      expect(f.operations().every((operation) => operation === "agent_spawn.list")).toBe(true);
+    });
+
+  it("finds a Chat without a Run by exact ID and backend when the list could not be read", async () => {
+    const f = stopWith({}, []);
+    const requestApp = vi.fn(async () => Response.json({ ok: true, agent: { id: local.id }, removed: { agentIds: [local.id] } }));
+    const result = await collectAgentRemoval({ selector: local.id, backendId: "local", registry: { state: "invalid" },
+      appServer, requestApp, resolveBackend: async () => backend, requestBackend: f.requestBackend, environment: {} });
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(requestApp.mock.calls[0][1].body)).toEqual({ agentId: local.id, backendProfileId: "local", confirm: true });
+  });
 
   it.each([local.id, local.sessionId, local.name])("refuses %s on another backend and names the right one", async (selector) => {
     const f = stopWith({}, []);

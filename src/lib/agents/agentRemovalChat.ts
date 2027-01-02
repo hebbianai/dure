@@ -1,4 +1,5 @@
 import { countQueuedMessages } from "../../../cli/lib/contracts/agent-removal.mjs";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { AgentRemovalPlan } from "@/lib/agents/agentRemovalRuntime";
 import { isTauri } from "@/lib/ipc/core";
 import { agentDraftWindow, hasLocalAgentDraft } from "@/lib/workspace/window/mountedPaneWindow";
@@ -11,6 +12,7 @@ import {
 import type { Agent } from "@/types";
 
 export interface AgentRemovalChat {
+	readonly interactionSessionId?: string;
 	readonly queued: number | null;
 	readonly draft: boolean;
 	readonly draftWindow?: string;
@@ -30,7 +32,7 @@ function keepChatWorktree(runtime: DureAgentRuntimeInspectResultV1): boolean {
  * their original routes before we could stop a holder or delete its files. */
 export async function worktreeHasConversationHolder(plans: readonly AgentRemovalPlan[]) {
 	for (const { agent, stopAuthority } of plans) {
-		if (!agent.interactionProfile || stopAuthority.kind !== "backend") continue;
+		if (stopAuthority.kind !== "backend") continue;
 		const { client, routeAuthority } = stopAuthority.target;
 		if (keepChatWorktree(await client.inspectExact(agent.id, routeAuthority))) return true;
 	}
@@ -44,27 +46,36 @@ export async function readAgentRemovalChat(agent: Agent): Promise<AgentRemovalCh
 	const owner = !local && isTauri() ? await agentDraftWindow(agent.id).catch(() => null) : undefined;
 	const draft = local || !!owner;
 	const draftWindow = owner ?? undefined;
-	if (!agent.interactionProfile) {
+	// Another client can switch a Terminal to Chat before the desktop
+	// updates its row. Prefer the current backend binding for the queue.
+	const profileId = agent.canonicalSpawn?.backendProfileId ?? agentManagerBackendProfileId(agent);
+	const runtime = profileId ? await createDureAgentRuntimeClient({ profileId })
+		.inspect(agent.id)
+		.catch(() => null) : null;
+	const interactionSessionId = runtime?.state === "stable" && runtime.interactionProfile === "structured_protocol"
+		? runtime.interactionSessionId : agent.interactionProfile?.interactionSessionId;
+	const enteringChat = runtime && "targetInteractionProfile" in runtime && runtime.targetInteractionProfile === "structured_protocol";
+	if (!interactionSessionId && !enteringChat) {
 		// A terminal Agent can still have a draft in its Work composer.
 		if (!draft && owner !== null) return undefined;
 		return { queued: owner === null ? null : 0, draft, draftWindow, keepWorktree: false };
 	}
-	const { backendProfileId: profileId, interactionSessionId } = agent.interactionProfile;
-	const runtime = await createDureAgentRuntimeClient({ profileId })
-		.inspect(agent.id)
-		.catch(() => null);
+	if (!interactionSessionId || !profileId || !runtime) {
+		return { queued: null, draft, draftWindow, interactionSessionId, keepWorktree: true };
+	}
 	const conversation = createDureAgentConversationClient({ profileId });
-	const queued = runtime && await countQueuedMessages(
+	const queued = await countQueuedMessages(
 		(afterSequence) => conversation.readQueue(
 			{ schemaVersion: 1, interactionSessionId, afterSequence }, runtime.routeAuthority,
 		),
 		interactionSessionId,
 	);
 	return {
+		interactionSessionId,
 		queued: owner === null && queued === 0 ? null : queued,
 		draft,
 		draftWindow,
-		keepWorktree: !runtime || keepChatWorktree(runtime),
+		keepWorktree: keepChatWorktree(runtime),
 	};
 }
 

@@ -94,10 +94,20 @@ beforeEach(() => {
 		routeAuthority: authority,
 	});
 	backend.preview.mockResolvedValue(receipt("planned"));
+	backend.inspect.mockResolvedValue({ state: "stable", interactionProfile: "native_cli", routeAuthority: authority });
 	backend.apply.mockResolvedValue(receipt("workspace_preserved"));
 });
 
 describe("CLI canonical Agent cleanup", () => {
+	it("checks the current Chat binding before the Terminal row catches up", async () => {
+		backend.inspect.mockResolvedValue({ state: "stable", interactionProfile: "structured_protocol",
+			interactionSessionId: "new-chat", routeAuthority: authority });
+		backend.readQueue.mockResolvedValue({ interactionSessionId: "new-chat", inputs: [{ sequence: 1 }], nextAfter: null });
+		const preview = await handleCliHmuxStop({ name: agent.id }, "read", runtime(), "hmux.stop.preview");
+		expect(preview).toMatchObject({ ok: true, preview: { interactionSessionId: "new-chat" }, unsent: { queued: 1 } });
+		expect(backend.apply).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		{ hasRun: true, route: authority },
 		{ hasRun: false, route: authority },

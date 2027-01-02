@@ -42,9 +42,8 @@ import {
 	prepareAgentRemoval,
 } from "@/lib/agents/resourceLifecycle";
 import { t } from "@/lib/i18n";
-import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { isTauri } from "@/lib/ipc/core";
-import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
+import { showAgentDraft } from "@/lib/workspace/window/mountedPaneWindow";
 import { gitStatus } from "@/lib/ipc";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
 import { openAgentInWork } from "@/lib/work/openWorkConversation";
@@ -215,8 +214,8 @@ export function KillAgentDialog({
 		const current = useStore.getState().agents.find(({ id }) => id === source.id);
 		if (current && sameAgentRemovalTarget(current, agentRemovalRegistrationIdentity(source))) {
 			if (!draftWindow) void openAgentInWork(current);
-			else void WebviewWindow.getByLabel(draftWindow)
-				.then((owner) => owner ? bringWindowForward(owner) : openAgentInWork(current))
+			else void showAgentDraft(draftWindow, current.id, current.sessionId)
+				.then((shown) => shown ? undefined : openAgentInWork(current))
 				.catch(() => openAgentInWork(current));
 		}
 	};

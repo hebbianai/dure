@@ -9402,10 +9402,10 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(pick(root, ".workspace__empty h1").textContent).toBe(t("workspace.selectSession"));
   });
 
-  const removableChat = async (queued: { preview: string }[]) => {
+  const removableChat = async (queued: { preview: string }[], beside: HubProbeSession[] = []) => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en", approvalBiometric: false });
     removableRow();
-    hubCatalogSessions = [{ ...hubCatalogSessions![0], session_class: "chat_owned", agent_chat: true }];
+    hubCatalogSessions = [{ ...hubCatalogSessions![0], session_class: "chat_owned", agent_chat: true }, ...beside];
     const { ipc } = await import("./ipc");
     const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({ outcome: "timeline", timeline: {
       provider_id: "claude", items: [], older: null, history_complete: true, latest: 1, turn: null, live_text: null,
@@ -9414,6 +9414,22 @@ describe("세션 화면의 데스크탑 묶음", () => {
     onTestFinished(() => { read.mockRestore(); });
     return openRemovable();
   };
+
+  it("keeps a terminal Chat draft when cancelling another agent's removal beside it", async () => {
+    const terminal = { ...remoteSession(), session_id: "hub-live", session_name: "Review", workspace_id: "agent-ide",
+      provider_id: "claude-code", launch_program: null, box_id: "this-laptop", box_label: "Laptop", conversation: true };
+    const { root, pressRemove, press } = await removableChat([{ preview: "One" }], [terminal]);
+    pick(root, '[data-session-id="hub-live"]').click();
+    await settle();
+    const input = pick<HTMLTextAreaElement>(root, ".chat__input");
+    input.value = "Keep this draft";
+    input.dispatchEvent(new Event("input"));
+    await pressRemove();
+    expect(root.querySelector(".confirm-dialog__lead")?.textContent).toContain("lose 1 unsent message.");
+    await press(`.confirm-dialog__button:not(${CONFIRM})`);
+    expect(root.querySelector(".chat__input")).toBe(input);
+    expect(input.value).toBe("Keep this draft");
+  });
 
   it("requires another confirmation if a message was queued while Remove was open", async () => {
     const queued: { preview: string }[] = [];

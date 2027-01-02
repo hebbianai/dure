@@ -2435,8 +2435,10 @@ describe("pictures with a prompt", () => {
     saveReturnedDraft(localStorage, key, "", "identity_changed", [shot]);
     const { options, container } = open({ pictures: "offered" });
     const send = container.querySelector<HTMLButtonElement>(".chat__send");
+    expect(controller?.hasDraft()).toBe(true);
     expect(send?.disabled).toBe(false);
     container.querySelector<HTMLButtonElement>(".chat__picture-remove")?.click();
+    expect(controller?.hasDraft()).toBe(false);
     expect(send?.disabled).toBe(true);
     expect(loadChatEntry(localStorage, key)).toBeUndefined();
 

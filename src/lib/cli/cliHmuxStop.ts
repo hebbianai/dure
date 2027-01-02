@@ -222,8 +222,7 @@ export async function handleCliHmuxStop(
 			sessionId: agent.sessionId,
 			operationId: agent.canonicalSpawn?.operationId,
 			backendProfileId: agent.canonicalSpawn?.backendProfileId ?? agentManagerBackendProfileId(agent),
-			interactionSessionId: agent.interactionProfile?.kind === "structured_protocol"
-				? agent.interactionProfile.interactionSessionId : undefined,
+			interactionSessionId: chat?.interactionSessionId,
 			...unsent,
 		};
 		if (action === "hmux.stop.preview") {

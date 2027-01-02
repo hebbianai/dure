@@ -2118,7 +2118,7 @@ export function startApp(root: HTMLElement): () => void {
 
   const confirmAgentRemoval = createRemovalPrompt({
     current: () => state.removeConfirm, show: (removeConfirm) => setState({ rowMenu: undefined, removeConfirm }),
-    hasDraft: chatOnly.hasDraft, rows: listedRows, open: actionsOpenSession,
+    hasDraft: chatOnly.hasDraft, rows: listedRows, open: (source) => { if (!chat?.hasDraft()) void actionsOpenSession(source); },
   });
   const remover = createAgentRemover({
     gate: homeGate, newActionId, describeError, report, refresh: refreshWork, hideRemoved: home.hideRemoved, onRefusal: (banner) => setState({ banner }),
