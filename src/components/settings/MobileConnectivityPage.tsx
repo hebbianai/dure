@@ -332,6 +332,7 @@ export function MobileConnectivityPage({
 			) : body === "devices" ? (
 				<DeviceList
 					devices={devices}
+					reload={reload}
 					hosts={relayOnly ? undefined : sshHosts}
 					onShowUpdates={onShowUpdates}
 					adding={busy && !hasServers}

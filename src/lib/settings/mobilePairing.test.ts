@@ -9,6 +9,7 @@ import {
 	pairingCodeSettled,
 	pairingCodeState,
 	deviceAlertLine,
+	deviceAccessLine,
 	preferredPairingAddress,
 	pushServiceLine,
 	splitAroundPlaceholder,
@@ -290,6 +291,64 @@ describe("deviceAlertLine", () => {
 			for (const part of deviceAlertLine(alerts, now, date)?.parts ?? []) {
 				expect(en[part.id], part.id).toBeTypeOf("string");
 			}
+		}
+	});
+});
+
+describe("deviceAccessLine", () => {
+	const earlier = { device_id: "one", label: "Phone" };
+	const opened = { ...earlier, redeemed: { at_ms: 1, connected: true } };
+	const waiting = { ...earlier, redeemed: { at_ms: 1, connected: false } };
+
+	it("explains a conflicting key even with a record", () => {
+		for (const recorded of [true, false]) {
+			expect(deviceAccessLine({ ...waiting, servers: { refused: true } }, recorded, true))
+				.toBe("settings.mobile.access.keyConflict");
+		}
+	});
+
+	it("asks to open the app only while waiting for a key", () => {
+		expect(deviceAccessLine(waiting, false, true)).toBe("settings.mobile.access.openPhone");
+		expect(deviceAccessLine({ ...opened, servers: { needs_server_key: true } }, false, true))
+			.toBe("settings.mobile.access.openPhone");
+		expect(deviceAccessLine({ ...opened, servers: { sends_server_key: true } }, false, true))
+			.toBe("settings.mobile.access.openPhone");
+	});
+
+	it("distinguishes an older app from an earlier pairing", () => {
+		expect(deviceAccessLine(opened, false, true)).toBe("settings.mobile.access.updatePhone");
+		expect(deviceAccessLine({ ...opened, servers: { sends_server_key: false } }, false, true))
+			.toBe("settings.mobile.access.updatePhone");
+		expect(deviceAccessLine(earlier, false, true)).toBe("settings.mobile.access.noKey");
+	});
+
+	it("stays quiet while recording a received key or after setup", () => {
+		expect(deviceAccessLine({ ...waiting, servers: { source: "redemption" } }, false, true)).toBeUndefined();
+		expect(deviceAccessLine({ ...opened, servers: { source: "later" } }, false, true)).toBeUndefined();
+		expect(deviceAccessLine(opened, true, true)).toBeUndefined();
+	});
+
+	it("gives a redeemed phone no advice while the backend doesn't answer", () => {
+		for (const phone of [opened, waiting, { ...opened, servers: { refused: true } }]) {
+			expect(deviceAccessLine(phone, false, null)).toBeUndefined();
+		}
+		expect(deviceAccessLine(earlier, false, null)).toBe("settings.mobile.access.noKey");
+	});
+
+	it("gives no advice but a conflict while the phone's invitation runs", () => {
+		for (const phone of [earlier, opened, waiting]) {
+			expect(deviceAccessLine(phone, false, true, true)).toBeUndefined();
+		}
+		expect(deviceAccessLine({ ...opened, servers: { refused: true } }, false, true, true))
+			.toBe("settings.mobile.access.keyConflict");
+	});
+
+	it("keeps the old advice without local recording support", () => {
+		const host = { ...opened, known_as: { computer: "desktop", device_id: "two" } };
+		expect(deviceAccessLine(host, false, true)).toBe("settings.mobile.access.noKey");
+		for (const phone of [opened, waiting, { ...opened, servers: { refused: true } }]) {
+			expect(deviceAccessLine(phone, false, false)).toBe("settings.mobile.access.noKey");
+			expect(deviceAccessLine(phone, true, false)).toBeUndefined();
 		}
 	});
 });
