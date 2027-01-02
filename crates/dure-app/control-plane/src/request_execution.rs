@@ -307,12 +307,13 @@ mod tests {
         tokio::time::advance(Duration::from_secs(8)).await;
         drop(first);
         let second = next.await;
+        let handed_off = tokio::time::Instant::now();
         let deadline = inspect.await.unwrap_err().unwrap();
         assert_eq!(deadline.step, RequestStep::AgentLock);
         assert!(deadline.agent.is_none());
         let holder = deadline.holder.unwrap();
         assert!(holder.site.file().ends_with("request_execution.rs"));
-        assert_eq!(holder.since.elapsed(), Duration::from_secs(12));
+        assert_eq!(holder.since, handed_off);
         drop(second);
         assert!(!locks.in_use(&agent));
     }

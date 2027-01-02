@@ -739,6 +739,7 @@ log_codes! {
         ActivityRests => "activity_rests",
         ActivityTail => "activity_tail",
         ActivityFailure => "activity_failure",
+        ActivityCompletedTurn => "activity_completed_turn",
         RuntimeSnapshot => "runtime_snapshot",
         Continuation => "continuation",
         ConversationHolder => "conversation_holder",

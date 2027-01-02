@@ -754,10 +754,13 @@ async fn activity(
     let reason_check = wait.as_ref().and_then(|wait| wait.check);
     let wait_kind = wait.as_ref().map(|wait| wait.waits_for.as_str());
     // `0` before the first finished turn, as a Host's count starts.
-    let completed = latest_turn_completed(store, &binding)
-        .await
-        .map_err(unavailable)?
-        .unwrap_or(0);
+    let completed = during(
+        Step::ActivityCompletedTurn,
+        latest_turn_completed(store, &binding),
+    )
+    .await
+    .map_err(unavailable)?
+    .unwrap_or(0);
     let compacting_since_ms = if working && attention == ConversationAttention::None {
         runtimes
             .for_stop(&binding)
