@@ -10,8 +10,10 @@ import {
   beginTrackingAgentAlert,
   holdAgentAlertWithdrawal,
   isAppAlertAlreadyRead,
+  isAppLimitAlertSettled,
   isAppWaitAlertSettled,
   type TrackedAgentAlert,
+  type TrackedAlertHandle,
 } from "@/lib/agents/agentAlertWithdrawal";
 import {
   type AttentionEpisodeKind,
@@ -335,6 +337,9 @@ export async function notifyAgentEvent(
     /** Withdrawal tracking metadata for notices whose matter settles via read
      *  marks, Work conversations, or limit state (#5689). */
     track?: TrackedAgentAlert;
+    /** Custom withdrawal tracker invoked only once suppression checks pass
+     *  (used by free terminals outside `useAgentAttention`). */
+    beginTrack?: () => TrackedAlertHandle;
   },
 ): Promise<AgentNotificationReceipt> {
   const policy = NOTIFICATION_POLICY[kind];
@@ -394,7 +399,11 @@ export async function notifyAgentEvent(
           wait: kind,
         }
       : undefined);
-  const tracked = trackedAlert ? beginTrackingAgentAlert(trackedAlert) : undefined;
+  const tracked = options?.beginTrack
+    ? options.beginTrack()
+    : trackedAlert
+      ? beginTrackingAgentAlert(trackedAlert)
+      : undefined;
   const receipt = await systemNotify(options?.workTitle ?? options?.terminal?.title ?? title, body, {
     eventId: options?.eventId,
     target: agentAlertTarget({
@@ -439,6 +448,7 @@ export async function notifyTerminalEvent(
   kind: Exclude<AgentNotificationKind, "message">,
   body: string,
   eventId?: string,
+  beginTrack?: () => TrackedAlertHandle,
 ): Promise<boolean> {
   const st = useStore.getState();
   const mounted = mountedDockviewEntries();
@@ -447,6 +457,7 @@ export async function notifyTerminalEvent(
   const session = shellPaneSession({ sessionId, cwd: candidates[0].cwd }, st);
   const receipt = await notifyAgentEvent(null, kind, body, {
     eventId,
+    ...(beginTrack ? { beginTrack } : {}),
     terminal: {
       title: agentNotificationTitle({
         name: session.provider ? shellPaneTitle(session) : t("common.terminal"),
@@ -558,6 +569,9 @@ async function announceEpisode(
       }
     }
   }
+  if (terminalDialog && !isLimit && useAgentAttention.getState().displayStates?.[agentId] === "limit") {
+    isLimit = true;
+  }
   if (isLimit) {
     const resetsAtMs = agent
       ? knownLimitResetMs(
@@ -571,9 +585,20 @@ async function announceEpisode(
     body = limitNotificationBody(resetsAtMs);
   }
   // If the request settled while the async limit check awaited, skip showing a
-  // stale alert (#5689).
-  if (eventId && isAppWaitAlertSettled(agentId, kind, eventId)) return;
-  await notifyAgentEvent(agentId, kind, body, { eventId });
+  // stale alert (#5689). Limit stops use limit-stop semantics so Claude's
+  // terminal_dialog ("input" <-> "limit") and resting "exited" stay active.
+  if (eventId) {
+    const settled = isLimit
+      ? isAppLimitAlertSettled(agentId)
+      : isAppWaitAlertSettled(agentId, kind, eventId);
+    if (settled) return;
+  }
+  await notifyAgentEvent(agentId, kind, body, {
+    eventId,
+    ...(isLimit && eventId
+      ? { track: { kind: "limit", eventId, agentId, waiting: false } }
+      : {}),
+  });
 }
 
 /** 에피소드 → 알림 구독 설치. The window that shows the app's alerts runs it

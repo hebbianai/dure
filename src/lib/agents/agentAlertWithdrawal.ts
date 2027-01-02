@@ -76,6 +76,12 @@ export interface WaitSettlementSnapshot {
 	readonly episodeKinds?: Readonly<Record<string, AttentionEpisodeKind | undefined>>;
 }
 
+/** Per-profile monotonic counters of direct conversation backend `recent` reads. */
+interface ProfileReadProgress {
+	readonly started: number;
+	readonly completed: number;
+}
+
 /** Personal-workspace direct conversation facts used to judge kept Work alerts. */
 export interface DirectReadSnapshot {
 	readonly rows: readonly {
@@ -92,6 +98,9 @@ export interface DirectReadSnapshot {
 	/** Profiles whose direct conversation list is `"ready"` and complete (no
 	 *  unfetched older page, so `rows` covers every conversation on that backend). */
 	readonly completeProfiles: ReadonlySet<string>;
+	/** Per-profile backend read progress (`started` before `ask()`, `completed`
+	 *  once fresh rows land), guarding summaries against stale pre-summary rows. */
+	readonly profileReads?: Readonly<Record<string, ProfileReadProgress | undefined>>;
 }
 
 /** Whether `displayState` is still the wait `wait` alerted about. */
@@ -227,14 +236,17 @@ export interface AgentAlertWithdrawalPorts {
 }
 
 interface TrackedEntry {
-	readonly alert: TrackedAgentAlert;
+	alert: TrackedAgentAlert;
+	shown: boolean;
+	inFlight: number;
 	settled: boolean;
 	/** For `limit` alerts: whether the agent has been observed in its stopped
 	 *  or waiting state, preventing withdrawal on stale pre-limit `"working"`. */
 	seenLimitState: boolean;
-	/** For `summary` alerts: the `directGeneration` when tracking started, so a
-	 *  summary never settles on a stale pre-summary all-read snapshot. */
-	startedDirectGeneration: number;
+	/** For `summary` alerts: each matching profile's `started` read counter when
+	 *  tracking began, so a summary only settles after a post-summary read on
+	 *  its own server starts and completes. */
+	startedProfileReads: Map<string, number>;
 }
 
 function isDirectAlert(alert: TrackedAgentAlert): boolean {
@@ -269,6 +281,19 @@ function isLimitAlertSettled(
 	return entry.seenLimitState;
 }
 
+function hasPostSummaryRead(
+	entry: TrackedEntry & { alert: Extract<TrackedAgentAlert, { kind: "summary" }> },
+	direct: DirectReadSnapshot,
+): boolean {
+	for (const profile of entry.alert.profiles) {
+		if (!direct.completeProfiles.has(profile)) continue;
+		const completed = direct.profileReads?.[profile]?.completed ?? 0;
+		const startedAtBegin = entry.startedProfileReads.get(profile) ?? 0;
+		if (completed > startedAtBegin) return true;
+	}
+	return false;
+}
+
 /** Pure, bounded desktop alert withdrawal controller. Tracks at most
  *  `maxTracked` delivered alerts and withdraws each as soon as its matter is
  *  settled. Direct-conversation background watching is held only while at least
@@ -277,15 +302,9 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 	const limit = ports.maxTracked ?? MAX_TRACKED_AGENT_ALERTS;
 	const entries = new Map<string, TrackedEntry>();
 	let directCount = 0;
-	let directGeneration = 0;
 	let stopAttention: (() => void) | undefined;
 	let stopDirect: (() => void) | undefined;
 	let running = false;
-
-	const onDirectChanged = () => {
-		directGeneration += 1;
-		recheck();
-	};
 
 	const syncDirectWatch = () => {
 		if (!running || directCount === 0) {
@@ -294,7 +313,7 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 			return;
 		}
 		if (!stopDirect) {
-			stopDirect = ports.watchDirect(onDirectChanged);
+			stopDirect = ports.watchDirect(recheck);
 		}
 	};
 
@@ -312,6 +331,16 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 		const current = ports.readWait().displayStates[alert.agentId];
 		if (current === undefined || current === "unknown") return false;
 		return alert.waiting ? current !== "working" : isLimitStoppedState(current);
+	};
+
+	const snapshotProfileReads = (alert: TrackedAgentAlert): Map<string, number> => {
+		const started = new Map<string, number>();
+		if (alert.kind !== "summary") return started;
+		const reads = ports.readDirect().profileReads;
+		for (const profile of alert.profiles) {
+			started.set(profile, reads?.[profile]?.started ?? 0);
+		}
+		return started;
 	};
 
 	const isSettled = (
@@ -340,7 +369,12 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 			case "summary":
 				return (
 					direct !== undefined &&
-					directGeneration > entry.startedDirectGeneration &&
+					hasPostSummaryRead(
+						entry as TrackedEntry & {
+							alert: Extract<TrackedAgentAlert, { kind: "summary" }>;
+						},
+						direct,
+					) &&
 					isSummaryAlertSettled(entry.alert, direct)
 				);
 		}
@@ -373,6 +407,27 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 		finish: () => {},
 	};
 
+	const finishFor = (eventId: string, entry: TrackedEntry): TrackedAlertHandle => {
+		let finished = false;
+		return {
+			finish: (shown: boolean) => {
+				if (finished) return;
+				finished = true;
+				entry.inFlight = Math.max(0, entry.inFlight - 1);
+				if (shown) entry.shown = true;
+				if (entries.get(eventId) !== entry) return;
+				if (!entry.shown && entry.inFlight === 0) {
+					removeEntry(eventId);
+					syncDirectWatch();
+					return;
+				}
+				if (shown && !entry.settled) {
+					recheck();
+				}
+			},
+		};
+	};
+
 	return {
 		start() {
 			if (running) return;
@@ -392,15 +447,41 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 		},
 		/** Begins tracking `alert` before its system notification dispatches,
 		 *  so a settlement arriving while dispatch is in flight withdraws it
-		 *  immediately (`notification_withdrawal.rs` holds early withdrawals). */
+		 *  immediately (`notification_withdrawal.rs` holds early withdrawals).
+		 *  Duplicate dispatches for the same `eventId` (e.g. aliased SSH feeds)
+		 *  share the existing entry rather than clobbering a shown alert. */
 		begin(alert: TrackedAgentAlert): TrackedAlertHandle {
 			if (!running || !alert.eventId) return noopHandle;
-			removeEntry(alert.eventId);
+			const existing = entries.get(alert.eventId);
+			if (existing) {
+				existing.inFlight += 1;
+				if (
+					(existing.alert.kind === "kept" || existing.alert.kind === "summary") &&
+					existing.alert.kind === alert.kind
+				) {
+					const merged = new Set([...existing.alert.profiles, ...alert.profiles]);
+					existing.alert = { ...existing.alert, profiles: merged };
+					if (alert.kind === "summary") {
+						const reads = ports.readDirect().profileReads;
+						for (const profile of alert.profiles) {
+							if (!existing.startedProfileReads.has(profile)) {
+								existing.startedProfileReads.set(
+									profile,
+									reads?.[profile]?.started ?? 0,
+								);
+							}
+						}
+					}
+				}
+				return finishFor(alert.eventId, existing);
+			}
 			const entry: TrackedEntry = {
 				alert,
+				shown: false,
+				inFlight: 1,
 				settled: false,
 				seenLimitState: initialSeenLimitState(alert),
-				startedDirectGeneration: directGeneration,
+				startedProfileReads: snapshotProfileReads(alert),
 			};
 			entries.set(alert.eventId, entry);
 			if (isDirectAlert(alert)) directCount += 1;
@@ -410,20 +491,7 @@ export function createAgentAlertWithdrawal(ports: AgentAlertWithdrawalPorts) {
 				removeEntry(oldest);
 			}
 			syncDirectWatch();
-			return {
-				finish: (shown: boolean) => {
-					if (!shown) {
-						if (entries.get(alert.eventId) === entry) {
-							removeEntry(alert.eventId);
-							syncDirectWatch();
-						}
-						return;
-					}
-					if (!entry.settled && entries.get(alert.eventId) === entry) {
-						recheck();
-					}
-				},
-			};
+			return finishFor(alert.eventId, entry);
 		},
 		recheck,
 		/** Number of currently tracked alerts (for tests). */
@@ -454,14 +522,30 @@ export function isAppWaitAlertSettled(
 	);
 }
 
+/** Whether a manual limit stop on `agentId` has already cleared in this
+ *  window's authoritative attention state (treating `"limit"`, `"error"`,
+ *  Claude `terminal_dialog` `"input"`, and resting `"exited"` as active). */
+export function isAppLimitAlertSettled(agentId: string): boolean {
+	const current = readAppWaitSnapshot().displayStates[agentId];
+	if (current === undefined || current === "unknown" || current === "exited") {
+		return false;
+	}
+	return !isLimitStoppedState(current);
+}
+
 function readAppDirectSnapshot(): DirectReadSnapshot {
 	const list = directConversations();
 	const { rows, sources } = list.getState();
-	const completeProfiles = new Set(
-		sources
-			.filter((source) => source.state === "ready" && source.next === undefined)
-			.map((source) => source.profile),
-	);
+	const completeProfiles = new Set<string>();
+	const profileReads: Record<string, ProfileReadProgress> = {};
+	for (const source of sources) {
+		if (source.state === "ready" && source.next === undefined) {
+			completeProfiles.add(source.profile);
+		}
+		if (typeof list.readProgress === "function") {
+			profileReads[source.profile] = list.readProgress(source.profile);
+		}
+	}
 	return {
 		rows: rows.map((row) => ({
 			profile: row.source.profile,
@@ -473,6 +557,7 @@ function readAppDirectSnapshot(): DirectReadSnapshot {
 			asking: row.asking,
 		})),
 		completeProfiles,
+		profileReads,
 	};
 }
 

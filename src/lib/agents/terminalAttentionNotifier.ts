@@ -6,6 +6,7 @@ import {
 	type AgentWaitAlertKind,
 	isWaitStateActive,
 	MAX_TRACKED_AGENT_ALERTS,
+	type TrackedAlertHandle,
 } from "@/lib/agents/agentAlertWithdrawal";
 import {
 	episodeNotificationBody,
@@ -50,16 +51,21 @@ function freeTerminalSources(): AgentAttentionSource[] {
 	);
 }
 
+interface TrackedTerminalAlert {
+	readonly sessionId: string;
+	readonly wait: AgentWaitAlertKind;
+	shown: boolean;
+	inFlight: number;
+	settled: boolean;
+}
+
 /** Runs in every window: only the window whose panes follow a terminal hears
  * its Host. Two that follow one for a moment send the same event id, which is
  * shown once. */
 export function installTerminalAttentionNotifier(): () => void {
 	let displayStates: ReadonlyMap<string, AgentDisplayState> = new Map();
 	let approvalSignatures: ReadonlyMap<string, string> = new Map();
-	const tracked = new Map<
-		string,
-		{ sessionId: string; wait: AgentWaitAlertKind }
-	>();
+	const tracked = new Map<string, TrackedTerminalAlert>();
 	const withdrawSettled = (
 		states: Readonly<Record<string, AgentDisplayState | undefined>>,
 		replacedBySession: ReadonlyMap<string, string>,
@@ -75,10 +81,45 @@ export function installTerminalAttentionNotifier(): () => void {
 				current !== "unknown" &&
 				!isWaitStateActive(entry.wait, current);
 			if (!replaced && !left) continue;
+			entry.settled = true;
 			tracked.delete(eventId);
 			withdrawn.push(eventId);
 		}
 		if (withdrawn.length > 0) void systemWithdraw(withdrawn);
+	};
+	const beginTrack = (
+		eventId: string,
+		sessionId: string,
+		wait: AgentWaitAlertKind,
+	): TrackedAlertHandle => {
+		let entry = tracked.get(eventId);
+		if (entry) {
+			entry.inFlight += 1;
+		} else {
+			entry = { sessionId, wait, shown: false, inFlight: 1, settled: false };
+			tracked.set(eventId, entry);
+			while (tracked.size > MAX_TRACKED_AGENT_ALERTS) {
+				const oldest = tracked.keys().next().value;
+				if (oldest === undefined) break;
+				tracked.delete(oldest);
+			}
+		}
+		let finished = false;
+		const active = entry;
+		return {
+			finish(shown: boolean) {
+				if (finished) return;
+				finished = true;
+				active.inFlight = Math.max(0, active.inFlight - 1);
+				if (shown) active.shown = true;
+				if (tracked.get(eventId) !== active) return;
+				if (!active.shown && active.inFlight === 0) {
+					tracked.delete(eventId);
+				} else if (shown && !active.settled) {
+					withdrawSettled(Object.fromEntries(displayStates), new Map());
+				}
+			},
+		};
 	};
 	const read = (baseline: boolean) => {
 		const next = deriveAttentionResolution(
@@ -99,27 +140,13 @@ export function installTerminalAttentionNotifier(): () => void {
 		for (const { agentId: sessionId, kind, eventId } of next.bumps) {
 			// A finished turn alerts nothing by itself (#3124).
 			if (kind === "done") continue;
-			const entry = eventId ? { sessionId, wait: kind } : undefined;
-			if (eventId && entry) {
-				tracked.delete(eventId);
-				tracked.set(eventId, entry);
-				while (tracked.size > MAX_TRACKED_AGENT_ALERTS) {
-					const oldest = tracked.keys().next().value;
-					if (oldest === undefined) break;
-					tracked.delete(oldest);
-				}
-			}
 			void notifyTerminalEvent(
 				sessionId,
 				kind,
 				episodeNotificationBody(kind),
 				eventId,
-			).then((shown) => {
-				if (!eventId || !entry) return;
-				if (!shown && tracked.get(eventId) === entry) {
-					tracked.delete(eventId);
-				}
-			});
+				eventId ? () => beginTrack(eventId, sessionId, kind) : undefined,
+			);
 		}
 	};
 	read(true);

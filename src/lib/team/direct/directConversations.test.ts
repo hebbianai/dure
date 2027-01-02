@@ -1140,18 +1140,25 @@ describe("the conversations with the person's agents", () => {
 		const stopVisible = made.watch();
 		await settle();
 		expect(here.status).not.toHaveBeenCalled();
+		expect(made.readProgress("local")).toEqual({ started: 0, completed: 0 });
 
 		// A pending kept desktop alert holds a background watch even while hidden.
 		const stopBg = made.watch({ background: true });
 		await settle();
 		expect(made.getState().rows).toHaveLength(1);
 		expect(made.getState().rows[0].unread).toBe(1);
+		expect(made.readProgress("local")).toEqual({ started: 1, completed: 1 });
+
+		// Local heardReadMark does not advance backend readProgress.
+		made.heardReadMark("local", "a", 1);
+		expect(made.readProgress("local")).toEqual({ started: 1, completed: 1 });
 
 		// A read on another device wakes the watch and updates rows while still hidden.
 		here.rows = [{ conversation: "a", atMs: 10, unread: 0 }];
 		await here.tell();
 		await settle();
 		expect(made.getState().rows[0].unread).toBe(0);
+		expect(made.readProgress("local")).toEqual({ started: 2, completed: 2 });
 
 		// Releasing the background watch stops polling while hidden.
 		stopBg();

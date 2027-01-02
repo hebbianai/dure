@@ -1174,5 +1174,20 @@ describe("trackedNoticeAlert and showBackendNotice tracking", () => {
 		);
 		expect(remoteFeed.relay).toHaveBeenCalledTimes(1);
 		expect(remoteFeed.relay.mock.calls[0][0]).not.toHaveProperty("turn");
+
+		// A remote answer notice naming a local-only agent never tracks against local read marks.
+		const spoofedRemote: DureAgentNoticeV1 = {
+			...notice({ agentId: "agent-1", key: "session-1", name: "Builder" }),
+			id: `t.${"d".repeat(32)}`,
+			turn: { terminalEpoch: "local-epoch", turns: 1 },
+		};
+		const spoofedFeed = dependencies("build box");
+		await showBackendNotice(SERVER, spoofedRemote, spoofedFeed);
+		expect(spoofedFeed.notify).toHaveBeenCalledWith(
+			null,
+			"message",
+			"Tests pass",
+			expect.not.objectContaining({ track: expect.anything() }),
+		);
 	});
 });

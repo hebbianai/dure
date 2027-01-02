@@ -1204,4 +1204,69 @@ describe("agent messages (dure notify)", () => {
       stop();
     }
   });
+
+  it("keeps Claude terminal_dialog limit alert across input->limit flips during ownsLimit and resting exit (#5689)", async () => {
+    const subscribers: Array<(state: Record<string, unknown>, prev: Record<string, unknown>) => void> = [];
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscribers.push(callback);
+      return () => undefined;
+    });
+    const notifySubscribers = (next: Record<string, unknown>) => {
+      const prev = mocks.attentionState;
+      mocks.attentionState = next;
+      for (const listener of subscribers) listener(next, prev);
+    };
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Claude", projectId: "project-a" }];
+    mocks.storeState.sessionAgentRuntimeState = {
+      "session-a": {
+        lifecycle: "running",
+        terminalEpoch: "epoch-1",
+        attention: "input_required",
+        attentionId: "dialog-1",
+        inputReason: "terminal_dialog",
+      },
+    };
+    const prefs = {
+      enabled: true,
+      approvalRequired: true,
+      agentExited: true,
+      agentMessage: false,
+      suppressWhenVisible: false,
+    };
+    mocks.storeState.notifyPrefs = prefs;
+    mocks.notifyPrefs.mockReturnValue(prefs);
+    mocks.attentionState = { episodes: {}, displayStates: { "agent-a": "input" } };
+    mocks.ownsLimit.mockImplementation(async () => {
+      // recoveryLimits arrives while ownsLimit awaits, flipping "input" -> "limit".
+      mocks.attentionState = { episodes: { "agent-a": 1 }, displayStates: { "agent-a": "limit" } };
+      return true;
+    });
+
+    const stop = installAgentAttentionNotifier();
+    try {
+      const eventId = "hmux:session-a:epoch-1:attention:dialog-1";
+      notifySubscribers({
+        episodes: { "agent-a": 1 },
+        episodeKinds: { "agent-a": "input" },
+        displayStates: { "agent-a": "input" },
+        episodeIds: { "agent-a": eventId },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+      expect(mocks.systemNotify.mock.calls[0][1]).toBe("agents.status.limitReached");
+
+      // Cached reset expires ("limit" -> "input") and agent rests ("exited"): alert stays.
+      notifySubscribers({ episodes: { "agent-a": 1 }, displayStates: { "agent-a": "input" } });
+      notifySubscribers({ episodes: { "agent-a": 1 }, displayStates: { "agent-a": "exited" } });
+      expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+
+      // Resuming withdraws the limit alert.
+      notifySubscribers({ episodes: { "agent-a": 1 }, displayStates: { "agent-a": "working" } });
+      expect(mocks.systemWithdraw).toHaveBeenCalledWith([eventId]);
+    } finally {
+      stop();
+    }
+  });
 });

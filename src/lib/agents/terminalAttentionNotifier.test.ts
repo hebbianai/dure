@@ -196,4 +196,13 @@ describe("a free terminal whose program needs the person", () => {
 		]);
 		again.dispose();
 	});
+
+	it("does not emit withdrawal when a suppressed free-terminal alert settles", async () => {
+		useWindowSidebarStore.getState().setTab("spaces");
+		follow.publish(runtime(1, "approval_required", "ask-visible"));
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+		follow.publish(runtime(2, "none"));
+		await Promise.resolve();
+		expect(mocks.systemWithdraw).not.toHaveBeenCalled();
+	});
 });

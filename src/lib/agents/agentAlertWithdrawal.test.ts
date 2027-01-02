@@ -373,14 +373,18 @@ describe("createAgentAlertWithdrawal", () => {
 		expect(h.directWatchStops).toHaveBeenCalledTimes(1);
 	});
 
-	it("does not settle a summary alert on a stale pre-summary snapshot before a fresh direct update", () => {
+	it("does not settle a summary alert until its own profile starts and completes a post-summary read", () => {
 		const h = harness();
-		// Stale snapshot from before the second summarized message arrived in cnv-2.
+		// An in-flight ask (#2) already started on local before the summary arrived.
 		h.setDirect({
 			rows: [
 				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 5, lastReadSeq: 5, unread: 0, asking: 0 },
 			],
 			completeProfiles: LOCAL,
+			profileReads: {
+				[LOCAL_BACKEND_PROFILE]: { started: 2, completed: 1 },
+				"ssh-other": { started: 1, completed: 1 },
+			},
 		});
 		h.controller.begin({
 			kind: "summary",
@@ -392,13 +396,29 @@ describe("createAgentAlertWithdrawal", () => {
 		}).finish(true);
 		expect(h.withdraw).not.toHaveBeenCalled();
 
-		// Fresh direct update shows the new unread message in cnv-2 -> stays.
+		// Another server's update or completion of the pre-summary in-flight ask (#2) does NOT settle local's summary.
+		h.setDirect({
+			rows: [
+				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 5, lastReadSeq: 5, unread: 0, asking: 0 },
+			],
+			completeProfiles: LOCAL,
+			profileReads: {
+				[LOCAL_BACKEND_PROFILE]: { started: 2, completed: 2 },
+				"ssh-other": { started: 3, completed: 3 },
+			},
+		});
+		expect(h.withdraw).not.toHaveBeenCalled();
+
+		// A fresh post-summary read (#3) shows the unread message in cnv-2 -> stays.
 		h.setDirect({
 			rows: [
 				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-1", newestSeq: 5, lastReadSeq: 5, unread: 0, asking: 0 },
 				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-2", newestSeq: 10, lastReadSeq: 9, unread: 1, asking: 0 },
 			],
 			completeProfiles: LOCAL,
+			profileReads: {
+				[LOCAL_BACKEND_PROFILE]: { started: 3, completed: 3 },
+			},
 		});
 		expect(h.withdraw).not.toHaveBeenCalled();
 
@@ -409,8 +429,73 @@ describe("createAgentAlertWithdrawal", () => {
 				{ profile: LOCAL_BACKEND_PROFILE, organization: "org-local", conversation: "cnv-2", newestSeq: 10, lastReadSeq: 10, unread: 0, asking: 0 },
 			],
 			completeProfiles: LOCAL,
+			profileReads: {
+				[LOCAL_BACKEND_PROFILE]: { started: 4, completed: 4 },
+			},
 		});
 		expect(h.withdraw).toHaveBeenCalledWith(["notify:cnv-1:5"]);
+	});
+
+	it("preserves tracking and direct watch across duplicate eventIds from aliased SSH feeds", () => {
+		const h = harness();
+		h.setDirect({
+			rows: [
+				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-1", newestSeq: 1, lastReadSeq: 0, unread: 1, asking: 0 },
+			],
+			completeProfiles: new Set(["ssh-build"]),
+		});
+		// Sequential duplicate (first accepted, second duplicate-event -> finish(false)).
+		const first = h.controller.begin({
+			kind: "kept",
+			eventId: "notify:cnv-1:1",
+			profiles: new Set(["ssh-build"]),
+			organization: "org-build",
+			conversation: "cnv-1",
+			seq: 1,
+		});
+		first.finish(true);
+		const second = h.controller.begin({
+			kind: "kept",
+			eventId: "notify:cnv-1:1",
+			profiles: new Set(["ssh-build-alias"]),
+			organization: "org-build",
+			conversation: "cnv-1",
+			seq: 1,
+		});
+		second.finish(false);
+		expect(h.controller.size()).toBe(1);
+		expect(h.directWatchStops).not.toHaveBeenCalled();
+
+		// Overlapping duplicate (second finishes false after first finishes true).
+		const a = h.controller.begin({
+			kind: "kept",
+			eventId: "notify:cnv-1:2",
+			profiles: new Set(["ssh-build-alias"]),
+			organization: "org-build",
+			conversation: "cnv-1",
+			seq: 2,
+		});
+		const b = h.controller.begin({
+			kind: "kept",
+			eventId: "notify:cnv-1:2",
+			profiles: new Set(["ssh-build"]),
+			organization: "org-build",
+			conversation: "cnv-1",
+			seq: 2,
+		});
+		a.finish(true);
+		b.finish(false);
+		expect(h.controller.size()).toBe(2);
+
+		// Reading settles both alerts even after duplicate-event refusals.
+		h.setDirect({
+			rows: [
+				{ profile: "ssh-build", organization: "org-build", conversation: "cnv-1", newestSeq: 2, lastReadSeq: 2, unread: 0, asking: 0 },
+			],
+			completeProfiles: new Set(["ssh-build"]),
+		});
+		expect(h.withdraw).toHaveBeenCalledWith(["notify:cnv-1:1", "notify:cnv-1:2"]);
+		expect(h.directWatchStops).toHaveBeenCalledTimes(1);
 	});
 
 	it("handles single-agent limit notices across stale working, resting exit, and Claude terminal_dialog input", () => {
