@@ -109,6 +109,8 @@ mod pull_request_events;
 mod records;
 mod remote_message_notices;
 mod remote_servers;
+mod resource_reservations;
+pub use resource_reservations::{ReservationCaller, ResourceReleaseOutcome, ResourceReleaseTarget};
 mod schedule_occurrences;
 mod schedule_runs;
 mod schedule_schema;

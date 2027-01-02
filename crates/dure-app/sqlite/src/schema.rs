@@ -2328,6 +2328,11 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::work_levels::CREATE_WORK_LEVELS,
     crate::work_levels::CREATE_START_CHOICES,
     crate::client_outbox::ADD_CLIENTS_ACCEPTS,
+    crate::resource_reservations::CREATE_ALL[0],
+    crate::resource_reservations::CREATE_ALL[1],
+    crate::resource_reservations::CREATE_ALL[2],
+    crate::resource_reservations::CREATE_ALL[3],
+    crate::resource_reservations::CREATE_ALL[4],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4707,8 +4712,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     metadata.migration,
                     133,
                     134,
-                    &[crate::agent_person_inputs::CREATE_CLOUD_INPUTS],
+                    &crate::resource_reservations::CREATE_ALL,
                     "migrate_v133_to_v134",
+                )
+                .await?;
+            }
+            134 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    134,
+                    135,
+                    &[crate::agent_person_inputs::CREATE_CLOUD_INPUTS],
+                    "migrate_v134_to_v135",
                 )
                 .await?;
             }

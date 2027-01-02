@@ -42,6 +42,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.sourcePolicyUnavailable": "플러그인 출처 정책을 사용할 수 없습니다.",
 	"sidebar.plugins.unavailable": "플러그인을 사용할 수 없습니다.",
 	"sidebar.rail.settings": "설정",
+	"sidebar.rail.restart": "다시 시작",
 	"sidebar.rail.updatesNeedAction": "조치가 필요한 업데이트 {count}개",
 	"sidebar.rail.updatesNeedAction.one": "조치가 필요한 업데이트 1개",
 	"sidebar.rail.hideSidebar": "사이드바 숨기기",

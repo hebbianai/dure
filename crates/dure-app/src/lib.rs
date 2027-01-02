@@ -82,6 +82,7 @@ mod provider_recovery;
 mod provider_runtime_integration;
 mod pull_request;
 mod registry;
+mod resource_reservation;
 mod runtime_adapter_registry;
 mod schedule;
 mod session_checkout;
@@ -410,6 +411,7 @@ pub use registry::{
     ExtensionImplementation, ExtensionProbeContextV1, ExtensionProbeOutcomeV1, ExtensionRegistry,
     RegistrationOutcomeV1,
 };
+pub use resource_reservation::*;
 pub use runtime_adapter_registry::{
     RuntimeAdapterFutureV1, RuntimeAdapterImplementation, RuntimeAdapterOperationErrorV1,
     RuntimeAdapterRegistrationErrorV1, RuntimeAdapterRegistry, RuntimeSessionProbeReceiptV1,

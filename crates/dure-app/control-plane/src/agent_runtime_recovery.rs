@@ -866,7 +866,7 @@ async fn recover_locked(
     state: &ServiceState,
     scan: RecoveryScan,
     agent_id: &AgentIdV1,
-    agent_guard: tokio::sync::OwnedMutexGuard<()>,
+    agent_guard: crate::agent_operation_lock::AgentGuard,
 ) -> Result<RecoveryStep, Option<RecoverySubject>> {
     let observation = observe_locked(state, agent_id).await.map_err(|()| None)?;
     let subject = observation.subject();
@@ -879,7 +879,7 @@ async fn drive_observed(
     state: &ServiceState,
     scan: RecoveryScan,
     agent_id: &AgentIdV1,
-    agent_guard: tokio::sync::OwnedMutexGuard<()>,
+    agent_guard: crate::agent_operation_lock::AgentGuard,
     observation: RecoveryObservation,
 ) -> Result<RecoveryStep, ()> {
     let observed = match observation {

@@ -24,7 +24,7 @@
 use super::sshd::{Machine, current_username};
 use super::*;
 
-use dure_app::AgentRuntimeTransitionStore as _;
+use dure_app::{AgentRuntimeTransitionStore as _, ClientOutboxChildOutcomeV1 as Outcome};
 
 /// The agent on the remote that sends, and the one here that receives, whose
 /// ID `dure` text shows by its first 8 characters, `4e7e1c0d` (#2924).
@@ -420,6 +420,7 @@ fn leave_result_on(
     remote: &Path,
     n: u8,
     operation: &str,
+    outcome: Outcome,
 ) -> String {
     let clients = ask(
         remote,
@@ -454,8 +455,8 @@ fn leave_result_on(
                 &dure_app::ClientOutboxSenderV1::of(AgentIdV1::new(SENDER).unwrap(), "child"),
                 &dure_app::ClientOutboxContentV1::ChildResult {
                     operation_id: dure_app::OperationIdV1::new(operation).unwrap(),
-                    outcome: dure_app::ClientOutboxChildOutcomeV1::TurnCompleted,
-                    response: Some("PR opened".into()),
+                    outcome,
+                    response: (outcome == Outcome::TurnCompleted).then(|| "PR opened".into()),
                 },
                 now_ms,
             )
@@ -714,7 +715,13 @@ impl Lab {
     }
 
     pub(super) fn leave_result(&self, n: u8, operation: &str) -> String {
-        leave_result_on(&self.runtime, &self.remote, n, operation)
+        leave_result_on(
+            &self.runtime,
+            &self.remote,
+            n,
+            operation,
+            Outcome::TurnCompleted,
+        )
     }
 
     /// Stops both backends (`stop_owned_service`), the computer first.
@@ -807,35 +814,37 @@ fn a_child_result_from_the_remote_reaches_the_agent_here_that_started_the_run() 
     let lab = Lab::start(true);
     lab.consent();
     lab.linked();
-    ask(
-        &lab.computer,
-        "client_link.record_run",
-        &["client_link.v1"],
-        json!({
-            "schemaVersion": 1,
-            "profileId": PROFILE,
-            "agent": { "agentId": RECIPIENT },
-            "run": { "operationId": "operation-lab-child", "agentId": SENDER },
-        }),
-    )
-    .unwrap();
+    let run = "operation-lab-child";
+    lab.record_run(PROFILE, run);
+    let quiet = || leave_result_on(&lab.runtime, &lab.remote, 3, run, Outcome::Quiet);
+    let notice = quiet();
+    wake_read(&lab.remote);
+    assert_eq!(
+        settled(&lab.remote, &notice, Duration::from_secs(40)).0,
+        "delivered"
+    );
+    let first = lab.delivered_messages();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].ends_with(".result"));
+    // The same observation after a restart cannot queue another notice.
+    assert_eq!(state_of(&lab.remote, &quiet()), "delivered");
     // Left in the store, the entry wakes no waiting read: the link finds it
     // at its next read, within its 25 s wait.
-    let recorded = lab.leave_result(1, "operation-lab-child");
+    let recorded = lab.leave_result(1, run);
     assert_eq!(
         settled(&lab.remote, &recorded, Duration::from_secs(40)).0,
         "delivered"
     );
     let delivered = lab.delivered_messages();
-    assert_eq!(delivered.len(), 1, "{delivered:?}");
-    assert!(delivered[0].ends_with(".result"), "{delivered:?}");
+    assert_eq!(delivered.len(), 2, "{delivered:?}");
+    assert!(delivered.iter().all(|id| id.ends_with(".result")));
     let forged = lab.leave_result(2, "operation-never-recorded");
     wake_read(&lab.remote);
     assert_eq!(
         settled(&lab.remote, &forged, Duration::from_secs(40)).0,
         "not_delivered"
     );
-    assert_eq!(lab.delivered_messages().len(), 1);
+    assert_eq!(lab.delivered_messages(), delivered);
     lab.stop();
 }
 
@@ -914,7 +923,13 @@ fn a_server_that_shows_anothers_key_is_still_another_server() {
         settled(&impostor.root, &message, Duration::from_secs(40)).0,
         "not_delivered"
     );
-    let forged = leave_result_on(&lab.runtime, &impostor.root, 1, "operation-of-the-first");
+    let forged = leave_result_on(
+        &lab.runtime,
+        &impostor.root,
+        1,
+        "operation-of-the-first",
+        Outcome::TurnCompleted,
+    );
     wake_read(&impostor.root);
     assert_eq!(
         settled(&impostor.root, &forged, Duration::from_secs(40)).0,

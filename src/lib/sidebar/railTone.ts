@@ -84,7 +84,7 @@ export function railItemSurface(active: boolean): string {
 
 /** 활성/비활성이 공유하는 기하 — 호출 쪽에서 railItemSurface()와 함께 쓴다. */
 export const RAIL_ITEM_BASE =
-  "flex size-9 shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring";
+  "flex size-9 shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:outline-solid focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring";
 
 /** 레일 아이콘 크기 — 디자인의 "Sidebar item icon" 16px. */
 export const RAIL_ICON_SIZE = "size-4";

@@ -621,7 +621,8 @@ impl SqliteDomainStore {
     /// long after its entry was forgotten. A result of the same Run still
     /// waiting is replaced: it settles `expired`, so a Run has one waiting
     /// however often it changes. Refused `ClientUnknown` while that computer
-    /// isn't linked, since nothing reads for it then.
+    /// isn't linked, since nothing reads for it then. Returns false if a
+    /// quiet report must wait for a previous result to reach the parent.
     pub async fn client_outbox_put_child_result(
         &self,
         entry_id: &str,
@@ -630,7 +631,7 @@ impl SqliteDomainStore {
         sender: &ClientOutboxSenderV1,
         content: &ClientOutboxContentV1,
         now_ms: i64,
-    ) -> Result<Result<(), ClientOutboxSendRefusalV1>, DomainStoreErrorV1> {
+    ) -> Result<Result<bool, ClientOutboxSendRefusalV1>, DomainStoreErrorV1> {
         let ClientOutboxContentV1::ChildResult { operation_id, .. } = content else {
             return Err(DomainStoreErrorV1::InvalidRecord {
                 field: "content.kind",
@@ -657,13 +658,34 @@ impl SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("client_outbox_put_child_result", error))?;
         if last.as_deref() == Some(entry_id) || kept > 0 {
-            return Ok(Ok(()));
+            return Ok(Ok(true));
         }
-        if linked_client_accepts(&mut transaction, &parent.client_id, now_ms)
-            .await?
-            .is_none()
-        {
+        let Some(accepts) =
+            linked_client_accepts(&mut transaction, &parent.client_id, now_ms).await?
+        else {
             return Ok(Err(ClientOutboxSendRefusalV1::ClientUnknown));
+        };
+        if content.is_quiet_report() {
+            if !accepts
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                .is_some_and(|kinds| content.accepted_by(&kinds))
+            {
+                return Ok(Err(ClientOutboxSendRefusalV1::RecipientUnsupported));
+            }
+            // A quiet report can supersede an earlier wait. A queued
+            // answer or question keeps its place until the reader settles it.
+            let pending: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM client_outbox_entries WHERE entry_id = ?1 \
+                 AND state = 'queued' AND json_extract(record_json, '$.content.outcome') != 'quiet')",
+            )
+            .bind(last)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx("client_outbox_put_child_result", error))?;
+            if pending {
+                return Ok(Ok(false));
+            }
         }
         expire_child_result(&mut transaction, parent, operation_id, now_ms).await?;
         let entry = ClientOutboxEntryV1 {
@@ -677,9 +699,8 @@ impl SqliteDomainStore {
             created_at_ms: now_ms,
             expires_at_ms: now_ms.saturating_add(CLIENT_OUTBOX_ENTRY_TTL_MS_V1),
         };
-        let status = queue(&mut transaction, epoch_candidate, entry).await?;
-        if status.is_err() {
-            return Ok(status.map(|_| ()));
+        if let Err(refusal) = queue(&mut transaction, epoch_candidate, entry).await? {
+            return Ok(Err(refusal));
         }
         sqlx::query(
             "INSERT INTO client_outbox_child_runs (operation_id, entry_id, left_at_ms) \
@@ -696,7 +717,7 @@ impl SqliteDomainStore {
             .commit()
             .await
             .map_err(|error| map_sqlx("client_outbox_put_child_result", error))?;
-        Ok(Ok(()))
+        Ok(Ok(true))
     }
 
     /// A computer's next page: its waiting entries after `afterSequence`, at
@@ -1100,7 +1121,7 @@ mod tests {
         n: u32,
         content: &ClientOutboxContentV1,
         now: i64,
-    ) -> Result<(), ClientOutboxSendRefusalV1> {
+    ) -> Result<bool, ClientOutboxSendRefusalV1> {
         let parent = AgentSpawnParentClientV1 {
             client_id: LAPTOP.into(),
             agent_id: AgentIdV1::new("claude-1").unwrap(),
@@ -1209,6 +1230,53 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_quiet_child_needs_a_matching_reader_and_never_displaces_a_result() {
+        let (_root, store) = store().await;
+        let run = "operation-child-1";
+        let quiet = result(run, ClientOutboxChildOutcomeV1::Quiet);
+        let turn = result(run, ClientOutboxChildOutcomeV1::TurnCompleted);
+        let page = async |kinds: &[&str]| {
+            store
+                .client_outbox_read(&read_request(LAPTOP, 0, kinds), "epoch-a", HOUR)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let old = &["message", "child_result"];
+        let current = &["message", "child_result", "child_quiet"];
+        page(old).await;
+        assert_eq!(
+            put_result(&store, 2, &quiet, HOUR).await,
+            Err(ClientOutboxSendRefusalV1::RecipientUnsupported)
+        );
+        assert_eq!(state(&store, 2, HOUR).await, None);
+
+        put_result(&store, 1, &turn, HOUR).await.unwrap();
+        page(current).await;
+        assert!(!put_result(&store, 2, &quiet, HOUR).await.unwrap());
+        assert_eq!(state(&store, 2, HOUR).await, None);
+        assert_eq!(entries(&page(current).await)[0].content, turn);
+        store
+            .client_outbox_settle(
+                &settle(LAPTOP, &id(1), ClientOutboxOutcomeV1::Delivered),
+                HOUR,
+            )
+            .await
+            .unwrap();
+        assert!(put_result(&store, 2, &quiet, HOUR).await.unwrap());
+        assert_eq!(entries(&page(current).await)[0].content, quiet);
+
+        // Downgrade after queueing. The next ordinary result still arrives.
+        assert!(page(old).await.entries.is_empty());
+        assert_eq!(
+            state(&store, 2, HOUR).await,
+            Some(ClientOutboxStateV1::Unsupported)
+        );
+        put_result(&store, 3, &turn, HOUR).await.unwrap();
+        assert_eq!(entries(&page(old).await)[0].content, turn);
     }
 
     /// An agent's waiting messages and its children's waiting results are

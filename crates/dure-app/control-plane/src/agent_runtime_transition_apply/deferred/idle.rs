@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::agent_operation_lock::AgentGuard;
 use dure_app::{
     AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionStore as _, AgentStartCauseV1,
 };
 use serde::Serialize;
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::Mutex;
 
 use super::{
     HibernateBodyV1, ObservedIdleV1, hibernate_locked_with_repeat, idle_policy, session_has_inbox,
@@ -1225,7 +1226,7 @@ pub(crate) async fn lock_restable_source(
     agent_id: &AgentIdV1,
 ) -> Result<
     (
-        OwnedMutexGuard<()>,
+        AgentGuard,
         Box<AgentRuntimeSelectionV1>,
         Box<AgentRuntimeBindingAuthorityV1>,
     ),
@@ -1245,7 +1246,7 @@ pub(crate) async fn lock_stable_source(
     agent_id: &AgentIdV1,
 ) -> Result<
     (
-        OwnedMutexGuard<()>,
+        AgentGuard,
         Box<AgentRuntimeSelectionV1>,
         Box<AgentRuntimeBindingAuthorityV1>,
     ),

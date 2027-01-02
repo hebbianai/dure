@@ -2720,6 +2720,44 @@ CREATE TABLE IF NOT EXISTS agent_history_index (
 ALTER TABLE client_outbox_clients ADD COLUMN accepts_json TEXT;
 
 -- step 133 -> 134 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS resource_reservations (
+    reservation_id TEXT PRIMARY KEY NOT NULL,
+    resource TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    agent_id TEXT,
+    starts_at_ms INTEGER NOT NULL,
+    ends_at_ms INTEGER NOT NULL,
+    note TEXT,
+    session_id TEXT,
+    owner_created INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resource_reservations_resource_window
+    ON resource_reservations (resource, ends_at_ms, starts_at_ms);
+CREATE TABLE IF NOT EXISTS resource_blackouts (
+    blackout_id TEXT PRIMARY KEY NOT NULL,
+    resource TEXT NOT NULL,
+    days_mask INTEGER NOT NULL,
+    start_minute_utc INTEGER NOT NULL,
+    end_minute_utc INTEGER NOT NULL,
+    override_min_precedence INTEGER,
+    label TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resource_blackouts_resource
+    ON resource_blackouts (resource);
+CREATE TABLE IF NOT EXISTS resource_precedence (
+    resource TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    precedence INTEGER NOT NULL,
+    note TEXT,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (resource, holder)
+);
+
+-- step 134 -> 135 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_cloud_inputs (
     interaction_session_id TEXT NOT NULL
         REFERENCES agent_interaction_sessions(interaction_session_id) ON DELETE CASCADE,

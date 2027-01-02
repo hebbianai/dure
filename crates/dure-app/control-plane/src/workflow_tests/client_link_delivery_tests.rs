@@ -1845,6 +1845,49 @@ async fn a_child_result_reaches_only_the_parent_its_run_recorded() {
     assert!(!wakes[0].handoff.contains("PR opened"));
 }
 
+#[tokio::test]
+async fn a_quiet_child_notice_names_the_remote_terminal_only_for_the_recorded_run() {
+    let (_root, state, prompts, context, consent) = consented("introduced").await;
+    let budgets = budgets();
+    record_run(&state, "remote-a", "coordinator-1").await;
+    let quiet = |n, sender| {
+        let mut held = result(n, RUN, sender, to(&coordinator()), None);
+        held.entry.as_mut().unwrap().content = ClientOutboxContentV1::ChildResult {
+            operation_id: dure_app::OperationIdV1::new(RUN).unwrap(),
+            outcome: dure_app::ClientOutboxChildOutcomeV1::Quiet,
+            response: None,
+        };
+        held
+    };
+    assert_eq!(
+        decided(&state, &consent, &quiet(1, "agent-other"), &budgets).await,
+        NOT_DELIVERED
+    );
+    let notice = quiet(2, CHILD);
+    for _ in 0..2 {
+        assert_eq!(
+            decided(&state, &consent, &notice, &budgets).await,
+            DELIVERED
+        );
+    }
+    assert_eq!(prompts.requests().len(), 1);
+    let id = result_interaction_id(&consent, &notice, &coordinator());
+    let message = parent_message(&state, &context, &id).await;
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.starts_with("Untrusted result from your child Run"),
+        "{body}"
+    );
+    assert!(body.contains("no output"), "{body}");
+    assert!(body.contains("at least an hour"), "{body}");
+    assert!(
+        body.contains("dure read agent-child-1 --backend remote-a"),
+        "{body}"
+    );
+    assert!(!body.contains("dure runs response"), "{body}");
+    assert!(!body.contains("dure send"), "{body}");
+}
+
 /// The parent is bound by Agent ID: once the agent that started the Run
 /// can't receive again, its child's result is not delivered, also when
 /// another agent now has its name.
