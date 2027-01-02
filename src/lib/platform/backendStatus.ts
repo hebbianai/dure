@@ -23,7 +23,14 @@ import {
 	parseFailedJumpHost,
 } from "@/lib/ipc/dureBackendJumpHost";
 import { linkedHostId } from "@/lib/ipc/dureBackendProfiles";
-import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
+import {
+	type BackendFailingLoop,
+	isBackendLoopName,
+	isBackendReleaseVersion,
+	MAX_BACKEND_FAILING_LOOPS,
+	MAX_VALID_EPOCH_MS,
+} from "@/lib/ipc/dureBackendRelease";
+import { safeSourcePlace } from "@/lib/platform/errorIncident";
 import {
 	isDureBackendProfileIdV1,
 	isDureSshHostIdV1,
@@ -51,6 +58,10 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 		readonly release: string;
 		readonly atMs: number;
 	};
+	/** Background loops on this backend that keep panicking past their longest
+	 * retry delay (#5641). Absent while all loops are healthy or when the
+	 * backend did not report. */
+	readonly failingLoops?: readonly BackendFailingLoop[];
 } & /** `gone`: the server answered, and has no Dure backend any more. */
 	(
 		| { readonly kind: "checking" | "gone" }
@@ -115,12 +126,17 @@ export function backendStatus(
 	// What it was updated to says nothing of a backend that isn't there.
 	if (gone) return { profileId: profile.id, remote, kind: "gone" };
 	const followed = profile.lastAutomaticRepin;
+	const failingLoops =
+		observation.state === "reported" && observation.failingLoops?.length
+			? observation.failingLoops
+			: undefined;
 	const base = {
 		profileId: profile.id,
 		remote,
 		...(followed && {
 			updatedElsewhere: { release: followed.toRelease, atMs: followed.atMs },
 		}),
+		...(failingLoops && { failingLoops }),
 	};
 	if (observation.state === "unreachable") {
 		const { jumpHost } = observation;
@@ -258,45 +274,96 @@ function parseRemote(value: unknown): BackendStatus["remote"] | undefined {
 		: undefined;
 }
 
+/** Failing loops another window published, or null when none, or undefined
+ * when the list does not read whole. */
+function parseMirroredFailingLoops(
+	value: unknown,
+): readonly BackendFailingLoop[] | null | undefined {
+	if (value === undefined) return null;
+	if (
+		!Array.isArray(value) ||
+		value.length === 0 ||
+		value.length > MAX_BACKEND_FAILING_LOOPS
+	) {
+		return undefined;
+	}
+	const loops: BackendFailingLoop[] = [];
+	const seen = new Set<string>();
+	for (const item of value) {
+		const record = asRecord(item);
+		if (!record || Object.keys(record).length !== 3) return undefined;
+		const loop = record.loop;
+		if (!isBackendLoopName(loop) || seen.has(loop)) {
+			return undefined;
+		}
+		const place =
+			record.place === null ? null : safeSourcePlace(record.place);
+		if (record.place !== null && place === null) return undefined;
+		const rawSince = record.sinceMs;
+		const sinceMs =
+			rawSince === null
+				? null
+				: typeof rawSince === "number" &&
+						Number.isSafeInteger(rawSince) &&
+						rawSince > 0 &&
+						rawSince <= MAX_VALID_EPOCH_MS
+					? rawSince
+					: undefined;
+		if (sinceMs === undefined) return undefined;
+		seen.add(loop);
+		loops.push({ loop, place, sinceMs });
+	}
+	return loops;
+}
+
 function parseStatus(value: unknown): BackendStatus | undefined {
 	const entry = asRecord(value);
 	const remote = parseRemote(entry?.remote);
 	const updatedElsewhere = parseUpdatedElsewhere(entry?.updatedElsewhere);
+	const failingLoops = parseMirroredFailingLoops(entry?.failingLoops);
 	if (
 		!entry ||
 		!isDureBackendProfileIdV1(entry.profileId) ||
 		remote === undefined ||
-		updatedElsewhere === undefined
+		updatedElsewhere === undefined ||
+		failingLoops === undefined
 	)
 		return undefined;
 	const base = {
 		profileId: entry.profileId,
 		remote,
 		...(updatedElsewhere && { updatedElsewhere }),
+		...(failingLoops && { failingLoops }),
 	};
 	switch (entry.kind) {
 		case "checking":
-			return { ...base, kind: "checking" };
+			return failingLoops ? undefined : { ...base, kind: "checking" };
 		case "unreachable": {
+			if (failingLoops) return undefined;
 			if (entry.jumpHost === undefined) return { ...base, kind: "unreachable" };
 			const jumpHost = parseFailedJumpHost(entry.jumpHost);
 			return jumpHost && { ...base, kind: "unreachable", jumpHost };
 		}
 		case "gone":
-			return updatedElsewhere ? undefined : { ...base, kind: "gone" };
+			return updatedElsewhere || failingLoops
+				? undefined
+				: { ...base, kind: "gone" };
 		case "replaced": {
 			const failedCheck = parseFailedCheck(entry.failedCheck);
-			if (failedCheck === undefined || updatedElsewhere) return undefined;
+			if (failedCheck === undefined || updatedElsewhere || failingLoops)
+				return undefined;
 			return { ...base, kind: "replaced", ...(failedCheck && { failedCheck }) };
 		}
 		case "notPinned":
 			return !updatedElsewhere &&
+				!failingLoops &&
 				(entry.hostId === null || isDureSshHostIdV1(entry.hostId))
 				? { ...base, kind: "notPinned", hostId: entry.hostId }
 				: undefined;
 		case "outdated":
 			return (entry.reason === "features" || entry.reason === "fix") &&
-				(entry.version === null || isBackendReleaseVersion(entry.version))
+				(entry.version === null || isBackendReleaseVersion(entry.version)) &&
+				!(entry.version === null && failingLoops)
 				? {
 						...base,
 						kind: "outdated",

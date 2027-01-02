@@ -22,6 +22,7 @@ export type ErrorReportSurface =
   | "quick-message-window";
 export type ErrorIncidentBoundary =
   | "app"
+  | "backend-loop"
   | "diff-window"
   | "session-window"
   | "source-control-window"
@@ -31,7 +32,12 @@ export type ErrorIncidentBoundary =
   | "entry";
 
 export interface ErrorDiagnosticReference {
-  kind: "backend_receipt" | "hmux_connection" | "render";
+  kind:
+    | "backend_loop"
+    | "backend_receipt"
+    | "backend_version"
+    | "hmux_connection"
+    | "render";
   code: string;
   reference?: string;
 }
@@ -233,6 +239,27 @@ export function createErrorIncident({
   };
 }
 
+/** A validated crate-relative source location (`file:line`), never a user or
+ * absolute path. Shared across IPC parsing, window mirroring, and error report
+ * diagnostics so all three boundaries enforce the exact same rule. */
+export function safeSourcePlace(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const candidate = value.trim();
+  if (
+    candidate.length === 0 ||
+    candidate.length > 200 ||
+    !/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*:\d+$/.test(candidate)
+  ) {
+    return null;
+  }
+  const pathPart = candidate.slice(0, candidate.lastIndexOf(":"));
+  return pathPart
+    .split("/")
+    .some((segment) => segment === "." || segment === "..")
+    ? null
+    : candidate;
+}
+
 function redactedDiagnosticReference(
   reference: ErrorDiagnosticReference,
 ): ErrorDiagnosticReference {
@@ -241,7 +268,10 @@ function redactedDiagnosticReference(
     code: safeToken(reference.code, "invalid_diagnostic_code"),
   };
   if (reference.reference) {
-    safe.reference = safeToken(reference.reference, "redacted_reference");
+    safe.reference =
+      reference.kind === "backend_loop"
+        ? (safeSourcePlace(reference.reference) ?? "redacted_reference")
+        : safeToken(reference.reference, "redacted_reference");
   }
   return safe;
 }

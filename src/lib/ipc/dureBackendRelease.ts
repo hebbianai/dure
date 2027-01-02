@@ -14,6 +14,7 @@ import {
 } from "@/lib/ipc/dureBackendJumpHost";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { asRecord } from "@/lib/payloadGuards";
+import { safeSourcePlace } from "@/lib/platform/errorIncident";
 
 // The Dure release a backend runs (#1133). A backend runs the release last
 // activated on its host, so it can run an older release than the computers
@@ -29,6 +30,15 @@ interface BackendWaitForPrevious {
 	readonly release: string | null;
 }
 
+/** One persistent background loop that keeps panicking past its longest retry
+ * delay (#5641): its static loop name, sanitized crate-relative code location
+ * when known, and the failure episode's start timestamp. */
+export interface BackendFailingLoop {
+	readonly loop: string;
+	readonly place: string | null;
+	readonly sinceMs: number | null;
+}
+
 /** What a backend says about its release: `reported` with its version,
  * `unreported` when it answers but predates the report, `unreachable` when
  * the app got no answer from it (`gatewayNotFound` when the server answered
@@ -42,6 +52,7 @@ export type DureBackendReleaseObservation =
 			readonly state: "reported";
 			readonly version: string;
 			readonly waitsForPrevious?: BackendWaitForPrevious;
+			readonly failingLoops?: readonly BackendFailingLoop[];
 	  }
 	| { readonly state: "unreported" }
 	| {
@@ -56,10 +67,50 @@ export type DureBackendReleaseObservation =
 const BACKEND_RELEASE_CAPABILITY = "backend.release.v1";
 const RELEASE_VERSION =
 	/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
+const LOOP_NAME = /^[a-z0-9_]{1,64}$/;
+export const MAX_BACKEND_FAILING_LOOPS = 64;
+/** Maximum valid ECMAScript Date epoch timestamp (ms). */
+export const MAX_VALID_EPOCH_MS = 8_640_000_000_000_000;
 
 /** A Dure release as backends report it: `MAJOR.MINOR.PATCH`. */
 export const isBackendReleaseVersion = (value: unknown): value is string =>
 	typeof value === "string" && RELEASE_VERSION.test(value);
+
+/** Whether `value` is a syntactically valid backend loop identifier. */
+export const isBackendLoopName = (value: unknown): value is string =>
+	typeof value === "string" && LOOP_NAME.test(value);
+
+/** Validated failing background loops from `backend.release` troubles. */
+function parseBackendFailingLoops(
+	value: unknown,
+): readonly BackendFailingLoop[] {
+	if (!Array.isArray(value)) return [];
+	const seen = new Set<string>();
+	const parsed: BackendFailingLoop[] = [];
+	const scanLimit = Math.min(value.length, MAX_BACKEND_FAILING_LOOPS * 4);
+	for (let index = 0; index < scanLimit && parsed.length < MAX_BACKEND_FAILING_LOOPS; index += 1) {
+		const record = asRecord(value[index]);
+		const loop = record?.loop;
+		if (!isBackendLoopName(loop) || seen.has(loop)) {
+			continue;
+		}
+		seen.add(loop);
+		const rawSince = record?.sinceMs;
+		const sinceMs =
+			typeof rawSince === "number" &&
+			Number.isSafeInteger(rawSince) &&
+			rawSince > 0 &&
+			rawSince <= MAX_VALID_EPOCH_MS
+				? rawSince
+				: null;
+		parsed.push({
+			loop,
+			place: safeSourcePlace(record?.place),
+			sinceMs,
+		});
+	}
+	return parsed;
+}
 
 const UNKNOWN: DureBackendReleaseObservation = Object.freeze({
 	state: "unknown",
@@ -149,16 +200,23 @@ export async function observeDureBackendRelease(
 		const version = releaseVersion((await ask("backend.release")).result);
 		if (!version) return UNKNOWN;
 		// One from before the question refuses it, and then says nothing of it.
-		const waitsForPrevious = await ask("backend.release", {
+		const troubles = await ask("backend.release", {
 			waitsForPrevious: true,
 		}).then(
-			({ result }) => waitForPrevious(result, Date.now()),
-			() => undefined,
+			({ result }) => {
+				const waitsForPrevious = waitForPrevious(result, Date.now());
+				const failingLoops = parseBackendFailingLoops(result.failingLoops);
+				return {
+					...(waitsForPrevious && { waitsForPrevious }),
+					...(failingLoops.length > 0 && { failingLoops }),
+				};
+			},
+			() => ({}),
 		);
 		return {
 			state: "reported",
 			version,
-			...(waitsForPrevious && { waitsForPrevious }),
+			...troubles,
 		};
 	} catch (error) {
 		late = dureBackendRefused(error, "backend_transport_timeout");
