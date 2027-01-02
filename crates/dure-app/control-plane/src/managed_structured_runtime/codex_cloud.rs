@@ -611,7 +611,7 @@ pub(super) async fn close_interrupted(
 ) -> Result<(), CommandError> {
     let branch = cloud::result_branch(binding);
     let snapshot = journal.existing_rows().await?;
-    let pushed = snapshot
+    let mut answers = snapshot
         .rows
         .iter()
         .filter(|row| row.item.turn_id.as_ref() == Some(&turn.turn_id))
@@ -619,15 +619,32 @@ pub(super) async fn close_interrupted(
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::Assistant,
                 markdown,
-            } => Some((
-                row.cursor.sequence,
-                result::named_commit(markdown, &branch)?,
-            )),
+            } => Some((row.cursor.sequence, markdown)),
             _ => None,
-        })
+        });
+    let pushed = answers
+        .clone()
+        .filter_map(|(sequence, text)| Some((sequence, result::named_commit(text, &branch)?)))
         .max_by_key(|(sequence, _)| *sequence);
     let Some((_, commit)) = pushed else {
         let resumable = binding.provider_conversation_ref.is_some();
+        let follow = if follow && input.is_none() && asks_for_lost_answer(turn) {
+            // A question only asks for the answer. Once it is recorded, a
+            // restart before turn.completed must not ask for a second copy.
+            // The provider's links are also stored as assistant messages.
+            if answers.any(|(_, text)| !(text.starts_with("<https://") && text.ends_with('>'))) {
+                return append(journal, turn, [TurnBoundary::Completed.body()]).await;
+            }
+            let now = now_ms()?;
+            CodexCloudContactLostV1::answer_deadline(
+                &binding.provider_id,
+                &snapshot.rows,
+                turn.client_message_id.as_str(),
+            )
+            .is_some_and(|until| now < until)
+        } else {
+            follow
+        };
         return lost_client(journal, turn, input, cause, resumable, follow).await;
     };
     let told = snapshot.rows.iter().any(|row| {
@@ -664,7 +681,7 @@ pub(super) async fn lost_client(
     follow: bool,
 ) -> Result<(), CommandError> {
     // Without an answer to its input nobody knows whether the cloud took it.
-    let follow = follow && resumable && input.is_none() && !asks_for_lost_answer(turn);
+    let follow = follow && resumable && input.is_none();
     let lost = if follow {
         CodexCloudContactLostV1::followed(cause)
     } else {
@@ -753,8 +770,9 @@ impl Turn {
             None,
             reason,
             self.thread.is_some(),
-            // Dure hurried it for the next message, which starts now.
-            !client.hurried,
+            // Only backend restart can renew a question. Never follow a
+            // client Dure hurried for the next message, which starts now.
+            !client.hurried && !asks_for_lost_answer(&self.turn),
         )
         .await
     }
