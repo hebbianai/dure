@@ -1,0 +1,31 @@
+// Real titles of 0.3.162 to 0.3.179, as scripts/lib/whats-new.mjs collected them.
+import type { WhatsNewEntry } from "@/lib/updates/whatsNew";
+
+export const ENTRIES: WhatsNewEntry[] = [
+	{ version: "0.3.179", pr: 5663, area: "elsewhere", text: "Switch releases to the shared app and session-starter executable" },
+	{ version: "0.3.178", pr: 5666, area: "work", text: "Show where runtime inspection was waiting at its deadline", fix: true },
+	{ version: "0.3.178", pr: 5655, area: "spaces", text: "A desktop push says first that a private address would become public" },
+	{ version: "0.3.177", pr: 5662, area: "phone", text: "Say when an agent's turn has shown no output for an hour" },
+	{ version: "0.3.176", pr: 5658, area: "work", text: "Show failing backend loops in Work with previewed error report" },
+	{ version: "0.3.175", pr: 5653, area: "phone", text: "A paired phone gets its servers, and Settings shows how far it is" },
+	{ version: "0.3.175", pr: 5646, area: "phone", text: "A phone connects to a Windows computer" },
+	{ version: "0.3.175", pr: 5652, area: "work", text: "Show how long a foreground turn has been quiet", fix: true },
+	{ version: "0.3.174", pr: 5648, area: "elsewhere", text: "Prepare shared main executable for Dure and session starter" },
+	{ version: "0.3.173", pr: 5643, area: "elsewhere", text: "A phone's servers over the paired connection, switched off" },
+	{ version: "0.3.173", pr: 5639, area: "work", text: "A warning when a cloud agent's commits show an email address" },
+	{ version: "0.3.172", pr: 5628, area: "work", text: "Chat opens the holder and ends its wake when the conversation moves", fix: true },
+	{ version: "0.3.172", pr: 5632, area: "phone", text: "A phone sends its key for servers over the paired connection" },
+	{ version: "0.3.172", pr: 5637, area: "commandLine", text: "A task that Dure keeps here gets its own worktree" },
+	{ version: "0.3.171", pr: 5618, area: "phone", text: "The earlier kind of pairing code is gone from the desktop app" },
+	{ version: "0.3.170", pr: 5626, area: "work", text: "A folder that only lacks newer commits doesn't keep a task here", fix: true },
+	{ version: "0.3.169", pr: 5621, area: "work", text: "A Chat wake survives a backend update", fix: true },
+	{ version: "0.3.168", pr: 5620, area: "phone", text: "A Windows computer pairs by one-time code through the relay alone" },
+	{ version: "0.3.167", pr: 5609, area: "phone", text: "Folders and paths of a Windows computer" },
+	{ version: "0.3.167", pr: 5615, area: "elsewhere", text: "Pairing a phone opens no port and registers none ahead" },
+	{ version: "0.3.167", pr: 5613, area: "phone", text: "Pairing codes work for one phone and for five minutes" },
+	{ version: "0.3.166", pr: 5610, area: "commandLine", text: "Plain dure stop ends only the session and keeps the Agent" },
+	{ version: "0.3.166", pr: 5612, area: "phone", text: "The app and the backend's phone hub reach each other on Windows" },
+	{ version: "0.3.165", pr: 5606, area: "elsewhere", text: "Files an agent names in its answer are sent from Windows too" },
+	{ version: "0.3.164", pr: 5601, area: "commandLine", text: "The agent integration leaves settings others may change as they are", fix: true },
+	{ version: "0.3.163", pr: 5598, area: "settings", text: "Several Claude accounts on Windows" },
+];

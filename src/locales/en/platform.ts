@@ -27,4 +27,11 @@ export const platformEnglishTranslations: Record<string, string> = {
 	"platform.updater.restartFailed": "The update is installed, but Dure could not restart: {error}. Try restarting again.",
 	"platform.updater.reminder": "Dure {version} is ready",
 	"platform.updater.installed": "Dure {version} is installed",
+	"platform.whatsNew.title": "What's new",
+	"platform.whatsNew.since": "Since {version}",
+	"platform.whatsNew.showAll": "Show all {count}",
+	"platform.whatsNew.onlyInternalSince": "Only internal changes since {version}.",
+	"platform.whatsNew.onlyInternal": "Only internal changes in {version}.",
+	"platform.whatsNew.area.commandLine": "Command line",
+	"platform.whatsNew.area.elsewhere": "Elsewhere",
 };

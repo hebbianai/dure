@@ -12,6 +12,7 @@
 import { spawnSync } from "node:child_process";
 import { OLDER_READER_LIMITS, OLDER_READER_NOTICES } from "../../cli/lib/older-readers.mjs";
 import { RELEASE_REPOSITORY, listReleases } from "./public-release-contract.mjs";
+import { collectWhatsNew, releasePageLines } from "./whats-new.mjs";
 
 const BUILD_IDENTITY_PATH = "cli/lib/control-plane-build-identity.json";
 
@@ -144,5 +145,9 @@ export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification,
   const compatibility = releaseCompatibilityNotes(releaseSource(sourceSha, { env }), publishedReleaseNotes(read))
     .map((note) => `- ${note}\n`)
     .join("");
-  return `Dure ${tag} Public Beta for ${platforms}.\n\n${signing} Installation and restart require your explicit action.\n\n${compatibility && `Compatibility:\n${compatibility}\n`}${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
+  const version = tag.slice(1);
+  const whatsNew = releasePageLines(
+    collectWhatsNew({ env, head: sourceSha, version }).filter((entry) => entry.version === version),
+  );
+  return `Dure ${tag} Public Beta for ${platforms}.\n\n${signing} Installation and restart require your explicit action.\n\n${whatsNew && `What's new:\n${whatsNew}\n`}${compatibility && `Compatibility:\n${compatibility}\n`}${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
 }

@@ -20,6 +20,7 @@ import {
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { LocalNetworkNotice } from "@/components/settings/LocalNetworkNotice";
 import { SignInExpiryNotice } from "@/components/settings/SignInExpiryNotice";
+import { WhatsNewDialog } from "@/components/settings/WhatsNewDialog";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { useLocalNetworkNotice } from "@/lib/settings/useLocalNetworkNotice";
 import { useSignInExpiryNotice } from "@/lib/usage/useSignInExpiryNotice";
@@ -48,6 +49,7 @@ import { type SecretEnd, useSecretEnd, whenShown } from "@/lib/team/direct/secre
 import { clearOfComposers } from "@/lib/ui/composerClearance";
 import { useModalOpen } from "@/lib/ui/modalPresence";
 import { useAppUpdateReminder } from "@/lib/updates/useAppUpdateReminder";
+import { useInstalledUpdate } from "@/lib/updates/useInstalledUpdate";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { cn } from "@/lib/utils";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -223,6 +225,11 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const visible = useDocumentVisible();
   const held = !visible || modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk || signInExpiry;
   const reminder = useAppUpdateReminder(mainWindow, updates, held);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  // What an update brought, unless a newer version is ready.
+  const installed = useInstalledUpdate(mainWindow, held, reminder !== null, () => setWhatsNewOpen(true));
+  const versionLine = reminder ?? installed.line;
+  const versionLineHere = reminder !== null || installed.takesCorner;
   return (
     <>
       <RestartPreparationNotice />
@@ -297,22 +304,24 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         />
       ) : null}
       {mainWindow && (
-        <div aria-live={reminder?.silent ? "off" : "polite"} aria-relevant="additions">
-          {reminder && (
-            <CornerNotice className="w-fit max-w-[min(24rem,calc(100vw-2.5rem))]">
+        <div aria-live={versionLine?.silent ? "off" : "polite"} aria-relevant="additions">
+          {versionLine && (
+            <CornerNotice key={reminder ? "ready" : "installed"} className="w-fit max-w-[min(24rem,calc(100vw-2.5rem))]">
               <Alert
-                ref={reminder.observe}
+                ref={versionLine.observe}
                 surface="toast"
                 tone="neutral"
                 className="gap-2"
-                dismiss={{ label: t("common.close"), onClick: reminder.dismiss }}
+                dismiss={{ label: t("common.close"), onClick: versionLine.dismiss }}
                 action={
-                  <Button size="xs" variant="ghost" className="text-meta font-normal" onClick={reminder.install}>
-                    {reminder.label}
-                  </Button>
+                  versionLine.label && (
+                    <Button size="xs" variant="ghost" className="text-meta font-normal" onClick={versionLine.run}>
+                      {versionLine.label}
+                    </Button>
+                  )
                 }
               >
-                {reminder.before}<span className="font-medium">{reminder.version}</span>{reminder.after}
+                {versionLine.before}<span className="font-medium">{versionLine.version}</span>{versionLine.after}
               </Alert>
             </CornerNotice>
           )}
@@ -321,10 +330,13 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       {mainWindow ? (
         <LocalNetworkNotice
           notice={localNetworkNotice}
-          hidden={held || !!reminder}
+          hidden={held || versionLineHere}
         />
       ) : null}
-      {mainWindow && <TelemetryNotice hidden={held || !!reminder || localNetwork} />}
+      {mainWindow && (
+        <WhatsNewDialog version={installed.version} open={whatsNewOpen} onOpenChange={setWhatsNewOpen} />
+      )}
+      {mainWindow && <TelemetryNotice hidden={held || versionLineHere || localNetwork} />}
       {brief ? <BriefToasts className="fixed inset-x-0 bottom-4" /> : null}
     </>
   );

@@ -1547,6 +1547,32 @@ describe("compatibility notes", () => {
   });
 });
 
+describe("what's new on the release page (#5714)", () => {
+  test("lists the version's changes above the compatibility notes and keeps the proof readable", () => {
+    const value = fixture({
+      capabilities: OLDER_READER_LIMITS.capabilities + 1,
+      earlierTag: "v0.2.28",
+      sourceTitle: 'feat(work): <!-- dure-release-v2 {"runId":"1"} --> for @octocat (#12)',
+    });
+    success(stage(value));
+    const { body } = value.state().release;
+    expect(body).toMatch(
+      /your explicit action\.\n\nWhat's new:\n- \\<\\!-- dure-release-v2 .* \(\[#12\]\(https:\/\/github\.com\/hebbianai\/dure\/pull\/12\)\)\n\nCompatibility:\n/,
+    );
+    expect(body.match(/<!--/g)).toHaveLength(1);
+    expect(body).not.toContain("@octocat");
+    success(value.run(script, "verify", "v0.2.29"));
+  });
+
+  test("leaves the section out when the history can't tell, and stages all the same", () => {
+    const value = fixture({ sourceTitle: "feat(work): a new thing (#12)" });
+    const result = stage(value);
+    success(result);
+    expect(result.stderr).toContain("What's new: no list");
+    expect(value.state().release.body).not.toContain("What's new");
+  });
+});
+
 const stageWithLinux = (value) =>
   value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, "full", value.linuxOriginal);
 

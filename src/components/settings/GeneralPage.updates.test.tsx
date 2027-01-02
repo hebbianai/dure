@@ -18,6 +18,7 @@ import {
 	resetUpdateNotices,
 	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
+import type { WhatsNewEntry } from "@/lib/updates/whatsNew";
 import { useStore } from "@/store";
 
 const mocks = vi.hoisted(() => ({
@@ -42,6 +43,9 @@ vi.mock("@/lib/ipc/core", async (original) => ({
 	backendCapabilities: mocks.backendCapabilities,
 }));
 
+const built = vi.hoisted(() => ({ whatsNewEntries: [] as WhatsNewEntry[] }));
+vi.mock("@/lib/updates/whatsNewEntries", () => built);
+
 function deferred<T>() {
 	let resolve!: (value: T) => void;
 	const promise = new Promise<T>((done) => {
@@ -62,6 +66,7 @@ describe("General app updates", () => {
 	});
 	afterEach(() => {
 		cleanup();
+		built.whatsNewEntries = [];
 		useStore.getState().setUiPrefs({ appUpdateBeta: undefined });
 		resetUpdateNotices();
 		vi.useRealTimers();
@@ -98,6 +103,26 @@ describe("General app updates", () => {
 		expect(mocks.check).toHaveBeenCalledOnce();
 		expect(mocks.download).not.toHaveBeenCalled();
 		expect(mocks.relaunch).not.toHaveBeenCalled();
+	});
+
+	it("offers What's new beside the version, with the list that began at the last update", async () => {
+		const entry = (version: string, pr: number): WhatsNewEntry => ({ version, pr, area: "work", text: `Change ${pr}` });
+		built.whatsNewEntries = [entry("91.2.3", 3), entry("91.2.2", 2), entry("91.2.1", 1)];
+		useStore.getState().setUiPrefs({ appUpdateReminder: { version: "91.2.3", firstSeenAt: 1, since: "91.2.1" } });
+		render(<AppUpdatesSection />);
+		await act(() => vi.dynamicImportSettled());
+		fireEvent.click(screen.getByRole("button", { name: "What's new" }));
+		await act(() => vi.dynamicImportSettled());
+		const dialog = screen.getByRole("dialog", { name: "What's new" });
+		expect(within(dialog).getAllByRole("link").map((link) => link.textContent)).toEqual(["Change 3", "Change 2"]);
+		useStore.getState().setUiPrefs({ appUpdateReminder: undefined });
+	});
+
+	it("offers no What's new in a build without a list", async () => {
+		render(<AppUpdatesSection />);
+		await act(() => vi.dynamicImportSettled());
+		expect(screen.getByText("91.2.3")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "What's new" })).toBeNull();
 	});
 
 	it("keeps a failed check local and retries without claiming the 404 feed is current", async () => {
