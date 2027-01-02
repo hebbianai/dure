@@ -253,6 +253,14 @@ impl<'a> RemovedPhones<'a> {
             .collect()
     }
 
+    /// The phones whose `record` has not answered yet, each once.
+    pub(super) fn waited_for(&self) -> std::collections::BTreeSet<String> {
+        self.all(&self.lock())
+            .into_iter()
+            .filter_map(|p| p.waiting_for_record)
+            .collect()
+    }
+
     /// A failed write here must stop record, even if the app could remember
     /// the removal for this run.
     pub(super) fn wait_for_record(&self, id: &str, new: &str) -> Result<(), String> {
@@ -265,7 +273,8 @@ impl<'a> RemovedPhones<'a> {
         self.kept()?.change(|listed| listed.phones.push(phone))
     }
 
-    /// A positive answer fences every older try. Only the ID explicitly
+    /// A positive answer fences every older try, and so does the phone leaving
+    /// the list: nothing records for it any more. Only the ID explicitly
     /// returned unused can be forgotten without looking it up in Hmux.
     pub(super) fn answered(&self, id: &str, unused: Option<&str>) -> Result<Vec<String>, String> {
         let _guard = self.lock();

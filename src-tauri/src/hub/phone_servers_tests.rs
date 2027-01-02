@@ -397,6 +397,33 @@ fn losing_the_answer_fences_removal_even_after_restart_and_a_late_move() {
 }
 
 #[test]
+fn a_phone_removed_before_the_next_try_leaves_no_displaced_key_behind() {
+    for moved in [true, false] {
+        let f = Fake::new();
+        f.wrong_key();
+        f.state().no_answer = true;
+        f.turn(&Work::new(true));
+        let aside = f.removed().waiting(PHONE)[0].clone();
+        if moved {
+            f.late(&aside);
+        }
+        // The person removes the phone, which takes the row under its own ID.
+        {
+            let mut s = f.state();
+            s.phones.clear();
+            s.rows.retain(|r| r.device_id != PHONE);
+            assert_eq!(s.rows.len(), usize::from(moved));
+        }
+        f.turn(&Work::new(true));
+        assert!(f.removed().waiting(PHONE).is_empty());
+        assert_eq!(f.removed().ids(), [aside.clone()]);
+        assert_eq!(f.state().removals, [aside]);
+        f.cleanup(true);
+        assert!(f.state().rows.is_empty() && f.removed().ids().is_empty());
+    }
+}
+
+#[test]
 fn only_explicit_redemption_can_displace_a_key_or_use_a_choice() {
     for source in [
         json!({"source":"later"}),

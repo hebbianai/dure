@@ -282,6 +282,17 @@ impl Work {
             }
             Err(_) => outcome = Err(()),
         }
+        // The answer may have been lost after the other key moved. Without its
+        // phone no later answer can come, so that key is removed as usual.
+        for id in removed.waited_for() {
+            if phones.iter().any(|p| p.device_id == id) {
+                continue;
+            }
+            match removed.answered(&id, None) {
+                Ok(ready) => ready.iter().for_each(|aside| hub.remove(aside)),
+                Err(_) => outcome = Err(()),
+            }
+        }
         let turn = Turn {
             hub,
             hmux,
