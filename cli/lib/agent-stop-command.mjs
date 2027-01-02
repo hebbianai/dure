@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { parseAgentEndOptions, stopCallerFields } from "./agent-remove-command.mjs";
+import { onOtherBackend, parseAgentEndOptions, stopCallerFields } from "./agent-remove-command.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, matchingAgents, placedOnHostOnly }
@@ -66,12 +66,6 @@ function listedTarget({ selector, targetPanelId, registry, backendId, retry }) {
 function agentsInPane(registry, targetPanelId) {
   const shown = matchingAgents(registry, targetPanelId).map((agent) => agent.id);
   return new Set(shown.length === 0 && targetPanelId.startsWith("agent:") ? [targetPanelId.slice("agent:".length)] : shown);
-}
-
-function onOtherBackend(agent, backendId) {
-  const placed = agentNamedBackend(agent);
-  return refusal("agent_on_other_backend", `${agentDisplayName(agent) ?? agent.id} doesn't run on backend ${backendId}. ` +
-    `Repeat the command ${placed ? `with --backend ${placed}` : "without --backend"}.`);
 }
 
 const ambiguous = (selector, listed, retry) =>

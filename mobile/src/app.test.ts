@@ -17,6 +17,7 @@ import type { RemoteSession } from "./sessions";
 import { HELP_URL, privacyPolicyUrl } from "./openExternal";
 import { phoneUpdateSource } from "./appStore";
 import { HOLD_DELAY_MS } from "./pressHold";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { sshKeyStorageNotice } from "./sshKeyNotice";
 import { PAD_COLS, PAD_TEXT } from "./spaceTrackpad";
 import { TERMINAL_KEYS } from "./terminalKeys";
@@ -9401,6 +9402,70 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(pick(root, ".workspace__empty h1").textContent).toBe(t("workspace.selectSession"));
   });
 
+  const removableChat = async (queued: { preview: string }[], beside: HubProbeSession[] = []) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en", approvalBiometric: false });
+    removableRow();
+    hubCatalogSessions = [{ ...hubCatalogSessions![0], session_class: "chat_owned", agent_chat: true }, ...beside];
+    const { ipc } = await import("./ipc");
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({ outcome: "timeline", timeline: {
+      provider_id: "claude", items: [], older: null, history_complete: true, latest: 1, turn: null, live_text: null,
+      pending: [], queued,
+    } });
+    onTestFinished(() => { read.mockRestore(); });
+    return openRemovable();
+  };
+
+  it("keeps a terminal Chat draft when cancelling another agent's removal beside it", async () => {
+    const terminal = { ...remoteSession(), session_id: "hub-live", session_name: "Review", workspace_id: "agent-ide",
+      provider_id: "claude-code", launch_program: null, box_id: "this-laptop", box_label: "Laptop", conversation: true };
+    const { root, pressRemove, press } = await removableChat([{ preview: "One" }], [terminal]);
+    pick(root, '[data-session-id="hub-live"]').click();
+    await settle();
+    const input = pick<HTMLTextAreaElement>(root, ".chat__input");
+    input.value = "Keep this draft";
+    input.dispatchEvent(new Event("input"));
+    await pressRemove();
+    expect(root.querySelector(".confirm-dialog__lead")?.textContent).toContain("lose 1 unsent message.");
+    await press(`.confirm-dialog__button:not(${CONFIRM})`);
+    expect(root.querySelector(".chat__input")).toBe(input);
+    expect(input.value).toBe("Keep this draft");
+  });
+
+  it("requires another confirmation if a message was queued while Remove was open", async () => {
+    const queued: { preview: string }[] = [];
+    const { root, pressRemove, press, removals } = await removableChat(queued);
+    await pressRemove();
+    expect(root.querySelector(".confirm-dialog__lead")).toBeNull();
+    queued.push({ preview: "From another device" });
+    pick(root, CONFIRM).click();
+    await settle();
+    expect(removals()).toHaveLength(0);
+    expect(root.querySelector(".confirm-dialog__lead")?.textContent).toContain("lose 1 unsent message.");
+    pick(root, CONFIRM).click();
+    await settle();
+    expect(removals()).toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, NEW_CARD_HOLD_MS + 20));
+    queued.pop();
+    await press(CONFIRM);
+    expect(removals()).toHaveLength(1);
+  });
+
+  it("warns about queued messages and the open Chat draft before removal and keeps both on cancel", async () => {
+    const { root, pressRemove, press, removals } = await removableChat([{ preview: "One" }, { preview: "Two" }]);
+    await pressRemove();
+    expect(root.querySelector(".confirm-dialog__lead")?.textContent).toContain("lose 2 unsent messages.");
+    await press(`.confirm-dialog__button:not(${CONFIRM})`);
+    const input = pick<HTMLTextAreaElement>(root, ".chat__input");
+    input.value = "Also check the logs";
+    input.dispatchEvent(new Event("input"));
+    await pressRemove();
+    expect(root.querySelector(".confirm-dialog__lead")?.textContent)
+      .toBe("You’ll lose 2 unsent messages and your draft. Copy anything you need first.");
+    await press(`.confirm-dialog__button:not(${CONFIRM})`);
+    expect(root.querySelector<HTMLTextAreaElement>(".chat__input")?.value).toBe("Also check the logs");
+    expect(removals()).toHaveLength(0);
+  });
+
   it("removes an agent from the row menu after the confirmation", async () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
     removableRow();
@@ -9409,6 +9474,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     const removals = () => all().slice(before);
 
     await pressRemove();
+    expect(root.querySelector(".confirm-dialog__lead")).toBeNull();
     await press(`.confirm-dialog__button:not(${CONFIRM})`);
     expect(removals()).toEqual([]);
 

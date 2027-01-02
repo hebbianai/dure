@@ -483,7 +483,22 @@ async fn request_chat_wake(state: &ServiceState) -> AgentIdV1 {
 }
 
 async fn request_chat_wake_at(state: &ServiceState, at: i64) -> AgentIdV1 {
-    let agent = AgentIdV1::new("agent-earlier").unwrap();
+    request_chat_wake_in(
+        state,
+        at,
+        WorkspaceIdV1::new("workspace-1").unwrap(),
+        "rest",
+    )
+    .await
+}
+
+async fn request_chat_wake_in(
+    state: &ServiceState,
+    at: i64,
+    workspace_id: WorkspaceIdV1,
+    operation: &str,
+) -> AgentIdV1 {
+    let agent = AgentIdV1::new(format!("agent-{operation}")).unwrap();
     let provider = ProviderIdV1::new("codex").unwrap();
     state
         .store
@@ -491,27 +506,30 @@ async fn request_chat_wake_at(state: &ServiceState, at: i64) -> AgentIdV1 {
             agent_id: agent.clone(),
             provider_id: provider.clone(),
             display_name: "Earlier".into(),
-            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            workspace_id,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
         .await
         .unwrap();
-    initialize_structured_source_with_conversation(
+    crate::service_fixture::initialize_structured_source_as(
         state,
         agent.clone(),
         provider,
         Some(CONVERSATION),
+        None,
+        dure_app::AgentExecutionProfileV1::ProviderDefault,
+        &format!("interaction-{operation}"),
     )
     .await;
-    let asleep = put_to_rest(state, &agent, "rest").await;
+    let asleep = put_to_rest(state, &agent, operation).await;
     state
         .store
         .authorize_agent_runtime_transition_wake(&dure_app::AgentRuntimeTransitionWakeRequestV1 {
             schema_version: 1,
             operation_id: asleep.intent.operation_id,
             expected_journal_revision: asleep.journal_revision,
-            wake_operation_id: OperationIdV1::new("wake-earlier").unwrap(),
+            wake_operation_id: OperationIdV1::new(format!("wake-{operation}")).unwrap(),
             woken_at_ms: at.max(asleep.updated_at_ms + 1),
         })
         .await
@@ -759,7 +777,8 @@ async fn conversation_resume_uses_real_hmux() {
     state.agent_providers = Arc::new(provider_extension::test_agent_provider_registry(
         executable.to_str().unwrap(),
     ));
-    let _repository = register_resume_project(&state).await;
+    let repository = register_resume_project(&state).await;
+    crate::service_fixture::trust_in_codex(&state.home, repository.path());
     let hmux = real_hmux::RealHmux::install(root, &mut state);
     let generation = |launch: &WorkflowSessionLaunchRequestV1| {
         let session = hmux_client::LocalSessionCatalog::new(&hmux.discovery)
@@ -789,6 +808,29 @@ async fn conversation_resume_uses_real_hmux() {
     // A created session's provider process is live before its script runs, so
     // contend only once the holder's provider has really started.
     started_providers(&arguments, 1).await;
+
+    // The waiting Chat and the live holder share the same folder and
+    // conversation. Remove must leave the writer and its trust alone.
+    let folder = PathBuf::from(&hmux.requests()[0].working_directory);
+    let trust = state.home.join(".codex/config.toml");
+    let before = fs::read(&trust).unwrap();
+    let marker = folder.join("kept.txt");
+    fs::write(&marker, "keep").unwrap();
+    let workspace =
+        WorkspaceIdV1::new(holder["receipt"]["plan"]["workspaceId"].as_str().unwrap()).unwrap();
+    let removed = request_chat_wake_in(&state, 0, workspace, "removed").await;
+    Box::pin(crate::agent_runtime_remove_apply::apply(
+        &state,
+        "remove-waiting",
+        crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: removed.clone(),
+        },
+    ))
+    .await
+    .unwrap();
+    assert_eq!(fs::read(&trust).unwrap(), before);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "keep");
 
     let earlier = request_chat_wake(&state).await;
     let (contender_preview, refused) = preview_and_apply(&state, "resume-contender").await;
@@ -838,6 +880,14 @@ async fn conversation_resume_uses_real_hmux() {
 
     hmux.stop(&holder_generation);
     real_hmux::RealHmux::assert_exited(&holder_session).await;
+    assert!(
+        !state
+            .store
+            .agent_runtime_startup_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(&removed)
+    );
     let (_, resumed) = preview_and_apply(&state, "resume-contender").await;
     assert_eq!(resumed["receipt"]["state"], "succeeded", "{resumed}");
     assert_eq!(

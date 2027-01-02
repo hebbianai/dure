@@ -1,10 +1,11 @@
 use dure_app::{
     AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentInteractionProfileV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1,
-    AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1, AgentRuntimeCloseStateV1,
-    AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore, AgentRuntimeTransitionStateV1,
-    AgentRuntimeTransitionStore, AgentSpawnParentClientV1, AgentTimelineStore, DomainStore,
-    DomainStoreErrorV1, OperationIdV1, validate_client_outbox_client_id,
+    AgentRuntimeCloseIntentV1, AgentRuntimeCloseOwnerV1, AgentRuntimeCloseRecordV1,
+    AgentRuntimeCloseStateV1, AgentRuntimeCloseStore, AgentRuntimeTransitionRecordV1,
+    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentSpawnParentClientV1,
+    AgentTimelineStore, DomainStore, DomainStoreErrorV1, OperationIdV1,
+    validate_client_outbox_client_id,
 };
 use dure_app_sqlite::StopRequester;
 use serde::Deserialize;
@@ -230,6 +231,33 @@ async fn stop_failed_target(
     {
         return Err(conflict("agent_runtime_stop_conflict"));
     }
+    // A wake publishes its binding before it starts the provider. Reconcile
+    // that exact launch, including a lost reply, without ever starting it.
+    if transition.is_requested_chat_wake()
+        && transition.target_failure.as_ref().is_some_and(|failure| {
+            failure.provider_code == AgentRuntimeTransitionRecordV1::REMOVED_TARGET
+        })
+    {
+        let binding = state
+            .store
+            .agent_interaction_for_agent(&close.intent.source.agent_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
+        if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: source } =
+            &close.intent.source_authority
+            && !binding.same_runtime_authority(source)
+        {
+            let runtime = state
+                .structured_runtimes
+                .resolve(&binding.provider_id)
+                .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
+            return runtime
+                .stop_unrecorded(&binding)
+                .await
+                .map_err(structured_provider_runtime_error);
+        }
+    }
     match transition
         .replacement_authority
         .as_ref()
@@ -367,6 +395,28 @@ pub(super) async fn prepare_close_intent(
     attempt_id: &str,
     body: &AgentRuntimeStopBodyV1,
 ) -> Result<AgentRuntimeCloseIntentV1, BackendDispatchError> {
+    Ok(prepare_close(
+        state,
+        attempt_id,
+        body,
+        AgentRuntimeCloseOwnerV1::RuntimeStop,
+    )
+    .await?
+    .0)
+}
+
+pub(super) async fn prepare_close(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: &AgentRuntimeStopBodyV1,
+    owner: AgentRuntimeCloseOwnerV1,
+) -> Result<
+    (
+        AgentRuntimeCloseIntentV1,
+        Option<Box<AgentRuntimeTransitionRecordV1>>,
+    ),
+    BackendDispatchError,
+> {
     let (operation_id, idempotency_key) = close_identity(attempt_id)?;
     if let Some(existing) = state
         .store
@@ -378,7 +428,7 @@ pub(super) async fn prepare_close_intent(
         if existing.intent.idempotency_key != idempotency_key {
             return Err(conflict("agent_runtime_stop_conflict"));
         }
-        return Ok(existing.intent);
+        return Ok((existing.intent, None));
     }
 
     // May move the Agent to a restarted session, so all below is read after.
@@ -394,7 +444,7 @@ pub(super) async fn prepare_close_intent(
         // the durable close authority. A later exact stop request may resume
         // that frozen intent after a lost response or retryable provider
         // failure; the per-Agent operation lock still serializes every drive.
-        return Ok(existing.intent);
+        return Ok((existing.intent, None));
     }
 
     let active_transition = state
@@ -402,21 +452,33 @@ pub(super) async fn prepare_close_intent(
         .active_agent_runtime_transition(&body.agent_id)
         .await
         .map_err(store_error)?;
+    let mut wake = None;
+    let at = clock_at_least(
+        active_transition
+            .as_ref()
+            .map_or(0, |step| step.updated_at_ms),
+    )?;
     let (source, source_authority, stopped_transition) = if let Some(transition) = active_transition
     {
-        if transition.state != AgentRuntimeTransitionStateV1::RepairRequired
+        let removing_wake = owner == AgentRuntimeCloseOwnerV1::AgentRemoval
+            && transition.is_requested_chat_wake()
+            && matches!(
+                transition.state,
+                AgentRuntimeTransitionStateV1::SourceStopped
+                    | AgentRuntimeTransitionStateV1::TargetStarted
+            );
+        if !removing_wake
+            && transition.state != AgentRuntimeTransitionStateV1::RepairRequired
             && !transition.is_dormant()
         {
             return Err(conflict("agent_runtime_stop_conflict"));
         }
-        (
-            transition.intent.source,
-            transition.intent.source_authority,
-            Some(AgentRuntimeCloseStoppedTransitionV1 {
-                operation_id: transition.intent.operation_id,
-                journal_revision: transition.journal_revision,
-            }),
-        )
+        let (source, authority) = transition.runtime_for_removal(at).map_err(store_error)?;
+        let stopped = transition.stopped_transition_for_close();
+        if removing_wake {
+            wake = Some(Box::new(transition));
+        }
+        (source, authority, stopped)
     } else {
         let source = state
             .store
@@ -459,16 +521,19 @@ pub(super) async fn prepare_close_intent(
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => binding.updated_at_ms,
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => authority.updated_at_ms,
     };
-    let requested_at_ms = clock_at_least(source.updated_at_ms.max(authority_updated_at_ms))?;
-    Ok(AgentRuntimeCloseIntentV1 {
-        schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
-        operation_id,
-        idempotency_key,
-        source,
-        source_authority,
-        stopped_transition,
-        requested_at_ms,
-    })
+    let requested_at_ms = at.max(source.updated_at_ms).max(authority_updated_at_ms);
+    Ok((
+        AgentRuntimeCloseIntentV1 {
+            schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+            operation_id,
+            idempotency_key,
+            source,
+            source_authority,
+            stopped_transition,
+            requested_at_ms,
+        },
+        wake,
+    ))
 }
 
 fn validate_replay(

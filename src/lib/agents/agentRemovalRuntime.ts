@@ -26,6 +26,7 @@ import {
 	type DureBackendRouteAuthorityV1,
 } from "@/lib/ipc/dureBackendRoute";
 import { hmux } from "@/lib/ipc/hmux";
+import type { DureAgentStopCallerV1 } from "@/lib/ipc/dureAgentStop";
 import {
 	finalizeManagedAgentRemoval,
 	type ManagedAgentStopTarget,
@@ -509,9 +510,13 @@ export async function prepareAgentRemovalDispatches(
 	return dispatches;
 }
 
+export type AgentRemovalStopCaller = (
+	authority: DureBackendRouteAuthorityV1,
+) => DureAgentStopCallerV1 | undefined;
+
 export async function executeAgentRemovalDispatch(
 	dispatch: AgentRemovalDispatch,
-	options: { readonly resumeCanonical?: boolean } = {},
+	options: { readonly resumeCanonical?: boolean; readonly stopCaller?: AgentRemovalStopCaller } = {},
 ): Promise<StoppedAgentRemoval> {
 	if (dispatch.kind === "canonical") {
 		try {
@@ -546,10 +551,10 @@ export async function executeAgentRemovalDispatch(
 		}
 	}
 	if (dispatch.kind === "backend") {
-		await dispatch.target.client.remove(
-			dispatch.target.agent.id,
-			dispatch.target.routeAuthority,
-		);
+		const { client, agent, routeAuthority } = dispatch.target;
+		const caller = options.stopCaller?.(routeAuthority);
+		if (caller) await client.remove(agent.id, routeAuthority, caller);
+		else await client.remove(agent.id, routeAuthority);
 		return {
 			kind: "registry",
 			plan: dispatch.plan,

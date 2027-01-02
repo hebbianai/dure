@@ -224,6 +224,47 @@ fn generation(digit: char) -> String {
     format!("credential-v2-{}", digit.to_string().repeat(64))
 }
 
+#[cfg(unix)]
+fn answer_stop(
+    hmux_runtime: &std::path::Path,
+    kind: ManagedProviderKind,
+    descriptor: &SessionDescriptor,
+) {
+    let stop = ManagedStopRequest::new(
+        format!(
+            "{}-stop-{}",
+            kind.process_namespace(),
+            &digest(&descriptor.session_id)[..24]
+        ),
+        &descriptor.session_id,
+        &descriptor.workspace_id,
+    )
+    .and_then(|request| {
+        request.with_expected_fence(
+            &descriptor.runner_principal,
+            &descriptor.runner_instance,
+            descriptor.channel_epoch.parse().unwrap(),
+            &descriptor.host_instance_id,
+            &descriptor.terminal_epoch,
+        )
+    })
+    .unwrap();
+    frame(
+        &hmux_runtime.with_extension("stop-reconcile"),
+        &ManagedStopBrokerResponse::refused(
+            "hmux_managed_stop_intent_not_found",
+            "no prior stop intent",
+        ),
+    );
+    frame(
+        &hmux_runtime.with_extension("stop"),
+        &ManagedStopBrokerResponse::Completed(Box::new(
+            ManagedStopReceipt::from_request(&stop, ManagedStopOutcome::Stopped, "test-stopped")
+                .unwrap(),
+        )),
+    );
+}
+
 /// A Codex Chat on account `codex-a`, whose login fails as `failed` says, if any,
 /// with its driver running since an earlier backend and no runtime attached:
 /// its newest turn has `status`.
@@ -476,39 +517,7 @@ async fn driver_fixture(
             .find_manifest_by_session(workspace_id, &files.session_id)
             .unwrap(),
     );
-    let stop = ManagedStopRequest::new(
-        format!(
-            "{}-stop-{}",
-            kind.process_namespace(),
-            &digest(&descriptor.session_id)[..24]
-        ),
-        &descriptor.session_id,
-        &descriptor.workspace_id,
-    )
-    .and_then(|request| {
-        request.with_expected_fence(
-            &descriptor.runner_principal,
-            &descriptor.runner_instance,
-            descriptor.channel_epoch.parse().unwrap(),
-            &descriptor.host_instance_id,
-            &descriptor.terminal_epoch,
-        )
-    })
-    .unwrap();
-    frame(
-        &hmux_runtime.with_extension("stop-reconcile"),
-        &ManagedStopBrokerResponse::refused(
-            "hmux_managed_stop_intent_not_found",
-            "no prior stop intent",
-        ),
-    );
-    frame(
-        &hmux_runtime.with_extension("stop"),
-        &ManagedStopBrokerResponse::Completed(Box::new(
-            ManagedStopReceipt::from_request(&stop, ManagedStopOutcome::Stopped, "test-stopped")
-                .unwrap(),
-        )),
-    );
+    answer_stop(&hmux_runtime, kind, &descriptor);
 
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let asked_notify = Arc::new(tokio::sync::Notify::new());

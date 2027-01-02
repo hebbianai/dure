@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { t } from "./i18n";
-import { renderFailedStart } from "./workFailedStart";
+import { renderFailedStart, showRemoval } from "./workFailedStart";
 import type { FailedStart } from "./workList";
 
 const start: FailedStart = {
@@ -9,6 +9,21 @@ const start: FailedStart = {
 	startFailedAtMs: 123, stage: "runtime_launch", reason: "agent_runtime_workspace_unavailable",
 };
 const remove = (sheet: HTMLElement) => sheet.querySelector<HTMLButtonElement>("[data-remove]");
+
+it("Android Back dismisses a warning while Cancel takes the person to the Chat", () => {
+	const view = document.createElement("div");
+	const set = vi.fn(), openChat = vi.fn();
+	const source = { kind: "hub" as const, id: "hub", boxId: "local", place: "hub", label: "Computer", holder: undefined };
+	const removeConfirm = { hubId: "hub", agentId: "agent", sessionId: "agent", title: "Draft", source, chat: source,
+		unsent: { draft: true, queued: 0 }, openChat };
+	let back = () => {};
+	showRemoval(view, { removeConfirm }, set, (dismiss) => { back = dismiss; return dismiss; }, { remove: vi.fn() }, () => undefined);
+	back();
+	expect(set).toHaveBeenCalledWith({ removeConfirm: undefined });
+	expect(openChat).not.toHaveBeenCalled();
+	view.querySelector("button")?.click();
+	expect(openChat).toHaveBeenCalledOnce();
+});
 
 describe("a failed start's sheet", () => {
 	it("shows a declined folder alone in muted text", () => {

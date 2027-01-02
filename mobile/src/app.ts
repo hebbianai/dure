@@ -58,7 +58,7 @@ import type { PersonalTalk } from "./personalCommands";
 import { createAccountSheetFlow } from "./accountSheetFlow";
 import type { AccountSheet } from "./accountSwitchView";
 import { type AgentSettingAction, agentSettingMenuItems, executeAgentSetting } from "./agentSettings";
-import { type RemoveConfirmState, createAgentRemover, removeAgentMenuItem } from "./agentRemove";
+import { type RemoveConfirmState, createAgentRemover, createRemovalPrompt, removeAgentMenuItem, removingOpenAgent } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
@@ -753,7 +753,7 @@ export function startApp(root: HTMLElement): () => void {
     },
     resume: { trackScreen: () => trackScreen("session"), refresh: () => readHubs({ fresh: true }), leave: () => setState({ screen: { kind: "home" } }) },
     agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate, inFront: () => inFront(),
-    removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
+    removeAgent: (target) => confirmAgentRemoval(target),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
       open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card),
       switchAccount: ({ view: { row } }) => accountSwitch(row), modelOffer: (card) => home.modelOffer(card), faultChoices: () => home.faultChoices, unfinishedChoices: () => home.unfinishedChoices, notifyProblem: report } });
@@ -2040,8 +2040,7 @@ export function startApp(root: HTMLElement): () => void {
       // list bare in between.
       run: () => setState({ rowMenu: undefined, rowInfo: { key: open.key } }),
     });
-    const removeItem = removeAgentMenuItem(routes, row,
-      (target) => setState({ rowMenu: undefined, removeConfirm: target }));
+    const removeItem = removeAgentMenuItem(routes, row, (target) => confirmAgentRemoval(target, row.key));
     if (removeItem) items.push(removeItem);
     return renderSessionRowMenu(
       {
@@ -2117,14 +2116,15 @@ export function startApp(root: HTMLElement): () => void {
     hubs: () => Object.values(state.hubSessions), onRefusal: (banner) => setState({ banner }),
   });
 
+  const confirmAgentRemoval = createRemovalPrompt({
+    current: () => state.removeConfirm, show: (removeConfirm) => setState({ rowMenu: undefined, removeConfirm }),
+    hasDraft: chatOnly.hasDraft, rows: listedRows, open: (source) => { if (!chat?.hasDraft()) void actionsOpenSession(source); },
+  });
   const remover = createAgentRemover({
     gate: homeGate, newActionId, describeError, report, refresh: refreshWork, hideRemoved: home.hideRemoved, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
-      const { removeConfirm: target, screen } = state;
-      const listing = homeListing();
-      const shown = "session" in screen && target?.source &&
-        currentRowKey(listing, screen.source, screen.session.session_id) === currentRowKey(listing, target.source, target.sessionId);
-      setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
+      const close = removed && "session" in state.screen && removingOpenAgent(homeListing(), state.removeConfirm, state.screen);
+      setState({ removeConfirm: undefined, ...(close ? { screen: { kind: "home" } } : {}) });
     },
   });
 

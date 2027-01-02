@@ -19,6 +19,7 @@ import { newActionId } from "./actionId";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatPage } from "./agentChatScreen";
 import { createAgentChatView } from "./agentChatView";
+import type { RemovableAgent } from "./agentRemove";
 import { cloudAnswers } from "./cloudChanges";
 import { currentRowKey, type hubSessionOrigin } from "./allSessions";
 import { failureRowText, listedTurnFailure, recoveryText } from "./agentRowText";
@@ -86,7 +87,7 @@ import { currentLanguage, t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import type { PlaceReach } from "./personalInbox";
-import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
+import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type ReplyKey, type Unsent } from "./personalKept";
 import { isServer, placeOf, writablePlace } from "./personalPlaces";
 import { sessionRestingSince } from "./sessionRows";
 import { type RemoteSession, sessionTitle } from "./sessions";
@@ -113,6 +114,7 @@ interface TalkChat {
 type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
+  hasDraft?(key?: ReplyKey): boolean;
   restoreReply?: () => void;
   /** Follows what home lists: a resting transcript whether its computer is there, a
    * conversation what its agent asks, whether it works and what its last turn failed on,
@@ -373,6 +375,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, shutdown?: string): 
             hubId: source.id,
             agentId: offers.presentation?.agentId ?? session.session_id,
             sessionId: session.session_id,
+            chat: { boxId: source.boxId, place: source.place },
             source,
             title: sessionTitle(session),
           })
@@ -557,13 +560,7 @@ interface ChatOnlyDeps {
   /** Whether the screen is in front, uncovered by sheets and visible (#5012). */
   readonly inFront?: () => boolean;
   /** Prompt to stop and remove a removable agent from its chat failure surface. */
-  readonly removeAgent?: (target: {
-    readonly hubId: string;
-    readonly agentId: string;
-    readonly sessionId: string;
-    readonly source: SessionChat["source"];
-    readonly title: string;
-  }) => void;
+  readonly removeAgent?: (target: RemovableAgent) => void;
 }
 
 /**
@@ -606,6 +603,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
+    hasDraft: (key?: ReplyKey) => kept?.chat.hasDraft?.(key) ?? false,
     needsListing: () => kept?.chat.listed !== undefined,
     listed: () => kept?.chat.listed?.(),
     restingWrite: (screen: SessionChat) => restingWrite(screen, deps),

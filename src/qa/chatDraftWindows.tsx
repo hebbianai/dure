@@ -41,6 +41,7 @@ import {
 } from "@/lib/workspace/dock/dockRegistry";
 import { movePanelToDesktopDrop } from "@/lib/workspace/pane/paneDropCoordinator";
 import { requestAgentSessionPaneDrop } from "@/lib/workspace/window/agentSessionWindowCommand";
+import { agentDraftWindow } from "@/lib/workspace/window/mountedPaneWindow";
 import { mountedWindowGeneration } from "@/lib/workspace/window/mountedWindowIdentity";
 import { startWindowSync } from "@/lib/workspace/window/windows";
 import {
@@ -668,6 +669,10 @@ export async function runChatDraftWindowsProbe(): Promise<void> {
 		check(
 			!useStore.getState().chatDrafts[identity.agentId],
 			"Source draft was not released",
+		);
+		check(
+			(await agentDraftWindow(identity.agentId)) === peerLabel,
+			"Remove did not see the unsent draft in the other window",
 		);
 		observations.push(snapshot("source-released"));
 		check(

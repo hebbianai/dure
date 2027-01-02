@@ -70,7 +70,7 @@ impl crate::SqliteDomainStore {
         plan: &AgentRuntimeRemovalPlanV1,
         requested_by: Option<&AgentRuntimeRemovalRequesterV1>,
     ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
-        self.admit_agent_runtime_removal_from_by(intent, plan, requested_by, None)
+        self.admit_agent_runtime_removal_from_by(intent, plan, requested_by, None, None)
             .await
     }
 
@@ -83,6 +83,7 @@ impl crate::SqliteDomainStore {
         plan: &AgentRuntimeRemovalPlanV1,
         requested_by: Option<&AgentRuntimeRemovalRequesterV1>,
         stopped_by: Option<&StopRequester>,
+        wake: Option<&dure_app::AgentRuntimeTransitionRecordV1>,
     ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
         let mut connection = self
             .pool
@@ -91,6 +92,31 @@ impl crate::SqliteDomainStore {
             .map_err(|error| map_sqlx("admit_agent_runtime_removal", error))?;
         begin_immediate(&mut connection, "admit_agent_runtime_removal").await?;
         let result = async {
+            // No recovery pass may start a wake after removal. Either park the
+            // exact step or commit its already started target for normal stop.
+            if let Some(wake) = wake
+                && crate::agent_runtime_close::close_on(&mut connection, &intent.operation_id)
+                    .await?
+                    .is_none()
+            {
+                if !wake.is_requested_chat_wake()
+                    || wake.intent.source.agent_id != intent.source.agent_id
+                    || wake.stopped_transition_for_close() != intent.stopped_transition
+                    || crate::agent_runtime_transition::active_transition_on(
+                        &mut connection,
+                        &intent.source.agent_id,
+                    )
+                    .await?
+                    .as_ref()
+                        != Some(wake)
+                {
+                    return Err(conflict(intent, "the Chat wake changed"));
+                }
+                let advance = wake
+                    .advance_for_removal(intent.requested_at_ms)?
+                    .ok_or_else(|| conflict(intent, "expected a pending Chat wake"))?;
+                crate::agent_runtime_transition::advance_on(&mut connection, &advance).await?;
+            }
             let close = admit_on(&mut connection, intent, stopped_by).await?;
             let mut retained_plan = plan.clone();
             if let Some(source) = plan.checkout.as_ref().filter(|source| {

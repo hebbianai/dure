@@ -64,6 +64,7 @@ import {
 	dureBackendInvokeFailure,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { type DureAgentStopCallerV1, withAgentStopCaller } from "@/lib/ipc/dureAgentStop";
 import type { ProjectAccountsManualMoveOverrideV1 } from "@/lib/ipc/dureProjectAccounts";
 import {
 	isDureBackendProfileIdV1,
@@ -433,6 +434,7 @@ export interface DureAgentRuntimeClient
 	remove(
 		agentId: string,
 		routeAuthority: DureBackendRouteAuthorityV1,
+		stopCaller?: DureAgentStopCallerV1,
 	): Promise<void>;
 }
 
@@ -1094,6 +1096,7 @@ export function createDureAgentRuntimeClient(options?: {
 		operation: "agent_runtime.stop" | "agent_runtime.remove",
 		agentId: string,
 		routeAuthority: DureBackendRouteAuthorityV1,
+		stopCaller?: DureAgentStopCallerV1,
 	): Promise<void> {
 		if (
 			!isDureDomainIdV1(agentId) ||
@@ -1105,10 +1108,12 @@ export function createDureAgentRuntimeClient(options?: {
 				{ kind: "contract" },
 			);
 		}
-		const response = await stopRequest(
-			operation,
-			{ schemaVersion: 1, agentId },
-			{ kind: "exact", authority: routeAuthority },
+		const response = await withAgentStopCaller(stopCaller, (caller) =>
+			stopRequest(
+				operation,
+				{ schemaVersion: 1, agentId, ...caller },
+				{ kind: "exact", authority: routeAuthority },
+			),
 		);
 		if (
 			!requiredFields(response.result, ["schemaVersion", "stopped"]) ||
@@ -1360,7 +1365,7 @@ export function createDureAgentRuntimeClient(options?: {
 		},
 		stop: (agentId, routeAuthority) =>
 			closeRuntime("agent_runtime.stop", agentId, routeAuthority),
-		remove: (agentId, routeAuthority) =>
-			closeRuntime("agent_runtime.remove", agentId, routeAuthority),
+		remove: (agentId, routeAuthority, stopCaller) =>
+			closeRuntime("agent_runtime.remove", agentId, routeAuthority, stopCaller),
 	};
 }

@@ -166,6 +166,93 @@ pub struct AgentDispatchStopPlanV1 {
     plan_token: AgentDispatchStopPlanTokenV1,
 }
 
+impl AgentRuntimeTransitionRecordV1 {
+    pub const REMOVED_TARGET: &str = "agent_dispatch_stop_target_superseded";
+
+    /// Removal stops an already launched target. Until then it closes the
+    /// stopped source without attempting to launch the target.
+    pub fn runtime_for_removal(
+        &self,
+        at: i64,
+    ) -> Result<(AgentRuntimeSelectionV1, AgentRuntimeBindingAuthorityV1), DomainStoreErrorV1> {
+        if self.state == AgentRuntimeTransitionStateV1::TargetStarted {
+            return Ok((
+                self.intent.target_selection_at(at)?,
+                self.target_authority
+                    .clone()
+                    .ok_or_else(|| invalid("targetAuthority", "missing started target"))?,
+            ));
+        }
+        Ok((
+            self.intent.source.clone(),
+            self.intent.source_authority.clone(),
+        ))
+    }
+
+    /// The close names the journal revision after removal has parked any
+    /// uncommitted target. A started target instead becomes the selected runtime.
+    #[must_use]
+    pub fn stopped_transition_for_close(&self) -> Option<AgentRuntimeCloseStoppedTransitionV1> {
+        matches!(
+            self.state,
+            AgentRuntimeTransitionStateV1::SourceStopped
+                | AgentRuntimeTransitionStateV1::RepairRequired
+        )
+        .then(|| AgentRuntimeCloseStoppedTransitionV1 {
+            operation_id: self.intent.operation_id.clone(),
+            journal_revision: self.journal_revision + i64::from(self.permits_target_effects()),
+        })
+    }
+
+    /// The journal step committed in the same transaction as the removal.
+    pub fn advance_for_removal(
+        &self,
+        advanced_at_ms: i64,
+    ) -> Result<Option<AgentRuntimeTransitionAdvanceRequestV1>, DomainStoreErrorV1> {
+        let advance = match self.state {
+            AgentRuntimeTransitionStateV1::Admitted => {
+                Some(AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                    reason: None,
+                    login: None,
+                })
+            }
+            AgentRuntimeTransitionStateV1::SourceStopped if !self.is_dormant() => {
+                Some(AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                    replacement_workspace: None,
+                    failure: AgentRuntimeTargetFailureV1::new(
+                        AgentRuntimeTargetFailureKindV1::TargetInvalid,
+                        Self::REMOVED_TARGET,
+                    )?,
+                    replacement_authority:
+                        AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+                })
+            }
+            AgentRuntimeTransitionStateV1::SourceStopped
+            | AgentRuntimeTransitionStateV1::RepairRequired => None,
+            AgentRuntimeTransitionStateV1::TargetStarted => {
+                Some(AgentRuntimeTransitionAdvanceV1::Committed)
+            }
+            AgentRuntimeTransitionStateV1::SourceRetained
+            | AgentRuntimeTransitionStateV1::Committed
+            | AgentRuntimeTransitionStateV1::Superseded => {
+                return Err(invalid(
+                    "runtimeFence",
+                    "a terminal transition cannot authorize an Agent stop",
+                ));
+            }
+        };
+        Ok(
+            advance.map(|advance| AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: crate::AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+                operation_id: self.intent.operation_id.clone(),
+                expected_journal_revision: self.journal_revision,
+                advance,
+                advanced_at_ms,
+            }),
+        )
+    }
+}
+
 impl AgentDispatchStopPlanV1 {
     pub fn operation_id(&self) -> &OperationIdV1 {
         &self.operation_id
@@ -196,20 +283,10 @@ impl AgentDispatchStopPlanV1 {
             Some(AgentDispatchStopRuntimeFenceV1::Close { record }) => {
                 record.intent.stopped_transition.clone()
             }
-            Some(AgentDispatchStopRuntimeFenceV1::Transition { record })
-                if matches!(
-                    record.state,
-                    AgentRuntimeTransitionStateV1::SourceStopped
-                        | AgentRuntimeTransitionStateV1::RepairRequired
-                ) =>
-            {
-                Some(AgentRuntimeCloseStoppedTransitionV1 {
-                    operation_id: record.intent.operation_id.clone(),
-                    journal_revision: record.journal_revision
-                        + i64::from(record.permits_target_effects()),
-                })
+            Some(AgentDispatchStopRuntimeFenceV1::Transition { record }) => {
+                record.stopped_transition_for_close()
             }
-            Some(AgentDispatchStopRuntimeFenceV1::Transition { .. }) | None => None,
+            None => None,
         }
     }
 
@@ -223,47 +300,7 @@ impl AgentDispatchStopPlanV1 {
         else {
             return Ok(None);
         };
-        let advance = match record.state {
-            AgentRuntimeTransitionStateV1::Admitted => {
-                Some(AgentRuntimeTransitionAdvanceV1::SourceRetained {
-                    reason: None,
-                    login: None,
-                })
-            }
-            AgentRuntimeTransitionStateV1::SourceStopped if !record.is_dormant() => {
-                Some(AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                    replacement_workspace: None,
-                    failure: AgentRuntimeTargetFailureV1::new(
-                        AgentRuntimeTargetFailureKindV1::TargetInvalid,
-                        "agent_dispatch_stop_target_superseded",
-                    )?,
-                    replacement_authority:
-                        AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-                })
-            }
-            AgentRuntimeTransitionStateV1::SourceStopped
-            | AgentRuntimeTransitionStateV1::RepairRequired => None,
-            AgentRuntimeTransitionStateV1::TargetStarted => {
-                Some(AgentRuntimeTransitionAdvanceV1::Committed)
-            }
-            AgentRuntimeTransitionStateV1::SourceRetained
-            | AgentRuntimeTransitionStateV1::Committed
-            | AgentRuntimeTransitionStateV1::Superseded => {
-                return Err(invalid(
-                    "runtimeFence",
-                    "a terminal transition cannot authorize an Agent stop",
-                ));
-            }
-        };
-        Ok(
-            advance.map(|advance| AgentRuntimeTransitionAdvanceRequestV1 {
-                schema_version: crate::AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-                operation_id: record.intent.operation_id.clone(),
-                expected_journal_revision: record.journal_revision,
-                advance,
-                advanced_at_ms: self.planned_at_ms,
-            }),
-        )
+        record.advance_for_removal(self.planned_at_ms)
     }
 
     pub fn workspace_plan(&self) -> &AgentDispatchStopWorkspacePlanV1 {
