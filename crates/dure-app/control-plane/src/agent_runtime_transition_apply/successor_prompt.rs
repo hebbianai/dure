@@ -405,6 +405,18 @@ pub(super) async fn tell_committed_target(
     } else if !gone {
         notice.text += &left_work::look_again(state, committed).await.text();
     }
+    let room = dure_app::MAX_WORKFLOW_HANDOFF_BYTES_V1.saturating_sub(notice.text.len() + 2);
+    if let Some(appendix) = crate::commitments::successor_appendix(
+        state,
+        &intent.source.agent_id,
+        crate::now_ms().unwrap_or(launched_at_ms),
+        room,
+    )
+    .await
+    {
+        notice.text.push_str("\n\n");
+        notice.text.push_str(&appendix);
+    }
     let operation_id = target_attempt_operation_id(committed);
     match target {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
@@ -516,19 +528,32 @@ pub(crate) async fn tell_restored_session(
         return;
     }
     let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    let mut text = restored_session_notice(
+        &work.prompts,
+        work.last_message_unix_ms,
+        started_unix_ms,
+        // Without the time, a wakeup is covered as one the records don't name.
+        now_unix_ms.and(work.wakeup.as_ref()),
+        &work.workflows,
+        now_unix_ms.unwrap_or_default(),
+    )
+        // Dure stopped no session here, so it noted nothing.
+        + left_work::NOT_KNOWN;
+    let room = dure_app::MAX_WORKFLOW_HANDOFF_BYTES_V1.saturating_sub(text.len() + 2);
+    if let Some(appendix) = crate::commitments::successor_appendix(
+        state,
+        &restored.agent_id,
+        crate::now_ms().unwrap_or_else(|_| i64::try_from(started_unix_ms).unwrap_or(0)),
+        room,
+    )
+    .await
+    {
+        text.push_str("\n\n");
+        text.push_str(&appendix);
+    }
     let notice = SuccessorNotice {
         title: "Dure brought this conversation back in a new session",
-        text: restored_session_notice(
-            &work.prompts,
-            work.last_message_unix_ms,
-            started_unix_ms,
-            // Without the time, a wakeup is covered as one the records don't name.
-            now_unix_ms.and(work.wakeup.as_ref()),
-            &work.workflows,
-            now_unix_ms.unwrap_or_default(),
-        )
-            // Dure stopped no session here, so it noted nothing.
-            + left_work::NOT_KNOWN,
+        text,
         chat_notice: None,
     };
     let session =
@@ -640,7 +665,19 @@ pub(super) async fn moved_target_handover(
             cut_off_workflows(state, source, None, conversation, as_of, started_at).await;
         ended = ended_work_notice(&prompts, wakeup.as_ref(), &workflows);
     }
-    let left = left_work::look_again(state, committed).await.text();
+    let mut left = left_work::look_again(state, committed).await.text();
+    let room = LEFT_BYTES.saturating_sub(left.len() + APART.len());
+    if let Some(appendix) = crate::commitments::successor_appendix(
+        state,
+        &intent.source.agent_id,
+        crate::now_ms().unwrap_or(committed.updated_at_ms),
+        room,
+    )
+    .await
+    {
+        left.push_str(APART);
+        left.push_str(&appendix);
+    }
     Some(moved_target_notice(
         intent,
         by_itself,

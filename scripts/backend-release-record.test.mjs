@@ -21,6 +21,7 @@ import { BACKEND_COMMANDS } from "../cli/lib/backend-commands-help.mjs";
 import { runClaimCommand } from "../cli/lib/claim-command.mjs";
 import { formatSubcommandHelp } from "../cli/lib/command-help.mjs";
 import { runGoalCommand } from "../cli/lib/goal-command.mjs";
+import { runOweCommand } from "../cli/lib/owe-command.mjs";
 import { resolveRunParent } from "../cli/lib/run-parent.mjs";
 import { runStorageCommand } from "../cli/lib/storage-command.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
@@ -235,6 +236,8 @@ describe("a refusal over a capability the backend lacks", () => {
     };
     expect(await said((args, options) => runClaimCommand("claims", args, options), []))
       .toMatch(new RegExp(`^This backend does not support work claims \\(.+\\)\\. ${ADVICE.replace(/[.()]/g, "\\$&")}\\.$`));
+    expect(await said((args, options) => runOweCommand("owes", args, options), []))
+      .toMatch(new RegExp(`^This backend does not support commitments \\(.+\\)\\. ${ADVICE.replace(/[.()]/g, "\\$&")}\\.$`));
     const printed = [];
     await runGoalCommand(["show", "agent-1"], {
       resolveBackend: async () => ({ profile, transportOptions: {} }), output: (text) => printed.push(text),
