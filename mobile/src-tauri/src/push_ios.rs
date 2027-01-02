@@ -369,7 +369,7 @@ define_class!(
             // The system waits for an answer or reply: the handler is called
             // once it landed or failed.
             if let Some(choice) = crate::push::action_choice(&id) {
-                let settle = settle(app, Completion(completion.copy()));
+                let settle = settle(Completion(completion.copy()));
                 let shown = request.content().body().to_string();
                 let category = request.content().categoryIdentifier().to_string();
                 crate::push::answer_from_alert(app, &payload, category, shown, choice, settle);
@@ -380,7 +380,7 @@ define_class!(
                     .downcast_ref::<UNTextInputNotificationResponse>()
                     .map(|typed| typed.userText().to_string())
                     .unwrap_or_default();
-                let settle = settle(app, Completion(completion.copy()));
+                let settle = settle(Completion(completion.copy()));
                 let title = request.content().title().to_string();
                 crate::push::reply_from_alert(
                     app,
@@ -432,10 +432,7 @@ impl Completion {
 /// GCD main queue (`foreground::run_on_main_queue`) rather than Tao's
 /// `run_on_main_thread` so actions fired while suspended without an active
 /// scene still complete reliably (#5689).
-fn settle(
-    _app: &tauri::AppHandle,
-    completion: Completion,
-) -> impl FnOnce(Option<FailureNotice>) + Send + 'static {
+fn settle(completion: Completion) -> impl FnOnce(Option<FailureNotice>) + Send + 'static {
     move |notice| {
         crate::foreground::run_on_main_queue(move || {
             if let Some(notice) = notice {

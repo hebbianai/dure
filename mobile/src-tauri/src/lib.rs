@@ -1905,7 +1905,7 @@ async fn hub_mark_agent_read(
     input: MarkAgentReadInput,
 ) -> Result<AgentReadOutcome, CommandError> {
     if let Some(refused) =
-        background_read_refusal(foreground::app_in_front_and_unlocked(&app).await)
+        background_read_refusal(foreground::wait_until_active_for_mark(&app).await)
     {
         return Ok(refused);
     }

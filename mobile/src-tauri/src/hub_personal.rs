@@ -243,7 +243,7 @@ pub async fn hub_personal_command(
     input: PersonalCommandInput,
 ) -> Result<PersonalOutcome, CommandError> {
     if matches!(input.command, PersonalCommand::MarkRead { .. }) {
-        let in_front = crate::foreground::app_in_front_and_unlocked(&app).await;
+        let in_front = crate::foreground::wait_until_active_for_mark(&app).await;
         if command_blocked_in_background(&input.command, in_front) {
             return Ok(PersonalOutcome::Failed(PersonalFailure::Unavailable));
         }

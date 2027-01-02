@@ -727,6 +727,62 @@ describe("the Work list over the last conversation", () => {
 		}
 	});
 
+	it("keeps the conversation behind Home and its reading position across a lock/hide redraw (#5689)", async () => {
+		let visibility: DocumentVisibilityState = "visible";
+		const visibilitySpy = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockImplementation(() => visibility);
+		try {
+			const kept = await open();
+			root.querySelector<HTMLButtonElement>(".work-row__open")?.click();
+			await vi.waitFor(() => expect(kept.read).toBe(1));
+			const scroll = root.querySelector<HTMLElement>(".talk .chat__scroll");
+			expect(scroll).not.toBeNull();
+			if (scroll) scroll.scrollTop = 215;
+
+			// Return to Work so the conversation stands behind Home.
+			root.querySelector<HTMLButtonElement>(".list-back")?.click();
+			await vi.waitFor(() => expect(root.querySelector(".workspace--drawer .chat__scroll")).toBe(scroll));
+
+			// Start an explicit refresh, then hide the app before its reply lands so
+			// Home redraws while hidden (the exact path a lock-screen transition hits).
+			const priorInvoke = native.invoke.getMockImplementation();
+			let releaseHubOpen: (() => void) | undefined;
+			const hubOpenHeld = new Promise<void>((resolve) => {
+				releaseHubOpen = resolve;
+			});
+			let pausedOnce = false;
+			native.invoke.mockImplementation(async (command, args) => {
+				if (command === "hub_open" && !pausedOnce) {
+					pausedOnce = true;
+					await hubOpenHeld;
+				}
+				return priorInvoke?.(command, args);
+			});
+
+			root.querySelector<HTMLButtonElement>(".home__refresh")?.click();
+			await vi.waitFor(() => expect(pausedOnce).toBe(true));
+
+			visibility = "hidden";
+			document.dispatchEvent(new Event("visibilitychange"));
+			releaseHubOpen?.();
+			await settled();
+
+			// Even after the hidden redraw, the conversation stays mounted with its scroll intact.
+			expect(root.querySelector(".workspace--drawer .chat__scroll")).toBe(scroll);
+			expect(scroll?.scrollTop).toBe(215);
+			expect(kept.read).toBe(1);
+
+			visibility = "visible";
+			document.dispatchEvent(new Event("visibilitychange"));
+			await settled();
+			expect(root.querySelector(".workspace--drawer .chat__scroll")).toBe(scroll);
+			expect(scroll?.scrollTop).toBe(215);
+		} finally {
+			visibilitySpy.mockRestore();
+		}
+	});
+
 	it("peeks without changing the conversation, and keeps both reading positions, files and the answer to a message", async () => {
 		const kept = await open();
 		const body = () => root.querySelector<HTMLElement>(".home__body")!;

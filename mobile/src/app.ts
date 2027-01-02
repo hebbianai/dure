@@ -2,6 +2,7 @@ import { notificationPermission, sendLocalNotification } from "./notificationDel
 import { createPhoneAlerts } from "./phoneAlerts";
 import { pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
+import { startWhenFirstShown } from "./foregroundStart";
 import { syncAlertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
 import { showRemoval } from "./workFailedStart";
@@ -52,7 +53,7 @@ import {
   computerListItems, forgetQuestion, hubListing, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
 import { newActionId } from "./actionId";
-import { createNewAgentView, opensOnNew } from "./newAgentView";
+import { createNewAgentView } from "./newAgentView";
 import { NEW_CAPABILITY } from "./newAgent";
 import type { PersonalTalk } from "./personalCommands";
 import { createAccountSheetFlow } from "./accountSheetFlow";
@@ -1966,14 +1967,7 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-  const behind = () =>
-    document.visibilityState === "hidden"
-      ? undefined
-      : conversationBehind(state.lastConversation, homeListing().said, listedRows(), {
-          openTalk,
-          openSession: actionsOpenSession,
-          selected: home.messages.selected,
-        });
+  const behind = () => conversationBehind(state.lastConversation, homeListing().said, listedRows(), { openTalk, openSession: actionsOpenSession, selected: home.messages.selected });
 
   /** A back to Work counts what waits elsewhere. An open tray owns the gesture. */
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
@@ -4168,40 +4162,16 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   render();
-  // A background start (such as a silent push wake on iOS) must not open or
-  // read the last conversation, write seen marks, or tell any computer the
-  // phone is looking. Defer foreground startup until the page is visible (#5689).
-  let foregroundStarted = false;
-  const startForeground = () => {
-    if (disposed || foregroundStarted || document.visibilityState === "hidden") return;
-    foregroundStarted = true;
-    document.removeEventListener("visibilitychange", startForeground);
-    void (async () => {
-      await readSaved();
-      if (disposed) return;
-      void syncAlertActions(state.settings, ipc.pushAlertActions);
-      try {
-        if (state.screen.kind === "home" && opensOnNew(localStorage)) {
-          setState({ screen: { kind: "new" } });
-          newAgent.open();
-        }
-      } catch {
-        // New itself shows a saved-note read failure when opened. Never erase it.
-      }
-      // After the first read, so a tap that launched the app finds its row.
-      // A shell that cannot listen leaves alerts opening the app as before.
-      try {
-        await ipc.pushActivations((activation) => void tapAlert(activation));
-      } catch {
-        return;
-      }
-    })();
-  };
-  if (document.visibilityState === "hidden") {
-    document.addEventListener("visibilitychange", startForeground);
-  } else {
-    startForeground();
-  }
+  const stopForegroundStart = startWhenFirstShown({
+    disposed: () => disposed,
+    readSaved,
+    settings: () => state.settings,
+    pushAlertActions: ipc.pushAlertActions,
+    isHome: () => state.screen.kind === "home",
+    openNew: () => { setState({ screen: { kind: "new" } }); newAgent.open(); },
+    pushActivations: ipc.pushActivations,
+    tapAlert: (activation) => void tapAlert(activation),
+  });
   const dispose = () => {
     if (disposed) return;
     if (pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
@@ -4209,7 +4179,7 @@ export function startApp(root: HTMLElement): () => void {
     nativeBack.dispose();
     alerts.dispose();
     stopAppStore();
-    document.removeEventListener("visibilitychange", startForeground);
+    stopForegroundStart();
     document.removeEventListener("visibilitychange", reconnectLostTerminal);
     window.removeEventListener("online", reconnectLostTerminal);
     connectionEpoch += 1;
