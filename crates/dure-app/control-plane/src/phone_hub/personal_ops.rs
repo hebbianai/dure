@@ -197,6 +197,22 @@ pub(super) async fn serve(
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
+            // Minting a quote never founds a personal workspace on disk when
+            // none exists yet.
+            if matches!(request.command, Command::Quote { .. }) && given.is_none() {
+                let speaking = speaker(state, request.agent.as_ref()).await?;
+                if existing(state).await?.is_none() {
+                    let result = if speaking.is_some() {
+                        Decided::RefusedAtHome(HomeRefusal::NotRegistered)
+                    } else {
+                        Decided::Refused(Refusal::UnknownConversation)
+                    };
+                    return Ok(decided::<Reply>(
+                        result,
+                        |reply| json!({ "schemaVersion": 1, "reply": reply }),
+                    ));
+                }
+            }
             let (opened, home) = opened(state, given).await?;
             if given.is_some() {
                 check_alert_reply(&opened, &home, &request.command).await?;

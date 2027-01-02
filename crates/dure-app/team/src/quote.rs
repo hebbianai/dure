@@ -66,6 +66,13 @@ pub struct QuotedPlace {
     /// Filled by the backend when the agent's current or last name is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with_agent_name: Option<String>,
+    /// True when the quoted message was posted inside a thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_thread: bool,
+    /// True when the quoted message replied to an earlier non-question message
+    /// (without exposing the earlier message's text or sequence number).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_reply: bool,
 }
 
 /// The question the quoted message directly settled, such as an answered

@@ -481,7 +481,8 @@ impl Opened {
     /// Resolves a quote for a live local agent of this backend that has never
     /// been registered in the personal workspace yet (#5695): read-only, with
     /// no rows written, while still enforcing the workspace's agent and quote
-    /// feature flags.
+    /// feature flags. Personal workspaces do not offer `audit.v1`, so no audit
+    /// entry is dropped by running read-only under the workspace owner.
     pub(crate) async fn resolve_quote_as_local_agent(
         &self,
         home: &HomeId,

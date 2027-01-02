@@ -518,7 +518,7 @@ pub(super) fn answer_framed(
             Ok(Answer::Decisions(decisions))
         }
         Query::Quote { id } => host
-            .resolve_quote(id)
+            .resolve_quote(&actor, caller, id)
             .map(|quote| Answer::Quote(Box::new(quote))),
         Query::Unsupported => Err(Refusal::Unsupported),
     }

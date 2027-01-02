@@ -4,10 +4,11 @@
  */
 
 import { loadBackendProfiles, selectBackendProfile } from "./backend-profiles.mjs";
+import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { selectedProfile } from "./orchestration-backend-transport.mjs";
 import { isQuoteId, resolveQuote } from "./quote.mjs";
-import { exactKeys, record } from "./contracts/wire-validation.mjs";
+import { exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 
 export const quoteResolveMcpTool = {
   name: "quote_resolve",
@@ -53,22 +54,35 @@ export async function callQuoteResolveMcpTool(
 ) {
   let receipt;
   try {
+    const backendId =
+      input?.backend === undefined
+        ? undefined
+        : typeof input.backend === "string"
+          ? input.backend.trim()
+          : null;
     if (
       !record(input) ||
-      !exactKeys(input, ["id", "backend"]) ||
+      !exactKeysWithOptional(input, ["id"], ["backend"]) ||
       !isQuoteId(input.id) ||
-      (input.backend !== undefined && (typeof input.backend !== "string" || !input.backend.trim()))
+      (backendId !== undefined && (!backendId || backendId.length > 64))
     ) {
       throw Object.assign(new Error("Pass a valid quote ID beginning with quo- (and optional backend profile ID)."), {
         code: "quote_id_invalid",
       });
     }
     const profile = dependencies.quoteProfile
-      ? await dependencies.quoteProfile(input.backend)
-      : resolveProfile(endpoint, input.backend, environment);
+      ? await dependencies.quoteProfile(backendId)
+      : resolveProfile(endpoint, backendId, environment);
     const { quote } = await resolveQuote({
       id: input.id,
-      backend: { profile, transportOptions: { environment } },
+      backend: {
+        profile,
+        transportOptions: {
+          environment,
+          resolveSshReferences: (references) =>
+            resolveBackendSshReferencesFromEnvironment(references, environment),
+        },
+      },
       requestBackend: dependencies.quoteRequest ?? performBackendProfileRequest,
       environment,
     });

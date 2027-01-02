@@ -14,8 +14,8 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { decided, personsConversation, sendPersonalWorkspace } from "./personal-workspace.mjs";
 import { TEAM_CAPABILITY } from "./workspace-features.mjs";
 
-export const QUOTES_FEATURE = "messages.quote.v1";
-export const MAX_QUOTES_PER_SEND = 5;
+const QUOTES_FEATURE = "messages.quote.v1";
+const MAX_QUOTES_PER_SEND = 5;
 
 const POSITIVE_SEQ = /^[1-9][0-9]{0,18}$/u;
 const RESOURCE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
@@ -92,17 +92,28 @@ const INVALID_QUOTE_REASONS = Object.freeze({
   not_a_person: "Only a person's message or an answered question can be quoted.",
   not_answered: "That question has not been answered by a person yet.",
   not_answered_directly: "That question was not answered directly by the person.",
+  question_changed: "The question that message answered was reopened or changed after the person replied.",
   question_deleted: "The question that message answered was deleted, so its answer can no longer be verified.",
   secret: "Secret prompts and their responses cannot be quoted.",
 });
 
+function formatRefusalWhy(why) {
+  if (why === undefined || why === null || why === "") return "";
+  if (typeof why === "string" || typeof why === "number" || typeof why === "boolean") return String(why);
+  try {
+    return JSON.stringify(why);
+  } catch {
+    return "";
+  }
+}
+
 /** Human-readable explanation for a workspace refusal during quote create/resolve. */
-export function quoteRefusalMessage(refused) {
+function quoteRefusalMessage(refused) {
   const code = refused?.code;
   const why = refused?.why;
   if (code === "unknown_quote") return "No verifiable quote with that ID was found on this backend.";
   if (code === "invalid_quote") {
-    return INVALID_QUOTE_REASONS[why] ?? `Cannot verify or quote that message (${why ?? "invalid"}).`;
+    return INVALID_QUOTE_REASONS[why] ?? `Cannot verify or quote that message (${formatRefusalWhy(why) || "invalid"}).`;
   }
   if (code === "unknown_message") return "No message with that number exists in that conversation.";
   if (code === "unknown_conversation") return "No conversation with that ID was found.";
@@ -113,10 +124,17 @@ export function quoteRefusalMessage(refused) {
   if (code === "frozen") return "This workspace is frozen, so new quote references cannot be created.";
   if (code === "not_registered") return "This agent has no Work conversation on this backend yet.";
   if (code === "limited") return "Too many quote requests just now; try again shortly.";
-  return `Dure refused the quote request (${code ?? "refused"}${why ? `: ${why}` : ""}).`;
+  const detail = formatRefusalWhy(why);
+  return `Dure refused the quote request (${code ?? "refused"}${detail ? `: ${detail}` : ""}).`;
+}
+
+function isRemoteBackend(backend) {
+  const kind = backend?.profile?.transport?.kind;
+  return Boolean(kind && kind !== "local");
 }
 
 function checkWorkspaceCapability(backend) {
+  if (backend?.error) throw backend.error;
   if (!backend?.profile) {
     throw quoteError("quote_backend_unavailable", "No Dure backend profile is available for verifiable quotes.");
   }
@@ -158,7 +176,9 @@ export async function resolveQuote({
     throw quoteError("quote_id_invalid", "Give a quote ID beginning with quo-.");
   }
   checkWorkspaceCapability(backend);
-  const sender = callerClaim(environment);
+  // A local agent identity means nothing on another host's personal workspace;
+  // omit it over SSH so the remote backend runs the read cleanly (#5695).
+  const sender = isRemoteBackend(backend) ? null : callerClaim(environment);
   let raw;
   try {
     raw = await sendPersonalWorkspace({
@@ -177,7 +197,14 @@ export async function resolveQuote({
     throw quoteError(`quote_${outcome.refused.code}`, quoteRefusalMessage(outcome.refused));
   }
   const quote = outcome.done;
-  if (!quote || typeof quote !== "object" || !isQuoteId(quote.id) || typeof quote.body !== "string") {
+  if (
+    !quote ||
+    typeof quote !== "object" ||
+    !isQuoteId(quote.id) ||
+    typeof quote.body !== "string" ||
+    !quote.author ||
+    typeof quote.author !== "object"
+  ) {
     throw quoteError("quote_response_invalid", "The backend returned an invalid quote response.");
   }
   return { quote };
@@ -196,7 +223,8 @@ export async function createQuote({
     return { id: quote.id, created: false, quote };
   }
   checkWorkspaceCapability(backend);
-  const sender = callerClaim(environment);
+  const remote = isRemoteBackend(backend);
+  const sender = remote ? null : callerClaim(environment);
   const send = async (operation, field, value) => {
     try {
       return await sendPersonalWorkspace({
@@ -211,7 +239,9 @@ export async function createQuote({
     if (!sender) {
       throw quoteError(
         "quote_conversation_required",
-        "Outside an agent session, pass <conversation>:<seq> instead of a bare message number.",
+        remote
+          ? "On another backend, pass <conversation>:<seq> instead of a bare message number."
+          : "Outside an agent session, pass <conversation>:<seq> instead of a bare message number.",
       );
     }
     const found = await personsConversation(send);
@@ -292,7 +322,7 @@ export function formatQuoteLines(ids, { crossBackend = false } = {}) {
 }
 
 function quoteLines(text) {
-  return String(text ?? "").split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
+  return String(text ?? "").split(/\r?\n/u).map((line) => (line ? `> ${line}` : ">")).join("\n");
 }
 
 function formatTime(ms) {
@@ -301,9 +331,10 @@ function formatTime(ms) {
 
 function formatAuthor(author, orgKind) {
   if (author.displayName || author.handle) {
-    const name = author.displayName ?? `@${author.handle}`;
+    const handle = author.handle ? `@${author.handle}` : null;
+    const name = author.displayName ?? handle;
     const details = [
-      author.handle ? `@${author.handle}` : null,
+      handle && handle !== name ? handle : null,
       author.role ? author.role.replace(/^organization\./u, "") : null,
       author.kind || "person",
       author.signed ? "signed" : null,
@@ -317,13 +348,23 @@ function formatAuthor(author, orgKind) {
 
 function formatPlace(place) {
   if (!place) return "unknown";
+  let base;
   if (place.conversationKind === "channel") {
     const prefix = place.organizationKind === "team" ? "team channel" : "channel";
-    return place.channelName ? `${prefix} #${place.channelName}` : `private ${prefix}`;
+    base = place.channelName ? `${prefix} #${place.channelName}` : `private ${prefix}`;
+  } else {
+    const agent = place.withAgentName ?? place.withAgent;
+    base = agent
+      ? `direct conversation with ${agent}`
+      : place.organizationKind === "team"
+        ? "team direct conversation"
+        : "direct conversation";
   }
-  const agent = place.withAgentName ?? place.withAgent;
-  if (agent) return `direct conversation with ${agent}`;
-  return place.organizationKind === "team" ? "team direct conversation" : "direct conversation";
+  const notes = [
+    place.inThread ? "in a thread" : null,
+    place.isReply ? "reply to an earlier message" : null,
+  ].filter(Boolean);
+  return notes.length ? `${base} (${notes.join(", ")})` : base;
 }
 
 function formatQuestionSelection(question) {

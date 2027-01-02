@@ -568,7 +568,7 @@ mod tests {
                 | "settle" | "something_newer" => Ceiling::None,
                 "moderate" | "set_limit" | "set_retention" => Ceiling::Managing,
                 "mark_read" | "set_notifications" | "mute_person" | "follow_thread"
-                | "keep_decision" => Ceiling::Marks,
+                | "keep_decision" | "quote" => Ceiling::Marks,
                 "leave" | "unseat_agent" | "delete" | "remove_decision" => Ceiling::Own,
                 "create_channel" | "open_dm" | "join" | "add_member" | "invite"
                 | "keep_superseded" | "register_agent" | "set_managers" | "seat_agent" | "post"
@@ -602,6 +602,7 @@ mod tests {
                 }
                 "set_ask" => vec!["conversations.ask.v1"],
                 "keep_decision" | "remove_decision" => vec!["conversations.decisions.v1"],
+                "quote" => vec!["messages.quote.v1"],
                 "react" => vec!["reactions.v1"],
                 "mark_read" => vec!["read_state.v1"],
                 "upload" => vec!["files.v1"],
@@ -633,6 +634,7 @@ mod tests {
                 "notifications" => Some("notifications.v1"),
                 "audit" => Some("audit.v1"),
                 "decisions" => Some("conversations.decisions.v1"),
+                "quote" => Some("messages.quote.v1"),
                 "hello" | "something_newer" => None,
                 other => panic!("{other} is not written here"),
             };
@@ -777,6 +779,10 @@ mod tests {
                 recorded("organization.read", org, Kept::Denied),
             ),
             (
+                json!({"do": "quote", "conversation": there, "seq": 1}),
+                recorded("conversation.read", "plans", Kept::OthersOnce),
+            ),
+            (
                 json!({"do": "settle", "delivery": "dlv-1", "settlement": "taken"}),
                 None,
             ),
@@ -849,6 +855,10 @@ mod tests {
             (
                 json!({"read": "decisions", "project": "/work/site/.git"}),
                 None,
+            ),
+            (
+                json!({"read": "quote", "id": "quo-1"}),
+                recorded("organization.read", org, Kept::OthersOnce),
             ),
             (json!({"read": "conversations", "limit": 1}), None),
             (

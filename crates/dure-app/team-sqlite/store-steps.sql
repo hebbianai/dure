@@ -626,5 +626,5 @@ CREATE TABLE quote (
     created_by TEXT NOT NULL,
     created_at_ms INTEGER NOT NULL,
     UNIQUE (conversation, seq),
-    FOREIGN KEY (conversation, seq) REFERENCES message (conversation, seq)
+    FOREIGN KEY (conversation, seq) REFERENCES message (conversation, seq) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;

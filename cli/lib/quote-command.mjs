@@ -14,7 +14,7 @@ import {
   resolveQuote,
 } from "./quote.mjs";
 
-export const QUOTE_HELP = `dure quote — verify or create a single-message quote of a person's words
+const QUOTE_HELP = `dure quote — verify or create a single-message quote of a person's words
 
 Usage:
   dure quote <quote-id> [--backend ID] [--json]
@@ -38,52 +38,87 @@ For create, <message-ref> is a message number from your Work conversation (e.g.
 directly when messaging another agent with:
   dure send NAME --quote 12 "Owner approved deploying staging."`;
 
+function usageError(code, message) {
+  return Object.assign(new Error(message), { code, usage: true });
+}
+
+function wantsJson(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === "--") break;
+    if (args[index] === "--backend") {
+      index += 1;
+      continue;
+    }
+    if (args[index] === "--json") return true;
+  }
+  return false;
+}
+
 export function parseQuoteCommand(args) {
-  if (!args.length || args.includes("--help") || args.includes("-h") || args[0] === "help") {
-    return { action: "help" };
-  }
-  let action = "show";
-  let start = 0;
-  if (args[0] === "show" || args[0] === "create") {
-    action = args[0];
-    start = 1;
-  }
+  if (!args.length) return { action: "help" };
   let backend;
   let json = false;
+  let afterTerminator = false;
   const positionals = [];
-  for (let index = start; index < args.length; index += 1) {
+  for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    if (arg === "--json") {
+    if (!afterTerminator && arg === "--") {
+      afterTerminator = true;
+      continue;
+    }
+    if (!afterTerminator && (arg === "--help" || arg === "-h")) {
+      return { action: "help" };
+    }
+    if (!afterTerminator && arg === "--json") {
       json = true;
       continue;
     }
-    if (arg === "--backend") {
+    if (!afterTerminator && arg === "--backend") {
       const value = args[++index];
-      if (!value || value.startsWith("-")) throw new Error(missingOptionValue("--backend"));
-      if (backend !== undefined) throw new Error("Choose --backend once.");
+      if (!value || value.startsWith("-")) throw usageError("quote_usage", missingOptionValue("--backend"));
+      if (backend !== undefined) throw usageError("quote_usage", "Choose --backend once.");
       backend = value;
       continue;
     }
-    if (arg.startsWith("-")) {
-      throw new Error(`Unknown option ${arg} for dure quote. See dure quote --help.`);
+    if (!afterTerminator && arg.startsWith("-")) {
+      throw usageError("quote_usage", `Unknown option ${arg} for dure quote. See dure quote --help.`);
     }
-    positionals.push(arg);
+    positionals.push({ value: arg, afterTerminator });
   }
-  if (positionals.length !== 1) {
-    throw new Error(
+  if (!positionals.length) return { action: "help" };
+  let action = "show";
+  let targets = positionals;
+  if (!positionals[0].afterTerminator && positionals[0].value === "help") {
+    return { action: "help" };
+  }
+  if (
+    !positionals[0].afterTerminator &&
+    (positionals[0].value === "show" || positionals[0].value === "create")
+  ) {
+    action = positionals[0].value;
+    targets = positionals.slice(1);
+  }
+  if (targets.length !== 1) {
+    throw usageError(
+      "quote_usage",
       action === "create"
         ? "dure quote create requires one message reference (e.g. 12 or <conversation>:<seq>)."
         : "dure quote requires one quote ID (quo-...). See dure quote --help.",
     );
   }
-  const target = positionals[0];
+  const target = targets[0].value;
   if (action === "show" && !isQuoteId(target)) {
-    throw new Error(
+    throw usageError(
+      "quote_id_invalid",
       `Invalid quote ID '${target}'. Pass a quote ID beginning with quo-, or use dure quote create <message-ref> to mint one.`,
     );
   }
   if (action === "create") {
-    parseQuoteReference(target);
+    try {
+      parseQuoteReference(target);
+    } catch (error) {
+      throw usageError(error?.code ?? "quote_ref_invalid", error.message);
+    }
   }
   return { action, target, backend, json };
 }
@@ -98,7 +133,22 @@ export async function runQuoteCommand(
     environment = process.env,
   },
 ) {
-  const command = parseQuoteCommand(args);
+  let command;
+  try {
+    command = parseQuoteCommand(args);
+  } catch (error) {
+    if (wantsJson(args)) {
+      output(
+        `${JSON.stringify({
+          schemaVersion: 1,
+          ok: false,
+          error: { code: error?.code ?? "quote_usage", message: error.message },
+        })}\n`,
+      );
+      return 2;
+    }
+    throw error;
+  }
   if (command.action === "help") {
     output(`${QUOTE_HELP}\n`);
     return 0;

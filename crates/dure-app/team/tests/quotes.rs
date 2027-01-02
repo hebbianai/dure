@@ -10,10 +10,10 @@ use dure_team::ask::{Answers, AskAnswer, AskOption, AskResponse, Question};
 use dure_team::conversation::{ConversationKind, Visibility};
 use dure_team::host::feature::PERSONAL_FEATURES;
 use dure_team::host::{Acting, Answer, AskTo, Caller, Command, Query, Refusal, Reply};
-use dure_team::id::{ClientId, PrincipalId, PrincipalKind, QuoteId, ResourceId};
+use dure_team::id::{ClientId, DeviceId, PrincipalId, PrincipalKind, QuoteId, ResourceId};
 use dure_team::memory::MemoryHost;
-use dure_team::policy::{Attested, Context, DenyReason, Policy};
-use dure_team::principal::{OrganizationKind, Standing};
+use dure_team::policy::{Attested, Context, DenyReason, Policy, PolicyFacts};
+use dure_team::principal::{DeviceFacts, OrganizationKind, Standing};
 use support::member::Team;
 use support::world::{NOW, agent, conversation, home, org};
 
@@ -595,7 +595,384 @@ fn team_space_quote_identifies_which_person_spoke_and_hides_private_channel_name
     let remove_sam = team.removal("mina", "sam");
     assert_eq!(team.run("mina", &remove_sam), Ok(Reply::Done));
     assert!(matches!(
-        team.ask("sam", &Query::Quote { id: priv_quote }),
+        team.ask(
+            "sam",
+            &Query::Quote {
+                id: priv_quote.clone()
+            }
+        ),
         Err(Refusal::Revoked { .. })
     ));
+
+    // B1: an unknown non-member principal cannot resolve quotes.
+    let outsider = Caller {
+        principal: PrincipalId::new("prn-outsider").expect("id"),
+        device: None,
+        home: None,
+        acting: None,
+        context: Context {
+            now_ms: NOW,
+            attested: Attested::No,
+        },
+    };
+    assert_eq!(
+        team.host.ask(
+            &team.policy,
+            &outsider,
+            &Query::Quote {
+                id: priv_quote.clone()
+            }
+        ),
+        Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
+
+    // B1: an active member calling from a revoked or expired device cannot
+    // resolve quotes in a team space.
+    let mut mina_caller = team.caller("mina", Attested::No);
+    let revoked_device = DeviceId::new("dev-mina-revoked").expect("id");
+    let live_device = mina_caller.device.clone().expect("mina device");
+    let mut revoked_facts = team
+        .host
+        .policy_facts()
+        .device(&live_device)
+        .expect("mina device facts");
+    revoked_facts.standing = Standing::Removed;
+    team.host
+        .policy_facts()
+        .add_device(revoked_device.clone(), revoked_facts.clone());
+    mina_caller.device = Some(revoked_device);
+    assert_eq!(
+        team.host.ask(
+            &team.policy,
+            &mina_caller,
+            &Query::Quote {
+                id: priv_quote.clone()
+            }
+        ),
+        Err(Refusal::Denied(DenyReason::Device))
+    );
+
+    let expired_device = DeviceId::new("dev-mina-expired").expect("id");
+    let expired_facts = DeviceFacts {
+        standing: Standing::Active,
+        expires_at_ms: Some(NOW),
+        ..revoked_facts
+    };
+    team.host
+        .policy_facts()
+        .add_device(expired_device.clone(), expired_facts);
+    mina_caller.device = Some(expired_device);
+    assert_eq!(
+        team.host
+            .ask(&team.policy, &mina_caller, &Query::Quote { id: priv_quote }),
+        Err(Refusal::Denied(DenyReason::Device))
+    );
+}
+
+#[test]
+fn quote_resolution_enforces_standing_and_expiry_for_principals_agents_and_managers() {
+    let mut world = personal();
+    let seq = world.post(&world.person(), "Deploy to staging.", |_| {});
+    let quote_id = world
+        .quote(&world.as_agent(&world.lead), seq)
+        .expect("lead minted quote");
+
+    // Unknown principal cannot resolve in a personal workspace.
+    let stranger = Caller {
+        principal: PrincipalId::new("prn-stranger").expect("id"),
+        device: None,
+        home: Some(home("home-mina")),
+        acting: None,
+        context: Context {
+            now_ms: NOW,
+            attested: Attested::No,
+        },
+    };
+    assert_eq!(
+        world.host.ask(
+            &world.policy,
+            &stranger,
+            &Query::Quote {
+                id: quote_id.clone()
+            }
+        ),
+        Err(Refusal::Denied(DenyReason::UnknownPrincipal))
+    );
+
+    // Removed agent cannot resolve.
+    let mut worker_facts = world
+        .host
+        .policy_facts()
+        .principal(&world.worker)
+        .expect("worker facts");
+    worker_facts.standing = Standing::Removed;
+    world
+        .host
+        .policy_facts()
+        .add_principal(world.worker.clone(), worker_facts.clone());
+    assert_eq!(
+        world.resolve(&world.as_agent(&world.worker), &quote_id),
+        Err(Refusal::Denied(DenyReason::Standing))
+    );
+
+    // Expired agent cannot resolve.
+    worker_facts.standing = Standing::Active;
+    worker_facts.expires_at_ms = Some(NOW);
+    world
+        .host
+        .policy_facts()
+        .add_principal(world.worker.clone(), worker_facts.clone());
+    assert_eq!(
+        world.resolve(&world.as_agent(&world.worker), &quote_id),
+        Err(Refusal::Denied(DenyReason::Standing))
+    );
+
+    // Restore worker, give it a manager, and remove the manager: ManagerCeiling denies resolution.
+    worker_facts.expires_at_ms = None;
+    world
+        .host
+        .policy_facts()
+        .add_principal(world.worker.clone(), worker_facts);
+    let set_mgr = Command::SetManagers {
+        agent: world.worker.clone(),
+        managers: vec![world.lead.clone()],
+    };
+    assert_eq!(
+        world.host.run(&world.policy, &world.person(), &set_mgr),
+        Ok(Reply::Done)
+    );
+    assert!(
+        world
+            .resolve(&world.as_agent(&world.worker), &quote_id)
+            .is_ok()
+    );
+
+    let mut lead_facts = world
+        .host
+        .policy_facts()
+        .principal(&world.lead)
+        .expect("lead facts");
+    lead_facts.standing = Standing::Removed;
+    world
+        .host
+        .policy_facts()
+        .add_principal(world.lead.clone(), lead_facts);
+    assert_eq!(
+        world.resolve(&world.as_agent(&world.worker), &quote_id),
+        Err(Refusal::Denied(DenyReason::ManagerCeiling))
+    );
+}
+
+#[test]
+fn word_answered_question_cannot_be_stripped_by_deleting_or_reopening_the_question() {
+    let mut world = personal();
+
+    // Case 1: agent deletes its word-answered question after the person says "Yes, go ahead".
+    let q_delete = world.post(
+        &world.as_agent(&world.lead),
+        "May I run prettier on README.md?",
+        |cmd| {
+            if let Command::Post { ask, .. } = cmd {
+                *ask = Some(Box::new(Question::default()));
+            }
+        },
+    );
+    let a_delete = world.post(&world.person(), "Yes, go ahead", |cmd| {
+        if let Command::Post { answers, .. } = cmd {
+            *answers = Some(Box::new(Answers {
+                seq: q_delete,
+                value: None,
+            }));
+        }
+    });
+    let quote_before = world
+        .quote(&world.as_agent(&world.lead), a_delete)
+        .expect("quoted before delete");
+    let resolved_before = world
+        .resolve(&world.as_agent(&world.worker), &quote_before)
+        .expect("resolved before delete");
+    assert_eq!(
+        resolved_before.question.as_ref().map(|q| q.body.as_str()),
+        Some("May I run prettier on README.md?")
+    );
+
+    let delete_q = Command::Delete {
+        conversation: world.lead_dm.clone(),
+        seq: q_delete,
+        signed: None,
+    };
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &world.as_agent(&world.lead), &delete_q),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        world.resolve(&world.as_agent(&world.worker), &quote_before),
+        Err(Refusal::InvalidQuote("question_deleted".into()))
+    );
+    assert_eq!(
+        world.quote(&world.as_agent(&world.lead), a_delete),
+        Err(Refusal::InvalidQuote("question_deleted".into()))
+    );
+
+    // Case 2: agent reopens/withdraws its word-answered question via SetAsk.
+    let q_reopen = world.post(
+        &world.as_agent(&world.lead),
+        "May I reformat docs/notes.md?",
+        |cmd| {
+            if let Command::Post { ask, .. } = cmd {
+                *ask = Some(Box::new(Question::default()));
+            }
+        },
+    );
+    let a_reopen = world.post(&world.person(), "Sure, go for it", |cmd| {
+        if let Command::Post { answers, .. } = cmd {
+            *answers = Some(Box::new(Answers {
+                seq: q_reopen,
+                value: None,
+            }));
+        }
+    });
+    let quote_reopen = world
+        .quote(&world.as_agent(&world.lead), a_reopen)
+        .expect("quoted before reopen");
+    let reopen = Command::SetAsk {
+        conversation: world.lead_dm.clone(),
+        seq: q_reopen,
+        to: AskTo::Open,
+    };
+    assert_eq!(
+        world
+            .host
+            .run(&world.policy, &world.as_agent(&world.lead), &reopen),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        world.resolve(&world.as_agent(&world.worker), &quote_reopen),
+        Err(Refusal::InvalidQuote("question_changed".into()))
+    );
+    assert_eq!(
+        world.quote(&world.as_agent(&world.lead), a_reopen),
+        Err(Refusal::InvalidQuote("question_changed".into()))
+    );
+}
+
+#[test]
+fn secrets_empty_deleted_answers_and_reply_thread_context() {
+    let mut world = personal();
+
+    // Secret prompt cannot be quoted via either question or answer.
+    let secret_q = world.post(
+        &world.as_agent(&world.lead),
+        "Enter the deploy API token",
+        |cmd| {
+            if let Command::Post { ask, .. } = cmd {
+                *ask = Some(Box::new(Question {
+                    response: Some(AskResponse::Secret {
+                        label: "API token".to_string(),
+                        name: "DEPLOY_TOKEN".to_string(),
+                        command: "deploy.sh".to_string(),
+                        folder: "/work/app".to_string(),
+                    }),
+                    ..Question::default()
+                }));
+            }
+        },
+    );
+    let secret_a = world.post(&world.person(), "Provided secret.", |cmd| {
+        if let Command::Post { answers, .. } = cmd {
+            *answers = Some(Box::new(Answers {
+                seq: secret_q,
+                value: Some(AskAnswer::Secret { given: true }),
+            }));
+        }
+    });
+    assert_eq!(
+        world.quote(&world.as_agent(&world.lead), secret_q),
+        Err(Refusal::InvalidQuote("secret".into()))
+    );
+    assert_eq!(
+        world.quote(&world.as_agent(&world.lead), secret_a),
+        Err(Refusal::InvalidQuote("secret".into()))
+    );
+
+    // Whitespace-only person message cannot be quoted.
+    let empty_seq = world.post(&world.person(), "   \n  ", |_| {});
+    assert_eq!(
+        world.quote(&world.as_agent(&world.lead), empty_seq),
+        Err(Refusal::InvalidQuote("empty".into()))
+    );
+
+    // Quoting a question after the person deleted their answer returns InvalidQuote("deleted"), not UnknownMessage.
+    let perm_q = world.post(
+        &world.as_agent(&world.lead),
+        "Allow rotating staging key?",
+        |cmd| {
+            if let Command::Post { ask, .. } = cmd {
+                *ask = Some(Box::new(permission_choice()));
+            }
+        },
+    );
+    let perm_a = world.post(&world.person(), "Approve", |cmd| {
+        if let Command::Post { answers, .. } = cmd {
+            *answers = Some(Box::new(Answers {
+                seq: perm_q,
+                value: Some(AskAnswer::Select {
+                    option_ids: vec!["1".to_string()],
+                }),
+            }));
+        }
+    });
+    let delete_a = Command::Delete {
+        conversation: world.lead_dm.clone(),
+        seq: perm_a,
+        signed: None,
+    };
+    assert_eq!(
+        world.host.run(&world.policy, &world.person(), &delete_a),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        world.quote(&world.as_agent(&world.lead), perm_q),
+        Err(Refusal::InvalidQuote("deleted".into()))
+    );
+
+    // Thread reply and plain reply surface in_thread / is_reply markers without leaking the target.
+    let root = world.post(
+        &world.as_agent(&world.lead),
+        "Should we wait for QA?",
+        |_| {},
+    );
+    let thread_reply = world.post(&world.person(), "Yes, wait for QA.", |cmd| {
+        if let Command::Post { thread, .. } = cmd {
+            *thread = Some(root);
+        }
+    });
+    let thread_quote = world
+        .quote(&world.as_agent(&world.lead), thread_reply)
+        .expect("quoted thread reply");
+    let resolved_thread = world
+        .resolve(&world.as_agent(&world.worker), &thread_quote)
+        .expect("resolved thread reply");
+    assert!(resolved_thread.place.in_thread);
+    assert!(!resolved_thread.place.is_reply);
+
+    let plain_reply = world.post(&world.person(), "Sounds good.", |cmd| {
+        if let Command::Post { answers, .. } = cmd {
+            *answers = Some(Box::new(Answers {
+                seq: root,
+                value: None,
+            }));
+        }
+    });
+    let reply_quote = world
+        .quote(&world.as_agent(&world.lead), plain_reply)
+        .expect("quoted plain reply");
+    let resolved_reply = world
+        .resolve(&world.as_agent(&world.worker), &reply_quote)
+        .expect("resolved plain reply");
+    assert!(!resolved_reply.place.in_thread);
+    assert!(resolved_reply.place.is_reply);
+    assert!(resolved_reply.question.is_none());
 }

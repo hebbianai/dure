@@ -513,5 +513,112 @@ describe("quote_resolve MCP tool", () => {
     );
     expect(invalid.isError).toBe(true);
     expect(invalid.structuredContent.error.code).toBe("quote_id_invalid");
+
+    const extraKey = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { name: "quote_resolve", arguments: { id: QUOTE_ID, extra: 1 } },
+      },
+      {},
+      { quoteProfile: async () => LOCAL_BACKEND.profile, quoteRequest },
+    );
+    expect(extraKey.isError).toBe(true);
+    expect(extraKey.structuredContent.error.code).toBe("quote_id_invalid");
+
+    const remoteProfile = vi.fn(async (backendId) => {
+      expect(backendId).toBe("build");
+      return REMOTE_BACKEND.profile;
+    });
+    const remoteQuoteRequest = vi.fn(async (_profile, req, transportOptions) => {
+      expect(req.operation).toBe("team.personal_query");
+      expect(req.body.query).toEqual({ read: "quote", id: QUOTE_ID });
+      // Local agent identity must be omitted when resolving on another backend (#5695).
+      expect(req.body.agent).toBeUndefined();
+      // SSH profiles require resolveSshReferences on transportOptions.
+      expect(typeof transportOptions?.resolveSshReferences).toBe("function");
+      return { result: { schemaVersion: 1, answer: { answer: "quote", with: SAMPLE_PERSON_QUOTE } } };
+    });
+    const remoteResolved = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { name: "quote_resolve", arguments: { id: QUOTE_ID, backend: " build " } },
+      },
+      { DURE_AGENT_ID: "agent-worker-2" },
+      { quoteProfile: remoteProfile, quoteRequest: remoteQuoteRequest },
+    );
+    expect(remoteResolved.isError).toBe(false);
+    expect(remoteProfile).toHaveBeenCalledWith("build");
+    expect(remoteQuoteRequest).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("dure quote edge cases and formatting hardening", () => {
+  it("accepts options before subcommand, honors --, and emits JSON on --json parse errors", async () => {
+    expect(parseQuoteCommand(["--json", "create", "12"])).toEqual({
+      action: "create",
+      target: "12",
+      backend: undefined,
+      json: true,
+    });
+    expect(parseQuoteCommand(["--backend", "build-box", "create", "dm-1:12"])).toEqual({
+      action: "create",
+      target: "dm-1:12",
+      backend: "build-box",
+      json: false,
+    });
+    expect(() => parseQuoteCommand(["--backend", "-h", QUOTE_ID])).toThrow(/--backend/);
+
+    const stdout = [];
+    const status = await runQuoteCommand(["bad-id", "--json"], {
+      resolveBackend: vi.fn(),
+      output: (text) => stdout.push(text),
+    });
+    expect(status).toBe(2);
+    expect(JSON.parse(stdout.join(""))).toMatchObject({
+      schemaVersion: 1,
+      ok: false,
+      error: { code: "quote_id_invalid" },
+    });
+  });
+
+  it("omits local agent claim on remote backends and formats structured refusals and place notes cleanly", async () => {
+    const requestBackend = vi.fn(async (_profile, req) => {
+      expect(req.body.agent).toBeUndefined();
+      return {
+        result: {
+          schemaVersion: 1,
+          refused: { refused: "revoked", proof: { seq: 4 } },
+        },
+      };
+    });
+    const stderr = [];
+    const status = await runQuoteCommand([QUOTE_ID, "--backend", "build-box"], {
+      resolveBackend: async () => REMOTE_BACKEND,
+      requestBackend,
+      environment: { DURE_AGENT_ID: "agent-local-only" },
+      errorOutput: (text) => stderr.push(text),
+    });
+    expect(status).toBe(1);
+    expect(stderr.join("")).not.toContain("[object Object]");
+
+    const formatted = formatResolvedQuote({
+      ...SAMPLE_PERSON_QUOTE,
+      author: { principal: "prn-mina", kind: "person", handle: "mina" },
+      body: "Line one\r\nLine two",
+      place: {
+        organizationKind: "personal",
+        conversationKind: "dm",
+        withAgentName: "lead",
+        inThread: true,
+        isReply: true,
+      },
+    });
+    expect(formatted).toContain("Author: @mina (person)");
+    expect(formatted).not.toContain("@mina (@mina");
+    expect(formatted).toContain("Place: direct conversation with lead (in a thread, reply to an earlier message)");
+    expect(formatted).toContain("> Line one\n> Line two");
+    expect(formatted).not.toContain("\r");
   });
 });

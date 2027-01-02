@@ -1,16 +1,23 @@
 //! Minting and resolving verifiable single-message quotes on the host (#5695).
 
 use super::decide::Draft;
-use super::{Change, Host, Refusal, Reply};
+use super::{Caller, Change, Host, Refusal, Reply};
 use crate::ask::{AskAnswer, AskResponse, AskState};
-use crate::conversation::{ConversationKind, Visibility};
-use crate::id::{PrincipalKind, QuoteId, ResourceId};
-use crate::policy::Actor;
+use crate::conversation::{ConversationKind, Message, Visibility};
+use crate::id::{PrincipalId, PrincipalKind, QuoteId, ResourceId};
+use crate::names::action;
+use crate::policy::{Actor, DenyReason, MAX_MANAGERS, MAX_REQUESTERS};
 use crate::principal::{OrganizationKind, Standing};
 use crate::quote::{Quote, QuotedAuthor, QuotedPlace, QuotedQuestion, ResolvedQuote};
 
 fn refused(why: &'static str) -> Refusal {
     Refusal::InvalidQuote(why.into())
+}
+
+enum AnswerContext {
+    None,
+    PlainReply,
+    Question(QuotedQuestion),
 }
 
 impl Draft<'_> {
@@ -31,44 +38,26 @@ impl Draft<'_> {
             if target.body.trim().is_empty() {
                 return Err(refused("empty"));
             }
-            if let Some(answers) = &target.answers {
-                if matches!(answers.value, Some(AskAnswer::Secret { .. })) {
-                    return Err(refused("secret"));
-                }
-                match self.host.facts.message(conversation, answers.seq) {
-                    Some(question)
-                        if question.deleted_at_ms.is_none()
-                            && question
-                                .ask
-                                .as_ref()
-                                .is_some_and(|ask| ask.settled_by == Some(target.seq)) =>
-                    {
-                        if matches!(
-                            question
-                                .ask
-                                .as_ref()
-                                .and_then(|ask| ask.question.response.as_ref()),
-                            Some(AskResponse::Secret { .. })
-                        ) {
-                            return Err(refused("secret"));
-                        }
-                    }
-                    _ if answers.value.is_some() => {
-                        return Err(refused("question_deleted"));
-                    }
-                    _ => {}
-                }
-            }
+            let _ = self.host.inspect_answer_context(conversation, &target)?;
             target.seq
         } else if let Some(ask) = &target.ask {
-            if matches!(ask.question.response, Some(AskResponse::Secret { .. })) {
-                return Err(refused("secret"));
+            match ask.question.response {
+                Some(AskResponse::Secret { .. }) => return Err(refused("secret")),
+                Some(AskResponse::Unknown) => return Err(Refusal::Unsupported),
+                _ => {}
+            }
+            if ask.state == AskState::Unknown {
+                return Err(Refusal::Unsupported);
             }
             if ask.state != AskState::Answered {
                 return Err(refused("not_answered"));
             }
             let answer_seq = ask.settled_by.ok_or_else(|| refused("not_answered"))?;
-            let answer = self.message(conversation, answer_seq)?;
+            let answer = self
+                .host
+                .facts
+                .message(conversation, answer_seq)
+                .ok_or(Refusal::UnknownMessage)?;
             if answer.deleted_at_ms.is_some() {
                 return Err(refused("deleted"));
             }
@@ -84,18 +73,10 @@ impl Draft<'_> {
             {
                 return Err(refused("not_answered_directly"));
             }
-            if matches!(
-                answer
-                    .answers
-                    .as_ref()
-                    .and_then(|answers| answers.value.as_ref()),
-                Some(AskAnswer::Secret { .. })
-            ) {
-                return Err(refused("secret"));
-            }
             if answer.body.trim().is_empty() {
                 return Err(refused("empty"));
             }
+            let _ = self.host.inspect_answer_context(conversation, &answer)?;
             answer.seq
         } else {
             return Err(refused("not_a_person"));
@@ -118,10 +99,144 @@ impl Draft<'_> {
 }
 
 impl Host<'_> {
+    /// Authorizes who may resolve a quote reference:
+    /// - A person must hold `organization.read` on this organization (enforcing
+    ///   membership, active standing, expiry, scope, org admission, and an
+    ///   in-use device when present).
+    /// - An agent (already verified by `represents` to belong to `caller` on
+    ///   its home) must additionally be active and unexpired in this
+    ///   organization, have active managers of the same owner, and have every
+    ///   requester in `actor.on_behalf_of` hold `organization.read`.
+    fn authorize_quote_reader(&self, actor: &Actor, caller: &Caller) -> Result<(), Refusal> {
+        let organization = self.organization_ref();
+        self.allow(
+            &caller.person(),
+            action::of(action::ORGANIZATION_READ),
+            &organization,
+            &caller.context,
+        )?;
+        if caller.acting.is_none() {
+            return Ok(());
+        }
+        let now_ms = caller.context.now_ms;
+        let expired =
+            |expires_at_ms: Option<i64>| expires_at_ms.is_some_and(|expires| expires <= now_ms);
+        let org_facts = self
+            .facts
+            .organization(self.organization)
+            .ok_or(Refusal::Denied(DenyReason::UnknownOrganization))?;
+        if org_facts.kind == OrganizationKind::Unknown {
+            return Err(DenyReason::UnknownOrganization.into());
+        }
+        let check_agent = |id: &PrincipalId, deny_owner: DenyReason| -> Result<(), Refusal> {
+            let principal = self
+                .facts
+                .principal(id)
+                .ok_or(Refusal::Denied(DenyReason::UnknownPrincipal))?;
+            if principal.scope != organization.scope {
+                return Err(DenyReason::Scope.into());
+            }
+            if !principal.kind.is(PrincipalKind::AGENT) {
+                return Err(DenyReason::PrincipalKind.into());
+            }
+            if principal.standing != Standing::Active || expired(principal.expires_at_ms) {
+                return Err(DenyReason::Standing.into());
+            }
+            if !org_facts.admits(id, &principal) {
+                return Err(DenyReason::PersonalOrganization.into());
+            }
+            if principal.owner.as_ref() != Some(&caller.principal) {
+                return Err(deny_owner.into());
+            }
+            Ok(())
+        };
+        check_agent(&actor.principal, DenyReason::OwnerCeiling)?;
+        if actor.managers.len() > MAX_MANAGERS {
+            return Err(DenyReason::ManagerCeiling.into());
+        }
+        for manager in &actor.managers {
+            check_agent(manager, DenyReason::ManagerCeiling)
+                .map_err(|_| Refusal::Denied(DenyReason::ManagerCeiling))?;
+        }
+        if actor.on_behalf_of.len() > MAX_REQUESTERS {
+            return Err(DenyReason::Requester.into());
+        }
+        for requester in &actor.on_behalf_of {
+            self.allow(
+                &Actor::of(requester.clone()),
+                action::of(action::ORGANIZATION_READ),
+                &organization,
+                &caller.context,
+            )
+            .map_err(|_| Refusal::Denied(DenyReason::Requester))?;
+        }
+        Ok(())
+    }
+
+    /// Validates any `message.answers` relationship for both minting and
+    /// resolving a quote. Fails closed on secret prompts, unknown future ask
+    /// variants, deleted target messages (including word-answered questions),
+    /// and questions reopened/withdrawn/reassigned after the person replied.
+    fn inspect_answer_context(
+        &self,
+        conversation: &ResourceId,
+        message: &Message,
+    ) -> Result<AnswerContext, Refusal> {
+        let Some(answers) = &message.answers else {
+            return Ok(AnswerContext::None);
+        };
+        match answers.value {
+            Some(AskAnswer::Secret { .. }) => return Err(refused("secret")),
+            Some(AskAnswer::Unknown) => return Err(Refusal::Unsupported),
+            _ => {}
+        }
+        let Some(asked) = self.facts.message(conversation, answers.seq) else {
+            return Err(refused("question_deleted"));
+        };
+        if asked.deleted_at_ms.is_some() {
+            return Err(refused("question_deleted"));
+        }
+        let Some(ask) = &asked.ask else {
+            if answers.value.is_some() {
+                return Err(refused("question_deleted"));
+            }
+            return Ok(AnswerContext::PlainReply);
+        };
+        match ask.question.response {
+            Some(AskResponse::Secret { .. }) => return Err(refused("secret")),
+            Some(AskResponse::Unknown) => return Err(Refusal::Unsupported),
+            _ => {}
+        }
+        if ask.state == AskState::Unknown {
+            return Err(Refusal::Unsupported);
+        }
+        if ask.state != AskState::Answered || ask.settled_by != Some(message.seq) {
+            return Err(refused("question_changed"));
+        }
+        Ok(AnswerContext::Question(QuotedQuestion {
+            body: asked.body,
+            permission: ask.question.permission,
+            asked_by_agent: self.facts.agent_home(&asked.author).map(|(_, agent)| agent),
+            asked_by_agent_name: None,
+            asked_by: asked.author,
+            asked_at_ms: asked.created_at_ms,
+            settled_at_ms: ask.settled_at_ms,
+            response: ask.question.response.clone(),
+            answer: answers.value.clone(),
+        }))
+    }
+
     /// Resolves a quote reference to the live person-authored message it names
     /// (and any question that message directly settled), without granting
     /// access to the rest of its conversation.
-    pub(super) fn resolve_quote(&self, id: &QuoteId) -> Result<ResolvedQuote, Refusal> {
+    pub(super) fn resolve_quote(
+        &self,
+        actor: &Actor,
+        caller: &Caller,
+        id: &QuoteId,
+    ) -> Result<ResolvedQuote, Refusal> {
+        self.authorize_quote_reader(actor, caller)?;
+
         let quote = self.facts.quote(id).ok_or(Refusal::UnknownQuote)?;
         let message = self
             .facts
@@ -145,43 +260,11 @@ impl Host<'_> {
             .conversation(&quote.conversation)
             .ok_or(Refusal::UnknownQuote)?;
 
-        let question = if let Some(answers) = &message.answers {
-            if matches!(answers.value, Some(AskAnswer::Secret { .. })) {
-                return Err(refused("secret"));
-            }
-            match self.facts.message(&quote.conversation, answers.seq) {
-                Some(asked)
-                    if asked.deleted_at_ms.is_none()
-                        && asked.ask.as_ref().is_some_and(|ask| {
-                            ask.state == AskState::Answered && ask.settled_by == Some(message.seq)
-                        }) =>
-                {
-                    let ask = asked.ask.as_ref().expect("checked above");
-                    if matches!(ask.question.response, Some(AskResponse::Secret { .. })) {
-                        return Err(refused("secret"));
-                    }
-                    Some(QuotedQuestion {
-                        body: asked.body,
-                        permission: ask.question.permission,
-                        asked_by_agent: self
-                            .facts
-                            .agent_home(&asked.author)
-                            .map(|(_, agent)| agent),
-                        asked_by_agent_name: None,
-                        asked_by: asked.author,
-                        asked_at_ms: asked.created_at_ms,
-                        settled_at_ms: ask.settled_at_ms,
-                        response: ask.question.response.clone(),
-                        answer: answers.value.clone(),
-                    })
-                }
-                _ if answers.value.is_some() => {
-                    return Err(refused("question_deleted"));
-                }
-                _ => None,
-            }
-        } else {
-            None
+        let answer_context = self.inspect_answer_context(&quote.conversation, &message)?;
+        let is_reply = matches!(answer_context, AnswerContext::PlainReply);
+        let question = match answer_context {
+            AnswerContext::Question(question) => Some(question),
+            AnswerContext::None | AnswerContext::PlainReply => None,
         };
 
         let org_kind = self
@@ -198,13 +281,7 @@ impl Host<'_> {
             handle: person.as_ref().map(|record| record.handle.clone()),
             display_name: person.as_ref().map(|record| record.display_name.clone()),
             role: person.as_ref().map(|record| record.role.clone()),
-            standing: person.as_ref().map(|record| {
-                if record.gone.is_some() {
-                    Standing::Removed
-                } else {
-                    Standing::Active
-                }
-            }),
+            standing: person.is_some().then_some(author_facts.standing),
             signed: message.signed.is_some(),
             device: message.device,
             sent_at_ms: message.sent_at_ms,
@@ -231,6 +308,8 @@ impl Host<'_> {
             channel_name,
             with_agent,
             with_agent_name: None,
+            in_thread: message.thread_root.is_some(),
+            is_reply,
         };
 
         Ok(ResolvedQuote {

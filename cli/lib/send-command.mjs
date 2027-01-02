@@ -501,6 +501,7 @@ async function sendCommand(args, {
     throw invalidSendArguments("--quote cannot be attached to a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
   if (quoteRefs.length > 0) {
+    if (inbox) requireInputSize(text);
     let quoteIds;
     try {
       quoteIds = await prepareSendQuotes({ refs: quoteRefs, backend, remote, requestBackend, environment });
@@ -714,6 +715,9 @@ async function runSendToClient({ toClient, clientId, waitForRoom, remaining }, {
   if (!text) throw invalidSendArguments("Input text must not be empty");
   if (quoteRefs.length > 0 && providerCommandName(text)) {
     throw invalidSendArguments("--quote cannot be attached to a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
+  }
+  if (quoteRefs.length > 0 && Buffer.byteLength(text, "utf8") > 16 * 1024) {
+    throw invalidSendArguments("Input text exceeds 16 KiB. Nothing was sent.");
   }
   // The outbox is this host's own backend's, where a target with no runtime
   // binding is, whichever profile is selected.
