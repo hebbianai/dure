@@ -6,7 +6,7 @@ use dure_app::AgentIdV1;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::Instant;
 
-use crate::request_execution;
+use crate::request_execution::{Pending, during};
 
 /// Serializes mutations of one logical Agent without blocking unrelated
 /// Agents. Weak entries disappear on the next acquisition after their last
@@ -99,7 +99,7 @@ impl AgentOperationLocks {
                 agent: agent_id.clone(),
                 operation: Arc::downgrade(&operation),
             };
-            request_execution::during_agent_lock(wait, operation.acquire(site)).await
+            during(Pending::AgentLock(wait), operation.acquire(site)).await
         }
     }
 

@@ -171,9 +171,15 @@ pub(super) fn longest_response_deadline(
 }
 
 #[derive(Debug)]
-struct Pending {
-    step: RequestStep,
-    lock: Option<AgentWait>,
+pub(super) enum Pending {
+    Read(RequestStep),
+    AgentLock(AgentWait),
+}
+
+impl From<RequestStep> for Pending {
+    fn from(step: RequestStep) -> Self {
+        Self::Read(step)
+    }
 }
 
 #[derive(Debug)]
@@ -185,10 +191,17 @@ pub(super) struct Deadline {
 
 impl Pending {
     fn at_deadline(self) -> Deadline {
-        Deadline {
-            step: self.step,
-            agent: self.lock.as_ref().and_then(|wait| AgentId::of(&wait.agent)),
-            holder: self.lock.and_then(|wait| wait.holder()),
+        match self {
+            Self::Read(step) => Deadline {
+                step,
+                agent: None,
+                holder: None,
+            },
+            Self::AgentLock(wait) => Deadline {
+                step: RequestStep::AgentLock,
+                agent: AgentId::of(&wait.agent),
+                holder: wait.holder(),
+            },
         }
     }
 }
@@ -197,25 +210,10 @@ tokio::task_local! {
     static STEP: Cell<Option<Pending>>;
 }
 
-pub(super) async fn during_agent_lock<T>(wait: AgentWait, work: impl Future<Output = T>) -> T {
-    track(
-        Pending {
-            step: RequestStep::AgentLock,
-            lock: Some(wait),
-        },
-        work,
-    )
-    .await
-}
-
-pub(super) async fn during<T>(step: RequestStep, work: impl Future<Output = T>) -> T {
-    track(Pending { step, lock: None }, work).await
-}
-
 /// Name one sequential read until it completes. Include any inner timeout
 /// in `work`: dropping this future leaves the step for the request deadline.
-async fn track<T>(step: Pending, work: impl Future<Output = T>) -> T {
-    let previous = STEP.try_with(|current| current.replace(Some(step)));
+pub(super) async fn during<T>(step: impl Into<Pending>, work: impl Future<Output = T>) -> T {
+    let previous = STEP.try_with(|current| current.replace(Some(step.into())));
     let result = work.await;
     if let Ok(previous) = previous {
         STEP.with(|current| current.set(previous));
