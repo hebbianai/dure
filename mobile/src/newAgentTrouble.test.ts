@@ -67,7 +67,7 @@ describe("a start on the phone that needs the person", () => {
 
 it("says that the computer can't run Git before it has a receipt", () => {
 	const code = "workspace_git_unavailable";
-	expect(newAgentRefusal({ code, message: code }, "Laptop")).toEqual({
+	expect(newAgentRefusal({ code, message: code, disposition: "terminal" }, "Laptop")).toEqual({
 		next: t("agents.startFailure.gitUnavailable"),
 		details: code,
 	});
