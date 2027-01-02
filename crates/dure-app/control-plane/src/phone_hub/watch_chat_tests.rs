@@ -1841,10 +1841,11 @@ async fn phone_reading_and_prompt_origin_control_answer_pushes() {
 /// desktop feed, and omits it from the push payload (#5689).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_answer_alert_carries_the_chat_read_mark_count_and_omits_it_from_push() {
-    use crate::phone_hub::notices::{self, AnswerTurn, Notices};
+    use crate::phone_hub::notices::{self, Notices};
+    use dure_hub_protocol::notice::NoticeTurn;
 
     let mut watched = Watched::hosting().await;
-    let _phone = watched.phone("aa", PushPreference::All);
+    let phone = watched.phone("aa", PushPreference::All);
     watched.hosts.state.phone_hub.notices = Notices::new(watched.home.path(), true);
     watched
         .hosts
@@ -1914,7 +1915,7 @@ async fn a_chat_answer_alert_carries_the_chat_read_mark_count_and_omits_it_from_
     assert_eq!(event.text, "The build is fixed.");
     assert_eq!(
         event.turn,
-        Some(AnswerTurn {
+        Some(NoticeTurn {
             terminal_epoch: expected_epoch.clone(),
             turns: expected_turns,
         })
@@ -1956,5 +1957,15 @@ async fn a_chat_answer_alert_carries_the_chat_read_mark_count_and_omits_it_from_
     assert!(
         !push.to_string().contains("person-timeline"),
         "push payload must not include chat timeline epoch: {push}"
+    );
+    let read = state
+        .phone_hub
+        .notices
+        .store
+        .answer(&event.id, &phone, std::time::Instant::now());
+    let read = serde_json::to_value(read).unwrap();
+    assert_eq!(
+        read["turn"],
+        json!({"terminalEpoch": expected_epoch, "turns": expected_turns})
     );
 }

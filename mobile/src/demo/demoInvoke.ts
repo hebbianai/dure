@@ -647,6 +647,7 @@ const handlers: Record<string, Handler> = {
   // No push in a demo, so no alert is ever tapped or answered.
   push_activations: () => undefined,
   push_alert_actions: () => undefined,
+  push_reconcile_delivered_alerts: () => undefined,
   hub_stage_session_file: (args): string[] => [`/tmp/dure-demo/${str(record(args, "file"), "fileName")}`],
   ssh_stage_session_file: (args): string[] => [`/tmp/dure-demo/${str(record(args, "file"), "fileName")}`],
 };
