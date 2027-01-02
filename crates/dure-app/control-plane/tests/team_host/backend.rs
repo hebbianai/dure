@@ -197,6 +197,9 @@ fn serve(root: &Path, expected_generation: Option<&str>, team_link: bool) -> Chi
     // more and leaves. This one is to stay the child that this test started.
     #[cfg(windows)]
     command.env("HMUX_USER_SCOPE_RERUN", "");
+    // Windows gives a program without it no network connection.
+    #[cfg(windows)]
+    command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
     if let Some(generation) = expected_generation {
         command.args(["--expected-generation", generation]);
     }
