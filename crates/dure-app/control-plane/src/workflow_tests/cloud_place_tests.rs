@@ -882,6 +882,41 @@ async fn private_cloud_choice_is_capability_gated_and_does_not_write_the_task() 
     );
 }
 
+#[tokio::test]
+async fn work_teammate_answer_checks_only_the_text_without_starting_anything() {
+    let (_root, state, launcher, _) = backend().await;
+    let key = "work-teammate-answer";
+    let mut wire = orchestration_backend_request(&state, key, "", Value::Null);
+    wire.operation = "agent_spawn.choose_place".into();
+    wire.expected.required_capabilities = vec![
+        "agent_spawn.choose_place.v1".into(),
+        "agent_spawn.cloud_task_private.v1".into(),
+    ];
+    wire.body = place_body(key, "work", &json!({"kind":"provider_default"}));
+    wire.body["checkOnly"] = json!(true);
+    wire.body["onlyIfChosen"] = json!(false);
+    wire.body["place"] = json!({"kind":"no_project"});
+    wire.body["note"] = json!("Next step\nTry sky+test@bird.dev\nConnect to windmill.lan");
+    let refusal = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(refusal.code, "cloud_task_private");
+    assert_eq!(
+        refusal.details,
+        Some(json!({"findings":[{"kind":"email","line":2},{"kind":"private_host","line":3}]}))
+    );
+    assert!(!format!("{refusal:?}").contains("bird.dev"));
+    wire.body["note"] = json!("Next step\nSee notes.txt");
+    assert_eq!(dispatch(&state, &wire).await.unwrap(), json!({"schemaVersion":1}));
+    assert!(launcher.requests().is_empty());
+    assert!(
+        state
+            .store
+            .agent_spawn_receipt_by_idempotency_key(key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// The task went out and its answer got lost. Sent again, the start must not
 /// say that nothing was sent; before its task went out, it is still checked.
 #[tokio::test]

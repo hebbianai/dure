@@ -32,12 +32,55 @@ it("warns about an email on the editable line without counting the agent attribu
 		await letItStand();
 		expect(screen.getByRole("status").textContent).toBe(t("work.place.why.email", { line: 2 }));
 		expect(create).toHaveBeenCalledWith(expect.objectContaining({ profileId: "local" }));
-		expect(request).toHaveBeenCalledExactlyOnceWith("agent_spawn.choose_place", expect.objectContaining({
-			note: answer, checkOnly: true, place: { kind: "no_project" },
-		}));
+		expect(request).toHaveBeenCalledExactlyOnceWith("agent_spawn.choose_place", {
+			schemaVersion: 1, idempotencyKey: "work-teammate-answer", providerId: "work",
+			executionProfile: { kind: "provider_default" }, accountFixed: false,
+			note: answer, checkOnly: true, onlyIfChosen: false, place: { kind: "no_project" },
+		});
+		await letItStand();
 		expect(props.onSend).not.toHaveBeenCalled();
+		await act(async () => fireEvent.click(send()));
+		expect(props.onSend).toHaveBeenCalledExactlyOnceWith(`${t("work.teammate.source", { agent: "Pine" })}\n${answer}`);
 	} finally {
 		create.mockRestore();
+	}
+});
+
+it("checks only the current draft and never replays a press made during a check", async () => {
+	vi.useFakeTimers();
+	const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+	const props = question();
+	let refuse!: (error: unknown) => void;
+	const request = vi.fn()
+		.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }))
+		.mockRejectedValueOnce(new backend.DureBackendRequestError("backend_transport_capability_missing",
+			"Older host", { kind: "transport" }, { capability: "agent_spawn.cloud_task_private.v1" }));
+	const create = vi.spyOn(backend, "createDureBackendRequester").mockReturnValue(request);
+	try {
+		render(<WorkTeammateQuestion {...props} />);
+		await pass(550);
+		expect(request).not.toHaveBeenCalled();
+		fireEvent.click(button(t("work.teammate.myself")));
+		const field = screen.getByRole("textbox");
+		fireEvent.change(field, { target: { value: "Connect to windmill.lan" } });
+		await pass(550);
+		expect(send()).toHaveProperty("disabled", true);
+		fireEvent.click(send());
+		fireEvent.change(field, { target: { value: "Changed" } });
+		fireEvent.change(field, { target: { value: "Check ~/.env" } });
+		await pass(550);
+		expect(request).toHaveBeenCalledTimes(2);
+		await act(async () => refuse(new backend.DureBackendRequestError(
+			"cloud_task_private", "Not for display", { kind: "operation", disposition: "terminal" },
+			{ findings: [{ kind: "private_host", line: 1 }] },
+		)));
+		expect(screen.getByRole("status").textContent).toBe(t("work.teammate.path", { line: 1 }));
+		expect(props.onSend).not.toHaveBeenCalled();
+		await act(async () => fireEvent.click(send()));
+		expect(props.onSend).toHaveBeenCalledExactlyOnceWith("Check ~/.env");
+	} finally {
+		create.mockRestore();
+		vi.useRealTimers();
 	}
 });
 

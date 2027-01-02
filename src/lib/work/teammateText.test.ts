@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { t } from "@/lib/i18n";
+import { sentences, t } from "@/lib/i18n";
+import { privateFindingNotice } from "@/lib/work/cloudPlace";
 import { answerWarning, teammateQuestion, visibleTeammateText } from "@/lib/work/teammateText";
 
 describe("the exact text an owner can relay", () => {
@@ -43,5 +44,26 @@ describe("the exact text an owner can relay", () => {
 
 	it("leaves ordinary links and project-relative files alone", () => {
 		expect(answerWarning("See https://example.org/path/to/docs and src/lib/work/main.ts")).toBeUndefined();
+	});
+
+	it("uses only known findings inside this draft and shows each kind once per line", () => {
+		const findings = [
+			{ kind: "login", line: 1, raw: "must not be displayed" },
+			{ kind: "login", line: 1 },
+			{ kind: "private_host", line: 2 },
+			{ kind: "home_path", line: 3 },
+			{ kind: "key", line: 4 },
+			{ kind: "email", line: 5 },
+			{ kind: "key", line: -1 },
+			{ kind: "unknown", line: 1 },
+			null,
+		].flatMap((item) => privateFindingNotice(item) ?? []);
+		const text = "Account\nConnect to windmill.lan\n/home/lunarbird/docs\nAPI key: example";
+		expect(answerWarning(text, findings)).toBe(sentences([
+			t("work.place.why.login", { line: 1 }),
+			t("work.place.why.private_host", { line: 2 }),
+			t("work.teammate.path", { line: 3 }),
+			t("work.place.why.key", { line: 4 }),
+		]));
 	});
 });
