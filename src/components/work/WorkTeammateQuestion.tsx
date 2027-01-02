@@ -7,24 +7,31 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
 import type { TeamMessage, TeamOutcome } from "@/lib/team/teamModel";
-import { privateAnswerFindings, type PrivateFindingNotice } from "@/lib/work/cloudPlace";
+import { type AnswerFindings, answerPlace, type AnswerProject, privateAnswerFindings } from "@/lib/work/cloudPlace";
 import { answerWarning, teammateName, teammateQuestion, teammateQuote, visibleTeammateText } from "@/lib/work/teammateText";
 
-/** Check the editable lines only, after a pause in typing. A slow or older
- * backend leaves the local hints in place. No check ever sends a reply. */
-function useAnswerCheck(draft: string | undefined) {
-	const [checked, setChecked] = useState<{ draft: string; findings: PrivateFindingNotice[] }>();
+/** Check the editable lines only, after a pause in typing, by the rules of the
+ * agent's project. An older backend leaves the local hints in place, and a slow
+ * one also says so. No check ever sends a reply. */
+function useAnswerCheck(draft: string | undefined, project: AnswerProject | undefined) {
+	const [checked, setChecked] = useState<AnswerFindings & { draft: string; project?: AnswerProject }>();
 	useEffect(() => {
 		if (!draft?.trim()) return;
 		let current = true;
-		const finish = (findings: PrivateFindingNotice[]) => {
+		let hasRules = project?.kind !== "no_project";
+		const finish = (result: AnswerFindings) => {
 			if (!current) return;
 			current = false;
 			clearTimeout(deadline);
-			setChecked({ draft, findings });
+			setChecked({ ...result, draft, project });
 		};
-		const deadline = setTimeout(() => finish([]), 2_000);
-		const pause = setTimeout(() => void privateAnswerFindings(draft).then(finish), 150);
+		const check = async () => {
+			const place = await answerPlace(project);
+			hasRules = place?.kind !== "no_project";
+			if (current) finish(await privateAnswerFindings(draft, place));
+		};
+		const deadline = setTimeout(() => finish({ findings: [], rulesUnread: hasRules }), 2_000);
+		const pause = setTimeout(() => void check(), 150);
 		return () => {
 			current = false;
 			clearTimeout(pause);
@@ -32,17 +39,22 @@ function useAnswerCheck(draft: string | undefined) {
 			// Undoing an edit must wait for its own check, too.
 			setChecked(undefined);
 		};
-	}, [draft]);
-	const findings = checked?.draft === draft ? checked?.findings : undefined;
-	return { checking: !!draft?.trim() && !findings, warning: draft && answerWarning(draft, findings) };
+	}, [draft, project]);
+	const result = checked?.draft === draft && checked?.project === project ? checked : undefined;
+	return {
+		checking: !!draft?.trim() && !result,
+		warning: draft && answerWarning(draft, result?.findings, result?.rulesUnread),
+	};
 }
 
 /** Mounted per question. Only the owner can move words in either direction.
  * A late agent answer leaves a reply that the owner started alone. */
 export function WorkTeammateQuestion({
-	agentName, teammate, question, follows, blocked, asked, answer, combined, posts, onAsk, onSend, onDismiss,
+	agentName, project, teammate, question, follows, blocked, asked, answer, combined, posts, onAsk, onSend, onDismiss,
 }: {
 	agentName: string;
+	/** Undefined when the app can't tell which project the agent works in. */
+	project: AnswerProject | undefined;
 	teammate: string;
 	question: string;
 	follows?: string;
@@ -68,7 +80,7 @@ export function WorkTeammateQuestion({
 	const draft = reviewing ? edited ?? visibleTeammateText(words) : own;
 	const source = reviewing ? t("work.teammate.source", { agent }) : undefined;
 	const outgoing = source ? `${source}\n${draft}` : draft;
-	const { checking, warning } = useAnswerCheck(draft);
+	const { checking, warning } = useAnswerCheck(draft, project);
 	const reply = t("work.teammate.reply", { name });
 	return (
 		<section

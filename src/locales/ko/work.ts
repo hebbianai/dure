@@ -78,6 +78,7 @@ export const work: Record<string, string> = {
 	"work.teammate.send": "{name}님에게 보내기",
 	"work.teammate.credential": "보내기 전에 {line}번째 줄에 키나 비밀번호가 있는지 확인하세요.",
 	"work.teammate.path": "보내기 전에 {line}번째 줄에 비공개 경로가 있는지 확인하세요.",
+	"work.teammate.rulesUnread": "이 프로젝트의 마스킹 프로필을 읽지 못했습니다. 보내기 전에 직접 확인하세요.",
 	"work.conversations.unread": "읽지 않음 {count}개",
 	"work.conversations.notSent": "보내지 못한 답이 있음",
 	"work.conversations.deliveryUnconfirmed": "전달 확인 안 됨",

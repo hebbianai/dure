@@ -926,6 +926,75 @@ async fn work_teammate_answer_checks_only_the_text_without_starting_anything() {
     );
 }
 
+/// The answer leaves the computer for a person, not for a cloud that has the
+/// repository: what stands there is named all the same.
+#[tokio::test]
+async fn work_teammate_answer_follows_the_projects_rules_and_skips_nothing_published() {
+    let (_root, state, launcher, _) = backend().await;
+    let repository = register_child_project(&state).await;
+    let folder = repository.path();
+    let note = "Next step\nTry sky+test@bird.dev\nAsk about Lunar Heron";
+    fs::write(folder.join("notes"), note).unwrap();
+    git(folder, &["add", "notes"]);
+    git(folder, &["commit", "-qm", "notes"]);
+    publish_main(folder);
+    let rule = json!({ "schemaVersion": 1, "projectId": "child-result-project", "action": {
+        "kind": "add_pattern", "name": "code-name", "patternKind": "literal", "pattern": "Lunar Heron" } });
+    let peer = crate::project_redaction::CallerPeer::from_socket(None);
+    crate::project_redaction::update(&state, &rule, peer)
+        .await
+        .unwrap();
+    let registered = fs::read(&state.projects_catalog_path).unwrap();
+    let key = "work-teammate-answer";
+    let check = async |provider: &str, place: Value, note: &str| {
+        let mut body = place_body(key, provider, &json!({"kind":"provider_default"}));
+        body["checkOnly"] = json!(true);
+        body["onlyIfChosen"] = json!(false);
+        body["place"] = place;
+        body["note"] = json!(note);
+        crate::agent_start::choose_place(&state, &body).await
+    };
+    let project = json!({ "kind": "folder", "path": folder });
+    let clean = json!({ "schemaVersion": 1 });
+
+    let refusal = check("work", project.clone(), note).await.unwrap_err();
+    assert_eq!(refusal.code, "cloud_task_private");
+    assert_eq!(
+        refusal.details,
+        Some(json!({"findings":[{"kind":"email","line":2},{"kind":"project_rule","line":3}]}))
+    );
+    assert!(!format!("{refusal:?}").contains("Heron"));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let unregistered = json!({ "kind": "folder", "path": elsewhere.path() });
+    for place in [project.clone(), unregistered] {
+        assert_eq!(check("work", place, "See notes.txt").await.unwrap(), clean);
+    }
+    assert!(state.cloud_tasks.is_empty());
+
+    // A cloud start still skips the published address, and is kept.
+    let published = "Try sky+test@bird.dev";
+    let cloud = check("codex", project.clone(), published).await;
+    assert_eq!(cloud.unwrap(), clean);
+    assert!(!state.cloud_tasks.is_empty());
+    state.cloud_tasks.forget();
+
+    let id = dure_app::ProjectIdV1::new("child-result-project").unwrap();
+    let profile = dure_provider_profile::project_redaction_path(&state.home, &id);
+    fs::write(&profile, b"{broken").unwrap();
+    let unreadable = check("work", project, note).await.unwrap_err();
+    assert_eq!(
+        unreadable.code,
+        dure_app::PROJECT_REDACTION_UNREADABLE_CODE_V1
+    );
+    assert!(unreadable.details.is_none());
+
+    assert!(state.cloud_tasks.is_empty());
+    assert_eq!(fs::read(&state.projects_catalog_path).unwrap(), registered);
+    assert!(launcher.requests().is_empty());
+    let started = state.store.agent_spawn_receipt_by_idempotency_key(key);
+    assert!(started.await.unwrap().is_none());
+}
+
 /// The task went out and its answer got lost. Sent again, the start must not
 /// say that nothing was sent; before its task went out, it is still checked.
 #[tokio::test]

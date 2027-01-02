@@ -27,9 +27,10 @@ import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { withAppAgents, withBackend } from "@/lib/work/directConversationView";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import { teammateQuestion } from "@/lib/work/teammateText";
-import { TeammateFixture, teammateFixture } from "@/qa/teammateQuestions";
+import { teammateCheck, TeammateFixture, teammateFixture } from "@/qa/teammateQuestions";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Project } from "@/types";
 import "@/index.css";
 
@@ -41,6 +42,16 @@ await ensureLangLoaded(lang);
 setLang(lang);
 document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
+
+const bridge = (window as unknown as { __TAURI_INTERNALS__: {
+	invoke(command: string, args?: { operation?: string; body?: { place?: { kind: string } } }): Promise<unknown>;
+} }).__TAURI_INTERNALS__;
+const original = bridge.invoke.bind(bridge);
+const route = testDureBackendRouteAuthority("qa-backend", "qa-generation");
+bridge.invoke = async (command, args) => command === "dure_backend_request" && args?.operation === "agent_spawn.choose_place"
+	? { schemaVersion: 1, backendId: route.backend.id, backendGeneration: route.backend.generation, routeAuthority: route,
+		result: teammateCheck(scene, args.body?.place) }
+	: original(command, args);
 
 const ORG = "org-personal";
 const NOW = Date.now();
@@ -163,11 +174,11 @@ const question = lang === "ko" ? "검색 색인을 어디에 저장할까요?" :
 const body = [question, ...choices.map((choice, i) => (i + 1) + ". " + choice)].join("\n");
 const sent = scene === "choices-sent";
 const guestQuestion = "Can I search my notes while I’m offline?";
-const draft = scene === "teammate-warning" ? "Yes. The index is in ~/notes/search." : "Yes. The app keeps the search index on this device and updates it as you edit.";
+const draft = scene === "teammate-warning" ? "Yes. The index is in ~/notes/search." : scene === "teammate-rules" ? "Yes. The app updates the index as you edit.\nIt is in ~/notes/search." : "Yes. The app keeps the search index on this device and updates it as you edit.";
 const shared = teammate && scene !== "teammate-off" && scene !== "teammate-invite";
 const guest = shared || scene === "teammate-invite"
 	? await teammateFixture(shared ? agent.id : "other", agent.name, guestQuestion, scene, draft) : undefined;
-const answering = scene === "teammate-answer" || scene === "teammate-warning";
+const answering = scene === "teammate-answer" || scene === "teammate-warning" || scene === "teammate-rules";
 const lastSeq = answering ? 4 : sent ? 3 : 2;
 const host = createFakeTeamHost([
 	{
